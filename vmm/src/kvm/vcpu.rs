@@ -208,7 +208,7 @@ fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8) -> Result<()> {
                 entry.eax = 0x4000_0001;
                 entry.ebx = 0x4b4d_564b;
                 entry.ecx = 0x564b_4d56;
-                entry.edx = 0x4d00_0000;
+                entry.edx = 0x0000_004d; // "KVMKVMKVM\0\0\0": the last 4 bytes are "M\0\0\0"
             }
             _ => {}
         }
