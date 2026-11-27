@@ -104,7 +104,9 @@ fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>
                     _ => { debug!("vCPU {id}: unhandled exit {:?}", exit); }
                 }
             }
-            Err(e) if e.errno() == libc::EINTR => continue,
+            // EAGAIN: a parked secondary vCPU was just woken by INIT/SIPI.
+            // KVM returns it once and expects KVM_RUN to be called again.
+            Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => continue,
             Err(e) => { warn!("vCPU {id}: KVM_RUN error: {e}"); break; }
         }
     }
