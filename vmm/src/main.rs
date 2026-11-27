@@ -151,28 +151,14 @@ async fn run(args: Args) -> Result<()> {
     // We just read raw bytes from stdin and feed them to the UART.
     {
         let serial_stdin = Arc::clone(&serial);
-        let irqfd_stdin  = serial_irqfd.try_clone().context("clone serial irqfd for stdin")?;
         std::thread::Builder::new().name("serial-stdin".into()).spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 64];
             loop {
                 match std::io::stdin().read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        for &b in &buf[..n] {
-                            {
-                                let mut s = serial_stdin.lock().unwrap();
-                                s.rbr = b;
-                                s.lsr |= 0x01;
-                                s.iir = 0x04;
-                            }
-                            for _ in 0..4 {
-                                let _ = irqfd_stdin.write(1);
-                                std::thread::sleep(std::time::Duration::from_millis(1));
-                            }
-                        }
-                    }
-                    Err(_) => break,
+                    Ok(0) | Err(_) => break,
+                    // The UART queues the bytes and raises its own interrupt.
+                    Ok(n) => serial_stdin.lock().unwrap().enqueue_rx(&buf[..n]),
                 }
             }
         }).ok();
