@@ -1,0 +1,45 @@
+/*
+ * Caiman OS guest DSDT.
+ *
+ * Static: nothing here depends on the VM's shape (CPUs and interrupt
+ * controllers are described by the MADT, built at runtime in mod.rs).
+ *
+ * The compiled table is embedded as DSDT_AML in mod.rs. After editing this
+ * file, regenerate it and paste the bytes:
+ *
+ *     iasl -tc dsdt.asl      # writes dsdt.hex (C array) and dsdt.aml
+ */
+DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
+{
+    /* S5 (soft off). SLP_TYP value must match S5_SLP_TYP in device/platform.rs. */
+    Name (_S5, Package (0x04) { 0x05, 0x05, Zero, Zero })
+
+    Scope (_SB)
+    {
+        /*
+         * PCI host bridge (config mechanism #1 at 0xCF8/0xCFC). With ACPI
+         * enabled the guest only scans bus 0 if this device exists.
+         * The 32-bit MMIO window is the low part of the device hole
+         * (MMIO32_HOLE_START in kvm/memory.rs); virtio-mmio sits above it
+         * at 0xD0000000.
+         */
+        Device (PCI0)
+        {
+            Name (_HID, EisaId ("PNP0A03"))
+            Name (_UID, Zero)
+            Name (_BBN, Zero)
+            Name (_CRS, ResourceTemplate ()
+            {
+                WordBusNumber (ResourceProducer, MinFixed, MaxFixed, PosDecode,
+                    0x0000, 0x0000, 0x00FF, 0x0000, 0x0100)
+                IO (Decode16, 0x0CF8, 0x0CF8, 0x01, 0x08)
+                WordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
+                    0x0000, 0x0000, 0x0CF7, 0x0000, 0x0CF8)
+                WordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
+                    0x0000, 0x0D00, 0xFFFF, 0x0000, 0xF300)
+                DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable, ReadWrite,
+                    0x00000000, 0xC0000000, 0xCFFFFFFF, 0x00000000, 0x10000000)
+            })
+        }
+    }
+}

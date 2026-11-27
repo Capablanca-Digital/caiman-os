@@ -131,7 +131,7 @@ pub fn load_bzimage(
     kernel_path:&Path,
     cmdline:    &str,
     initrd_path:Option<&Path>,
-    mem_mib:    u64,
+    acpi_rsdp:  u64,
 ) -> Result<KernelLoader> {
     info!("Loading kernel: {}", kernel_path.display());
 
@@ -204,7 +204,8 @@ pub fn load_bzimage(
         } else {
             0x3800_0000  // 896 MiB default
         };
-        let mem_top = mem.size();
+        // El initrd va siempre en la RAM bajo 4 GiB (ramdisk_image es u32).
+        let mem_top = mem.lowmem_end();
         let addr = (std::cmp::min(std::cmp::min(mem_top, max_addr), mem_top) - size) & !0xFFF;
 
         info!("Copying initrd ({} KiB) to guest address {:#x}", size / 1024, addr);
@@ -231,7 +232,8 @@ pub fn load_bzimage(
     // -- 6. Configurar la zero page (boot_params) --------------------------
     let boot_params = build_boot_params(
         &header,
-        mem_mib,
+        mem.lowmem_end(),
+        mem.highmem_size(),
         initrd_start,
         initrd_size,
     );
@@ -261,6 +263,14 @@ pub fn load_bzimage(
     };
     mem.write_slice(e820_bytes, e820_table_off)
         .context("writing E820 table at 0x2D0")?;
+
+    // boot_params.acpi_rsdp_addr (offset 0x070, boot protocol >= 2.14): tells
+    // the kernel where the RSDP is. Older kernels ignore the field and find
+    // the RSDP by scanning 0xE0000-0xFFFFF, which is where we put it anyway.
+    if acpi_rsdp != 0 {
+        mem.write_slice(&acpi_rsdp.to_le_bytes(), ZERO_PAGE_ADDR + 0x070)
+            .context("writing acpi_rsdp_addr")?;
+    }
 
     // -- 7. Configurar GDT (descriptor tables m?nimas) --------------------
     setup_gdt(mem)?;
@@ -293,7 +303,8 @@ struct BootParams {
 
 fn build_boot_params(
     hdr:          &BootHeader,
-    mem_mib:      u64,
+    lowmem_end:   u64,
+    highmem_size: u64,
     initrd_addr:  Option<u64>,
     initrd_size:  u64,
 ) -> BootParams {
@@ -328,22 +339,33 @@ fn build_boot_params(
     };
     n += 1;
 
-    // Entrada 2: [640 KiB - 1 MiB] -- reservado (VGA, ROM)
+    // Entrada 2: [640 KiB - 1 MiB] -- area BIOS, reservada. Aqui viven las
+    // tablas ACPI (0xE0000). Linux ya quitaba este rango de la RAM por su
+    // cuenta (trim_bios_range); otros SO y el firmware si miran el tipo.
     params.e820_table[n] = E820Entry {
         addr:       0x000A_0000,
-        size:       0x0006_0000,  // 384 KiB -- 640K to 1M as RAM for trampoline
+        size:       0x0006_0000,
+        entry_type: E820_RESERVED,
+    };
+    n += 1;
+
+    // Entrada 3: [1 MiB - fin de la RAM baja] -- RAM bajo el hueco de 32 bits
+    params.e820_table[n] = E820Entry {
+        addr:       0x0010_0000,
+        size:       lowmem_end - 0x0010_0000,
         entry_type: E820_RAM,
     };
     n += 1;
 
-    // Entrada 3: [1 MiB - RAM total] -- RAM del guest
-    let mem_bytes = mem_mib * 1024 * 1024;
-    params.e820_table[n] = E820Entry {
-        addr:       0x0010_0000,
-        size:       mem_bytes - 0x0010_0000,
-        entry_type: E820_RAM,
-    };
-    n += 1;
+    // Entrada 4 (opcional): RAM por encima de los 4 GiB
+    if highmem_size > 0 {
+        params.e820_table[n] = E820Entry {
+            addr:       super::memory::HIGH_RAM_START,
+            size:       highmem_size,
+            entry_type: E820_RAM,
+        };
+        n += 1;
+    }
 
     params.e820_entries = n as u8;
     params

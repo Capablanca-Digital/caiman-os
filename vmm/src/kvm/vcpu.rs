@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::Result;
 use kvm_bindings::{
-    kvm_regs, kvm_sregs, CpuId, Msrs,
+    kvm_cpuid_entry2, kvm_regs, kvm_sregs, CpuId, Msrs,
     KVM_EXIT_HLT, KVM_EXIT_IO, KVM_EXIT_MMIO,
     KVM_EXIT_SHUTDOWN, KVM_EXIT_SYSTEM_EVENT,
 };
@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::device::serial::{Serial, SERIAL_BASE};
 use crate::device::pci::PciHostBridge;
+use crate::device::platform::{Platform, VmEvent};
 use crate::virtio::net::{NetState, VIRTIO_NET_MMIO_BASE, VIRTIO_NET_MMIO_SIZE};
 use crate::virtio::blk::{BlkState, VIRTIO_BLK_MMIO_BASE, VIRTIO_BLK_MMIO_SIZE};
 use super::{loader::KernelLoadResult, memory::GuestMemory, vm::Vm};
@@ -61,32 +62,40 @@ unsafe impl Send for KvmRunPtr {}
 pub struct Vcpu { id: u64, fd: VcpuFd, run: KvmRunPtr }
 
 impl Vcpu {
-    pub fn new(vm: &Vm, id: u64, mem: &GuestMemory, kernel: &KernelLoadResult) -> Result<Self> {
+    pub fn new(vm: &Vm, id: u64, ncpus: u8, mem: &GuestMemory, kernel: &KernelLoadResult) -> Result<Self> {
         let fd = vm.vm_fd().create_vcpu(id)?;
         let mmap_size = vm.kvm().get_vcpu_mmap_size().context("KVM_GET_VCPU_MMAP_SIZE")?;
         let run = KvmRunPtr::new(&fd, mmap_size)?;
-        configure_cpuid(vm, &fd)?;
+        configure_cpuid(vm, &fd, id, ncpus)?;
         configure_msrs(&fd)?;
-        configure_regs(&fd, kernel)?;
-        configure_sregs(&fd, mem)?;
+        // Only the boot CPU starts at the kernel entry point. With the
+        // in-kernel irqchip KVM keeps the others parked until the guest
+        // sends them INIT/SIPI, which also resets their registers.
+        if id == 0 {
+            configure_regs(&fd, kernel)?;
+            configure_sregs(&fd, mem)?;
+        }
         Ok(Self { id, fd, run })
     }
-    pub fn run(mut self, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>) -> JoinHandle<()> {
+    pub fn run(mut self, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>) -> JoinHandle<()> {
         thread::Builder::new()
             .name(format!("vcpu-{}", self.id))
-            .spawn(move || run_loop(self.id, &mut self.fd, &self.run, serial, vnet, vblk, blk_kick, pci))
+            .spawn(move || {
+                run_loop(self.id, &mut self.fd, &self.run, serial, vnet, vblk, blk_kick, pci, Arc::clone(&plat));
+                plat.notify(VmEvent::VcpuExit(self.id));
+            })
             .expect("spawning vCPU thread")
     }
 
 }
-fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>) {
+fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>) {
     info!("vCPU {id} entering run loop");
     loop {
         match fd.run() {
             Ok(exit) => {
                 match exit {
-                    VcpuExit::IoIn(port, data)  => handle_io_in(id, port, data, &serial, &pci),
-                    VcpuExit::IoOut(port, data) => handle_io_out(id, port, data, &serial, &pci),
+                    VcpuExit::IoIn(port, data)  => handle_io_in(id, port, data, &serial, &pci, &plat),
+                    VcpuExit::IoOut(port, data) => handle_io_out(id, port, data, &serial, &pci, &plat),
                     VcpuExit::MmioRead(addr, data) => handle_mmio_read(id, addr, data, &vnet, &vblk),
                     VcpuExit::MmioWrite(addr, data) => handle_mmio_write(id, addr, data, &serial, &vnet, &vblk, &blk_kick),
                     VcpuExit::Hlt => { debug!("vCPU {id}: HLT"); std::thread::sleep(std::time::Duration::from_micros(100)); }
@@ -105,7 +114,11 @@ fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>
 
 const KVM_IO_OUT: u8 = 1;
 
-fn handle_io_out(id: u64, port: u16, data: &[u8], serial: &Arc<Mutex<Serial>>, pci: &Arc<Mutex<PciHostBridge>>) {
+fn handle_io_out(id: u64, port: u16, data: &[u8], serial: &Arc<Mutex<Serial>>, pci: &Arc<Mutex<PciHostBridge>>, plat: &Platform) {
+    // Platform first: it owns byte access to 0xCF9, inside the PCI range below.
+    if plat.io_write(port, data) {
+        return;
+    }
     if (0xCF8..=0xCFF).contains(&port) {
         pci.lock().unwrap().write_port(port, data);
         return;
@@ -114,14 +127,13 @@ fn handle_io_out(id: u64, port: u16, data: &[u8], serial: &Arc<Mutex<Serial>>, p
         serial.lock().unwrap().write_port(port, data[0]);
         return;
     }
-    if port == 0x604 {
-        info!("vCPU {id}: ACPI reset");
-        std::process::exit(0);
-    }
     debug!("vCPU {id}: unhandled IO OUT port={port:#x}");
 }
 
-fn handle_io_in(id: u64, port: u16, data: &mut [u8], serial: &Arc<Mutex<Serial>>, pci: &Arc<Mutex<PciHostBridge>>) {
+fn handle_io_in(id: u64, port: u16, data: &mut [u8], serial: &Arc<Mutex<Serial>>, pci: &Arc<Mutex<PciHostBridge>>, plat: &Platform) {
+    if plat.io_read(port, data) {
+        return;
+    }
     if (0xCF8..=0xCFF).contains(&port) {
         pci.lock().unwrap().read_port(port, data);
         return;
@@ -132,6 +144,9 @@ fn handle_io_in(id: u64, port: u16, data: &mut [u8], serial: &Arc<Mutex<Serial>>
         return;
     }
     debug!("vCPU {id}: unhandled IO IN port={port:#x}");
+    // Nothing decodes this port: the bus floats high, as on real hardware.
+    // (Leaving the buffer untouched would hand the guest stale bytes.)
+    data.fill(0xFF);
 }
 
 #[allow(dead_code)]
@@ -181,8 +196,9 @@ fn handle_mmio_write(id: u64, addr: u64, data: &[u8], serial: &Arc<Mutex<Serial>
     debug!("vCPU {id}: MMIO write {addr:#x} val={val32:#x}");
 }
 
-fn configure_cpuid(vm: &Vm, fd: &VcpuFd) -> Result<()> {
+fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8) -> Result<()> {
     let mut cpuid = vm.kvm().get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)?;
+    set_topology(&mut cpuid, id as u32, ncpus as u32)?;
     for entry in cpuid.as_mut_slice() {
         match entry.function {
             1 => { entry.ecx |= 1 << 31; }
@@ -196,6 +212,81 @@ fn configure_cpuid(vm: &Vm, fd: &VcpuFd) -> Result<()> {
         }
     }
     fd.set_cpuid2(&cpuid)?;
+    Ok(())
+}
+
+/// Give this vCPU its own identity in CPUID and describe a flat topology: one
+/// package, `ncpus` cores, one thread per core.
+///
+/// KVM_GET_SUPPORTED_CPUID hands back the host's values for these leaves
+/// (or zeroes, depending on the host kernel), i.e. the APIC ID and SMT layout
+/// of whatever host thread ran the ioctl. That contradicts the MADT, where
+/// vCPU n has APIC ID n.
+fn set_topology(cpuid: &mut CpuId, apic_id: u32, ncpus: u32) -> Result<()> {
+    let ncpus = ncpus.max(1);
+    let core_bits = 32 - (ncpus - 1).leading_zeros(); // ceil(log2(ncpus))
+    let max_ids = 1u32 << core_bits;                  // APIC IDs in the package
+    // Caches up to L2 belong to one vCPU, L3 and above to the whole package.
+    let cache_sharing = |eax: u32| if (eax >> 5) & 0x7 >= 3 { max_ids - 1 } else { 0 };
+
+    let max_basic_leaf = cpuid.as_slice().iter().find(|e| e.function == 0).map_or(0, |e| e.eax);
+
+    // Leaves 0xB / 0x1F are rebuilt below; 0x1F is dropped (guests fall back to 0xB).
+    cpuid.retain(|e| e.function != 0xB && e.function != 0x1F);
+
+    for e in cpuid.as_mut_slice() {
+        match e.function {
+            0x1 => {
+                // EBX[31:24] initial APIC ID, EBX[23:16] logical CPUs per package.
+                e.ebx = (e.ebx & 0x0000_FFFF) | (apic_id << 24) | (max_ids.min(255) << 16);
+                if ncpus > 1 {
+                    e.edx |= 1 << 28; // HTT: EBX[23:16] is meaningful
+                }
+            }
+            // Intel cache parameters: EAX[25:14] CPUs sharing the cache - 1,
+            // EAX[31:26] cores per package - 1.
+            0x4 if e.eax & 0x1F != 0 => {
+                e.eax = (e.eax & 0x0000_3FFF) | (cache_sharing(e.eax) << 14) | ((max_ids - 1).min(63) << 26);
+            }
+            // AMD: ECX[7:0] cores - 1, ECX[15:12] APIC ID bits used for the core number.
+            0x8000_0008 => {
+                e.ecx = (e.ecx & !0x0000_F0FF) | (core_bits << 12) | ((ncpus - 1) & 0xFF);
+            }
+            // AMD cache topology: same sharing field as leaf 4.
+            0x8000_001D if e.eax & 0x1F != 0 => {
+                e.eax = (e.eax & !(0xFFF << 14)) | (cache_sharing(e.eax) << 14);
+            }
+            // AMD: EAX extended APIC ID, EBX[7:0] core ID, EBX[15:8] threads per
+            // core - 1, ECX[7:0] node ID, ECX[10:8] nodes per package - 1.
+            0x8000_001E => {
+                e.eax = apic_id;
+                e.ebx = (e.ebx & !0x0000_FFFF) | (apic_id & 0xFF);
+                e.ecx &= !0x0000_07FF;
+            }
+            _ => {}
+        }
+    }
+
+    // Extended topology: level 0 is the thread (1 per core), level 1 the
+    // core (`ncpus` per package), level 2 terminates the list.
+    let levels = [(0u32, 1u32, 0x0100u32), (core_bits, ncpus, 0x0201), (0, 0, 0x0002)];
+    if max_basic_leaf >= 0xB && cpuid.as_slice().len() + levels.len() > kvm_bindings::KVM_MAX_CPUID_ENTRIES {
+        // All three subleaves or none: a partial leaf would be worse than no leaf.
+        warn!("CPUID table full, leaving out the extended topology leaf (0xB)");
+    } else if max_basic_leaf >= 0xB {
+        for (index, (shift, count, ecx)) in levels.into_iter().enumerate() {
+            cpuid.push(kvm_cpuid_entry2 {
+                function: 0xB,
+                index: index as u32,
+                flags: kvm_bindings::KVM_CPUID_FLAG_SIGNIFCANT_INDEX,
+                eax: shift,
+                ebx: count,
+                ecx,
+                edx: apic_id,
+                ..Default::default()
+            }).map_err(|e| anyhow::anyhow!("adding CPUID leaf 0xB: {e:?}"))?;
+        }
+    }
     Ok(())
 }
 
@@ -252,4 +343,81 @@ impl<T> Context<T> for std::result::Result<T, kvm_ioctls::Error> {
 }
 impl<T> Context<T> for std::result::Result<T, std::io::Error> {
     fn context(self, msg: &str) -> Result<T> { self.map_err(|e| anyhow::anyhow!("{msg}: {e}")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(function: u32, index: u32, eax: u32, ebx: u32, ecx: u32, edx: u32) -> kvm_cpuid_entry2 {
+        kvm_cpuid_entry2 { function, index, eax, ebx, ecx, edx, ..Default::default() }
+    }
+
+    // Roughly what an AMD Zen 2 host reports through KVM (host kernel 6.1).
+    fn host_like() -> CpuId {
+        CpuId::from_entries(&[
+            entry(0x0, 0, 0x10, 0, 0, 0),
+            entry(0x1, 0, 0x0087_0F10, 0x050C_0800, 0, 1 << 28),
+            entry(0xB, 0, 1, 2, 0x0100, 5),
+            entry(0xB, 1, 4, 12, 0x0201, 5),
+            entry(0xB, 2, 0, 0, 0x0002, 5),
+            entry(0x8000_0008, 0, 0x3030, 0, 0x0000_400B, 0),
+            entry(0x8000_001D, 0, 0x0000_4121, 0, 0, 0), // L1d shared by 2 threads
+            entry(0x8000_001D, 3, 0x0002_C163, 0, 0, 0), // L3 shared by 12 threads
+            entry(0x8000_001E, 0, 5, 0x0102, 0, 0),
+        ]).unwrap()
+    }
+
+    fn leaf(c: &CpuId, function: u32, index: u32) -> kvm_cpuid_entry2 {
+        *c.as_slice().iter().find(|e| e.function == function && e.index == index).unwrap()
+    }
+
+    #[test]
+    fn each_vcpu_gets_its_own_apic_id() {
+        for id in 0..4u32 {
+            let mut c = host_like();
+            set_topology(&mut c, id, 4).unwrap();
+            assert_eq!(leaf(&c, 0x1, 0).ebx >> 24, id);
+            assert_eq!((leaf(&c, 0x1, 0).ebx >> 16) & 0xFF, 4);
+            assert_eq!(leaf(&c, 0x1, 0).ebx & 0xFFFF, 0x0800); // CLFLUSH/brand untouched
+            assert_eq!(leaf(&c, 0xB, 0).edx, id);
+            assert_eq!(leaf(&c, 0xB, 1).edx, id);
+            assert_eq!(leaf(&c, 0x8000_001E, 0).eax, id);
+            assert_eq!(leaf(&c, 0x8000_001E, 0).ebx & 0xFFFF, id); // core id, 1 thread per core
+        }
+    }
+
+    #[test]
+    fn topology_is_flat_one_thread_per_core() {
+        let mut c = host_like();
+        set_topology(&mut c, 0, 6).unwrap();
+        // 6 cores need 3 APIC ID bits.
+        assert_eq!((leaf(&c, 0xB, 0).eax, leaf(&c, 0xB, 0).ebx), (0, 1));
+        assert_eq!((leaf(&c, 0xB, 1).eax, leaf(&c, 0xB, 1).ebx), (3, 6));
+        assert_eq!(leaf(&c, 0xB, 2).ecx & 0xFF00, 0); // terminator
+        assert_eq!(c.as_slice().iter().filter(|e| e.function == 0xB).count(), 3);
+        assert_eq!(leaf(&c, 0x8000_0008, 0).ecx, (3 << 12) | 5);
+        assert_eq!((leaf(&c, 0x8000_001D, 0).eax >> 14) & 0xFFF, 0); // L1 private
+        assert_eq!((leaf(&c, 0x8000_001D, 3).eax >> 14) & 0xFFF, 7); // L3 package-wide
+        assert_eq!(leaf(&c, 0x8000_001D, 3).eax & 0x3FFF, 0x0163);   // type/level untouched
+    }
+
+    #[test]
+    fn single_vcpu_and_hosts_that_hide_topology() {
+        // Host kernels >= 6.8 return leaf 0xB zeroed, with only subleaf 0.
+        let mut c = CpuId::from_entries(&[
+            entry(0x0, 0, 0x10, 0, 0, 0),
+            entry(0x1, 0, 0, 0x0700_0800, 0, 0),
+            entry(0xB, 0, 0, 0, 0, 0),
+        ]).unwrap();
+        set_topology(&mut c, 0, 1).unwrap();
+        assert_eq!(leaf(&c, 0x1, 0).ebx, 0x0001_0800);
+        assert_eq!(leaf(&c, 0x1, 0).edx & (1 << 28), 0);
+        assert_eq!((leaf(&c, 0xB, 1).eax, leaf(&c, 0xB, 1).ebx, leaf(&c, 0xB, 1).ecx), (0, 1, 0x0201));
+
+        // CPUs without leaf 0xB do not get one invented.
+        let mut c = CpuId::from_entries(&[entry(0x0, 0, 0x7, 0, 0, 0), entry(0x1, 0, 0, 0, 0, 0)]).unwrap();
+        set_topology(&mut c, 1, 2).unwrap();
+        assert!(c.as_slice().iter().all(|e| e.function != 0xB));
+    }
 }

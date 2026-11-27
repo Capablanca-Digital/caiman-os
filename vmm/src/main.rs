@@ -9,6 +9,7 @@ use clap::Parser;
 use kvm_ioctls::Kvm;
 use tracing::info;
 
+mod acpi;
 mod cmdline;
 mod device;
 mod ebpf;
@@ -18,6 +19,7 @@ mod virtio;
 
 use device::serial::Serial;
 use device::pci::PciHostBridge;
+use device::platform::Platform;
 use virtio::net::{VirtioNet, VIRTIO_NET_MMIO_BASE};
 use virtio::blk::{VirtioBlk, VIRTIO_BLK_MMIO_BASE};
 
@@ -72,13 +74,16 @@ async fn run(args: Args) -> Result<()> {
     };
     info!("cmdline: {effective_cmdline}");
 
-    // -- 3. Load kernel ----------------------------------------------------
+    // -- 3. ACPI tables + kernel -------------------------------------------
+    let acpi_rsdp = acpi::install(&mem, args.cpus)?;
+    info!("ACPI tables at {acpi_rsdp:#x} ({} vCPU)", args.cpus);
+
     let lr = kvm::loader::load_bzimage(
         &*mem,
         std::path::Path::new(&args.kernel),
         &effective_cmdline,
         args.initrd.as_deref().map(std::path::Path::new),
-        args.mem_mib,
+        acpi_rsdp,
     )?;
     info!("Kernel entry={:#x}", lr.entry_point);
 
@@ -118,20 +123,24 @@ async fn run(args: Args) -> Result<()> {
     let vnet_state = Arc::clone(&vnet.state);
     let vblk_kick  = vblk.as_ref().and_then(|b| b.kickfd.try_clone().ok());
     let vblk_state = vblk.as_ref().map(|b| Arc::clone(&b.state));
-    let pci = Arc::new(Mutex::new(PciHostBridge::new()));     
- 
-      let handles: Vec<_> = (0..args.cpus)
+    let pci = Arc::new(Mutex::new(PciHostBridge::new()));
+    // Power-off, reset and vCPU exits are reported here by the vCPU threads.
+    let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
+    let platform = Arc::new(Platform::new(vm_events_tx));
+
+    let _vcpu_threads: Vec<_> = (0..args.cpus)
         .map(|id| {
             let s  = Arc::clone(&serial);
             let vn = Arc::clone(&vnet_state);
             let vb = vblk_state.clone();
             let kick = vblk_kick.as_ref().and_then(|k| k.try_clone().ok());
             let pc = Arc::clone(&pci);
-            kvm::vcpu::Vcpu::new(&vm, id as u64, &*mem, &load)
-                .map(|vcpu| vcpu.run(s, vn, vb, kick, pc))
+            let pl = Arc::clone(&platform);
+            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, &*mem, &load)
+                .map(|vcpu| vcpu.run(s, vn, vb, kick, pc, pl))
         })
         .collect::<Result<_>>()?;
-       
+
 
     info!("VM running:");
     println!("-----------------------------------------------------");
@@ -175,7 +184,14 @@ async fn run(args: Args) -> Result<()> {
     // -- 8. XDP -----------------------------------------------------------
     netlink_ctrl::vm_add(vm_num, &mac, &args.uplink).await.ok();
 
-    for h in handles { let _ = h.join(); }
+    // The VM ends at the first of: guest power-off, guest reset, or a vCPU
+    // leaving its run loop. The other vCPUs may be parked inside KVM_RUN and
+    // would never be joined; they go away with the process.
+    match vm_events.recv() {
+        Ok(event) => info!("VM {} stopping: {event:?}", args.vm_id),
+        Err(_)    => info!("VM {} stopping: all vCPUs gone", args.vm_id),
+    }
+    serial.lock().unwrap().flush();
     println!("-----------------------------------------------------");
     netlink_ctrl::vm_del(vm_num).await.ok();
     info!("VM {} shutdown", args.vm_id);

@@ -6,14 +6,27 @@
 //!
 //! Layout:
 //!   0x0000_0000 - 0x0009_FFFF  640 KiB RAM convencional
-//!   0x000A_0000 - 0x000F_FFFF  384 KiB reservado (VGA/ROM)
-//!   0x0010_0000 - <mem_end>    RAM extendida (kernel, initrd, heap)
+//!   0x000A_0000 - 0x000F_FFFF  384 KiB area BIOS (respaldada por RAM; las
+//!                              tablas ACPI viven en 0xE0000, ver acpi/)
+//!   0x0010_0000 - <lowmem_end> RAM extendida (kernel, initrd, heap),
+//!                              como maximo hasta MMIO32_HOLE_START
+//!   0xC000_0000 - 0xFFFF_FFFF  hueco de dispositivos (PCI, virtio-mmio,
+//!                              IOAPIC, LAPIC) -- nunca RAM
+//!   0x1_0000_0000 - ...        resto de la RAM cuando no cabe bajo el hueco
 
 use std::num::NonZeroUsize;
 use anyhow::{Context, Result};
 use kvm_ioctls::VmFd;
 use kvm_bindings::{kvm_userspace_memory_region, KVM_MEM_LOG_DIRTY_PAGES};
 use tracing::debug;
+
+/// Inicio del hueco de dispositivos bajo los 4 GiB. La RAM del guest nunca
+/// ocupa [MMIO32_HOLE_START, HIGH_RAM_START): ahi viven los dispositivos.
+pub const MMIO32_HOLE_START: u64 = 0xC000_0000;
+/// Donde continua la RAM que no cabe bajo el hueco.
+pub const HIGH_RAM_START: u64 = 0x1_0000_0000;
+/// El primer MiB va respaldado entero (RAM convencional + area BIOS).
+const LOW_MEM_SIZE: u64 = 0x0010_0000;
 
 /// Region de memoria del guest
 pub struct MemoryRegion {
@@ -44,20 +57,48 @@ impl GuestMemory {
         self.regions.iter().map(|r| r.size as u64).sum()
     }
 
+    /// Fin (exclusivo) de la RAM situada bajo los 4 GiB.
+    pub fn lowmem_end(&self) -> u64 {
+        self.regions.iter()
+            .filter(|r| r.guest_addr < HIGH_RAM_START)
+            .map(|r| r.guest_addr + r.size as u64)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Bytes de RAM situados a partir de HIGH_RAM_START (0 si no hay).
+    pub fn highmem_size(&self) -> u64 {
+        self.regions.iter()
+            .filter(|r| r.guest_addr >= HIGH_RAM_START)
+            .map(|r| r.size as u64)
+            .sum()
+    }
+
     /// Allocate guest memory WITHOUT registering with any VM.
     pub fn alloc(mem_mib: u64, _track_dirty: bool) -> Result<Self> {
+        let mem_bytes = mem_mib * 1024 * 1024;
+        anyhow::ensure!(mem_bytes > LOW_MEM_SIZE, "guest needs more than 1 MiB of RAM");
+
         let mut regions = Vec::new();
 
-        let low_size  = 640 * 1024usize;
-        let high_size = (mem_mib * 1024 * 1024 - 0x0010_0000) as usize;
-
+        let low_size = LOW_MEM_SIZE as usize;
         let low_ptr = mmap_anon(low_size).context("mmap low RAM")?;
-        regions.push(MemoryRegion { host_ptr: low_ptr,  guest_addr: 0x0000_0000, size: low_size,  slot: 0 });
+        regions.push(MemoryRegion { host_ptr: low_ptr, guest_addr: 0x0000_0000, size: low_size, slot: 0 });
 
-        let high_ptr = mmap_anon(high_size).context("mmap high RAM")?;
-        regions.push(MemoryRegion { host_ptr: high_ptr, guest_addr: 0x0010_0000, size: high_size, slot: 1 });
+        // RAM bajo el hueco de dispositivos.
+        let below_hole = std::cmp::min(mem_bytes, MMIO32_HOLE_START);
+        let mid_size = (below_hole - LOW_MEM_SIZE) as usize;
+        let mid_ptr = mmap_anon(mid_size).context("mmap RAM below 4G")?;
+        regions.push(MemoryRegion { host_ptr: mid_ptr, guest_addr: LOW_MEM_SIZE, size: mid_size, slot: 1 });
 
-        debug!("Guest memory: {} MiB (2 regions, not yet registered)", mem_mib);
+        // Lo que no cabe bajo el hueco continua a partir de los 4 GiB.
+        if mem_bytes > MMIO32_HOLE_START {
+            let high_size = (mem_bytes - MMIO32_HOLE_START) as usize;
+            let high_ptr = mmap_anon(high_size).context("mmap RAM above 4G")?;
+            regions.push(MemoryRegion { host_ptr: high_ptr, guest_addr: HIGH_RAM_START, size: high_size, slot: 2 });
+        }
+
+        debug!("Guest memory: {} MiB ({} regions, not yet registered)", mem_mib, regions.len());
         Ok(Self { regions })
     }
 
@@ -212,4 +253,43 @@ fn alloc_region(
         size,
         slot,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_guest_stays_below_the_hole() {
+        let m = GuestMemory::alloc(256, false).unwrap();
+        assert_eq!(m.size(), 256 << 20);
+        assert_eq!(m.lowmem_end(), 256 << 20);
+        assert_eq!(m.highmem_size(), 0);
+        // El area BIOS (0xA0000-0xFFFFF) ahora esta respaldada.
+        m.write_slice(b"RSD PTR ", 0x000E_0000).unwrap();
+        assert_eq!(m.read_slice(0x000E_0000, 8).unwrap(), b"RSD PTR ");
+    }
+
+    #[test]
+    fn large_guest_is_split_around_the_hole() {
+        let m = GuestMemory::alloc(8192, false).unwrap();
+        assert_eq!(m.size(), 8192u64 << 20);
+        assert_eq!(m.lowmem_end(), MMIO32_HOLE_START);
+        assert_eq!(m.highmem_size(), (8192u64 << 20) - MMIO32_HOLE_START);
+        // Nada de RAM dentro del hueco: ni virtio-mmio ni IOAPIC/LAPIC.
+        assert!(m.host_ptr(0xD000_0000).is_err());
+        assert!(m.host_ptr(0xFEC0_0000).is_err());
+        assert!(m.host_ptr(MMIO32_HOLE_START - 1).is_ok());
+        assert!(m.host_ptr(HIGH_RAM_START).is_ok());
+        let last = HIGH_RAM_START + m.highmem_size() - 1;
+        assert!(m.host_ptr(last).is_ok());
+        assert!(m.host_ptr(last + 1).is_err());
+    }
+
+    #[test]
+    fn exactly_3gib_has_no_high_region() {
+        let m = GuestMemory::alloc(3072, false).unwrap();
+        assert_eq!(m.lowmem_end(), MMIO32_HOLE_START);
+        assert_eq!(m.highmem_size(), 0);
+    }
 }
