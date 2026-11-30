@@ -47,6 +47,47 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
     p.join(" ")
 }
 
+/// Firmware used when a request asks for `"default"`.
+pub const DEFAULT_FIRMWARE: &str = "/var/lib/caiman/firmware/CLOUDHV.fd";
+
+fn resolve_firmware(requested: &str) -> String {
+    if requested.is_empty() || requested == "default" {
+        DEFAULT_FIRMWARE.to_string()
+    } else {
+        requested.to_string()
+    }
+}
+
+/// The part of the caiman-vmm command line that decides how the guest boots.
+///
+/// With firmware the guest brings its own bootloader, kernel and command
+/// line, so none of the host-side ones are passed (caiman-vmm rejects the
+/// combination) and the disk is mandatory.
+fn boot_args(
+    firmware: Option<&str>,
+    kernel: &str,
+    initrd: &str,
+    cmdline: &str,
+    disk: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut a: Vec<String> = Vec::new();
+    match firmware {
+        Some(fw) => {
+            let disk = disk.context("firmware boot needs a disk")?;
+            a.extend(["--firmware".into(), fw.into(), "--disk".into(), disk.into()]);
+        }
+        None => {
+            a.extend(["--kernel".into(), kernel.into()]);
+            a.extend(["--cmdline".into(), cmdline.into()]);
+            a.extend(["--initrd".into(), initrd.into()]);
+            if let Some(d) = disk {
+                a.extend(["--disk".into(), d.into()]);
+            }
+        }
+    }
+    Ok(a)
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateVmRequest {
@@ -55,6 +96,9 @@ pub struct CreateVmRequest {
     pub mem_mib:    Option<u64>,
     pub kernel:     Option<String>,
     pub initrd:     Option<String>,
+    /// Boot the VM from its own disk through this firmware instead of a
+    /// host-provided kernel. Either a path or `"default"`.
+    pub firmware:   Option<String>,
     pub disk:       Option<String>,
     pub base_image: Option<String>,
     pub uplink:    Option<String>,
@@ -128,8 +172,13 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     // Create per-VM disk from base image
     let base = req.base_image.clone()
         .unwrap_or_else(|| "caiman-base-1.0.img".to_string());
+    let firmware = req.firmware.as_deref().map(resolve_firmware);
     let disk = match VmState::create_disk(&id, &base) {
         Ok(path) => Some(path),
+        // A firmware guest boots from its own disk: there is no shared fallback.
+        Err(e) if firmware.is_some() => {
+            return Err(e).with_context(|| format!("cloning base image {base} for firmware boot"));
+        }
         Err(e) => {
             warn!("Failed to clone base image {base}: {e} -- using shared disk");
             req.disk.clone().or_else(|| Some("/var/lib/caiman/kernels/caiman-rootfs.img".into()))
@@ -161,6 +210,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         node_name:     node_name.to_string(),
         kernel:        kernel.clone(),
         initrd:        Some(initrd.clone()),
+        firmware:      firmware.clone(),
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
         disk_size_gib: None,
@@ -209,19 +259,13 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
 
     // 4. Spawn caiman-vmm with correct TAP
     let mut cmd = Command::new(VMM_BINARY);
-    cmd.arg("--kernel").arg(&kernel)
-        .arg("--mem-mib").arg(mem_mib.to_string())
+    cmd.arg("--mem-mib").arg(mem_mib.to_string())
         .arg("--cpus").arg(cpus.to_string())
         .arg("--tap").arg(&tap_name)
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(&id)
         .arg("--vm-name").arg(&req.name)
-        .arg("--cmdline").arg(&cmdline);
-
-    cmd.arg("--initrd").arg(&initrd);
-    if let Some(ref disk) = disk {
-        cmd.arg("--disk").arg(disk);
-    }
+        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
     let log_path = format!("/var/lib/caiman/vms/{id}/console.log");
@@ -449,18 +493,13 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     let cmdline = build_vm_cmdline(false, disk.is_some(), &ip_config);
 
     let mut cmd = Command::new(VMM_BINARY);
-    cmd.arg("--kernel").arg(&kernel)
-        .arg("--mem-mib").arg(mem_mib.to_string())
+    cmd.arg("--mem-mib").arg(mem_mib.to_string())
         .arg("--cpus").arg(cpus.to_string())
         .arg("--tap").arg(&tap)
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(id)
         .arg("--vm-name").arg(&state.name)
-        .arg("--cmdline").arg(&cmdline)
-        .arg("--initrd").arg(&initrd);
-    if let Some(ref d) = disk {
-        cmd.arg("--disk").arg(d);
-    }
+        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
     let log_path = format!("{vm_dir}/console.log");
@@ -659,4 +698,32 @@ pub fn delete_vm(id: &str) -> Result<()> {
     }
     info!("VM {id} deleted");
     Ok(())
+}
+
+#[cfg(test)]
+mod boot_args_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_boot_keeps_the_arguments_it_always_had() {
+        let a = boot_args(None, "/k", "/i", "console=ttyS0", Some("/d")).unwrap();
+        assert_eq!(a, ["--kernel", "/k", "--cmdline", "console=ttyS0", "--initrd", "/i", "--disk", "/d"]);
+    }
+
+    #[test]
+    fn firmware_boot_passes_only_firmware_and_disk() {
+        let a = boot_args(Some("/fw"), "/k", "/i", "console=ttyS0", Some("/d")).unwrap();
+        assert_eq!(a, ["--firmware", "/fw", "--disk", "/d"]);
+    }
+
+    #[test]
+    fn firmware_boot_without_a_disk_is_refused() {
+        assert!(boot_args(Some("/fw"), "/k", "/i", "", None).is_err());
+    }
+
+    #[test]
+    fn default_firmware_is_resolved() {
+        assert_eq!(resolve_firmware("default"), DEFAULT_FIRMWARE);
+        assert_eq!(resolve_firmware("/x/fw"), "/x/fw");
+    }
 }

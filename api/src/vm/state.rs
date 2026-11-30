@@ -78,6 +78,10 @@ pub struct VmState {
     // Metadata
     pub kernel:          String,
     pub initrd:          Option<String>,
+    /// Firmware image; when set the VM boots from its own disk and `kernel`,
+    /// `initrd` and the kernel command line are not used.
+    #[serde(default)]
+    pub firmware:        Option<String>,
     pub labels:          std::collections::HashMap<String, String>,
     pub project_id:      Option<String>,
     pub user_id:         Option<String>,
