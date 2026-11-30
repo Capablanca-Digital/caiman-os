@@ -93,7 +93,10 @@ async fn run(args: Args) -> Result<()> {
             extra:       None,
         }),
     };
-    info!("cmdline: {effective_cmdline}");
+    if args.firmware.is_none() {
+        // With firmware the bootloader on the disk supplies its own command line.
+        info!("cmdline: {effective_cmdline}");
+    }
 
     // -- 3. ACPI tables + kernel -------------------------------------------
     let acpi_rsdp = acpi::install(&mem, args.cpus)?;
