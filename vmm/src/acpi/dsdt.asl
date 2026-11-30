@@ -28,6 +28,23 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
             Name (_HID, EisaId ("PNP0A03"))
             Name (_UID, Zero)
             Name (_BBN, Zero)
+
+            /*
+             * INTA of each slot goes straight to a GSI, alternating between
+             * 10 and 11. Must match intx_gsi() in device/pci.rs.
+             */
+            Name (_PRT, Package ()
+            {
+                Package () { 0x0001FFFF, Zero, Zero, 10 },
+                Package () { 0x0002FFFF, Zero, Zero, 11 },
+                Package () { 0x0003FFFF, Zero, Zero, 10 },
+                Package () { 0x0004FFFF, Zero, Zero, 11 },
+                Package () { 0x0005FFFF, Zero, Zero, 10 },
+                Package () { 0x0006FFFF, Zero, Zero, 11 },
+                Package () { 0x0007FFFF, Zero, Zero, 10 },
+                Package () { 0x0008FFFF, Zero, Zero, 11 }
+            })
+
             Name (_CRS, ResourceTemplate ()
             {
                 WordBusNumber (ResourceProducer, MinFixed, MaxFixed, PosDecode,

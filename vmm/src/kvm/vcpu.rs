@@ -96,8 +96,8 @@ fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>
                 match exit {
                     VcpuExit::IoIn(port, data)  => handle_io_in(id, port, data, &serial, &pci, &plat),
                     VcpuExit::IoOut(port, data) => handle_io_out(id, port, data, &serial, &pci, &plat),
-                    VcpuExit::MmioRead(addr, data) => handle_mmio_read(id, addr, data, &vnet, &vblk),
-                    VcpuExit::MmioWrite(addr, data) => handle_mmio_write(id, addr, data, &serial, &vnet, &vblk, &blk_kick),
+                    VcpuExit::MmioRead(addr, data) => handle_mmio_read(id, addr, data, &vnet, &vblk, &pci),
+                    VcpuExit::MmioWrite(addr, data) => handle_mmio_write(id, addr, data, &serial, &vnet, &vblk, &blk_kick, &pci),
                     VcpuExit::Hlt => { debug!("vCPU {id}: HLT"); std::thread::sleep(std::time::Duration::from_micros(100)); }
                     VcpuExit::Shutdown => { info!("vCPU {id}: SHUTDOWN"); break; }
                     VcpuExit::SystemEvent(ev, _) => { info!("vCPU {id}: system event {ev:#x}"); break; }
@@ -159,7 +159,11 @@ fn handle_io(id: u64, run: &KvmRunPtr, serial: &Arc<Mutex<Serial>>) {
     debug!("vCPU {id}: unhandled IO port={port:#x} dir={direction} size={size}");
 }
 
-fn handle_mmio_read(id: u64, addr: u64, data: &mut [u8], vnet: &Arc<Mutex<NetState>>, vblk: &Option<Arc<Mutex<BlkState>>>) {
+fn handle_mmio_read(id: u64, addr: u64, data: &mut [u8], vnet: &Arc<Mutex<NetState>>, vblk: &Option<Arc<Mutex<BlkState>>>, pci: &Arc<Mutex<PciHostBridge>>) {
+    // PCI BARs first: they live wherever the guest placed them.
+    if pci.lock().unwrap().mmio_read(addr, data) {
+        return;
+    }
     if addr >= VIRTIO_BLK_MMIO_BASE && addr < VIRTIO_BLK_MMIO_BASE + VIRTIO_BLK_MMIO_SIZE {
         tracing::trace!("BLK MMIO READ addr={:#x} offset={:#x}", addr, addr - VIRTIO_BLK_MMIO_BASE);
         if let Some(blk) = vblk.as_ref() {
@@ -181,7 +185,10 @@ fn handle_mmio_read(id: u64, addr: u64, data: &mut [u8], vnet: &Arc<Mutex<NetSta
     data.fill(0);
 }
 
-fn handle_mmio_write(id: u64, addr: u64, data: &[u8], serial: &Arc<Mutex<Serial>>, vnet: &Arc<Mutex<NetState>>, vblk: &Option<Arc<Mutex<BlkState>>>, blk_kick: &Option<EventFd>) {
+fn handle_mmio_write(id: u64, addr: u64, data: &[u8], serial: &Arc<Mutex<Serial>>, vnet: &Arc<Mutex<NetState>>, vblk: &Option<Arc<Mutex<BlkState>>>, blk_kick: &Option<EventFd>, pci: &Arc<Mutex<PciHostBridge>>) {
+    if pci.lock().unwrap().mmio_write(addr, data) {
+        return;
+    }
     let val32 = if data.len() >= 4 { u32::from_le_bytes([data[0], data[1], data[2], data[3]]) }
                 else if !data.is_empty() { data[0] as u32 } else { 0 };
     if addr >= 0x09000000 && addr < 0x09001000 && !data.is_empty() {

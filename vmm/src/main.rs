@@ -22,6 +22,7 @@ use device::pci::PciHostBridge;
 use device::platform::Platform;
 use virtio::net::{VirtioNet, VIRTIO_NET_MMIO_BASE};
 use virtio::blk::{VirtioBlk, VIRTIO_BLK_MMIO_BASE};
+use virtio::pci::VirtioPciDevice;
 
 #[derive(Parser)]
 #[command(name = "caiman-vmm", version = env!("CARGO_PKG_VERSION"), about = "KVM VMM -- no QEMU")]
@@ -39,6 +40,12 @@ struct Args {
     #[arg(long, default_value = "tap0")] tap:     String,
     #[arg(long, default_value = "1")]    vm_id:   String,
     #[arg(long, default_value = "")]       vm_name: String,
+
+    /// How the guest finds its virtio devices. "mmio": announced on the
+    /// kernel command line (needs a kernel built for it). "pci": plain PCI
+    /// enumeration, which any distribution kernel understands.
+    #[arg(long, default_value = "mmio", value_parser = ["mmio", "pci"])]
+    virtio_bus: String,
 }
 
 #[tokio::main]
@@ -60,14 +67,17 @@ async fn run(args: Args) -> Result<()> {
     // -- 2. VM (creates KVM fd + VM fd + registers memory) -----------------
     let vm = kvm::vm::Vm::new(&*mem)?;
 
+    let virtio_pci = args.virtio_bus == "pci";
+
     // Build cmdline: explicit --cmdline wins; otherwise derive from devices.
     let effective_cmdline = match args.cmdline.clone() {
         Some(c) => c,
         None => cmdline::build_cmdline(&cmdline::CmdlineOpts {
             root_device: if args.disk.is_some() { Some("/dev/vda") } else { None },
             rootfstype:  if args.disk.is_some() { Some("ext4") } else { None },
-            has_net:     true,
-            has_disk:    args.disk.is_some(),
+            // virtio-mmio devices are announced on the cmdline; PCI ones are not.
+            has_net:     !virtio_pci,
+            has_disk:    !virtio_pci && args.disk.is_some(),
             ip_config:   None,
             extra:       None,
         }),
@@ -96,18 +106,37 @@ async fn run(args: Args) -> Result<()> {
             args.vm_id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) & 0xFF
         });
     let mac  = [0x02, 0xaa, 0xbb, 0x00, (vm_num >> 8) as u8, (vm_num & 0xFF) as u8];
-    let vnet = VirtioNet::new(vm.vm_fd(), mac)?;
+    let mut pci_bus = PciHostBridge::new();
 
     // -- 5. virtio-blk (optional) ------------------------------------------
+    // On PCI the disk is plugged first so it gets the lower slot.
     let vblk = if let Some(ref disk) = args.disk {
         let blk = VirtioBlk::new(disk, false)?;
-        blk.register_irq(vm.vm_fd())?;
+        if virtio_pci {
+            let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+            blk.register_irq_pci(vm.vm_fd(), gsi)?;
+            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(
+                blk.state.clone(), (0x01, 0x00), Some(blk.kickfd.try_clone().context("clone blk kickfd")?))));
+            info!("virtio-blk: {disk} at pci 00:{slot:02x}.0 intx gsi={gsi}");
+        } else {
+            blk.register_irq(vm.vm_fd())?;
+            info!("virtio-blk: {disk} at {:#x} irq={}", VIRTIO_BLK_MMIO_BASE, 6);
+        }
         blk.start_dataplane(Arc::clone(&mem))?;
-        info!("virtio-blk: {disk} at {:#x} irq={}", VIRTIO_BLK_MMIO_BASE, 6);
         Some(blk)
     } else {
         info!("virtio-blk: no disk provided (use --disk path.img)");
         None
+    };
+
+    let vnet = if virtio_pci {
+        let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+        let net = VirtioNet::new(vm.vm_fd(), mac, Some(gsi))?;
+        let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), None)));
+        info!("virtio-net: at pci 00:{slot:02x}.0");
+        net
+    } else {
+        VirtioNet::new(vm.vm_fd(), mac, None)?
     };
 
     // -- 6. Serial + vCPUs ------------------------------------------------
@@ -123,7 +152,7 @@ async fn run(args: Args) -> Result<()> {
     let vnet_state = Arc::clone(&vnet.state);
     let vblk_kick  = vblk.as_ref().and_then(|b| b.kickfd.try_clone().ok());
     let vblk_state = vblk.as_ref().map(|b| Arc::clone(&b.state));
-    let pci = Arc::new(Mutex::new(PciHostBridge::new()));
+    let pci = Arc::new(Mutex::new(pci_bus));
     // Power-off, reset and vCPU exits are reported here by the vCPU threads.
     let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
     let platform = Arc::new(Platform::new(vm_events_tx));

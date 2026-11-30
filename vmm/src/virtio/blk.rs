@@ -13,6 +13,7 @@ use kvm_ioctls::VmFd;
 use tracing::{info, trace, warn};
 
 use crate::kvm::memory::GuestMemory;
+use super::pci::VirtioDeviceState;
 use super::queue::{Virtqueue, VIRTQ_DESC_F_WRITE};
 
 pub const VIRTIO_BLK_MMIO_BASE: u64 = 0xD001_0000;
@@ -78,9 +79,12 @@ impl BlkState {
         }
     }
 
+    fn device_features(&self) -> u64 {
+        VIRTIO_F_VERSION_1 | if self.read_only { VIRTIO_BLK_F_RO } else { 0 }
+    }
+
     pub fn mmio_read(&self, offset: u64) -> u32 {
-        let features = VIRTIO_F_VERSION_1
-            | if self.read_only { VIRTIO_BLK_F_RO } else { 0 };
+        let features = self.device_features();
         match offset {
             REG_MAGIC         => VIRTIO_MAGIC,
             REG_VERSION       => VIRTIO_VERSION,
@@ -121,6 +125,28 @@ impl BlkState {
     }
 }
 
+impl VirtioDeviceState for BlkState {
+    fn device_type(&self) -> u16 { VIRTIO_DEV_BLK as u16 }
+    fn features(&self) -> u64 { self.device_features() }
+    fn queues(&mut self) -> &mut [Virtqueue] { std::slice::from_mut(&mut self.queue) }
+    fn status(&self) -> u8 { self.status as u8 }
+    fn set_status(&mut self, status: u8) {
+        self.status = status as u32;
+        if status == 0 {
+            self.queue.reset();
+            self.irq_status = 0;
+        }
+    }
+    fn irq_status(&mut self) -> &mut u32 { &mut self.irq_status }
+    fn device_config(&self) -> Vec<u8> {
+        // struct virtio_blk_config: capacity in 512-byte sectors, then
+        // optional fields that no offered feature makes valid.
+        let mut c = vec![0u8; 64];
+        c[0..8].copy_from_slice(&self.sector_count.to_le_bytes());
+        c
+    }
+}
+
 // ── VirtioBlk device ───────────────────────────────────────────────────────
 
 pub struct VirtioBlk {
@@ -154,6 +180,11 @@ impl VirtioBlk {
     pub fn register_irq(&self, vm_fd: &VmFd) -> Result<()> {
         vm_fd.register_irqfd(&self.irqfd, VIRTIO_BLK_IRQ)
             .map_err(|e| anyhow::anyhow!("KVM_IRQFD blk: {e}"))
+    }
+
+    /// PCI transport: level-triggered INTx on `gsi` instead of the MMIO IRQ.
+    pub fn register_irq_pci(&self, vm_fd: &VmFd, gsi: u32) -> Result<()> {
+        super::pci::register_intx(vm_fd, &self.irqfd, gsi, self.state.clone())
     }
 
     pub fn start_dataplane(&self, mem: Arc<GuestMemory>) -> Result<()> {

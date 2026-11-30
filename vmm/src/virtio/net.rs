@@ -16,6 +16,7 @@ use kvm_ioctls::VmFd;
 use tracing::{debug, info, warn};
 
 use crate::kvm::memory::GuestMemory;
+use super::pci::VirtioDeviceState;
 use super::queue::{Virtqueue, VIRTQ_DESC_F_WRITE};
 use super::tap::Tap;
 
@@ -152,6 +153,29 @@ impl NetState {
     }
 }
 
+impl VirtioDeviceState for NetState {
+    fn device_type(&self) -> u16 { VIRTIO_DEV_NET as u16 }
+    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 }
+    fn queues(&mut self) -> &mut [Virtqueue] { &mut self.queues }
+    fn status(&self) -> u8 { self.status as u8 }
+    fn set_status(&mut self, status: u8) {
+        self.status = status as u32;
+        if status == 0 {
+            self.queues.iter_mut().for_each(Virtqueue::reset);
+            self.irq_status = 0;
+            self.driver_features = 0;
+        }
+    }
+    fn irq_status(&mut self) -> &mut u32 { &mut self.irq_status }
+    fn device_config(&self) -> Vec<u8> {
+        // struct virtio_net_config: mac[6], then status and
+        // max_virtqueue_pairs, which no offered feature makes valid.
+        let mut c = vec![0u8; 12];
+        c[0..6].copy_from_slice(&self.mac);
+        c
+    }
+}
+
 // -- VirtioNet device ------------------------------------------------------
 
 pub struct VirtioNet {
@@ -160,21 +184,27 @@ pub struct VirtioNet {
 }
 
 impl VirtioNet {
-    pub fn new(vm_fd: &VmFd, mac: [u8; 6]) -> Result<Self> {
+    /// `pci_gsi`: None for the MMIO transport (edge IRQ VIRTIO_NET_IRQ),
+    /// Some(gsi) for PCI (level-triggered INTx on that GSI).
+    pub fn new(vm_fd: &VmFd, mac: [u8; 6], pci_gsi: Option<u32>) -> Result<Self> {
         let irqfd = EventFd::new(0).context("irqfd")?;
+        let state = Arc::new(Mutex::new(NetState::new(mac)));
+        let mac_str = mac.map(|b| format!("{b:02x}")).join(":");
 
-        // Register IRQ eventfd: writing it injects interrupt VIRTIO_NET_IRQ
-        vm_fd.register_irqfd(&irqfd, VIRTIO_NET_IRQ)
-            .map_err(|e| anyhow::anyhow!("KVM_IRQFD: {e}"))?;
+        match pci_gsi {
+            Some(gsi) => {
+                super::pci::register_intx(vm_fd, &irqfd, gsi, state.clone())?;
+                info!("virtio-net: mac={mac_str} pci intx gsi={gsi}");
+            }
+            None => {
+                // Writing the eventfd injects interrupt VIRTIO_NET_IRQ
+                vm_fd.register_irqfd(&irqfd, VIRTIO_NET_IRQ)
+                    .map_err(|e| anyhow::anyhow!("KVM_IRQFD: {e}"))?;
+                info!("virtio-net: mac={mac_str} mmio={:#x} irq={}", VIRTIO_NET_MMIO_BASE, VIRTIO_NET_IRQ);
+            }
+        }
 
-        info!("virtio-net: mac={} mmio={:#x} irq={}",
-            mac.map(|b| format!("{b:02x}")).join(":"),
-            VIRTIO_NET_MMIO_BASE, VIRTIO_NET_IRQ);
-
-        Ok(Self {
-            state: Arc::new(Mutex::new(NetState::new(mac))),
-            irqfd,
-        })
+        Ok(Self { state, irqfd })
     }
 
     /// Start the TX/RX data plane threads.
