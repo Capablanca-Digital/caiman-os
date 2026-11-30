@@ -54,7 +54,10 @@ fn u64_at(b: &[u8], o: usize) -> Result<u64> {
 fn segments(image: &[u8]) -> Result<Vec<Segment>> {
     ensure!(image.get(0..4) == Some(b"\x7FELF"), "not an ELF file");
     ensure!(image.get(4) == Some(&2) && image.get(5) == Some(&1), "not a 64-bit little-endian ELF");
-    ensure!(u16_at(image, 18)? == 62, "not an x86-64 ELF");
+    // EM_X86_64, or EM_386: edk2 wraps its image in a 64-bit ELF header
+    // marked i386, since PVH entry is 32-bit code.
+    let machine = u16_at(image, 18)?;
+    ensure!(machine == 62 || machine == 3, "not an x86 ELF (e_machine {machine})");
     let phoff = u64_at(image, 32)? as usize;
     let phentsize = u16_at(image, 54)? as usize;
     let phnum = u16_at(image, 56)? as usize;
@@ -234,6 +237,29 @@ mod tests {
         assert!(all.contains(&(0x10_0000, 0xC000_0000 - 0x10_0000, 1)));
         assert!(all.contains(&(0x1_0000_0000, (8192u64 << 20) - 0xC000_0000, 1)));
         assert!(all.contains(&(0xA_0000, 0x6_0000, 2)));
+    }
+
+    #[test]
+    fn accepts_the_header_edk2_generates() {
+        // 64-bit ELF marked EM_386, with a 4-byte entry in the note.
+        let mut image = fake_firmware(0, b"edk2", false);
+        image[18..20].copy_from_slice(&3u16.to_le_bytes());
+        let note_off = image.len();
+        for v in [4u32, 4, XEN_ELFNOTE_PHYS32_ENTRY] {
+            image.extend_from_slice(&v.to_le_bytes());
+        }
+        image.extend_from_slice(b"Xen\0");
+        image.extend_from_slice(&0x004F_FFD0u32.to_le_bytes());
+        // Point the PT_NOTE program header (the second one) at it.
+        let ph = 64 + 56;
+        image[ph + 8..ph + 16].copy_from_slice(&(note_off as u64).to_le_bytes());
+        image[ph + 32..ph + 40].copy_from_slice(&20u64.to_le_bytes());
+
+        let mem = GuestMemory::alloc(64, false).unwrap();
+        let path = write_tmp("edk2", &image);
+        let r = load_firmware(&mem, &path, 0xE0000).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(r.kernel_load.offset, 0x004F_FFD0);
     }
 
     #[test]
