@@ -64,29 +64,39 @@ CaimanUninstallMemAttrProtocol (
 '''
 
 
+def read(path):
+    # edk2 sources use CRLF line endings; work on LF and restore them on write.
+    raw = path.read_bytes().decode()
+    return raw.replace("\r\n", "\n"), "\r\n" in raw
+
+
+def write(path, text, crlf):
+    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode())
+
+
 def edit(path, anchor, replacement):
-    text = path.read_text()
+    text, crlf = read(path)
     if MARK in text or "gEfiMemoryAttributeProtocolGuid" in text:
         print(f"{path.name}: already patched")
         return
     if text.count(anchor) != 1:
         sys.exit(f"{path}: expected exactly one {anchor!r}, found {text.count(anchor)}")
-    path.write_text(text.replace(anchor, replacement))
+    write(path, text.replace(anchor, replacement), crlf)
     print(f"{path.name}: patched")
 
 
 c = root / "BdsPlatform.c"
-src = c.read_text()
+src, _ = read(c)
 if MARK not in src:
     # The function goes right after the last #include, the call right before
     # the boot logo, i.e. once the console is up and before boot options run.
     last_include = [l for l in src.splitlines() if l.startswith("#include")][-1]
     edit(c, last_include + "\n", last_include + "\n" + FUNC)
-    edit_text = c.read_text()
+    edit_text, crlf = read(c)
     call = "  BootLogoEnableLogo ();"
     if edit_text.count(call) != 1:
         sys.exit(f"{c}: expected exactly one BootLogoEnableLogo call")
-    c.write_text(edit_text.replace(call, "  CaimanUninstallMemAttrProtocol ();\n\n" + call))
+    write(c, edit_text.replace(call, "  CaimanUninstallMemAttrProtocol ();\n\n" + call), crlf)
     print("BdsPlatform.c: call inserted")
 else:
     print("BdsPlatform.c: already patched")

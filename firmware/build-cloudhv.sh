@@ -40,14 +40,20 @@ esac
 cd "$SRC"
 make -C BaseTools -j"$(nproc)" >"$WORK/basetools-$VARIANT.log" 2>&1 \
     || { tail -n 30 "$WORK/basetools-$VARIANT.log"; exit 1; }
-set +u
+# edksetup.sh is written for interactive shells: it trips over "set -eu" and
+# reads this script's arguments as its own.
+set --
+set +eu
 # shellcheck disable=SC1091
-. ./edksetup.sh >/dev/null
-set -u
-build -a X64 -t GCC5 -b RELEASE -n "$(nproc)" -p OvmfPkg/CloudHv/CloudHvX64.dsc \
+. ./edksetup.sh >"$WORK/edksetup-$VARIANT.log" 2>&1
+set -eu
+command -v build >/dev/null || { cat "$WORK/edksetup-$VARIANT.log"; echo "edksetup.sh failed" >&2; exit 1; }
+# Recent edk2 names the toolchain GCC; older trees only know GCC5.
+if grep -q '_GCC_' Conf/tools_def.txt; then TOOLCHAIN=GCC; else TOOLCHAIN=GCC5; fi
+build -a X64 -t "$TOOLCHAIN" -b RELEASE -n "$(nproc)" -p OvmfPkg/CloudHv/CloudHvX64.dsc \
     >"$WORK/build-$VARIANT.log" 2>&1 \
     || { tail -n 40 "$WORK/build-$VARIANT.log"; exit 1; }
 
-install -m 644 Build/CloudHvX64/RELEASE_GCC5/FV/CLOUDHV.fd "$OUT/$NAME"
+install -m 644 "Build/CloudHvX64/RELEASE_$TOOLCHAIN/FV/CLOUDHV.fd" "$OUT/$NAME"
 echo "built $OUT/$NAME from $EDK2_REF ($VARIANT)"
 sha256sum "$OUT/$NAME"
