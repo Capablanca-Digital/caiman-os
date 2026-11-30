@@ -127,7 +127,13 @@ async fn run(args: Args) -> Result<()> {
             args.vm_id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) & 0xFF
         });
     let mac  = [0x02, 0xaa, 0xbb, 0x00, (vm_num >> 8) as u8, (vm_num & 0xFF) as u8];
-    let mut pci_bus = PciHostBridge::new();
+    // edk2 recognises its platform by the host bridge; a directly booted
+    // kernel keeps seeing the i440FX it always has.
+    let mut pci_bus = PciHostBridge::new(if args.firmware.is_some() {
+        device::pci::HOST_BRIDGE_CLOUDHV
+    } else {
+        device::pci::HOST_BRIDGE_I440FX
+    });
 
     // -- 5. virtio-blk (optional) ------------------------------------------
     // On PCI the disk is plugged first so it gets the lower slot.

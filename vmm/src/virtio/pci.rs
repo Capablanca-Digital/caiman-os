@@ -78,7 +78,9 @@ impl VirtioPciDevice {
     pub fn new(state: Arc<Mutex<dyn VirtioDeviceState>>, class: (u8, u8), kick: Option<EventFd>) -> Self {
         let device_type = state.lock().unwrap().device_type();
         let mut config = PciConfig::new(VIRTIO_PCI_VENDOR, VIRTIO_PCI_DEVICE_BASE + device_type, 1, (class.0, class.1, 0));
-        config.set_subsystem(VIRTIO_PCI_VENDOR, device_type);
+        // Non-transitional devices carry a subsystem ID of 0x40 or above;
+        // edk2's virtio 1.0 driver refuses to bind otherwise.
+        config.set_subsystem(VIRTIO_PCI_VENDOR, 0x40 + device_type);
         config.set_interrupt_pin_a();
         config.set_memory_bar0(BAR_SIZE);
 
@@ -276,7 +278,7 @@ mod tests {
         let state = Arc::new(Mutex::new(BlkState::new(8_388_608, false)));
         let kick = EventFd::new(0).unwrap();
         let dev = VirtioPciDevice::new(state.clone(), (0x01, 0x00), Some(kick.try_clone().unwrap()));
-        let mut pci = PciHostBridge::new();
+        let mut pci = PciHostBridge::new(crate::device::pci::HOST_BRIDGE_I440FX);
         let slot = pci.add_device(Box::new(dev));
         cfg_write32(&mut pci, slot, 0x10, BAR as u32);
         cfg_write32(&mut pci, slot, 0x04, 0x0006);
@@ -314,6 +316,7 @@ mod tests {
         assert_eq!(cfg_read32(&pci, slot, 0x00), 0x1042_1AF4);
         assert_eq!(cfg_read32(&pci, slot, 0x08), 0x0100_0001); // class storage, revision 1
         assert_eq!(cfg_read32(&pci, slot, 0x3C) >> 8 & 0xFF, 1); // INTA
+        assert_eq!(cfg_read32(&pci, slot, 0x2C), 0x0042_1AF4); // subsystem: modern, block
         let caps = virtio_caps(&pci, slot);
         let find = |t: u8| *caps.iter().find(|c| c.0 == t).expect("missing virtio capability");
         assert_eq!(find(CAP_COMMON), (CAP_COMMON, 0, 0x0000, 0x38));
@@ -403,7 +406,7 @@ mod tests {
 
         let mac = [0x02, 0xAA, 0xBB, 0x00, 0x00, 0x8D];
         let net: Arc<Mutex<NetState>> = Arc::new(Mutex::new(NetState::new(mac)));
-        let mut pci = PciHostBridge::new();
+        let mut pci = PciHostBridge::new(crate::device::pci::HOST_BRIDGE_I440FX);
         let slot = pci.add_device(Box::new(VirtioPciDevice::new(net, (0x02, 0x00), None)));
         assert_eq!(cfg_read32(&pci, slot, 0x00), 0x1041_1AF4);
         cfg_write32(&mut pci, slot, 0x10, BAR as u32);

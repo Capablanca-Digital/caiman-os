@@ -11,7 +11,7 @@
 // way platform firmware leaves them: Rust Hypervisor Firmware uses the BARs
 // it finds and never touches the command register. A guest OS is free to
 // move them within the window the DSDT gives the host bridge
-// (0xC0000000-0xCFFFFFFF).
+// (0xC0000000-0xFBFFFFFF, the range edk2 allocates from).
 //
 // Interrupts are INTx only for now. Slot n raises INTA on the GSI given by
 // intx_gsi(n); the DSDT's _PRT says the same thing to the guest.
@@ -22,7 +22,7 @@ pub const PCI_CONFIG_DATA: u16 = 0xCFC;
 const SLOTS: usize = 32;
 
 /// 32-bit MMIO window of the host bridge; must match _CRS in acpi/dsdt.asl.
-const MMIO32_WINDOW: std::ops::Range<u64> = 0xC000_0000..0xD000_0000;
+const MMIO32_WINDOW: std::ops::Range<u64> = 0xC000_0000..0xFC00_0000;
 
 /// GSI wired to INTA of a slot. Must match _PRT in acpi/dsdt.asl and the
 /// level-triggered overrides in the MADT (acpi/mod.rs).
@@ -147,7 +147,14 @@ impl PciConfig {
     }
 }
 
-/// Intel 440FX host bridge at 00:00.0. Nothing to configure.
+/// Device ID of the host bridge at 00:00.0 (vendor 8086).
+/// Guests only look at it to recognise the platform.
+pub const HOST_BRIDGE_I440FX: u16 = 0x1237;
+/// What edk2's CloudHv build keys on. With any other ID it takes the QEMU
+/// paths, which expect a PIIX4 at 00:01.3 and fw_cfg.
+pub const HOST_BRIDGE_CLOUDHV: u16 = 0x0D57;
+
+/// Host bridge at 00:00.0. Nothing to configure.
 struct HostBridge {
     config: PciConfig,
 }
@@ -164,9 +171,9 @@ pub struct PciHostBridge {
 }
 
 impl PciHostBridge {
-    pub fn new() -> Self {
+    pub fn new(host_bridge_id: u16) -> Self {
         let mut slots: [Option<Box<dyn PciDevice>>; SLOTS] = std::array::from_fn(|_| None);
-        slots[0] = Some(Box::new(HostBridge { config: PciConfig::new(0x8086, 0x1237, 0x02, (0x06, 0x00, 0x00)) }));
+        slots[0] = Some(Box::new(HostBridge { config: PciConfig::new(0x8086, host_bridge_id, 0x02, (0x06, 0x00, 0x00)) }));
         Self { config_address: 0, next_bar: MMIO32_WINDOW.start, slots }
     }
 
@@ -316,7 +323,7 @@ mod tests {
         config.set_memory_bar0(0x4000);
         config.add_capability(0x09, &[0xAA; 14]);
         config.add_capability(0x09, &[0xBB; 18]);
-        let mut pci = PciHostBridge::new();
+        let mut pci = PciHostBridge::new(HOST_BRIDGE_I440FX);
         let slot = pci.add_device(Box::new(Dummy { config, last_write: None }));
         (pci, slot)
     }

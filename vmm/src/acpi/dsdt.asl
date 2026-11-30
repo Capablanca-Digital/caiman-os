@@ -19,9 +19,11 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
         /*
          * PCI host bridge (config mechanism #1 at 0xCF8/0xCFC). With ACPI
          * enabled the guest only scans bus 0 if this device exists.
-         * The 32-bit MMIO window is the low part of the device hole
-         * (MMIO32_HOLE_START in kvm/memory.rs); virtio-mmio sits above it
-         * at 0xD0000000.
+         * The 32-bit MMIO window starts at the device hole
+         * (MMIO32_HOLE_START in kvm/memory.rs) and ends below the IOAPIC,
+         * the same range edk2 hands out BARs from (MMIO32_WINDOW in
+         * device/pci.rs). virtio-mmio at 0xD0000000 is inside it but never
+         * coexists with PCI devices that have BARs.
          */
         Device (PCI0)
         {
@@ -55,7 +57,7 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
                 WordIO (ResourceProducer, MinFixed, MaxFixed, PosDecode, EntireRange,
                     0x0000, 0x0D00, 0xFFFF, 0x0000, 0xF300)
                 DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable, ReadWrite,
-                    0x00000000, 0xC0000000, 0xCFFFFFFF, 0x00000000, 0x10000000)
+                    0x00000000, 0xC0000000, 0xFBFFFFFF, 0x00000000, 0x3C000000)
             })
         }
     }
