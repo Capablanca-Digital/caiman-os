@@ -7,8 +7,11 @@
 // PciConfig (its 256-byte configuration space) and, optionally, one 32-bit
 // memory BAR whose accesses the bus routes back to it.
 //
-// The guest (or, later, firmware) assigns BAR addresses from the window the
-// DSDT gives the host bridge: 0xC0000000-0xCFFFFFFF.
+// BARs are placed and memory decoding enabled when a device is plugged, the
+// way platform firmware leaves them: Rust Hypervisor Firmware uses the BARs
+// it finds and never touches the command register. A guest OS is free to
+// move them within the window the DSDT gives the host bridge
+// (0xC0000000-0xCFFFFFFF).
 //
 // Interrupts are INTx only for now. Slot n raises INTA on the GSI given by
 // intx_gsi(n); the DSDT's _PRT says the same thing to the guest.
@@ -17,6 +20,9 @@ pub const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
 pub const PCI_CONFIG_DATA: u16 = 0xCFC;
 
 const SLOTS: usize = 32;
+
+/// 32-bit MMIO window of the host bridge; must match _CRS in acpi/dsdt.asl.
+const MMIO32_WINDOW: std::ops::Range<u64> = 0xC000_0000..0xD000_0000;
 
 /// GSI wired to INTA of a slot. Must match _PRT in acpi/dsdt.asl and the
 /// level-triggered overrides in the MADT (acpi/mod.rs).
@@ -125,6 +131,12 @@ impl PciConfig {
         }
     }
 
+    /// Place BAR 0 at `base` and turn memory decoding on.
+    fn assign_bar0(&mut self, base: u32) {
+        self.bytes[REG_BAR0..REG_BAR0 + 4].copy_from_slice(&base.to_le_bytes());
+        self.bytes[REG_COMMAND] |= COMMAND_MEMORY;
+    }
+
     /// Where BAR 0 currently decodes, if the guest has placed and enabled it.
     pub fn bar0_range(&self) -> Option<(u64, u64)> {
         if self.bar0_size == 0 || self.bytes[REG_COMMAND] & COMMAND_MEMORY == 0 {
@@ -147,6 +159,7 @@ impl PciDevice for HostBridge {
 
 pub struct PciHostBridge {
     config_address: u32,
+    next_bar: u64,
     slots: [Option<Box<dyn PciDevice>>; SLOTS],
 }
 
@@ -154,12 +167,19 @@ impl PciHostBridge {
     pub fn new() -> Self {
         let mut slots: [Option<Box<dyn PciDevice>>; SLOTS] = std::array::from_fn(|_| None);
         slots[0] = Some(Box::new(HostBridge { config: PciConfig::new(0x8086, 0x1237, 0x02, (0x06, 0x00, 0x00)) }));
-        Self { config_address: 0, slots }
+        Self { config_address: 0, next_bar: MMIO32_WINDOW.start, slots }
     }
 
     /// Plug a device into the first free slot. Returns the slot number.
-    pub fn add_device(&mut self, device: Box<dyn PciDevice>) -> u8 {
+    pub fn add_device(&mut self, mut device: Box<dyn PciDevice>) -> u8 {
         let slot = self.slots.iter().position(|s| s.is_none()).expect("PCI bus 0 is full");
+        let size = device.config().bar0_size as u64;
+        if size != 0 {
+            let base = (self.next_bar + size - 1) & !(size - 1); // BARs are naturally aligned
+            assert!(base + size <= MMIO32_WINDOW.end, "PCI MMIO window exhausted");
+            device.config_mut().assign_bar0(base as u32);
+            self.next_bar = base + size;
+        }
         self.slots[slot] = Some(device);
         slot as u8
     }
@@ -323,16 +343,32 @@ mod tests {
         // Size probe: all ones in, size mask out.
         cfg_write32(&mut pci, slot, 0x10, 0xFFFF_FFFF);
         assert_eq!(cfg_read32(&pci, slot, 0x10), 0xFFFF_C000);
-        // Not decoding until the guest both places it and enables memory.
-        cfg_write32(&mut pci, slot, 0x10, 0xC000_0000);
-        assert!(!pci.mmio_read(0xC000_0000, &mut [0u8; 4]));
-        cfg_write32(&mut pci, slot, 0x04, 0x0002);
+        // The guest may move the BAR; it decodes at the new place only.
+        cfg_write32(&mut pci, slot, 0x10, 0xC800_0000);
+        let mut d = [0u8; 1];
+        assert!(!pci.mmio_read(0xC000_0010, &mut d));
+        assert!(pci.mmio_read(0xC800_0010, &mut d));
+        assert_eq!(d[0], 0x10);
+        assert!(pci.mmio_write(0xC800_3FFC, &[1, 2]));
+        assert!(!pci.mmio_read(0xC800_4000, &mut d)); // one past the end
+        assert!(!pci.mmio_read(0xD000_0000, &mut d)); // virtio-mmio is not ours
+        // And decoding stops when the guest clears the memory enable bit.
+        cfg_write32(&mut pci, slot, 0x04, 0x0000);
+        assert!(!pci.mmio_read(0xC800_0010, &mut d));
+    }
+
+    #[test]
+    fn devices_come_up_placed_and_decoding_like_after_firmware() {
+        let (mut pci, slot) = bus_with_dummy();
+        assert_eq!(cfg_read32(&pci, slot, 0x10), 0xC000_0000);
+        assert_eq!(cfg_read32(&pci, slot, 0x04) & 0x2, 0x2);
         let mut d = [0u8; 1];
         assert!(pci.mmio_read(0xC000_0010, &mut d));
-        assert_eq!(d[0], 0x10);
-        assert!(pci.mmio_write(0xC000_3FFC, &[1, 2]));
-        assert!(!pci.mmio_read(0xC000_4000, &mut d)); // one past the end
-        assert!(!pci.mmio_read(0xD000_0000, &mut d)); // virtio-mmio is not ours
+        // A second device gets the next naturally aligned slot in the window.
+        let mut config = PciConfig::new(0x1AF4, 0x1041, 1, (0x02, 0x00, 0x00));
+        config.set_memory_bar0(0x4000);
+        let second = pci.add_device(Box::new(Dummy { config, last_write: None }));
+        assert_eq!(cfg_read32(&pci, second, 0x10), 0xC000_4000);
     }
 
     #[test]

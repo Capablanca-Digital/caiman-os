@@ -313,7 +313,13 @@ fn configure_regs(fd: &VcpuFd, kernel: &KernelLoadResult) -> Result<()> {
     let mut regs = kvm_regs::default();
     regs.rflags = 0x0000_0000_0000_0002;
     regs.rip    = kernel.kernel_load.offset;
-    regs.rsi    = kernel.boot_params_addr;
+    // Linux wants its boot_params in ESI with EBX zero; PVH wants its start
+    // info in EBX. The rest of the entry state is the same for both.
+    if kernel.pvh {
+        regs.rbx = kernel.boot_params_addr;
+    } else {
+        regs.rsi = kernel.boot_params_addr;
+    }
     regs.rsp    = 0x0008_0000;
     fd.set_regs(&regs)?;
     Ok(())

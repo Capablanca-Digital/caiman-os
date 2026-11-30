@@ -27,7 +27,13 @@ use virtio::pci::VirtioPciDevice;
 #[derive(Parser)]
 #[command(name = "caiman-vmm", version = env!("CARGO_PKG_VERSION"), about = "KVM VMM -- no QEMU")]
 struct Args {
-    #[arg(long)] kernel:  String,
+    /// Linux kernel (bzImage) to boot directly.
+    #[arg(long, required_unless_present = "firmware", conflicts_with = "firmware")]
+    kernel:  Option<String>,
+    /// PVH firmware image to boot instead of a kernel: it starts whatever
+    /// bootloader is on the disk. Implies --virtio-bus pci.
+    #[arg(long, conflicts_with_all = ["initrd", "cmdline"])]
+    firmware: Option<String>,
     #[arg(long)] initrd:  Option<String>,
     #[arg(long)] disk:    Option<String>,
 
@@ -44,8 +50,9 @@ struct Args {
     /// How the guest finds its virtio devices. "mmio": announced on the
     /// kernel command line (needs a kernel built for it). "pci": plain PCI
     /// enumeration, which any distribution kernel understands.
-    #[arg(long, default_value = "mmio", value_parser = ["mmio", "pci"])]
-    virtio_bus: String,
+    /// Defaults to mmio with --kernel and to pci with --firmware.
+    #[arg(long, value_parser = ["mmio", "pci"])]
+    virtio_bus: Option<String>,
 }
 
 #[tokio::main]
@@ -67,7 +74,11 @@ async fn run(args: Args) -> Result<()> {
     // -- 2. VM (creates KVM fd + VM fd + registers memory) -----------------
     let vm = kvm::vm::Vm::new(&*mem)?;
 
-    let virtio_pci = args.virtio_bus == "pci";
+    let virtio_pci = match (args.virtio_bus.as_deref(), &args.firmware) {
+        (Some("mmio"), Some(_)) => anyhow::bail!("--firmware needs --virtio-bus pci: firmware finds devices by PCI enumeration"),
+        (Some(bus), _) => bus == "pci",
+        (None, firmware) => firmware.is_some(),
+    };
 
     // Build cmdline: explicit --cmdline wins; otherwise derive from devices.
     let effective_cmdline = match args.cmdline.clone() {
@@ -88,14 +99,21 @@ async fn run(args: Args) -> Result<()> {
     let acpi_rsdp = acpi::install(&mem, args.cpus)?;
     info!("ACPI tables at {acpi_rsdp:#x} ({} vCPU)", args.cpus);
 
-    let lr = kvm::loader::load_bzimage(
-        &*mem,
-        std::path::Path::new(&args.kernel),
-        &effective_cmdline,
-        args.initrd.as_deref().map(std::path::Path::new),
-        acpi_rsdp,
-    )?;
-    info!("Kernel entry={:#x}", lr.entry_point);
+    let load = match (&args.firmware, &args.kernel) {
+        (Some(firmware), _) => kvm::pvh::load_firmware(&mem, std::path::Path::new(firmware), acpi_rsdp)?,
+        (None, Some(kernel)) => {
+            let lr = kvm::loader::load_bzimage(
+                &*mem,
+                std::path::Path::new(kernel),
+                &effective_cmdline,
+                args.initrd.as_deref().map(std::path::Path::new),
+                acpi_rsdp,
+            )?;
+            info!("Kernel entry={:#x}", lr.entry_point);
+            kvm::loader::KernelLoadResult::from(lr)
+        }
+        (None, None) => unreachable!("clap requires --kernel or --firmware"),
+    };
 
     // -- 4. virtio-net -----------------------------------------------------
     // Parse vm_id to u32 for MAC/netlink -- strip "vm-" prefix, take decimal or hash
@@ -144,10 +162,6 @@ async fn run(args: Args) -> Result<()> {
     vm.vm_fd().register_irqfd(&serial_irqfd, 4).map_err(|e| anyhow::anyhow!("serial irqfd: {e}"))?;
     let serial = Arc::new(Mutex::new(Serial::new()));
     serial.lock().unwrap().irqfd = Some(Arc::clone(&serial_irqfd));
-    let load   = kvm::loader::KernelLoadResult {
-        kernel_load:      kvm::loader::KernelLoadOffset { offset: lr.entry_point },
-        boot_params_addr: kvm::loader::ZERO_PAGE_ADDR,
-    };
 
     let vnet_state = Arc::clone(&vnet.state);
     let vblk_kick  = vblk.as_ref().and_then(|b| b.kickfd.try_clone().ok());

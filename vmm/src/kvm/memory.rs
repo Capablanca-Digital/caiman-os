@@ -74,6 +74,25 @@ impl GuestMemory {
             .sum()
     }
 
+    /// Mapa de memoria que ve el guest, como (direccion, tamano, tipo e820):
+    /// 1 = RAM utilizable, 2 = reservado. Lo usan el e820 del arranque Linux
+    /// y el mapa PVH que se entrega al firmware.
+    pub fn e820_map(&self) -> Vec<(u64, u64, u32)> {
+        const RAM: u32 = 1;
+        const RESERVED: u32 = 2;
+        let mut map = vec![
+            // RAM convencional; el ultimo KiB queda fuera (EBDA).
+            (0x0000_0000, 0x0009_FC00, RAM),
+            // Area BIOS: aqui viven las tablas ACPI (0xE0000).
+            (0x000A_0000, 0x0006_0000, RESERVED),
+            (LOW_MEM_SIZE, self.lowmem_end() - LOW_MEM_SIZE, RAM),
+        ];
+        if self.highmem_size() > 0 {
+            map.push((HIGH_RAM_START, self.highmem_size(), RAM));
+        }
+        map
+    }
+
     /// Allocate guest memory WITHOUT registering with any VM.
     pub fn alloc(mem_mib: u64, _track_dirty: bool) -> Result<Self> {
         let mem_bytes = mem_mib * 1024 * 1024;

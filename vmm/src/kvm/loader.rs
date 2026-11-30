@@ -472,7 +472,11 @@ pub fn boot_regs(entry: u64) -> BootRegs {
 
 pub struct KernelLoadResult {
     pub kernel_load:     KernelLoadOffset,
+    /// Linux: struct boot_params. PVH: struct hvm_start_info.
     pub boot_params_addr:u64,
+    /// Entered through the PVH ABI (pointer in EBX) rather than the Linux
+    /// 32-bit boot protocol (pointer in ESI).
+    pub pvh:             bool,
 }
 
 pub struct KernelLoadOffset {
@@ -484,6 +488,7 @@ impl From<KernelLoader> for KernelLoadResult {
         KernelLoadResult {
             kernel_load:      KernelLoadOffset { offset: k.entry_point },
             boot_params_addr: ZERO_PAGE_ADDR,
+            pvh:              false,
         }
     }
 }
