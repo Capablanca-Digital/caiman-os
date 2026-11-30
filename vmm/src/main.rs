@@ -216,6 +216,16 @@ async fn run(args: Args) -> Result<()> {
         }).ok();
     }
 
+    // The UART batches output up to a newline. A prompt such as "login: " has
+    // none, so flush whatever is pending a few times per frame.
+    {
+        let serial_out = Arc::clone(&serial);
+        std::thread::Builder::new().name("serial-flush".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            serial_out.lock().unwrap().flush();
+        }).ok();
+    }
+
     // -- 7. virtio-net dataplane -------------------------------------------
     vnet.start_dataplane(&args.tap, Arc::clone(&mem))?;
 
