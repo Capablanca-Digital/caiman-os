@@ -112,7 +112,8 @@ impl Virtqueue {
                 None    => break,
             };
             chain.push(desc);
-            if desc.flags & VIRTQ_DESC_F_NEXT == 0 || chain.len() > 64 {
+            // A chain can never be longer than the queue; anything more is a loop.
+            if desc.flags & VIRTQ_DESC_F_NEXT == 0 || chain.len() >= self.size as usize {
                 break;
             }
             idx = desc.next;
