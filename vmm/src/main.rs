@@ -114,13 +114,14 @@ fn parse_mac(text: &str) -> Result<[u8; 6], String> {
     Ok(mac)
 }
 
-/// Counts consecutive guest resets that came right after start; carried
-/// across restarts in the environment.
-const RESET_STREAK_ENV: &str = "CAIMAN_RESET_STREAK";
 /// A guest that resets this soon after starting did not get anywhere.
 const RESET_QUICK: std::time::Duration = std::time::Duration::from_secs(10);
 /// Quick resets in a row after which the VM is stopped instead of restarted.
 const RESET_STREAK_MAX: u32 = 5;
+/// Set in the environment of the process that actually runs the VM.
+const WORKER_ENV: &str = "CAIMAN_VMM_WORKER";
+/// Exit status with which the worker reports "the guest asked for a reset".
+const RESET_EXIT_CODE: i32 = 82;
 
 /// What to do when the guest resets: `Some(streak)` to restart (with the new
 /// streak count), `None` to give up because the guest is boot-looping.
@@ -129,40 +130,164 @@ fn next_reset_streak(previous: u32, uptime: std::time::Duration) -> Option<u32> 
     (streak < RESET_STREAK_MAX).then_some(streak)
 }
 
-/// Restart the VM after a guest reset by replacing this process with a fresh
-/// copy of itself: same PID, same console, same arguments.
+/// How a VM run ended.
+#[derive(Debug, PartialEq, Eq)]
+enum VmEnd {
+    Stopped,
+    Reset,
+}
+
+/// What the supervisor does once the worker process is gone.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterWorker {
+    /// The guest reset: start a new worker, carrying this streak.
+    Restart(u32),
+    /// The guest keeps resetting right after start: give up.
+    BootLoop,
+    /// The VM is over; leave with this status.
+    Exit(i32),
+    /// The worker was killed by this signal; die the same way.
+    Signal(i32),
+}
+
+fn after_worker(code: Option<i32>, signal: Option<i32>, streak: u32, uptime: std::time::Duration) -> AfterWorker {
+    match (code, signal) {
+        (Some(RESET_EXIT_CODE), _) => match next_reset_streak(streak, uptime) {
+            Some(streak) => AfterWorker::Restart(streak),
+            None => AfterWorker::BootLoop,
+        },
+        (Some(code), _) => AfterWorker::Exit(code),
+        (None, Some(signal)) => AfterWorker::Signal(signal),
+        (None, None) => AfterWorker::Exit(1),
+    }
+}
+
+/// PID of the running worker, for the signal handler. 0 while there is none.
+static WORKER_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+/// A signal that arrived while no worker was running yet.
+static PENDING_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+extern "C" fn forward_signal(signal: libc::c_int) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let pid = WORKER_PID.load(SeqCst);
+    if pid > 0 {
+        unsafe { libc::kill(pid, signal) };
+    } else {
+        PENDING_SIGNAL.store(signal, SeqCst);
+    }
+}
+
+/// Run the VM in a child process and start it again whenever the guest
+/// resets. This process keeps the PID and the console for the VM's whole
+/// life and has a single thread; the worker holds the vCPUs and devices.
 ///
 /// A machine reset means every device, vCPU and in-kernel interrupt
 /// controller back in its power-on state and the boot image loaded again.
-/// Rebuilding the VM from nothing gives exactly that with no per-device
-/// reset code to get subtly wrong. Guest RAM does not survive, which no
-/// supported boot flow relies on. Only returns if the exec itself fails.
-fn restart_in_place(streak: u32) -> std::io::Error {
-    use std::os::unix::process::CommandExt;
-    // Nothing of the old VM may leak into the new one: mark every descriptor
-    // above stdio close-on-exec (eventfds are not created that way).
-    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
-    unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, CLOSE_RANGE_CLOEXEC) };
-    // /proc/self/exe keeps pointing at the running binary even if the file
-    // on disk has been replaced by an upgrade.
-    std::process::Command::new("/proc/self/exe")
-        .args(std::env::args_os().skip(1))
-        .env(RESET_STREAK_ENV, streak.to_string())
-        .exec()
+/// A new process gives exactly that with no per-device reset code to get
+/// subtly wrong. Guest RAM does not survive, which no supported boot flow
+/// relies on.
+///
+/// The worker used to replace itself with exec() instead. On the test host
+/// that died with SIGKILL partway through the exec, depending on timing,
+/// with vCPU and device threads still alive. Here the worker ends like any
+/// other process and nothing of it is carried over.
+fn supervise(vm_id: &str) -> Result<()> {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::sync::atomic::Ordering::SeqCst;
+
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        unsafe { libc::signal(signal, forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+
+    let mut streak = 0;
+    loop {
+        let started = std::time::Instant::now();
+        let mut command = std::process::Command::new("/proc/self/exe");
+        command.args(std::env::args_os().skip(1)).env(WORKER_ENV, "1");
+        // The worker must not outlive this process, however it dies.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut worker = command.spawn().context("starting the VM worker process")?;
+        WORKER_PID.store(worker.id() as i32, SeqCst);
+        match PENDING_SIGNAL.swap(0, SeqCst) {
+            0 => {}
+            signal => unsafe { libc::kill(worker.id() as i32, signal); },
+        }
+        let status = worker.wait();
+        WORKER_PID.store(0, SeqCst);
+        let status = status.context("waiting for the VM worker process")?;
+
+        match after_worker(status.code(), status.signal(), streak, started.elapsed()) {
+            AfterWorker::Restart(next) => {
+                if PENDING_SIGNAL.load(SeqCst) != 0 {
+                    return Ok(()); // asked to stop while between workers
+                }
+                info!("VM {vm_id} reset by guest: restarting");
+                streak = next;
+            }
+            AfterWorker::BootLoop => {
+                warn!(
+                    "VM {vm_id}: {RESET_STREAK_MAX} resets in a row within {}s of starting; stopping",
+                    RESET_QUICK.as_secs()
+                );
+                remove_vm_state(vm_id);
+                return Ok(());
+            }
+            AfterWorker::Exit(0) => return Ok(()),
+            AfterWorker::Exit(code) => std::process::exit(code),
+            AfterWorker::Signal(signal) => {
+                remove_vm_state(vm_id);
+                unsafe {
+                    libc::signal(signal, libc::SIG_DFL);
+                    libc::raise(signal);
+                }
+                std::process::exit(128 + signal);
+            }
+        }
+    }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn remove_vm_state(vm_id: &str) {
+    let _ = std::fs::remove_file(format!("/var/run/caiman/{vm_id}.json"));
+    let _ = std::fs::remove_file(format!("/var/run/caiman/{vm_id}-seed.img"));
+}
+
+/// The PID the rest of the node knows this VM by: the supervisor's when
+/// there is one, since it is the one that stays for the VM's whole life.
+fn vm_pid() -> u32 {
+    if std::env::var_os(WORKER_ENV).is_some() {
+        unsafe { libc::getppid() as u32 }
+    } else {
+        std::process::id()
+    }
+}
+
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
+    // With --no-reboot nothing is ever restarted, so there is nothing to supervise.
+    if !args.no_reboot && std::env::var_os(WORKER_ENV).is_none() {
+        return supervise(&args.vm_id);
+    }
     info!("caiman-vmm v{} -- vm_id={} mem={}MiB cpus={}", env!("CARGO_PKG_VERSION"), args.vm_id, args.mem_mib, args.cpus);
-    run(args).await
+    let end = tokio::runtime::Runtime::new().context("starting the async runtime")?.block_on(run(args))?;
+    if end == VmEnd::Reset {
+        // vCPU and device threads are still running; they end with the process.
+        std::process::exit(RESET_EXIT_CODE);
+    }
+    Ok(())
 }
 
-async fn run(args: Args) -> Result<()> {
+async fn run(args: Args) -> Result<VmEnd> {
     // -- 1. Guest memory (pre-allocate, register in Vm::new) ---------------
     let mem = kvm::memory::GuestMemory::alloc(args.mem_mib, false)?;
     let mem = Arc::new(mem);
@@ -342,7 +467,7 @@ async fn run(args: Args) -> Result<()> {
     let started = std::time::Instant::now();
     info!("VM running:");
     println!("-----------------------------------------------------");
-    write_vm_state(&args, std::process::id(), &mac);
+    write_vm_state(&args, vm_pid(), &mac);
 
     // -- v1.4: stdin -> serial RX bridge (no termios manipulation)
     // The host wrapper (API) provides the PTY in raw mode already.
@@ -391,28 +516,15 @@ async fn run(args: Args) -> Result<()> {
     }
     serial.lock().unwrap().flush();
 
-    if matches!(event, Some(device::platform::VmEvent::Reset)) && !args.no_reboot {
-        let previous = std::env::var(RESET_STREAK_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        match next_reset_streak(previous, started.elapsed()) {
-            Some(streak) => {
-                info!("VM {} reset by guest: restarting", args.vm_id);
-                netlink_ctrl::vm_del(vm_num).await.ok();
-                let err = restart_in_place(streak);
-                warn!("VM {}: restart failed ({err}); stopping instead", args.vm_id);
-            }
-            None => warn!(
-                "VM {}: {RESET_STREAK_MAX} resets in a row within {}s of starting; stopping",
-                args.vm_id, RESET_QUICK.as_secs()
-            ),
-        }
-    }
     println!("-----------------------------------------------------");
     netlink_ctrl::vm_del(vm_num).await.ok();
+    if matches!(event, Some(device::platform::VmEvent::Reset)) && !args.no_reboot {
+        // The supervisor starts the VM again; its state file stays.
+        return Ok(VmEnd::Reset);
+    }
     info!("VM {} shutdown", args.vm_id);
-    let state_path = format!("/var/run/caiman/{}.json", args.vm_id);
-    let _ = std::fs::remove_file(&state_path);
-    let _ = std::fs::remove_file(format!("/var/run/caiman/{}-seed.img", args.vm_id));
-    Ok(())
+    remove_vm_state(&args.vm_id);
+    Ok(VmEnd::Stopped)
 }
 
 pub fn fmt_mac(mac: &[u8; 6]) -> String {
@@ -475,6 +587,20 @@ mod reset_tests {
         assert!(parse_mac("02:aa:bb:00:4c").is_err(), "five octets");
         assert!(parse_mac("02:aa:bb:00:4c:zz").is_err());
         assert!(parse_mac("01:00:5e:00:00:01").is_err(), "multicast");
+    }
+
+    #[test]
+    fn the_supervisor_restarts_only_on_the_reset_status() {
+        let long = Duration::from_secs(600);
+        assert_eq!(after_worker(Some(RESET_EXIT_CODE), None, 3, long), AfterWorker::Restart(0));
+        assert_eq!(after_worker(Some(RESET_EXIT_CODE), None, 0, Duration::from_secs(1)), AfterWorker::Restart(1));
+        assert_eq!(
+            after_worker(Some(RESET_EXIT_CODE), None, RESET_STREAK_MAX - 1, Duration::from_secs(1)),
+            AfterWorker::BootLoop
+        );
+        assert_eq!(after_worker(Some(0), None, 0, long), AfterWorker::Exit(0));
+        assert_eq!(after_worker(Some(1), None, 0, long), AfterWorker::Exit(1));
+        assert_eq!(after_worker(None, Some(libc::SIGTERM), 0, long), AfterWorker::Signal(libc::SIGTERM));
     }
 
     #[test]
