@@ -55,6 +55,12 @@ struct Args {
     #[arg(long, value_parser = ["mmio", "pci"])]
     virtio_bus: Option<String>,
 
+    /// MAC address of the network card, as aa:bb:cc:dd:ee:ff. Without it one
+    /// is derived from --vm-id, which only gives 256 distinct addresses:
+    /// anything that runs more than a few VMs should pass its own.
+    #[arg(long, value_parser = parse_mac)]
+    mac: Option<[u8; 6]>,
+
     /// Directory with cloud-init files (meta-data, user-data and optionally
     /// network-config). They are handed to the guest on a small read-only
     /// disk labelled CIDATA, which cloud-init reads at first boot. Needs
@@ -65,6 +71,23 @@ struct Args {
     /// End the VM when the guest asks for a reset instead of restarting it.
     #[arg(long)]
     no_reboot: bool,
+}
+
+/// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
+/// group address, so those are refused.
+fn parse_mac(text: &str) -> Result<[u8; 6], String> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6 || parts.iter().any(|p| p.len() != 2) {
+        return Err(format!("{text:?} is not a MAC address (want aa:bb:cc:dd:ee:ff)"));
+    }
+    let mut mac = [0u8; 6];
+    for (byte, part) in mac.iter_mut().zip(&parts) {
+        *byte = u8::from_str_radix(part, 16).map_err(|_| format!("{text:?} is not a MAC address"))?;
+    }
+    if mac[0] & 1 != 0 {
+        return Err(format!("{text:?} is a group address, not a card's own"));
+    }
+    Ok(mac)
 }
 
 /// Counts consecutive guest resets that came right after start; carried
@@ -175,7 +198,7 @@ async fn run(args: Args) -> Result<()> {
             // Hash the string to a u32
             args.vm_id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) & 0xFF
         });
-    let mac  = [0x02, 0xaa, 0xbb, 0x00, (vm_num >> 8) as u8, (vm_num & 0xFF) as u8];
+    let mac  = args.mac.unwrap_or([0x02, 0xaa, 0xbb, 0x00, (vm_num >> 8) as u8, (vm_num & 0xFF) as u8]);
     // edk2 recognises its platform by the host bridge; a directly booted
     // kernel keeps seeing the i440FX it always has.
     let mut pci_bus = PciHostBridge::new(if args.firmware.is_some() {
@@ -390,6 +413,15 @@ mod reset_tests {
     fn quick_resets_are_counted() {
         assert_eq!(next_reset_streak(0, Duration::from_secs(1)), Some(1));
         assert_eq!(next_reset_streak(3, Duration::from_secs(1)), Some(4));
+    }
+
+    #[test]
+    fn mac_addresses_are_parsed_strictly() {
+        assert_eq!(parse_mac("02:ca:4c:04:39:17"), Ok([0x02, 0xca, 0x4c, 0x04, 0x39, 0x17]));
+        assert!(parse_mac("02:aa:bb:00:4c:0").is_err(), "short octet");
+        assert!(parse_mac("02:aa:bb:00:4c").is_err(), "five octets");
+        assert!(parse_mac("02:aa:bb:00:4c:zz").is_err());
+        assert!(parse_mac("01:00:5e:00:00:01").is_err(), "multicast");
     }
 
     #[test]
