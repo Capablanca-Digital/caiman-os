@@ -15,6 +15,7 @@ mod device;
 mod ebpf;
 mod kvm;
 mod netlink_ctrl;
+mod seed;
 mod virtio;
 
 use device::serial::Serial;
@@ -53,6 +54,13 @@ struct Args {
     /// Defaults to mmio with --kernel and to pci with --firmware.
     #[arg(long, value_parser = ["mmio", "pci"])]
     virtio_bus: Option<String>,
+
+    /// Directory with cloud-init files (meta-data, user-data and optionally
+    /// network-config). They are handed to the guest on a small read-only
+    /// disk labelled CIDATA, which cloud-init reads at first boot. Needs
+    /// --virtio-bus pci (the default with --firmware).
+    #[arg(long)]
+    cloud_init: Option<String>,
 
     /// End the VM when the guest asks for a reset instead of restarting it.
     #[arg(long)]
@@ -207,6 +215,29 @@ async fn run(args: Args) -> Result<()> {
         VirtioNet::new(vm.vm_fd(), mac, None)?
     };
 
+    // Cloud-init seed: plugged after the network card so the boot disk keeps
+    // the lowest slot and the firmware tries it first.
+    let _seed_disk = match args.cloud_init {
+        Some(ref dir) => {
+            if !virtio_pci {
+                anyhow::bail!("--cloud-init needs --virtio-bus pci");
+            }
+            let image = seed::build_from_dir(std::path::Path::new(dir))?;
+            let _ = std::fs::create_dir_all("/var/run/caiman");
+            let path = format!("/var/run/caiman/{}-seed.img", args.vm_id);
+            std::fs::write(&path, image).with_context(|| format!("writing {path}"))?;
+            let blk = VirtioBlk::new(&path, true)?;
+            let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+            blk.register_irq_pci(vm.vm_fd(), gsi)?;
+            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(
+                blk.state.clone(), (0x01, 0x00), Some(blk.kickfd.try_clone().context("clone seed kickfd")?))));
+            blk.start_dataplane(Arc::clone(&mem))?;
+            info!("cloud-init seed: {dir} at pci 00:{slot:02x}.0 intx gsi={gsi}");
+            Some(blk)
+        }
+        None => None,
+    };
+
     // -- 6. Serial + vCPUs ------------------------------------------------
     let serial_irqfd = Arc::new(vmm_sys_util::eventfd::EventFd::new(0).context("serial irqfd")?);
     vm.vm_fd().register_irqfd(&serial_irqfd, 4).map_err(|e| anyhow::anyhow!("serial irqfd: {e}"))?;
@@ -304,6 +335,7 @@ async fn run(args: Args) -> Result<()> {
     info!("VM {} shutdown", args.vm_id);
     let state_path = format!("/var/run/caiman/{}.json", args.vm_id);
     let _ = std::fs::remove_file(&state_path);
+    let _ = std::fs::remove_file(format!("/var/run/caiman/{}-seed.img", args.vm_id));
     Ok(())
 }
 
