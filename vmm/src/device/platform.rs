@@ -121,12 +121,12 @@ impl Platform {
             RESET_PORT if data.len() == 1 => {
                 *self.reset_control.lock().unwrap() = first;
                 if first & 0x04 != 0 {
-                    info!("guest reset (port 0xCF9); no in-place reset yet, stopping the VM");
+                    info!("guest reset (port 0xCF9); stopping this run of the VM");
                     self.stop_vm(VmEvent::Reset);
                 }
             }
             I8042_COMMAND_PORT if first == I8042_PULSE_RESET => {
-                info!("guest reset (keyboard controller pulse); no in-place reset yet, stopping the VM");
+                info!("guest reset (keyboard controller pulse); stopping this run of the VM");
                 self.stop_vm(VmEvent::Reset);
             }
             _ => return false,
