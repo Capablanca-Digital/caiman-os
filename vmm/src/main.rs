@@ -56,6 +56,13 @@ struct Args {
     #[arg(long, value_parser = ["mmio", "pci"])]
     virtio_bus: Option<String>,
 
+    /// How the guest sees --disk. "virtio": virtio-blk, fastest, needs the
+    /// guest to have the driver (Linux and the BSDs do). "nvme": an NVMe
+    /// controller, which Windows and most imported VMs can boot from with
+    /// the drivers they already carry.
+    #[arg(long, value_parser = ["virtio", "nvme"], default_value = "virtio")]
+    disk_bus: String,
+
     /// MAC address of the network card, as aa:bb:cc:dd:ee:ff. Without it one
     /// is derived from --vm-id, which only gives 256 distinct addresses:
     /// anything that runs more than a few VMs should pass its own.
@@ -224,7 +231,18 @@ async fn run(args: Args) -> Result<()> {
 
     // -- 5. virtio-blk (optional) ------------------------------------------
     // On PCI the disk is plugged first so it gets the lower slot.
-    let vblk = if let Some(ref disk) = args.disk {
+    let _nvme = match (&args.disk, args.disk_bus.as_str()) {
+        (Some(disk), "nvme") => {
+            let nvme = device::nvme::Nvme::new(disk, false, &args.vm_id)?;
+            let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+            let slot = pci_bus.add_device(Box::new(nvme.pci_device()?));
+            nvme.start(vm.vm_fd(), gsi, Arc::clone(&mem))?;
+            info!("nvme: {disk} at pci 00:{slot:02x}.0 intx gsi={gsi}");
+            Some(nvme)
+        }
+        _ => None,
+    };
+    let vblk = if let Some(ref disk) = args.disk.as_ref().filter(|_| args.disk_bus == "virtio") {
         let blk = VirtioBlk::new(disk, false)?;
         if virtio_pci {
             let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());

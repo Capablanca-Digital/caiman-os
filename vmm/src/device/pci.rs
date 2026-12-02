@@ -38,6 +38,7 @@ const REG_CAP_PTR: usize = 0x34;
 const REG_INTERRUPT_LINE: usize = 0x3C;
 const REG_INTERRUPT_PIN: usize = 0x3D;
 const COMMAND_MEMORY: u8 = 0x02;
+const BAR_TYPE_64: u8 = 0x04;
 const STATUS_CAP_LIST: u8 = 0x10;
 
 pub trait PciDevice: Send {
@@ -55,6 +56,7 @@ pub struct PciConfig {
     bytes: [u8; 256],
     writable: [u8; 256],
     bar0_size: u32,
+    bar0_is_64: bool,
     next_cap: usize,
     last_cap: Option<usize>,
 }
@@ -62,7 +64,7 @@ pub struct PciConfig {
 impl PciConfig {
     /// `class` is (class, subclass, prog-if).
     pub fn new(vendor: u16, device: u16, revision: u8, class: (u8, u8, u8)) -> Self {
-        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, next_cap: 0x40, last_cap: None };
+        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, next_cap: 0x40, last_cap: None };
         c.bytes[0x00..0x02].copy_from_slice(&vendor.to_le_bytes());
         c.bytes[0x02..0x04].copy_from_slice(&device.to_le_bytes());
         c.bytes[0x08] = revision;
@@ -93,6 +95,15 @@ impl PciConfig {
         assert!(size.is_power_of_two() && size >= 0x1000);
         self.bar0_size = size;
         self.writable[REG_BAR0..REG_BAR0 + 4].copy_from_slice(&(!(size - 1)).to_le_bytes());
+    }
+
+    /// Declare BAR 0 as a 64-bit memory BAR (it then also occupies BAR 1).
+    /// Some device classes, NVMe among them, are specified with one.
+    pub fn set_memory_bar0_64(&mut self, size: u32) {
+        self.set_memory_bar0(size);
+        self.bar0_is_64 = true;
+        self.bytes[REG_BAR0] |= BAR_TYPE_64;
+        self.writable[REG_BAR0 + 4..REG_BAR0 + 8].fill(0xFF);
     }
 
     /// Append a capability; `body` excludes the 2-byte id/next header.
@@ -133,7 +144,8 @@ impl PciConfig {
 
     /// Place BAR 0 at `base` and turn memory decoding on.
     fn assign_bar0(&mut self, base: u32) {
-        self.bytes[REG_BAR0..REG_BAR0 + 4].copy_from_slice(&base.to_le_bytes());
+        let kind = self.bytes[REG_BAR0] & 0xF;
+        self.bytes[REG_BAR0..REG_BAR0 + 4].copy_from_slice(&(base | kind as u32).to_le_bytes());
         self.bytes[REG_COMMAND] |= COMMAND_MEMORY;
     }
 
@@ -142,8 +154,14 @@ impl PciConfig {
         if self.bar0_size == 0 || self.bytes[REG_COMMAND] & COMMAND_MEMORY == 0 {
             return None;
         }
-        let base = u32::from_le_bytes(self.bytes[REG_BAR0..REG_BAR0 + 4].try_into().unwrap()) & !0xF;
-        (base != 0).then_some((base as u64, self.bar0_size as u64))
+        let low = u32::from_le_bytes(self.bytes[REG_BAR0..REG_BAR0 + 4].try_into().unwrap()) & !0xF;
+        let high = if self.bar0_is_64 {
+            u32::from_le_bytes(self.bytes[REG_BAR0 + 4..REG_BAR0 + 8].try_into().unwrap())
+        } else {
+            0
+        };
+        let base = (high as u64) << 32 | low as u64;
+        (base != 0).then_some((base, self.bar0_size as u64))
     }
 }
 
