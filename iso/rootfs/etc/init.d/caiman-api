@@ -9,7 +9,9 @@ error_log=/var/log/caiman/api.log
 respawn_delay=2
 
 export RUST_LOG=info
-export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+# Add to PATH, never replace it: OpenRC's own helpers (checkpath and others)
+# are found through the PATH it sets up.
+export PATH="/usr/local/bin:/usr/local/sbin:$PATH"
 
 depend() {
     need net
