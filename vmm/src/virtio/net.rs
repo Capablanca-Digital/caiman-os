@@ -16,6 +16,7 @@ use kvm_ioctls::VmFd;
 use tracing::{debug, info, warn};
 
 use crate::kvm::memory::GuestMemory;
+use super::pci::VirtioDeviceState;
 use super::queue::{Virtqueue, VIRTQ_DESC_F_WRITE};
 use super::tap::Tap;
 
@@ -152,6 +153,29 @@ impl NetState {
     }
 }
 
+impl VirtioDeviceState for NetState {
+    fn device_type(&self) -> u16 { VIRTIO_DEV_NET as u16 }
+    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 }
+    fn queues(&mut self) -> &mut [Virtqueue] { &mut self.queues }
+    fn status(&self) -> u8 { self.status as u8 }
+    fn set_status(&mut self, status: u8) {
+        self.status = status as u32;
+        if status == 0 {
+            self.queues.iter_mut().for_each(Virtqueue::reset);
+            self.irq_status = 0;
+            self.driver_features = 0;
+        }
+    }
+    fn irq_status(&mut self) -> &mut u32 { &mut self.irq_status }
+    fn device_config(&self) -> Vec<u8> {
+        // struct virtio_net_config: mac[6], then status and
+        // max_virtqueue_pairs, which no offered feature makes valid.
+        let mut c = vec![0u8; 12];
+        c[0..6].copy_from_slice(&self.mac);
+        c
+    }
+}
+
 // -- VirtioNet device ------------------------------------------------------
 
 pub struct VirtioNet {
@@ -160,21 +184,27 @@ pub struct VirtioNet {
 }
 
 impl VirtioNet {
-    pub fn new(vm_fd: &VmFd, mac: [u8; 6]) -> Result<Self> {
+    /// `pci_gsi`: None for the MMIO transport (edge IRQ VIRTIO_NET_IRQ),
+    /// Some(gsi) for PCI (level-triggered INTx on that GSI).
+    pub fn new(vm_fd: &VmFd, mac: [u8; 6], pci_gsi: Option<u32>) -> Result<Self> {
         let irqfd = EventFd::new(0).context("irqfd")?;
+        let state = Arc::new(Mutex::new(NetState::new(mac)));
+        let mac_str = mac.map(|b| format!("{b:02x}")).join(":");
 
-        // Register IRQ eventfd: writing it injects interrupt VIRTIO_NET_IRQ
-        vm_fd.register_irqfd(&irqfd, VIRTIO_NET_IRQ)
-            .map_err(|e| anyhow::anyhow!("KVM_IRQFD: {e}"))?;
+        match pci_gsi {
+            Some(gsi) => {
+                super::pci::register_intx(vm_fd, &irqfd, gsi, state.clone())?;
+                info!("virtio-net: mac={mac_str} pci intx gsi={gsi}");
+            }
+            None => {
+                // Writing the eventfd injects interrupt VIRTIO_NET_IRQ
+                vm_fd.register_irqfd(&irqfd, VIRTIO_NET_IRQ)
+                    .map_err(|e| anyhow::anyhow!("KVM_IRQFD: {e}"))?;
+                info!("virtio-net: mac={mac_str} mmio={:#x} irq={}", VIRTIO_NET_MMIO_BASE, VIRTIO_NET_IRQ);
+            }
+        }
 
-        info!("virtio-net: mac={} mmio={:#x} irq={}",
-            mac.map(|b| format!("{b:02x}")).join(":"),
-            VIRTIO_NET_MMIO_BASE, VIRTIO_NET_IRQ);
-
-        Ok(Self {
-            state: Arc::new(Mutex::new(NetState::new(mac))),
-            irqfd,
-        })
+        Ok(Self { state, irqfd })
     }
 
     /// Start the TX/RX data plane threads.
@@ -205,6 +235,34 @@ impl VirtioNet {
             warn!("inject_irq: {e}");
         }
     }
+}
+
+/// virtio-net header for VIRTIO_F_VERSION_1 without offloads: all zeros.
+const NET_HDR_LEN: usize = 12;
+
+/// Copy the header and one received frame into the guest's receive buffers.
+/// Drivers lay those out differently: Linux posts one buffer for header and
+/// data, FreeBSD a 12-byte buffer for the header and a second one for the
+/// data. Returns the bytes written, or 0 if the frame does not fit.
+fn write_rx_frame(mem: &GuestMemory, chain: &[super::queue::Descriptor], frame: &[u8]) -> u32 {
+    let mut packet = vec![0u8; NET_HDR_LEN];
+    packet.extend_from_slice(frame);
+    let room: usize = chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE != 0).map(|d| d.len as usize).sum();
+    if room < packet.len() {
+        return 0;
+    }
+    let mut done = 0;
+    for d in chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE != 0) {
+        if done == packet.len() {
+            break;
+        }
+        let n = (packet.len() - done).min(d.len as usize);
+        if mem.write_slice(&packet[done..done + n], d.addr).is_err() {
+            return 0;
+        }
+        done += n;
+    }
+    done as u32
 }
 
 // -- Data plane ------------------------------------------------------------
@@ -255,31 +313,57 @@ fn dataplane_loop(
             let mut st = state.lock().unwrap();
             if let Some(head) = st.queues[0].next_avail(&mem) {
                 let chain = st.queues[0].read_chain(&mem, head);
-                let mut written = 0u32;
-                // First descriptor: 12-byte virtio-net header (zeros)
-                let header = [0u8; 12];
-                for desc in &chain {
-                    if desc.flags & VIRTQ_DESC_F_WRITE != 0 {
-                        if written == 0 && desc.len >= 12 {
-                            let _ = mem.write_slice(&header, desc.addr);
-                            let data_len = n.min(desc.len as usize - 12);
-                            let _ = mem.write_slice(&rx_buf[..data_len], desc.addr + 12);
-                            written = (12 + data_len) as u32;
-                        }
-                        break;
-                    }
-                }
-                if written > 0 {
-                    st.queues[0].add_used(&mem, head, written);
-                    st.irq_status |= 0x1;
-                    drop(st);
-                    let _ = irqfd.write(1); // inject RX interrupt
-                    debug!("virtio-net RX: {} bytes -> guest", n);
-                }
+                let written = write_rx_frame(&mem, &chain, &rx_buf[..n]);
+                // Hand the buffer back even when the frame did not fit
+                // (length 0, the driver discards it); keeping it would leak
+                // one receive buffer per oversized frame.
+                st.queues[0].add_used(&mem, head, written);
+                st.irq_status |= 0x1;
+                drop(st);
+                let _ = irqfd.write(1); // inject RX interrupt
+                debug!("virtio-net RX: {} bytes -> guest ({} written)", n, written);
             }
         }
 
         // Brief yield to avoid 100% CPU on empty queues
         std::thread::sleep(std::time::Duration::from_micros(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::virtio::queue::Descriptor;
+
+    fn wbuf(addr: u64, len: u32) -> Descriptor {
+        Descriptor { addr, len, flags: VIRTQ_DESC_F_WRITE, next: 0 }
+    }
+
+    #[test]
+    fn rx_frame_in_a_single_buffer() {
+        let mem = GuestMemory::alloc(16, false).unwrap();
+        let frame: Vec<u8> = (1..=60).collect();
+        assert_eq!(write_rx_frame(&mem, &[wbuf(0x4000, 1526)], &frame), 72);
+        assert_eq!(mem.read_slice(0x4000, 12).unwrap(), [0u8; 12]);
+        assert_eq!(mem.read_slice(0x400C, 60).unwrap(), frame);
+    }
+
+    #[test]
+    fn rx_frame_with_separate_header_and_data_buffers() {
+        let mem = GuestMemory::alloc(16, false).unwrap();
+        mem.write_slice(&[0xEE; 12], 0x4000).unwrap();
+        let frame: Vec<u8> = (1..=60).collect();
+        // Header buffer of exactly 12 bytes, data elsewhere.
+        assert_eq!(write_rx_frame(&mem, &[wbuf(0x4000, 12), wbuf(0x8000, 2048)], &frame), 72);
+        assert_eq!(mem.read_slice(0x4000, 12).unwrap(), [0u8; 12]);
+        assert_eq!(mem.read_slice(0x8000, 60).unwrap(), frame);
+    }
+
+    #[test]
+    fn rx_frame_that_does_not_fit_is_dropped_whole() {
+        let mem = GuestMemory::alloc(16, false).unwrap();
+        mem.write_slice(&[0xEE; 4], 0x8000).unwrap();
+        assert_eq!(write_rx_frame(&mem, &[wbuf(0x4000, 12), wbuf(0x8000, 32)], &[7u8; 60]), 0);
+        assert_eq!(mem.read_slice(0x8000, 4).unwrap(), [0xEE; 4]); // untouched
     }
 }

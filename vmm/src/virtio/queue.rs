@@ -29,6 +29,7 @@ pub struct Descriptor {
 
 /// Virtqueue state -- configured by the guest via MMIO writes
 pub struct Virtqueue {
+    max_size:       u16,
     pub size:       u16,
     pub ready:      bool,
 
@@ -43,6 +44,7 @@ pub struct Virtqueue {
 impl Virtqueue {
     pub fn new(size: u16) -> Self {
         Self {
+            max_size: size.min(MAX_QUEUE_SIZE),
             size: size.min(MAX_QUEUE_SIZE),
             ready: false,
             desc_table:     0,
@@ -51,6 +53,24 @@ impl Virtqueue {
             last_avail_idx: 0,
             used_idx:       0,
         }
+    }
+
+    // -- Transport-independent configuration --------------------------------
+
+    pub fn used_ring(&self) -> u64 { self.used_ring }
+    pub fn set_used_ring_addr(&mut self, addr: u64) { self.used_ring = addr; }
+
+    /// The driver may shrink the queue, never grow it past what the device
+    /// offered; sizes are powers of two. Anything else is ignored.
+    pub fn set_size(&mut self, size: u16) {
+        if size.is_power_of_two() && size <= self.max_size {
+            self.size = size;
+        }
+    }
+
+    /// Device reset: forget everything the driver configured.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.max_size);
     }
 
     // -- MMIO configuration (called by MMIO write handler) -----------------
@@ -92,7 +112,8 @@ impl Virtqueue {
                 None    => break,
             };
             chain.push(desc);
-            if desc.flags & VIRTQ_DESC_F_NEXT == 0 || chain.len() > 64 {
+            // A chain can never be longer than the queue; anything more is a loop.
+            if desc.flags & VIRTQ_DESC_F_NEXT == 0 || chain.len() >= self.size as usize {
                 break;
             }
             idx = desc.next;
