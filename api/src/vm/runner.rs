@@ -314,6 +314,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         .arg("--vm-id").arg(&id)
         .arg("--vm-name").arg(&req.name)
         .arg("--mac").arg(&mac)
+        .arg("--uuid").arg(&state.uuid)
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
@@ -562,6 +563,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .arg("--vm-id").arg(id)
         .arg("--vm-name").arg(&state.name)
         .arg("--mac").arg(&state.mac)
+        .arg("--uuid").arg(&state.uuid)
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
