@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use std::io::Write;
 use clap::Parser;
 use kvm_ioctls::Kvm;
-use tracing::info;
+use tracing::{info, warn};
 
 mod acpi;
 mod cmdline;
@@ -53,6 +53,47 @@ struct Args {
     /// Defaults to mmio with --kernel and to pci with --firmware.
     #[arg(long, value_parser = ["mmio", "pci"])]
     virtio_bus: Option<String>,
+
+    /// End the VM when the guest asks for a reset instead of restarting it.
+    #[arg(long)]
+    no_reboot: bool,
+}
+
+/// Counts consecutive guest resets that came right after start; carried
+/// across restarts in the environment.
+const RESET_STREAK_ENV: &str = "CAIMAN_RESET_STREAK";
+/// A guest that resets this soon after starting did not get anywhere.
+const RESET_QUICK: std::time::Duration = std::time::Duration::from_secs(10);
+/// Quick resets in a row after which the VM is stopped instead of restarted.
+const RESET_STREAK_MAX: u32 = 5;
+
+/// What to do when the guest resets: `Some(streak)` to restart (with the new
+/// streak count), `None` to give up because the guest is boot-looping.
+fn next_reset_streak(previous: u32, uptime: std::time::Duration) -> Option<u32> {
+    let streak = if uptime < RESET_QUICK { previous + 1 } else { 0 };
+    (streak < RESET_STREAK_MAX).then_some(streak)
+}
+
+/// Restart the VM after a guest reset by replacing this process with a fresh
+/// copy of itself: same PID, same console, same arguments.
+///
+/// A machine reset means every device, vCPU and in-kernel interrupt
+/// controller back in its power-on state and the boot image loaded again.
+/// Rebuilding the VM from nothing gives exactly that with no per-device
+/// reset code to get subtly wrong. Guest RAM does not survive, which no
+/// supported boot flow relies on. Only returns if the exec itself fails.
+fn restart_in_place(streak: u32) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    // Nothing of the old VM may leak into the new one: mark every descriptor
+    // above stdio close-on-exec (eventfds are not created that way).
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, CLOSE_RANGE_CLOEXEC) };
+    // /proc/self/exe keeps pointing at the running binary even if the file
+    // on disk has been replaced by an upgrade.
+    std::process::Command::new("/proc/self/exe")
+        .args(std::env::args_os().skip(1))
+        .env(RESET_STREAK_ENV, streak.to_string())
+        .exec()
 }
 
 #[tokio::main]
@@ -194,6 +235,7 @@ async fn run(args: Args) -> Result<()> {
         .collect::<Result<_>>()?;
 
 
+    let started = std::time::Instant::now();
     info!("VM running:");
     println!("-----------------------------------------------------");
     write_vm_state(&args, std::process::id(), &mac);
@@ -235,11 +277,28 @@ async fn run(args: Args) -> Result<()> {
     // The VM ends at the first of: guest power-off, guest reset, or a vCPU
     // leaving its run loop. The other vCPUs may be parked inside KVM_RUN and
     // would never be joined; they go away with the process.
-    match vm_events.recv() {
-        Ok(event) => info!("VM {} stopping: {event:?}", args.vm_id),
-        Err(_)    => info!("VM {} stopping: all vCPUs gone", args.vm_id),
+    let event = vm_events.recv().ok();
+    match &event {
+        Some(event) => info!("VM {} stopping: {event:?}", args.vm_id),
+        None        => info!("VM {} stopping: all vCPUs gone", args.vm_id),
     }
     serial.lock().unwrap().flush();
+
+    if matches!(event, Some(device::platform::VmEvent::Reset)) && !args.no_reboot {
+        let previous = std::env::var(RESET_STREAK_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        match next_reset_streak(previous, started.elapsed()) {
+            Some(streak) => {
+                info!("VM {} reset by guest: restarting", args.vm_id);
+                netlink_ctrl::vm_del(vm_num).await.ok();
+                let err = restart_in_place(streak);
+                warn!("VM {}: restart failed ({err}); stopping instead", args.vm_id);
+            }
+            None => warn!(
+                "VM {}: {RESET_STREAK_MAX} resets in a row within {}s of starting; stopping",
+                args.vm_id, RESET_QUICK.as_secs()
+            ),
+        }
+    }
     println!("-----------------------------------------------------");
     netlink_ctrl::vm_del(vm_num).await.ok();
     info!("VM {} shutdown", args.vm_id);
@@ -282,5 +341,27 @@ fn write_vm_state(args: &Args, pid: u32, mac: &[u8; 6]) {
     match std::fs::write(&path, serde_json::to_string_pretty(&state).unwrap()) {
         Ok(_) => eprintln!("[DEBUG] write OK"),
         Err(e) => eprintln!("[DEBUG] write ERROR: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_reset_after_a_normal_run_restarts_and_clears_the_streak() {
+        assert_eq!(next_reset_streak(4, Duration::from_secs(600)), Some(0));
+    }
+
+    #[test]
+    fn quick_resets_are_counted() {
+        assert_eq!(next_reset_streak(0, Duration::from_secs(1)), Some(1));
+        assert_eq!(next_reset_streak(3, Duration::from_secs(1)), Some(4));
+    }
+
+    #[test]
+    fn a_boot_loop_is_stopped() {
+        assert_eq!(next_reset_streak(RESET_STREAK_MAX - 1, Duration::from_secs(1)), None);
     }
 }
