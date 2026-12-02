@@ -37,7 +37,11 @@ const REG_BAR0: usize = 0x10;
 const REG_CAP_PTR: usize = 0x34;
 const REG_INTERRUPT_LINE: usize = 0x3C;
 const REG_INTERRUPT_PIN: usize = 0x3D;
+const COMMAND_IO: u8 = 0x01;
 const COMMAND_MEMORY: u8 = 0x02;
+const REG_BAR1: usize = 0x14;
+/// Where the first I/O BAR is placed; inside the window the DSDT gives PCI.
+const IO_BAR_BASE: u16 = 0xC000;
 const BAR_TYPE_64: u8 = 0x04;
 const STATUS_CAP_LIST: u8 = 0x10;
 
@@ -47,6 +51,9 @@ pub trait PciDevice: Send {
     /// Access to BAR 0, offset relative to the start of the BAR.
     fn bar_read(&mut self, _offset: u64, data: &mut [u8]) { data.fill(0xFF); }
     fn bar_write(&mut self, _offset: u64, _data: &[u8]) {}
+    /// Access to the device's I/O port BAR, if it has one.
+    fn io_read(&mut self, _offset: u16, data: &mut [u8]) { data.fill(0xFF); }
+    fn io_write(&mut self, _offset: u16, _data: &[u8]) {}
 }
 
 /// A type-0 configuration space. Which bits the guest may change is kept in
@@ -57,6 +64,7 @@ pub struct PciConfig {
     writable: [u8; 256],
     bar0_size: u32,
     bar0_is_64: bool,
+    io_bar_size: u16,
     next_cap: usize,
     last_cap: Option<usize>,
 }
@@ -64,7 +72,7 @@ pub struct PciConfig {
 impl PciConfig {
     /// `class` is (class, subclass, prog-if).
     pub fn new(vendor: u16, device: u16, revision: u8, class: (u8, u8, u8)) -> Self {
-        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, next_cap: 0x40, last_cap: None };
+        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, io_bar_size: 0, next_cap: 0x40, last_cap: None };
         c.bytes[0x00..0x02].copy_from_slice(&vendor.to_le_bytes());
         c.bytes[0x02..0x04].copy_from_slice(&device.to_le_bytes());
         c.bytes[0x08] = revision;
@@ -104,6 +112,29 @@ impl PciConfig {
         self.bar0_is_64 = true;
         self.bytes[REG_BAR0] |= BAR_TYPE_64;
         self.writable[REG_BAR0 + 4..REG_BAR0 + 8].fill(0xFF);
+    }
+
+    /// Declare BAR 1 as an I/O port BAR of `size` ports (a power of two, at
+    /// least 4). Only for devices whose BAR 0 is a 32-bit memory BAR.
+    pub fn set_io_bar1(&mut self, size: u16) {
+        assert!(size.is_power_of_two() && size >= 4 && !self.bar0_is_64);
+        self.io_bar_size = size;
+        self.bytes[REG_BAR1] = 0x01; // I/O space indicator
+        self.writable[REG_BAR1..REG_BAR1 + 4].copy_from_slice(&(!(size as u32 - 1) & 0xFFFF).to_le_bytes());
+    }
+
+    fn assign_io_bar1(&mut self, base: u16) {
+        self.bytes[REG_BAR1..REG_BAR1 + 4].copy_from_slice(&(base as u32 | 1).to_le_bytes());
+        self.bytes[REG_COMMAND] |= COMMAND_IO;
+    }
+
+    /// Ports BAR 1 currently decodes, if it is an enabled I/O BAR.
+    pub fn io_bar_range(&self) -> Option<(u16, u16)> {
+        if self.io_bar_size == 0 || self.bytes[REG_COMMAND] & COMMAND_IO == 0 {
+            return None;
+        }
+        let base = u32::from_le_bytes(self.bytes[REG_BAR1..REG_BAR1 + 4].try_into().unwrap()) & 0xFFFC;
+        (base != 0).then_some((base as u16, self.io_bar_size))
     }
 
     /// Append a capability; `body` excludes the 2-byte id/next header.
@@ -185,6 +216,7 @@ impl PciDevice for HostBridge {
 pub struct PciHostBridge {
     config_address: u32,
     next_bar: u64,
+    next_io: u16,
     slots: [Option<Box<dyn PciDevice>>; SLOTS],
 }
 
@@ -192,7 +224,7 @@ impl PciHostBridge {
     pub fn new(host_bridge_id: u16) -> Self {
         let mut slots: [Option<Box<dyn PciDevice>>; SLOTS] = std::array::from_fn(|_| None);
         slots[0] = Some(Box::new(HostBridge { config: PciConfig::new(0x8086, host_bridge_id, 0x02, (0x06, 0x00, 0x00)) }));
-        Self { config_address: 0, next_bar: MMIO32_WINDOW.start, slots }
+        Self { config_address: 0, next_bar: MMIO32_WINDOW.start, next_io: IO_BAR_BASE, slots }
     }
 
     /// Plug a device into the first free slot. Returns the slot number.
@@ -204,6 +236,12 @@ impl PciHostBridge {
             assert!(base + size <= MMIO32_WINDOW.end, "PCI MMIO window exhausted");
             device.config_mut().assign_bar0(base as u32);
             self.next_bar = base + size;
+        }
+        let ports = device.config().io_bar_size;
+        if ports != 0 {
+            let base = (self.next_io + ports - 1) & !(ports - 1);
+            device.config_mut().assign_io_bar1(base);
+            self.next_io = base + ports;
         }
         self.slots[slot] = Some(device);
         slot as u8
@@ -280,6 +318,29 @@ impl PciHostBridge {
             let (base, size) = d.config().bar0_range()?;
             (addr >= base && addr < base + size).then(|| (d, addr - base))
         })
+    }
+
+    fn io_device_for(&mut self, port: u16) -> Option<(&mut Box<dyn PciDevice>, u16)> {
+        self.slots.iter_mut().flatten().find_map(|d| {
+            let (base, size) = d.config().io_bar_range()?;
+            (port >= base && port - base < size).then(|| (d, port - base))
+        })
+    }
+
+    /// Port access from the guest outside the configuration ports. Returns
+    /// false if no I/O BAR decodes `port`.
+    pub fn io_read(&mut self, port: u16, data: &mut [u8]) -> bool {
+        match self.io_device_for(port) {
+            Some((d, offset)) => { d.io_read(offset, data); true }
+            None => false,
+        }
+    }
+
+    pub fn io_write(&mut self, port: u16, data: &[u8]) -> bool {
+        match self.io_device_for(port) {
+            Some((d, offset)) => { d.io_write(offset, data); true }
+            None => false,
+        }
     }
 
     /// Memory access from the guest. Returns false if no BAR decodes `addr`.

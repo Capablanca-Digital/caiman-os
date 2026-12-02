@@ -63,6 +63,12 @@ struct Args {
     #[arg(long, value_parser = ["virtio", "nvme"], default_value = "virtio")]
     disk_bus: String,
 
+    /// The network card the guest sees. "virtio": virtio-net, fastest, needs
+    /// the driver in the guest. "e1000": an Intel 82540EM, which Windows and
+    /// most imported VMs drive without installing anything.
+    #[arg(long, value_parser = ["virtio", "e1000"], default_value = "virtio")]
+    net_model: String,
+
     /// MAC address of the network card, as aa:bb:cc:dd:ee:ff. Without it one
     /// is derived from --vm-id, which only gives 256 distinct addresses:
     /// anything that runs more than a few VMs should pass its own.
@@ -261,7 +267,18 @@ async fn run(args: Args) -> Result<()> {
         None
     };
 
-    let vnet = if virtio_pci {
+    let e1000 = if args.net_model == "e1000" {
+        let nic = device::e1000::E1000::new(mac)?;
+        let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+        let slot = pci_bus.add_device(Box::new(nic.pci_device()?));
+        info!("e1000: at pci 00:{slot:02x}.0 intx gsi={gsi}");
+        Some((nic, gsi))
+    } else {
+        None
+    };
+    // With an e1000 the virtio-net state still exists (the vCPU loop routes
+    // its MMIO window) but it is not plugged in and moves no frames.
+    let vnet = if virtio_pci && e1000.is_none() {
         let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
         let net = VirtioNet::new(vm.vm_fd(), mac, Some(gsi))?;
         let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), None)));
@@ -356,7 +373,10 @@ async fn run(args: Args) -> Result<()> {
     }
 
     // -- 7. virtio-net dataplane -------------------------------------------
-    vnet.start_dataplane(&args.tap, Arc::clone(&mem))?;
+    match &e1000 {
+        Some((nic, gsi)) => nic.start(vm.vm_fd(), *gsi, &args.tap, Arc::clone(&mem))?,
+        None => vnet.start_dataplane(&args.tap, Arc::clone(&mem))?,
+    }
 
     // -- 8. XDP -----------------------------------------------------------
     netlink_ctrl::vm_add(vm_num, &mac, &args.uplink).await.ok();

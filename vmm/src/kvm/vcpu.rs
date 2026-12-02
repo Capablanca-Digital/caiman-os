@@ -129,6 +129,9 @@ fn handle_io_out(id: u64, port: u16, data: &[u8], serial: &Arc<Mutex<Serial>>, p
         serial.lock().unwrap().write_port(port, data[0]);
         return;
     }
+    if pci.lock().unwrap().io_write(port, data) {
+        return;
+    }
     debug!("vCPU {id}: unhandled IO OUT port={port:#x}");
 }
 
@@ -143,6 +146,9 @@ fn handle_io_in(id: u64, port: u16, data: &mut [u8], serial: &Arc<Mutex<Serial>>
     if port >= SERIAL_BASE && port < SERIAL_BASE + 8 {
         let val = serial.lock().unwrap().read_port(port);
         for b in data.iter_mut() { *b = val; }
+        return;
+    }
+    if pci.lock().unwrap().io_read(port, data) {
         return;
     }
     debug!("vCPU {id}: unhandled IO IN port={port:#x}");
