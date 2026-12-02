@@ -204,6 +204,10 @@ fn supervise(vm_id: &str) -> Result<()> {
         let started = std::time::Instant::now();
         let mut command = std::process::Command::new("/proc/self/exe");
         command.args(std::env::args_os().skip(1)).env(WORKER_ENV, "1");
+        // Keep our own name on the command line instead of "/proc/self/exe".
+        if let Some(name) = std::env::args_os().next() {
+            command.arg0(name);
+        }
         // The worker must not outlive this process, however it dies.
         unsafe {
             command.pre_exec(|| {
@@ -278,6 +282,9 @@ fn main() -> Result<()> {
     if !args.no_reboot && std::env::var_os(WORKER_ENV).is_none() {
         return supervise(&args.vm_id);
     }
+    // Started through /proc/self/exe the kernel names the process "exe";
+    // tools that look processes up by name expect "caiman-vmm".
+    unsafe { libc::prctl(libc::PR_SET_NAME, b"caiman-vmm\0".as_ptr()) };
     info!("caiman-vmm v{} -- vm_id={} mem={}MiB cpus={}", env!("CARGO_PKG_VERSION"), args.vm_id, args.mem_mib, args.cpus);
     let end = tokio::runtime::Runtime::new().context("starting the async runtime")?.block_on(run(args))?;
     if end == VmEnd::Reset {
