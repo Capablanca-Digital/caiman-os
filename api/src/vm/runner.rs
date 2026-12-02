@@ -70,6 +70,31 @@ fn is_valid_mac(mac: &str) -> bool {
     parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && u8::from_str_radix(p, 16).is_ok())
 }
 
+/// Files a request may name (kernel, initrd, disk, firmware) must live in
+/// Caiman's own data directory. The VMM runs as root: without this a
+/// request could boot, or attach as a disk, any file on the host.
+const DATA_ROOT: &str = "/var/lib/caiman";
+
+fn checked_path(what: &str, path: &str) -> Result<()> {
+    use std::path::{Component, Path};
+    let p = Path::new(path);
+    let plain = p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    anyhow::ensure!(
+        p.is_absolute() && plain && p.starts_with(DATA_ROOT),
+        "{what} must be a path under {DATA_ROOT}"
+    );
+    Ok(())
+}
+
+/// A base image is named, not located: it is looked up in the image store.
+fn checked_image_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    anyhow::ensure!(ok, "base image must be a file name in the image store");
+    Ok(())
+}
+
 /// Check a requested device model against the ones caiman-vmm offers.
 /// `None` means the default (virtio), which is not passed on at all.
 fn device_choice(what: &str, requested: Option<&str>, emulated: &str, firmware: bool) -> Result<Option<String>> {
@@ -229,6 +254,17 @@ async fn cni_del(vm_id: &str) {
 
 /// Spawn caiman-vmm and return the VM state with PID
 pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> {
+    for (what, path) in [("kernel", &req.kernel), ("initrd", &req.initrd), ("disk", &req.disk)] {
+        if let Some(path) = path {
+            checked_path(what, path)?;
+        }
+    }
+    if let Some(fw) = req.firmware.as_deref().filter(|f| !f.is_empty() && *f != "default") {
+        checked_path("firmware", fw)?;
+    }
+    if let Some(image) = &req.base_image {
+        checked_image_name(image)?;
+    }
     let id      = format!("vm-{}", &Uuid::new_v4().to_string()[..8]);
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
@@ -853,6 +889,30 @@ mod boot_args_tests {
         // Whatever reaches the command line is one of two fixed words.
         assert!(device_choice("disk bus", Some("nvme --kernel /x"), "nvme", true).is_err());
         assert_eq!(device_args(Some("nvme"), Some("e1000")), ["--disk-bus", "nvme", "--net-model", "e1000"]);
+    }
+
+    #[test]
+    fn request_paths_are_confined_to_the_data_directory() {
+        assert!(checked_path("kernel", "/var/lib/caiman/kernels/vmlinuz-alpine").is_ok());
+        for bad in [
+            "/etc/shadow",
+            "/var/lib/caiman/../../etc/shadow",
+            "/var/lib/caimanx/disk.img",
+            "var/lib/caiman/disk.img",
+            "/dev/sda",
+            "",
+        ] {
+            assert!(checked_path("disk", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn base_images_are_plain_file_names() {
+        assert!(checked_image_name("debian-12.img").is_ok());
+        assert!(checked_image_name("caiman-base-1.0.img").is_ok());
+        for bad in ["../matrix/x.raw", "/etc/passwd", ".hidden", "a/b.img", "", "x y.img"] {
+            assert!(checked_image_name(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
