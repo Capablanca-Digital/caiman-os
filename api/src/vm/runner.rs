@@ -70,6 +70,33 @@ fn is_valid_mac(mac: &str) -> bool {
     parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && u8::from_str_radix(p, 16).is_ok())
 }
 
+/// Check a requested device model against the ones caiman-vmm offers.
+/// `None` means the default (virtio), which is not passed on at all.
+fn device_choice(what: &str, requested: Option<&str>, emulated: &str, firmware: bool) -> Result<Option<String>> {
+    match requested {
+        None | Some("virtio") => Ok(None),
+        Some(m) if m == emulated => {
+            // A host-kernel boot describes its devices on the kernel command
+            // line, which only knows the virtio ones.
+            anyhow::ensure!(firmware, "{what} \"{m}\" needs firmware boot");
+            Ok(Some(m.to_string()))
+        }
+        Some(other) => anyhow::bail!("unknown {what} \"{other}\" (use \"virtio\" or \"{emulated}\")"),
+    }
+}
+
+/// Arguments that select emulated devices in place of the virtio defaults.
+fn device_args(disk_bus: Option<&str>, net_model: Option<&str>) -> Vec<String> {
+    let mut a = Vec::new();
+    if let Some(bus) = disk_bus {
+        a.extend(["--disk-bus".to_string(), bus.to_string()]);
+    }
+    if let Some(model) = net_model {
+        a.extend(["--net-model".to_string(), model.to_string()]);
+    }
+    a
+}
+
 fn seed_dir_for(id: &str) -> String {
     format!("/var/lib/caiman/vms/{id}/seed")
 }
@@ -127,6 +154,11 @@ pub struct CreateVmRequest {
     /// Boot the VM from its own disk through this firmware instead of a
     /// host-provided kernel. Either a path or `"default"`.
     pub firmware:   Option<String>,
+    /// Firmware boot only: "virtio" (default) or "nvme". NVMe is what guests
+    /// without virtio drivers, Windows above all, can boot from.
+    pub disk_bus:   Option<String>,
+    /// Firmware boot only: "virtio" (default) or "e1000".
+    pub net_model:  Option<String>,
     /// Firmware boot only: root password to set in the guest at first boot.
     pub root_password: Option<String>,
     /// Firmware boot only: SSH public keys authorized for root.
@@ -205,6 +237,8 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     let base = req.base_image.clone()
         .unwrap_or_else(|| "caiman-base-1.0.img".to_string());
     let firmware = req.firmware.as_deref().map(resolve_firmware);
+    let disk_bus = device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware.is_some())?;
+    let net_model = device_choice("network model", req.net_model.as_deref(), "e1000", firmware.is_some())?;
     let disk = match VmState::create_disk(&id, &base) {
         Ok(path) => Some(path),
         // A firmware guest boots from its own disk: there is no shared fallback.
@@ -241,6 +275,8 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         kernel:        kernel.clone(),
         initrd:        Some(initrd.clone()),
         firmware:      firmware.clone(),
+        disk_bus:      disk_bus.clone(),
+        net_model:     net_model.clone(),
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
         disk_size_gib: None,
@@ -315,6 +351,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         .arg("--vm-name").arg(&req.name)
         .arg("--mac").arg(&mac)
         .arg("--uuid").arg(&state.uuid)
+        .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
@@ -564,6 +601,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .arg("--vm-name").arg(&state.name)
         .arg("--mac").arg(&state.mac)
         .arg("--uuid").arg(&state.uuid)
+        .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
@@ -798,6 +836,23 @@ mod boot_args_tests {
     fn the_address_older_builds_recorded_is_recognised_as_broken() {
         assert!(!is_valid_mac("02:aa:bb:00:4c:0"));
         assert!(is_valid_mac("02:aa:bb:00:4c:00"));
+    }
+
+    #[test]
+    fn virtio_is_the_default_and_is_not_passed_on() {
+        assert_eq!(device_choice("disk bus", None, "nvme", false).unwrap(), None);
+        assert_eq!(device_choice("disk bus", Some("virtio"), "nvme", false).unwrap(), None);
+        assert!(device_args(None, None).is_empty());
+    }
+
+    #[test]
+    fn emulated_devices_need_firmware_boot_and_a_known_name() {
+        assert_eq!(device_choice("disk bus", Some("nvme"), "nvme", true).unwrap().as_deref(), Some("nvme"));
+        assert!(device_choice("disk bus", Some("nvme"), "nvme", false).is_err());
+        assert!(device_choice("network model", Some("rtl8139"), "e1000", true).is_err());
+        // Whatever reaches the command line is one of two fixed words.
+        assert!(device_choice("disk bus", Some("nvme --kernel /x"), "nvme", true).is_err());
+        assert_eq!(device_args(Some("nvme"), Some("e1000")), ["--disk-bus", "nvme", "--net-model", "e1000"]);
     }
 
     #[test]
