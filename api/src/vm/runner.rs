@@ -50,6 +50,26 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
 /// Firmware used when a request asks for `"default"`.
 pub const DEFAULT_FIRMWARE: &str = "/var/lib/caiman/firmware/CLOUDHV.fd";
 
+/// The MAC of a VM's network card: locally administered, with the 32 bits of
+/// the VM id as its last four octets (an id is `vm-` plus eight hex digits).
+/// caiman-vmm is told this address, so what the API records, what the guest
+/// sees and what the cloud-init seed matches on are the same thing.
+fn mac_for(id: &str) -> String {
+    let hex = id.trim_start_matches("vm-");
+    let bits = match u32::from_str_radix(hex, 16) {
+        Ok(bits) if hex.len() == 8 => bits,
+        // Not one of our ids: spread whatever it is over the same 32 bits.
+        _ => id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)),
+    };
+    let b = bits.to_be_bytes();
+    format!("02:ca:{:02x}:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2], b[3])
+}
+
+fn is_valid_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && u8::from_str_radix(p, 16).is_ok())
+}
+
 fn seed_dir_for(id: &str) -> String {
     format!("/var/lib/caiman/vms/{id}/seed")
 }
@@ -200,9 +220,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     let uplink  = req.uplink.clone().unwrap_or_else(detect_uplink);
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
 
-    let vm_num = id.trim_start_matches("vm-")
-        .chars().take(3).collect::<String>();
-    let mac = format!("02:aa:bb:00:{}:{}", &vm_num[..2], &vm_num[2..]);
+    let mac = mac_for(&id);
 
     // 1. Setup network via CNI
     let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink).await?;
@@ -295,6 +313,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(&id)
         .arg("--vm-name").arg(&req.name)
+        .arg("--mac").arg(&mac)
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
@@ -522,6 +541,12 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // virtio-net (:5) and carries ip_config when the tap was recreated.
     let cmdline = build_vm_cmdline(false, disk.is_some(), &ip_config);
 
+    // VMs created by older builds recorded an address the VMM never used
+    // (and not always a well-formed one); give those a real one now.
+    if !is_valid_mac(&state.mac) {
+        state.mac = mac_for(id);
+    }
+
     // The seed written at creation is handed over again: same instance id, so
     // cloud-init does not redo its first-boot work, and the guest keeps
     // finding the datasource it was configured from.
@@ -536,6 +561,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(id)
         .arg("--vm-name").arg(&state.name)
+        .arg("--mac").arg(&state.mac)
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
@@ -756,6 +782,20 @@ mod boot_args_tests {
     #[test]
     fn firmware_boot_without_a_disk_is_refused() {
         assert!(boot_args(Some("/fw"), "/k", "/i", "", None, None).is_err());
+    }
+
+    #[test]
+    fn a_vm_id_maps_to_a_well_formed_unique_mac() {
+        assert_eq!(mac_for("vm-4c043917"), "02:ca:4c:04:39:17");
+        assert_eq!(mac_for("vm-00000a0b"), "02:ca:00:00:0a:0b");
+        assert!(is_valid_mac(&mac_for("something-else")));
+        assert_ne!(mac_for("vm-4c043917"), mac_for("vm-4c043918"));
+    }
+
+    #[test]
+    fn the_address_older_builds_recorded_is_recognised_as_broken() {
+        assert!(!is_valid_mac("02:aa:bb:00:4c:0"));
+        assert!(is_valid_mac("02:aa:bb:00:4c:00"));
     }
 
     #[test]
