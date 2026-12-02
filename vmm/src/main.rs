@@ -16,6 +16,7 @@ mod ebpf;
 mod kvm;
 mod netlink_ctrl;
 mod seed;
+mod smbios;
 mod virtio;
 
 use device::serial::Serial;
@@ -60,6 +61,16 @@ struct Args {
     /// anything that runs more than a few VMs should pass its own.
     #[arg(long, value_parser = parse_mac)]
     mac: Option<[u8; 6]>,
+
+    /// UUID the guest sees as its system UUID (SMBIOS). Derived from --vm-id
+    /// when absent.
+    #[arg(long, value_parser = smbios::parse_uuid)]
+    uuid: Option<[u8; 16]>,
+
+    /// Let the guest run its own virtual machines (expose SVM/VMX). Off by
+    /// default: it is a large attack surface few guests need.
+    #[arg(long)]
+    nested_virt: bool,
 
     /// Directory with cloud-init files (meta-data, user-data and optionally
     /// network-config). They are handed to the guest on a small read-only
@@ -173,6 +184,10 @@ async fn run(args: Args) -> Result<()> {
     // -- 3. ACPI tables + kernel -------------------------------------------
     let acpi_rsdp = acpi::install(&mem, args.cpus)?;
     info!("ACPI tables at {acpi_rsdp:#x} ({} vCPU)", args.cpus);
+    smbios::install(&mem, &smbios::Identity {
+        uuid:   args.uuid.unwrap_or_else(|| smbios::uuid_from_id(&args.vm_id)),
+        serial: &args.vm_id,
+    })?;
 
     let load = match (&args.firmware, &args.kernel) {
         (Some(firmware), _) => kvm::pvh::load_firmware(&mem, std::path::Path::new(firmware), acpi_rsdp)?,
@@ -283,7 +298,7 @@ async fn run(args: Args) -> Result<()> {
             let kick = vblk_kick.as_ref().and_then(|k| k.try_clone().ok());
             let pc = Arc::clone(&pci);
             let pl = Arc::clone(&platform);
-            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, &*mem, &load)
+            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load)
                 .map(|vcpu| vcpu.run(s, vn, vb, kick, pc, pl))
         })
         .collect::<Result<_>>()?;

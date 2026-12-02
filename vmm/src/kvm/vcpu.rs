@@ -62,11 +62,11 @@ unsafe impl Send for KvmRunPtr {}
 pub struct Vcpu { id: u64, fd: VcpuFd, run: KvmRunPtr }
 
 impl Vcpu {
-    pub fn new(vm: &Vm, id: u64, ncpus: u8, mem: &GuestMemory, kernel: &KernelLoadResult) -> Result<Self> {
+    pub fn new(vm: &Vm, id: u64, ncpus: u8, nested_virt: bool, mem: &GuestMemory, kernel: &KernelLoadResult) -> Result<Self> {
         let fd = vm.vm_fd().create_vcpu(id)?;
         let mmap_size = vm.kvm().get_vcpu_mmap_size().context("KVM_GET_VCPU_MMAP_SIZE")?;
         let run = KvmRunPtr::new(&fd, mmap_size)?;
-        configure_cpuid(vm, &fd, id, ncpus)?;
+        configure_cpuid(vm, &fd, id, ncpus, nested_virt)?;
         configure_msrs(&fd)?;
         // Only the boot CPU starts at the kernel entry point. With the
         // in-kernel irqchip KVM keeps the others parked until the guest
@@ -205,9 +205,12 @@ fn handle_mmio_write(id: u64, addr: u64, data: &[u8], serial: &Arc<Mutex<Serial>
     debug!("vCPU {id}: MMIO write {addr:#x} val={val32:#x}");
 }
 
-fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8) -> Result<()> {
+fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8, nested_virt: bool) -> Result<()> {
     let mut cpuid = vm.kvm().get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)?;
     set_topology(&mut cpuid, id as u32, ncpus as u32)?;
+    if !nested_virt {
+        hide_nested_virt(&mut cpuid);
+    }
     for entry in cpuid.as_mut_slice() {
         match entry.function {
             1 => { entry.ecx |= 1 << 31; }
@@ -222,6 +225,25 @@ fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8) -> Result<()> {
     }
     fd.set_cpuid2(&cpuid)?;
     Ok(())
+}
+
+/// Stop advertising hardware virtualization to the guest. KVM offers it
+/// whenever the host module has nesting enabled; a guest that sees the bit
+/// may load its own hypervisor on top of ours.
+fn hide_nested_virt(cpuid: &mut CpuId) {
+    for entry in cpuid.as_mut_slice() {
+        match entry.function {
+            0x1 => entry.ecx &= !(1 << 5),          // VMX (Intel)
+            0x8000_0001 => entry.ecx &= !(1 << 2),  // SVM (AMD)
+            0x8000_000A => {                         // SVM revision and features
+                entry.eax = 0;
+                entry.ebx = 0;
+                entry.ecx = 0;
+                entry.edx = 0;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Give this vCPU its own identity in CPUID and describe a flat topology: one
@@ -400,6 +422,21 @@ mod tests {
             assert_eq!(leaf(&c, 0x8000_001E, 0).eax, id);
             assert_eq!(leaf(&c, 0x8000_001E, 0).ebx & 0xFFFF, id); // core id, 1 thread per core
         }
+    }
+
+    #[test]
+    fn nested_virtualization_is_hidden_and_nothing_else() {
+        let mut c = CpuId::from_entries(&[
+            entry(0x1, 0, 0, 0, 0xFFFF_FFFF, 0xFFFF_FFFF),
+            entry(0x8000_0001, 0, 0, 0, 0xFFFF_FFFF, 0xFFFF_FFFF),
+            entry(0x8000_000A, 0, 1, 8, 0, 0x1234),
+        ]).unwrap();
+        hide_nested_virt(&mut c);
+        assert_eq!(leaf(&c, 0x1, 0).ecx, !(1 << 5));
+        assert_eq!(leaf(&c, 0x1, 0).edx, 0xFFFF_FFFF);
+        assert_eq!(leaf(&c, 0x8000_0001, 0).ecx, !(1 << 2));
+        let svm = leaf(&c, 0x8000_000A, 0);
+        assert_eq!((svm.eax, svm.ebx, svm.ecx, svm.edx), (0, 0, 0, 0));
     }
 
     #[test]
