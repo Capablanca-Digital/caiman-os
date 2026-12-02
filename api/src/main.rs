@@ -229,6 +229,13 @@ async fn drs() -> Json<Value> {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("set-admin-password") {
+        if let Err(e) = auth::set_admin_password_from_stdin() {
+            eprintln!("caiman-api: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
@@ -273,7 +280,7 @@ async fn main() {
             Ok(l) => l,
             Err(e) => { eprintln!("Failed to bind {addr}: {e}"); std::process::exit(1); }
         };
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
 
     } else {
         let _ = std::fs::create_dir_all("/var/run/caiman");
@@ -303,15 +310,26 @@ async fn main() {
             Ok(l) => l,
             Err(e) => { eprintln!("Failed to bind {addr}: {e}"); std::process::exit(1); }
         };
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     }
 }
 
 // - WebSocket console handler -
+/// The console is a root shell on the VM. Browsers cannot put a header on a
+/// WebSocket request, so the token travels as `?token=`; it must be an
+/// administrator's.
 async fn vm_console_ws(
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
     ws: WebSocketUpgrade,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+    let is_admin = query
+        .get("token")
+        .and_then(|t| auth::verify_token(t).ok())
+        .is_some_and(|claims| claims.role == auth::ROLE_ADMIN);
+    if !is_admin {
+        return (StatusCode::UNAUTHORIZED, "console access needs an administrator token").into_response();
+    }
     ws.on_upgrade(move |socket| handle_console(socket, id))
 }
 

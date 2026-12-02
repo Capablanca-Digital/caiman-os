@@ -179,7 +179,7 @@ function VMDetail({ vm, onAction, onClose }) {
     if (!cluster) return
 
     // Try WebSocket first
-    const wsUrl = `${cluster.url.replace('https', 'wss').replace('http', 'ws')}/api/vms/${vm.id}/console/ws`
+    const wsUrl = `${cluster.url.replace('https', 'wss').replace('http', 'ws')}/api/vms/${vm.id}/console/ws?token=${encodeURIComponent(cluster.token || '')}`
     try {
       const ws = new WebSocket(wsUrl, [], { headers: { Authorization: `Bearer ${cluster.token}` } })
       wsRef.current = ws
