@@ -78,6 +78,16 @@ pub struct VmState {
     // Metadata
     pub kernel:          String,
     pub initrd:          Option<String>,
+    /// Firmware image; when set the VM boots from its own disk and `kernel`,
+    /// `initrd` and the kernel command line are not used.
+    #[serde(default)]
+    pub firmware:        Option<String>,
+    /// How the guest sees its disk: `None` (virtio-blk) or "nvme".
+    #[serde(default)]
+    pub disk_bus:        Option<String>,
+    /// The network card the guest sees: `None` (virtio-net) or "e1000".
+    #[serde(default)]
+    pub net_model:       Option<String>,
     pub labels:          std::collections::HashMap<String, String>,
     pub project_id:      Option<String>,
     pub user_id:         Option<String>,

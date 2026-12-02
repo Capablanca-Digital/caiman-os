@@ -47,6 +47,102 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
     p.join(" ")
 }
 
+/// Firmware used when a request asks for `"default"`.
+pub const DEFAULT_FIRMWARE: &str = "/var/lib/caiman/firmware/CLOUDHV.fd";
+
+/// The MAC of a VM's network card: locally administered, with the 32 bits of
+/// the VM id as its last four octets (an id is `vm-` plus eight hex digits).
+/// caiman-vmm is told this address, so what the API records, what the guest
+/// sees and what the cloud-init seed matches on are the same thing.
+fn mac_for(id: &str) -> String {
+    let hex = id.trim_start_matches("vm-");
+    let bits = match u32::from_str_radix(hex, 16) {
+        Ok(bits) if hex.len() == 8 => bits,
+        // Not one of our ids: spread whatever it is over the same 32 bits.
+        _ => id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)),
+    };
+    let b = bits.to_be_bytes();
+    format!("02:ca:{:02x}:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2], b[3])
+}
+
+fn is_valid_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && u8::from_str_radix(p, 16).is_ok())
+}
+
+/// Check a requested device model against the ones caiman-vmm offers.
+/// `None` means the default (virtio), which is not passed on at all.
+fn device_choice(what: &str, requested: Option<&str>, emulated: &str, firmware: bool) -> Result<Option<String>> {
+    match requested {
+        None | Some("virtio") => Ok(None),
+        Some(m) if m == emulated => {
+            // A host-kernel boot describes its devices on the kernel command
+            // line, which only knows the virtio ones.
+            anyhow::ensure!(firmware, "{what} \"{m}\" needs firmware boot");
+            Ok(Some(m.to_string()))
+        }
+        Some(other) => anyhow::bail!("unknown {what} \"{other}\" (use \"virtio\" or \"{emulated}\")"),
+    }
+}
+
+/// Arguments that select emulated devices in place of the virtio defaults.
+fn device_args(disk_bus: Option<&str>, net_model: Option<&str>) -> Vec<String> {
+    let mut a = Vec::new();
+    if let Some(bus) = disk_bus {
+        a.extend(["--disk-bus".to_string(), bus.to_string()]);
+    }
+    if let Some(model) = net_model {
+        a.extend(["--net-model".to_string(), model.to_string()]);
+    }
+    a
+}
+
+fn seed_dir_for(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/seed")
+}
+
+fn resolve_firmware(requested: &str) -> String {
+    if requested.is_empty() || requested == "default" {
+        DEFAULT_FIRMWARE.to_string()
+    } else {
+        requested.to_string()
+    }
+}
+
+/// The part of the caiman-vmm command line that decides how the guest boots.
+///
+/// With firmware the guest brings its own bootloader, kernel and command
+/// line, so none of the host-side ones are passed (caiman-vmm rejects the
+/// combination) and the disk is mandatory.
+fn boot_args(
+    firmware: Option<&str>,
+    kernel: &str,
+    initrd: &str,
+    cmdline: &str,
+    disk: Option<&str>,
+    seed_dir: Option<&str>,
+) -> Result<Vec<String>> {
+    let mut a: Vec<String> = Vec::new();
+    match firmware {
+        Some(fw) => {
+            let disk = disk.context("firmware boot needs a disk")?;
+            a.extend(["--firmware".into(), fw.into(), "--disk".into(), disk.into()]);
+            if let Some(seed) = seed_dir {
+                a.extend(["--cloud-init".into(), seed.into()]);
+            }
+        }
+        None => {
+            a.extend(["--kernel".into(), kernel.into()]);
+            a.extend(["--cmdline".into(), cmdline.into()]);
+            a.extend(["--initrd".into(), initrd.into()]);
+            if let Some(d) = disk {
+                a.extend(["--disk".into(), d.into()]);
+            }
+        }
+    }
+    Ok(a)
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateVmRequest {
@@ -55,6 +151,18 @@ pub struct CreateVmRequest {
     pub mem_mib:    Option<u64>,
     pub kernel:     Option<String>,
     pub initrd:     Option<String>,
+    /// Boot the VM from its own disk through this firmware instead of a
+    /// host-provided kernel. Either a path or `"default"`.
+    pub firmware:   Option<String>,
+    /// Firmware boot only: "virtio" (default) or "nvme". NVMe is what guests
+    /// without virtio drivers, Windows above all, can boot from.
+    pub disk_bus:   Option<String>,
+    /// Firmware boot only: "virtio" (default) or "e1000".
+    pub net_model:  Option<String>,
+    /// Firmware boot only: root password to set in the guest at first boot.
+    pub root_password: Option<String>,
+    /// Firmware boot only: SSH public keys authorized for root.
+    pub ssh_keys:   Option<Vec<String>>,
     pub disk:       Option<String>,
     pub base_image: Option<String>,
     pub uplink:    Option<String>,
@@ -128,8 +236,15 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     // Create per-VM disk from base image
     let base = req.base_image.clone()
         .unwrap_or_else(|| "caiman-base-1.0.img".to_string());
+    let firmware = req.firmware.as_deref().map(resolve_firmware);
+    let disk_bus = device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware.is_some())?;
+    let net_model = device_choice("network model", req.net_model.as_deref(), "e1000", firmware.is_some())?;
     let disk = match VmState::create_disk(&id, &base) {
         Ok(path) => Some(path),
+        // A firmware guest boots from its own disk: there is no shared fallback.
+        Err(e) if firmware.is_some() => {
+            return Err(e).with_context(|| format!("cloning base image {base} for firmware boot"));
+        }
         Err(e) => {
             warn!("Failed to clone base image {base}: {e} -- using shared disk");
             req.disk.clone().or_else(|| Some("/var/lib/caiman/kernels/caiman-rootfs.img".into()))
@@ -139,9 +254,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     let uplink  = req.uplink.clone().unwrap_or_else(detect_uplink);
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
 
-    let vm_num = id.trim_start_matches("vm-")
-        .chars().take(3).collect::<String>();
-    let mac = format!("02:aa:bb:00:{}:{}", &vm_num[..2], &vm_num[2..]);
+    let mac = mac_for(&id);
 
     // 1. Setup network via CNI
     let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink).await?;
@@ -161,6 +274,9 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         node_name:     node_name.to_string(),
         kernel:        kernel.clone(),
         initrd:        Some(initrd.clone()),
+        firmware:      firmware.clone(),
+        disk_bus:      disk_bus.clone(),
+        net_model:     net_model.clone(),
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
         disk_size_gib: None,
@@ -207,21 +323,36 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         build_vm_cmdline(root_disk, disk.is_some(), &ip_config)
     };
 
+    // A firmware guest takes no command line from us: its address, name and
+    // credentials go on the cloud-init seed disk instead.
+    let seed_dir = match firmware {
+        Some(_) => {
+            let dir = seed_dir_for(&id);
+            super::seed::write(std::path::Path::new(&dir), &super::seed::SeedSpec {
+                instance_id:   id.clone(),
+                hostname:      super::seed::hostname_from(&req.name),
+                mac:           mac.clone(),
+                net:           super::seed::parse_ip_config(&ip_config),
+                root_password: req.root_password.clone(),
+                ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
+            })?;
+            Some(dir)
+        }
+        None => None,
+    };
+
     // 4. Spawn caiman-vmm with correct TAP
     let mut cmd = Command::new(VMM_BINARY);
-    cmd.arg("--kernel").arg(&kernel)
-        .arg("--mem-mib").arg(mem_mib.to_string())
+    cmd.arg("--mem-mib").arg(mem_mib.to_string())
         .arg("--cpus").arg(cpus.to_string())
         .arg("--tap").arg(&tap_name)
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(&id)
         .arg("--vm-name").arg(&req.name)
-        .arg("--cmdline").arg(&cmdline);
-
-    cmd.arg("--initrd").arg(&initrd);
-    if let Some(ref disk) = disk {
-        cmd.arg("--disk").arg(disk);
-    }
+        .arg("--mac").arg(&mac)
+        .arg("--uuid").arg(&state.uuid)
+        .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
+        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
     let log_path = format!("/var/lib/caiman/vms/{id}/console.log");
@@ -448,19 +579,30 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // virtio-net (:5) and carries ip_config when the tap was recreated.
     let cmdline = build_vm_cmdline(false, disk.is_some(), &ip_config);
 
+    // VMs created by older builds recorded an address the VMM never used
+    // (and not always a well-formed one); give those a real one now.
+    if !is_valid_mac(&state.mac) {
+        state.mac = mac_for(id);
+    }
+
+    // The seed written at creation is handed over again: same instance id, so
+    // cloud-init does not redo its first-boot work, and the guest keeps
+    // finding the datasource it was configured from.
+    let seed_dir = Some(seed_dir_for(id)).filter(|d| {
+        state.firmware.is_some() && std::path::Path::new(d).join("user-data").is_file()
+    });
+
     let mut cmd = Command::new(VMM_BINARY);
-    cmd.arg("--kernel").arg(&kernel)
-        .arg("--mem-mib").arg(mem_mib.to_string())
+    cmd.arg("--mem-mib").arg(mem_mib.to_string())
         .arg("--cpus").arg(cpus.to_string())
         .arg("--tap").arg(&tap)
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(id)
         .arg("--vm-name").arg(&state.name)
-        .arg("--cmdline").arg(&cmdline)
-        .arg("--initrd").arg(&initrd);
-    if let Some(ref d) = disk {
-        cmd.arg("--disk").arg(d);
-    }
+        .arg("--mac").arg(&state.mac)
+        .arg("--uuid").arg(&state.uuid)
+        .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
+        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
     let log_path = format!("{vm_dir}/console.log");
@@ -659,4 +801,63 @@ pub fn delete_vm(id: &str) -> Result<()> {
     }
     info!("VM {id} deleted");
     Ok(())
+}
+
+#[cfg(test)]
+mod boot_args_tests {
+    use super::*;
+
+    #[test]
+    fn kernel_boot_keeps_the_arguments_it_always_had() {
+        let a = boot_args(None, "/k", "/i", "console=ttyS0", Some("/d"), Some("/s")).unwrap();
+        assert_eq!(a, ["--kernel", "/k", "--cmdline", "console=ttyS0", "--initrd", "/i", "--disk", "/d"]);
+    }
+
+    #[test]
+    fn firmware_boot_passes_only_firmware_and_disk() {
+        let a = boot_args(Some("/fw"), "/k", "/i", "console=ttyS0", Some("/d"), Some("/s")).unwrap();
+        assert_eq!(a, ["--firmware", "/fw", "--disk", "/d", "--cloud-init", "/s"]);
+    }
+
+    #[test]
+    fn firmware_boot_without_a_disk_is_refused() {
+        assert!(boot_args(Some("/fw"), "/k", "/i", "", None, None).is_err());
+    }
+
+    #[test]
+    fn a_vm_id_maps_to_a_well_formed_unique_mac() {
+        assert_eq!(mac_for("vm-4c043917"), "02:ca:4c:04:39:17");
+        assert_eq!(mac_for("vm-00000a0b"), "02:ca:00:00:0a:0b");
+        assert!(is_valid_mac(&mac_for("something-else")));
+        assert_ne!(mac_for("vm-4c043917"), mac_for("vm-4c043918"));
+    }
+
+    #[test]
+    fn the_address_older_builds_recorded_is_recognised_as_broken() {
+        assert!(!is_valid_mac("02:aa:bb:00:4c:0"));
+        assert!(is_valid_mac("02:aa:bb:00:4c:00"));
+    }
+
+    #[test]
+    fn virtio_is_the_default_and_is_not_passed_on() {
+        assert_eq!(device_choice("disk bus", None, "nvme", false).unwrap(), None);
+        assert_eq!(device_choice("disk bus", Some("virtio"), "nvme", false).unwrap(), None);
+        assert!(device_args(None, None).is_empty());
+    }
+
+    #[test]
+    fn emulated_devices_need_firmware_boot_and_a_known_name() {
+        assert_eq!(device_choice("disk bus", Some("nvme"), "nvme", true).unwrap().as_deref(), Some("nvme"));
+        assert!(device_choice("disk bus", Some("nvme"), "nvme", false).is_err());
+        assert!(device_choice("network model", Some("rtl8139"), "e1000", true).is_err());
+        // Whatever reaches the command line is one of two fixed words.
+        assert!(device_choice("disk bus", Some("nvme --kernel /x"), "nvme", true).is_err());
+        assert_eq!(device_args(Some("nvme"), Some("e1000")), ["--disk-bus", "nvme", "--net-model", "e1000"]);
+    }
+
+    #[test]
+    fn default_firmware_is_resolved() {
+        assert_eq!(resolve_firmware("default"), DEFAULT_FIRMWARE);
+        assert_eq!(resolve_firmware("/x/fw"), "/x/fw");
+    }
 }
