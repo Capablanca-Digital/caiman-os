@@ -50,6 +50,10 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
 /// Firmware used when a request asks for `"default"`.
 pub const DEFAULT_FIRMWARE: &str = "/var/lib/caiman/firmware/CLOUDHV.fd";
 
+fn seed_dir_for(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/seed")
+}
+
 fn resolve_firmware(requested: &str) -> String {
     if requested.is_empty() || requested == "default" {
         DEFAULT_FIRMWARE.to_string()
@@ -69,12 +73,16 @@ fn boot_args(
     initrd: &str,
     cmdline: &str,
     disk: Option<&str>,
+    seed_dir: Option<&str>,
 ) -> Result<Vec<String>> {
     let mut a: Vec<String> = Vec::new();
     match firmware {
         Some(fw) => {
             let disk = disk.context("firmware boot needs a disk")?;
             a.extend(["--firmware".into(), fw.into(), "--disk".into(), disk.into()]);
+            if let Some(seed) = seed_dir {
+                a.extend(["--cloud-init".into(), seed.into()]);
+            }
         }
         None => {
             a.extend(["--kernel".into(), kernel.into()]);
@@ -99,6 +107,10 @@ pub struct CreateVmRequest {
     /// Boot the VM from its own disk through this firmware instead of a
     /// host-provided kernel. Either a path or `"default"`.
     pub firmware:   Option<String>,
+    /// Firmware boot only: root password to set in the guest at first boot.
+    pub root_password: Option<String>,
+    /// Firmware boot only: SSH public keys authorized for root.
+    pub ssh_keys:   Option<Vec<String>>,
     pub disk:       Option<String>,
     pub base_image: Option<String>,
     pub uplink:    Option<String>,
@@ -257,6 +269,24 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         build_vm_cmdline(root_disk, disk.is_some(), &ip_config)
     };
 
+    // A firmware guest takes no command line from us: its address, name and
+    // credentials go on the cloud-init seed disk instead.
+    let seed_dir = match firmware {
+        Some(_) => {
+            let dir = seed_dir_for(&id);
+            super::seed::write(std::path::Path::new(&dir), &super::seed::SeedSpec {
+                instance_id:   id.clone(),
+                hostname:      super::seed::hostname_from(&req.name),
+                mac:           mac.clone(),
+                net:           super::seed::parse_ip_config(&ip_config),
+                root_password: req.root_password.clone(),
+                ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
+            })?;
+            Some(dir)
+        }
+        None => None,
+    };
+
     // 4. Spawn caiman-vmm with correct TAP
     let mut cmd = Command::new(VMM_BINARY);
     cmd.arg("--mem-mib").arg(mem_mib.to_string())
@@ -265,7 +295,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(&id)
         .arg("--vm-name").arg(&req.name)
-        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref())?);
+        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     // Create PTY for serial console -- gives shell a real TTY
     let log_path = format!("/var/lib/caiman/vms/{id}/console.log");
@@ -492,6 +522,13 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // virtio-net (:5) and carries ip_config when the tap was recreated.
     let cmdline = build_vm_cmdline(false, disk.is_some(), &ip_config);
 
+    // The seed written at creation is handed over again: same instance id, so
+    // cloud-init does not redo its first-boot work, and the guest keeps
+    // finding the datasource it was configured from.
+    let seed_dir = Some(seed_dir_for(id)).filter(|d| {
+        state.firmware.is_some() && std::path::Path::new(d).join("user-data").is_file()
+    });
+
     let mut cmd = Command::new(VMM_BINARY);
     cmd.arg("--mem-mib").arg(mem_mib.to_string())
         .arg("--cpus").arg(cpus.to_string())
@@ -499,7 +536,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .arg("--uplink").arg(&uplink)
         .arg("--vm-id").arg(id)
         .arg("--vm-name").arg(&state.name)
-        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref())?);
+        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
     let vm_dir   = format!("/var/lib/caiman/vms/{id}");
     let log_path = format!("{vm_dir}/console.log");
@@ -706,19 +743,19 @@ mod boot_args_tests {
 
     #[test]
     fn kernel_boot_keeps_the_arguments_it_always_had() {
-        let a = boot_args(None, "/k", "/i", "console=ttyS0", Some("/d")).unwrap();
+        let a = boot_args(None, "/k", "/i", "console=ttyS0", Some("/d"), Some("/s")).unwrap();
         assert_eq!(a, ["--kernel", "/k", "--cmdline", "console=ttyS0", "--initrd", "/i", "--disk", "/d"]);
     }
 
     #[test]
     fn firmware_boot_passes_only_firmware_and_disk() {
-        let a = boot_args(Some("/fw"), "/k", "/i", "console=ttyS0", Some("/d")).unwrap();
-        assert_eq!(a, ["--firmware", "/fw", "--disk", "/d"]);
+        let a = boot_args(Some("/fw"), "/k", "/i", "console=ttyS0", Some("/d"), Some("/s")).unwrap();
+        assert_eq!(a, ["--firmware", "/fw", "--disk", "/d", "--cloud-init", "/s"]);
     }
 
     #[test]
     fn firmware_boot_without_a_disk_is_refused() {
-        assert!(boot_args(Some("/fw"), "/k", "/i", "", None).is_err());
+        assert!(boot_args(Some("/fw"), "/k", "/i", "", None, None).is_err());
     }
 
     #[test]
