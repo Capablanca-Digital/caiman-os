@@ -15,7 +15,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use anyhow::{Context, Result};
 use tracing::info;
 
-const TUNSETIFF: libc::c_ulong = 0x400454CA;
+const TUNSETIFF: u32 = 0x400454CA;
 const IFF_TAP:    i16 = 0x0002;
 const IFF_NO_PI:  i16 = 0x1000;
 
@@ -49,7 +49,7 @@ impl Tap {
         let copy_len = name_bytes.len().min(15);
         ifr.ifr_name[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
 
-        let rc = unsafe { libc::ioctl(file.as_raw_fd(), TUNSETIFF, &ifr as *const _) };
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), TUNSETIFF as _, &ifr as *const _) };
         if rc < 0 {
             anyhow::bail!("TUNSETIFF failed: {}", std::io::Error::last_os_error());
         }
