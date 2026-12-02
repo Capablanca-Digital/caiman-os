@@ -1,7 +1,14 @@
 import { useState, useEffect, useRef } from 'react'
 import { useApp } from '../store.jsx'
 import { C, Card, Bar, StatusDot, Badge, Btn } from '../components/UI.jsx'
-import { getActiveCluster } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+
+// The API decides what a token may do; this only keeps the dashboard from
+// offering actions it knows will be refused.
+function isAdmin() {
+  const cluster = getActiveCluster()
+  return decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+}
 
 // ── API helpers ───────────────────────────────────────────────────────────
 async function apiCall(method, path, body) {
@@ -37,7 +44,10 @@ const TEMPLATES = [
 function CreateVMModal({ onClose, onCreated }) {
   const [step, setStep]   = useState(1) // 1=template 2=config 3=creating
   const [tpl, setTpl]     = useState(null)
-  const [form, setForm]   = useState({ name: '', cpus: 2, mem: 2048, kernel: '/var/lib/caiman/kernels/vmlinuz', net_mode: 'nat' })
+  const [form, setForm]   = useState({
+    name: '', cpus: 2, mem: 2048, kernel: '/var/lib/caiman/kernels/vmlinuz', net_mode: 'nat',
+    boot: 'kernel', image: 'debian-12.img', disk_bus: 'virtio', net_model: 'virtio', password: '', ssh_key: '',
+  })
   const [error, setError] = useState('')
 
   const pick = (t) => {
@@ -51,13 +61,17 @@ function CreateVMModal({ onClose, onCreated }) {
     if (!form.name) { setError('Name is required'); return }
     setStep(3); setError('')
     try {
-      const vm = await apiCall('POST', '/api/vms', {
-        name:     form.name,
-        cpus:     Number(form.cpus),
-        memMib:   Number(form.mem),
-        kernel:   form.kernel,
-        netMode:  form.net_mode,
-      })
+      const body = { name: form.name, cpus: Number(form.cpus), memMib: Number(form.mem), netMode: form.net_mode }
+      if (form.boot === 'firmware') {
+        // The VM boots from its own disk: no kernel of ours, and its name,
+        // address and credentials reach it through cloud-init.
+        Object.assign(body, { firmware: 'default', baseImage: form.image.trim(), diskBus: form.disk_bus, netModel: form.net_model })
+        if (form.password) body.rootPassword = form.password
+        if (form.ssh_key.trim()) body.sshKeys = [form.ssh_key.trim()]
+      } else {
+        body.kernel = form.kernel
+      }
+      const vm = await apiCall('POST', '/api/vms', body)
       onCreated(vm)
       onClose()
     } catch(e) {
@@ -66,6 +80,14 @@ function CreateVMModal({ onClose, onCreated }) {
     }
   }
 
+  const lbl = { fontSize: 10, color: C.dim, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 6 }
+  const hint = { fontSize: 10, color: C.dim, marginTop: 5, lineHeight: 1.5 }
+  const choice = (field, value, label) => (
+    <button key={value} onClick={() => setForm(f => ({ ...f, [field]: value }))}
+      style={{ flex: 1, padding: '7px 0', background: form[field] === value ? '#22c55e22' : 'transparent', border: `1px solid ${form[field] === value ? C.g : C.brd}`, color: form[field] === value ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+      {label}
+    </button>
+  )
   const inp = { background: '#080c12', border: `1px solid ${C.brd}`, color: C.txt, padding: '8px 10px', fontSize: 12, outline: 'none', fontFamily: 'IBM Plex Mono, monospace', width: '100%', boxSizing: 'border-box', borderRadius: 3 }
 
   return (
@@ -120,9 +142,52 @@ function CreateVMModal({ onClose, onCreated }) {
                 </div>
               </div>
               <div>
-                <div style={{ fontSize: 10, color: C.dim, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 6 }}>Kernel</div>
-                <input style={inp} placeholder="/boot/vmlinuz" value={form.kernel} onChange={e => setForm(f => ({ ...f, kernel: e.target.value }))} />
+                <div style={lbl}>Boot from</div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {choice('boot', 'kernel', 'Caiman kernel')}
+                  {choice('boot', 'firmware', 'Its own disk (UEFI)')}
+                </div>
               </div>
+              {form.boot === 'kernel' && (
+                <div>
+                  <div style={lbl}>Kernel</div>
+                  <input style={inp} placeholder="/var/lib/caiman/kernels/vmlinuz" value={form.kernel} onChange={e => setForm(f => ({ ...f, kernel: e.target.value }))} />
+                </div>
+              )}
+              {form.boot === 'firmware' && (
+                <>
+                  <div>
+                    <div style={lbl}>Disk image</div>
+                    <input style={inp} placeholder="debian-12.img" value={form.image} onChange={e => setForm(f => ({ ...f, image: e.target.value }))} />
+                    <div style={hint}>A file in the image store, cloned for this VM and booted unmodified.</div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div>
+                      <div style={lbl}>Disk</div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {choice('disk_bus', 'virtio', 'virtio')}
+                        {choice('disk_bus', 'nvme', 'NVMe')}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={lbl}>Network card</div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {choice('net_model', 'virtio', 'virtio')}
+                        {choice('net_model', 'e1000', 'e1000')}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={hint}>virtio is fastest. NVMe and e1000 are for guests without virtio drivers, such as Windows or VMs imported from another hypervisor.</div>
+                  <div>
+                    <div style={lbl}>Root SSH public key (optional)</div>
+                    <input style={inp} placeholder="ssh-ed25519 AAAA..." value={form.ssh_key} onChange={e => setForm(f => ({ ...f, ssh_key: e.target.value }))} />
+                  </div>
+                  <div>
+                    <div style={lbl}>Root password (optional)</div>
+                    <input style={inp} type="password" autoComplete="new-password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
+                  </div>
+                </>
+              )}
               <div>
                 <div style={{ fontSize: 10, color: C.dim, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 6 }}>Network</div>
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -227,7 +292,10 @@ function VMDetail({ vm, onAction, onClose }) {
         </div>
 
         {/* Action buttons */}
-        <div style={{ display: 'flex', gap: 6 }}>
+        {!isAdmin() && (
+          <div style={{ fontSize: 11, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>Read-only access: sign in as administrator to operate this VM.</div>
+        )}
+        <div style={{ display: isAdmin() ? 'flex' : 'none', gap: 6 }}>
           {vm.status === 'RUNNING' || vm.status === 'BOOTING' ? (
             <>
               <button onClick={() => action('stop')} disabled={loading}
@@ -258,7 +326,7 @@ function VMDetail({ vm, onAction, onClose }) {
 
       {/* Tabs */}
       <div style={{ display: 'flex', borderBottom: `1px solid ${C.brd}`, flexShrink: 0 }}>
-        {['overview', 'console', 'snapshots'].map(t => (
+        {['overview', 'console', 'snapshots'].filter(t => t !== 'console' || isAdmin()).map(t => (
           <button key={t} onClick={() => setTab(t)}
             style={{ flex: 1, padding: '9px 0', background: 'none', border: 'none', borderBottom: tab === t ? `2px solid ${C.g}` : '2px solid transparent', color: tab === t ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
             {t}
@@ -456,10 +524,17 @@ export default function VMs() {
             placeholder="Search..." style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 9px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, width: 120, outline: 'none', borderRadius: 3 }} />
           <div style={{ flex: 1 }} />
           <div style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>{running}/{vms.length}</div>
-          <button onClick={() => setCreate(true)}
-            style={{ background: C.g, border: 'none', color: '#000', padding: '6px 12px', cursor: 'pointer', fontSize: 11, fontWeight: 700, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
-            + New
-          </button>
+          {isAdmin() ? (
+            <button onClick={() => setCreate(true)}
+              style={{ background: C.g, border: 'none', color: '#000', padding: '6px 12px', cursor: 'pointer', fontSize: 11, fontWeight: 700, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              + New
+            </button>
+          ) : (
+            <span title="Sign in as administrator to create or change VMs"
+              style={{ border: `1px solid ${C.brd}`, color: C.dim, padding: '5px 10px', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              read-only
+            </span>
+          )}
         </div>
 
         {/* Filter tabs */}
