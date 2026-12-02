@@ -66,9 +66,41 @@ pub async fn del(vm_id: &str, _ifname: &str) -> Result<()> {
     Ok(())
 }
 
+/// Name of a VM's tap device: `caim` plus the last eight characters of its
+/// id. This must be the name caiman-api gives caiman-vmm with `--tap`: the
+/// VMM opens the device by name, and one that does not exist yet is created
+/// on the spot, outside the bridge, leaving the VM with no network.
+///
+/// The tail of the id is the part that differs between VMs (`vm-4c043917`),
+/// and the result fits in the 15 characters an interface name may have.
 pub fn tap_name(vm_id: &str) -> String {
-    let short = &vm_id[..vm_id.len().min(8)];
+    let start = vm_id.len().saturating_sub(8);
+    // Ids are ASCII; fall back to the whole id rather than split a character.
+    let short = vm_id.get(start..).unwrap_or(vm_id);
     format!("caim{short}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tap_name;
+
+    #[test]
+    fn tap_name_is_the_one_caiman_api_passes_to_the_vmm() {
+        // api/src/vm/runner.rs: format!("caim{}", &vm_id[vm_id.len().saturating_sub(8)..])
+        assert_eq!(tap_name("vm-f20bfaeb"), "caimf20bfaeb");
+        assert_eq!(tap_name("vm-19eab594"), "caim19eab594");
+    }
+
+    #[test]
+    fn vms_do_not_share_a_tap() {
+        assert_ne!(tap_name("vm-f20bfaeb"), tap_name("vm-f20bf111"));
+    }
+
+    #[test]
+    fn short_ids_and_long_ids_fit_an_interface_name() {
+        assert_eq!(tap_name("7"), "caim7");
+        assert!(tap_name("a-very-long-identifier-indeed").len() <= 15);
+    }
 }
 
 pub fn get_vm_ip(vm_id: &str) -> Option<String> {
