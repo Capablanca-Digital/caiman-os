@@ -1,0 +1,35 @@
+#!/bin/sh
+# What a console shows instead of a bare login prompt.
+#
+# Booted with caiman.mode=install: the installer, once, on the console where
+# someone asks for it. Booted with caiman.mode=live: a root shell, since the
+# live system has no password to ask for. Otherwise (an installed node): the
+# normal login.
+LOCK=/run/caiman-install.lock
+
+if grep -q 'caiman.mode=install' /proc/cmdline; then
+    # A machine can have a screen and a serial line, and only the person
+    # installing knows which one they are looking at: every console offers
+    # the installer, and it runs on the one where someone answers.
+    echo
+    echo "Caiman OS $(cat /etc/caiman/version 2>/dev/null) installer"
+    printf 'Press Enter to install from this console. '
+    read -r _
+    if mkdir "$LOCK" 2>/dev/null; then
+        /usr/local/sbin/caiman-install
+        echo
+        echo "This is a root shell on the live system."
+        echo "Run 'caiman-install' to start the installer again, 'reboot' to restart."
+        # The lock stays: a second console must not start a second install.
+        exec /bin/login -f root
+    fi
+    echo
+    echo "The installer is already running on another console."
+    exec sleep 3600
+fi
+
+if grep -q 'caiman.mode=live' /proc/cmdline; then
+    exec /bin/login -f root
+fi
+
+exec /bin/login

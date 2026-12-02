@@ -1,320 +1,254 @@
 #!/usr/bin/env bash
-# ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — ISO Builder
-#  Builds a bootable ISO based on Alpine Linux
+# Build the Caiman OS installer ISO.
 #
-#  Usage: sudo ./iso/scripts/build-iso.sh [version]
-#  Output: caiman-os-<version>-x86_64.iso
+#   sudo iso/scripts/build-iso.sh [version]
 #
-#  Requirements (Ubuntu/Debian):
-#    apt-get install -y xorriso grub-efi-amd64-bin grub-pc-bin \
-#                       mtools squashfs-tools curl
+# The ISO boots a complete Caiman OS node from RAM: an Alpine Linux system
+# with a bare-metal kernel, the Caiman binaries (static, so they run on
+# Alpine's musl), the dashboard, and the UEFI firmware VMs boot with. The
+# installer copies that same running system to a disk, so what is tested live
+# is what gets installed, and installing needs neither the ISO mounted nor a
+# network.
 #
-#  Requirements (CentOS/RHEL):
-#    dnf install -y xorriso grub2-efi-x64 grub2-tools squashfs-tools curl
-# ═══════════════════════════════════════════════════════════════════════════
-
+# Needs, on the build host (x86_64, as root):
+#   - Rust with the x86_64-unknown-linux-musl target, and musl-gcc
+#   - xorriso, mtools, cpio, curl, and GRUB's BIOS and EFI modules
+#   - to build the firmware (unless FIRMWARE_DIR already has it):
+#     gcc g++ make nasm iasl python3 git and the libuuid headers
+#
+#   Debian/Ubuntu:
+#     apt-get install -y musl-tools xorriso mtools cpio curl grub-pc-bin \
+#         grub-efi-amd64-bin grub-common build-essential nasm acpica-tools \
+#         uuid-dev python3 git
+#     rustup target add x86_64-unknown-linux-musl
+#
+# Environment:
+#   FIRMWARE_DIR   directory holding CAIMAN-UEFI.fd and CAIMAN-UEFI-compat.fd;
+#                  whichever is missing is built with firmware/build-cloudhv.sh
+#   WORK           scratch directory (default /var/tmp/caiman-iso-build)
+#   OUT            where the ISO is written (default: current directory)
+#   ALPINE_BRANCH  Alpine release branch (default v3.21)
 set -euo pipefail
 
-VERSION="${1:-1.3.0}"
-ARCH="x86_64"
-ISO_NAME="caiman-os-${VERSION}-${ARCH}.iso"
-WORK_DIR="/tmp/caiman-iso-build"
-ISO_ROOT="$WORK_DIR/iso"
-ALPINE_VERSION="3.19"
-ALPINE_MINI="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/x86_64/alpine-minirootfs-${ALPINE_VERSION}.5-x86_64.tar.gz"
-ALPINE_KERNEL="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/x86_64/alpine-virt-${ALPINE_VERSION}.5-x86_64.iso"
+VERSION=${1:-dev}
+ARCH=x86_64
+ALPINE_BRANCH=${ALPINE_BRANCH:-v3.21}
+ALPINE_MIRROR=${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+WORK=${WORK:-/var/tmp/caiman-iso-build}
+OUT=${OUT:-$PWD}
+TARGET=x86_64-unknown-linux-musl
 
-BRT='\033[38;2;22;163;74m'; GRN='\033[38;2;76;175;80m'
-DIM='\033[38;2;71;85;105m'; RED='\033[38;2;220;38;38m'; NC='\033[0m'
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+ISO_DIR=$REPO/iso
+ROOTFS=$WORK/rootfs
+ISO_ROOT=$WORK/iso
+ISO_NAME=caiman-os-$VERSION-$ARCH.iso
 
-step() { echo -e "\n${BRT}━━ $1${NC}"; }
-ok()   { echo -e "  ${GRN}✓${NC} $1"; }
-die()  { echo -e "  ${RED}✗${NC} $1"; exit 1; }
+step() { printf '\n== %s\n' "$1"; }
+ok()   { printf '   ok: %s\n' "$1"; }
+die()  { printf '   error: %s\n' "$1" >&2; exit 1; }
 
-echo -e "\n${BRT}🐊 Building Caimán OS ${VERSION} ISO${NC}\n"
+[[ $EUID -eq 0 ]] || die "run as root (it creates device nodes and a chroot)"
+[[ $(uname -m) == x86_64 ]] || die "the build host must be x86_64"
 
-[[ $EUID -eq 0 ]] || die "Run as root: sudo $0"
+# ---------------------------------------------------------------------------
+step "Checking tools"
 
-# ── Dependencies ──────────────────────────────────────────────────────────
-step "Checking dependencies"
+GRUB_MKRESCUE=$(command -v grub-mkrescue || command -v grub2-mkrescue || true)
+missing=()
+for tool in curl cpio gzip tar xorriso mformat sha256sum cargo musl-gcc; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+done
+[[ -n $GRUB_MKRESCUE ]] || missing+=("grub-mkrescue")
+(( ${#missing[@]} == 0 )) || die "missing tools: ${missing[*]} (see the header of this script)"
 
-# Install missing deps automatically
-if command -v dnf &>/dev/null || command -v yum &>/dev/null; then
-    PKG="dnf"
-    command -v dnf &>/dev/null || PKG="yum"
-    $PKG install -y -q xorriso grub2-efi-x64-modules grub2-tools-extra         squashfs-tools curl mtools 2>/dev/null || true
-    # grub-mkstandalone is in grub2-tools-extra on CentOS
-    # symlink if needed
-    if ! command -v grub-mkstandalone &>/dev/null; then
-        ln -sf /usr/bin/grub2-mkstandalone /usr/local/bin/grub-mkstandalone 2>/dev/null || true
+# grub-mkrescue silently builds an ISO for only the platforms whose modules
+# it finds; insist on both so the ISO boots on BIOS and on UEFI machines.
+GRUB_LIB=""
+for d in /usr/lib/grub /usr/lib64/grub /usr/share/grub2 /usr/lib/grub2; do
+    [[ -d $d/x86_64-efi && -d $d/i386-pc ]] && GRUB_LIB=$d && break
+done
+[[ -n $GRUB_LIB ]] || die "GRUB modules for i386-pc and x86_64-efi not found (grub-pc-bin and grub-efi-amd64-bin)"
+
+rustup target list --installed 2>/dev/null | grep -qx "$TARGET" \
+    || die "Rust target $TARGET is not installed: rustup target add $TARGET"
+ok "tools present, GRUB modules in $GRUB_LIB"
+
+# ---------------------------------------------------------------------------
+step "Building Caiman binaries (static, $TARGET)"
+
+# What a node needs to run VMs. The other workspace members are not part of
+# the installed system yet.
+BINARIES=(caiman-vmm caiman-api caiman-cni)
+PACKAGES=()
+for b in "${BINARIES[@]}"; do PACKAGES+=(-p "$b"); done
+
+(
+    cd "$REPO"
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+    export CC_x86_64_unknown_linux_musl=musl-gcc
+    # Without this a "musl" binary can still be dynamically linked.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+    cargo build --release --target "$TARGET" "${PACKAGES[@]}"
+)
+BIN_DIR=$REPO/target/$TARGET/release
+for b in "${BINARIES[@]}"; do
+    [[ -x $BIN_DIR/$b ]] || die "$b was not built"
+    # A dynamically linked binary names its interpreter; Alpine has no glibc
+    # loader, so such a binary would not start on the node.
+    if grep -aq '/lib64/ld-linux' "$BIN_DIR/$b"; then
+        die "$b is linked against glibc and would not run on Alpine"
     fi
-elif command -v apt-get &>/dev/null; then
-    apt-get install -y -qq xorriso grub-efi-amd64-bin grub-pc-bin         squashfs-tools mtools curl isolinux 2>/dev/null || true
-fi
-
-for cmd in xorriso mksquashfs curl; do
-    command -v "$cmd" &>/dev/null || die "$cmd not found"
+    ok "$b ($(du -h "$BIN_DIR/$b" | cut -f1))"
 done
 
-# grub-mkstandalone or grub2-mkstandalone
-GRUB_MKSTANDALONE=$(command -v grub-mkstandalone || command -v grub2-mkstandalone || echo "")
-[ -n "$GRUB_MKSTANDALONE" ] || die "grub-mkstandalone not found — dnf install grub2-tools-extra"
-ok "All dependencies present"
+# ---------------------------------------------------------------------------
+step "UEFI firmware for guests"
 
-# ── Prepare directories ───────────────────────────────────────────────────
-step "Preparing build directory"
-
-rm -rf "$WORK_DIR"
-mkdir -p "$ISO_ROOT"/{boot,bin,lib}
-mkdir -p "$ISO_ROOT/boot/grub"
-mkdir -p "$WORK_DIR/rootfs"
-ok "Build directory: $WORK_DIR"
-
-# ── Download Alpine kernel + initramfs ────────────────────────────────────
-step "Downloading Alpine Linux kernel"
-
-ALPINE_ISO_CACHE="/tmp/alpine-virt.iso"
-if [[ ! -f "$ALPINE_ISO_CACHE" ]]; then
-    echo -e "  ${DIM}Downloading Alpine virt ISO...${NC}"
-    curl -fsSL -o "$ALPINE_ISO_CACHE" "$ALPINE_KERNEL"
-fi
-
-# Mount Alpine ISO to extract kernel + initramfs
-ALPINE_MOUNT="/tmp/alpine-mount"
-mkdir -p "$ALPINE_MOUNT"
-mount -o loop "$ALPINE_ISO_CACHE" "$ALPINE_MOUNT"
-
-cp "$ALPINE_MOUNT/boot/vmlinuz-virt"       "$ISO_ROOT/boot/vmlinuz"
-cp "$ALPINE_MOUNT/boot/initramfs-virt"     "$ISO_ROOT/boot/initramfs-alpine.img"
-umount "$ALPINE_MOUNT"
-ok "Kernel: $(du -sh $ISO_ROOT/boot/vmlinuz | cut -f1)"
-
-# ── Download Alpine minirootfs ────────────────────────────────────────────
-step "Building rootfs"
-
-echo -e "  ${DIM}Downloading Alpine minirootfs...${NC}"
-curl -fsSL -o "$WORK_DIR/alpine-rootfs.tar.gz" "$ALPINE_MINI"
-tar -xzf "$WORK_DIR/alpine-rootfs.tar.gz" -C "$WORK_DIR/rootfs/"
-ok "Alpine base extracted"
-
-# Install packages into rootfs
-cat > "$WORK_DIR/rootfs/etc/resolv.conf" << 'EOF'
-nameserver 1.1.1.1
-nameserver 8.8.8.8
-EOF
-
-chroot "$WORK_DIR/rootfs" /bin/sh << 'CHROOT'
-apk update --quiet
-apk add --quiet --no-cache \
-    busybox-openrc \
-    openrc \
-    bash \
-    parted \
-    e2fsprogs \
-    dosfstools \
-    grub \
-    grub-efi \
-    efibootmgr \
-    dhcpcd \
-    openssh \
-    curl \
-    iproute2 \
-    iptables \
-    nginx \
-    ca-certificates
-
-# Enable services
-rc-update add nginx default 2>/dev/null || true
-rc-update add sshd default 2>/dev/null || true
-rc-update add dhcpcd default 2>/dev/null || true
-CHROOT
-
-ok "Alpine packages installed"
-
-# ── Copy Caimán OS binaries ───────────────────────────────────────────────
-step "Adding Caimán OS binaries"
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-
-# Build binaries if not present
-if [[ ! -f "$REPO_ROOT/target/release/caiman-vmm" ]]; then
-    echo -e "  ${DIM}Building Rust binaries...${NC}"
-    cd "$REPO_ROOT"
-    cargo build --release --workspace
-fi
-
-for bin in caiman-vmm caiman-api caiman-drs caiman-bts caiman-mcp \
-           caiman-storage caiman-gpu caiman-livemig caiman; do
-    src="$REPO_ROOT/target/release/$bin"
-    if [[ -f "$src" ]]; then
-        cp "$src" "$WORK_DIR/rootfs/usr/local/bin/$bin"
-        chmod +x "$WORK_DIR/rootfs/usr/local/bin/$bin"
-        cp "$src" "$ISO_ROOT/bin/$bin"
-        echo -e "  ${GRN}✓${NC} $bin  ($(du -sh $src | cut -f1))"
+FIRMWARE_DIR=${FIRMWARE_DIR:-$WORK/firmware}
+mkdir -p "$FIRMWARE_DIR"
+for variant in stock compat; do
+    case $variant in stock) fw=CAIMAN-UEFI.fd ;; compat) fw=CAIMAN-UEFI-compat.fd ;; esac
+    if [[ ! -s $FIRMWARE_DIR/$fw ]]; then
+        echo "   building $fw (this takes several minutes)"
+        (cd "$FIRMWARE_DIR" && WORK="$WORK/edk2" OUT="$FIRMWARE_DIR" "$REPO/firmware/build-cloudhv.sh" "$variant")
     fi
+    [[ -s $FIRMWARE_DIR/$fw ]] || die "$fw is missing"
+    ok "$fw"
 done
 
-# ── Copy installer ────────────────────────────────────────────────────────
-step "Adding installer"
+# ---------------------------------------------------------------------------
+step "Alpine root filesystem ($ALPINE_BRANCH)"
 
-cp "$SCRIPT_DIR/../installer/caiman-install.sh" \
-   "$WORK_DIR/rootfs/usr/local/bin/caiman-install"
-chmod +x "$WORK_DIR/rootfs/usr/local/bin/caiman-install"
+DASHBOARD=$REPO/caiman-ui/dist
+[[ -f $DASHBOARD/index.html ]] || die "dashboard bundle not found in caiman-ui/dist"
 
-# Auto-start installer on boot
-cat > "$WORK_DIR/rootfs/etc/profile.d/caiman-installer.sh" << 'EOF'
-#!/bin/sh
-# Auto-start installer if caiman.mode=install in cmdline
-if grep -q "caiman.mode=install" /proc/cmdline 2>/dev/null; then
-    /usr/local/bin/caiman-install
-fi
-EOF
-
-# ── OpenRC service for Caimán ─────────────────────────────────────────────
-cat > "$WORK_DIR/rootfs/etc/init.d/caiman-api" << 'EOF'
-#!/sbin/openrc-run
-name="caiman-api"
-description="Caimán OS API server"
-command="/usr/local/bin/caiman-api"
-pidfile="/var/run/caiman-api.pid"
-command_background=true
-output_log="/var/log/caiman-api.log"
-
-depend() {
-    need net
+cleanup() {
+    for m in dev/pts dev proc sys; do
+        mountpoint -q "$ROOTFS/$m" 2>/dev/null && umount -l "$ROOTFS/$m" || true
+    done
 }
+trap cleanup EXIT
+cleanup
+rm -rf "$ROOTFS" "$ISO_ROOT"
+mkdir -p "$ROOTFS" "$ISO_ROOT/boot/grub" "$WORK/dl"
+
+# The release index names the current point release and its checksum.
+RELEASES=$ALPINE_MIRROR/$ALPINE_BRANCH/releases/$ARCH
+curl -fsSL -o "$WORK/dl/latest-releases.yaml" "$RELEASES/latest-releases.yaml"
+read -r MINIROOTFS MINIROOTFS_SHA < <(awk '
+    /^-/                      { file = ""; sha = "" }
+    /^[ ]+file:/              { file = $2 }
+    /^[ ]+sha256:/            { sha = $2 }
+    file ~ /^alpine-minirootfs-/ && sha != "" { print file, sha; exit }
+' "$WORK/dl/latest-releases.yaml")
+[[ -n ${MINIROOTFS:-} && -n ${MINIROOTFS_SHA:-} ]] || die "could not find the minirootfs in latest-releases.yaml"
+if ! echo "$MINIROOTFS_SHA  $WORK/dl/$MINIROOTFS" | sha256sum -c --status 2>/dev/null; then
+    curl -fsSL -o "$WORK/dl/$MINIROOTFS" "$RELEASES/$MINIROOTFS"
+    echo "$MINIROOTFS_SHA  $WORK/dl/$MINIROOTFS" | sha256sum -c --status || die "checksum mismatch for $MINIROOTFS"
+fi
+tar -xzf "$WORK/dl/$MINIROOTFS" -C "$ROOTFS"
+ok "$MINIROOTFS (checksum verified)"
+
+cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
+printf '%s\n' "$ALPINE_MIRROR/$ALPINE_BRANCH/main" "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
+    > "$ROOTFS/etc/apk/repositories"
+
+mount -t proc proc "$ROOTFS/proc"
+mount -t sysfs sys "$ROOTFS/sys"
+mount --bind /dev "$ROOTFS/dev"
+mount --bind /dev/pts "$ROOTFS/dev/pts"
+
+# linux-firmware-none first: it satisfies the kernel's firmware dependency
+# without pulling in several hundred megabytes of blobs. Cards that need
+# firmware to work are a known gap of this image.
+chroot "$ROOTFS" /sbin/apk add --no-cache --quiet linux-firmware-none
+chroot "$ROOTFS" /sbin/apk add --no-cache --quiet \
+    alpine-base openrc busybox-openrc busybox-mdev-openrc \
+    linux-lts mkinitfs kmod \
+    bash tar xz util-linux parted e2fsprogs dosfstools \
+    grub grub-efi grub-bios \
+    iproute2 iptables openssh chrony curl ca-certificates nginx
+ok "packages installed"
+
+KVER=$(ls "$ROOTFS/lib/modules" | head -n1)
+[[ -n $KVER && -f $ROOTFS/boot/vmlinuz-lts ]] || die "the kernel was not installed"
+ok "kernel $KVER"
+
+# ---------------------------------------------------------------------------
+step "Caiman system files"
+
+install -d "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/caiman" \
+    "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks} \
+    "$ROOTFS/var/www/caiman-ui" "$ROOTFS/var/log/caiman"
+for b in "${BINARIES[@]}"; do
+    install -m 755 "$BIN_DIR/$b" "$ROOTFS/usr/local/bin/$b"
+done
+install -m 644 "$FIRMWARE_DIR/CAIMAN-UEFI.fd" "$FIRMWARE_DIR/CAIMAN-UEFI-compat.fd" \
+    "$ROOTFS/var/lib/caiman/firmware/"
+cp -r "$DASHBOARD"/. "$ROOTFS/var/www/caiman-ui/"
+
+# Everything under iso/rootfs is copied over the root filesystem as is.
+cp -a "$ISO_DIR/rootfs/." "$ROOTFS/"
+install -m 755 "$ISO_DIR/installer/caiman-install.sh" "$ROOTFS/usr/local/sbin/caiman-install"
+chmod 755 "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/etc/init.d/caiman-*
+
+echo "$VERSION" > "$ROOTFS/etc/caiman/version"
+cat > "$ROOTFS/etc/os-release" <<EOF
+NAME="Caiman OS"
+ID=caiman
+ID_LIKE=alpine
+VERSION_ID=$VERSION
+PRETTY_NAME="Caiman OS $VERSION"
+HOME_URL="https://caimanos.com"
 EOF
-chmod +x "$WORK_DIR/rootfs/etc/init.d/caiman-api"
-ok "Installer and services added"
+echo "caiman-live" > "$ROOTFS/etc/hostname"
+printf 'Caiman OS %s (\\n) (\\l)\n\n' "$VERSION" > "$ROOTFS/etc/issue"
 
-# ── Build initramfs ───────────────────────────────────────────────────────
-step "Building initramfs"
+# The kernel runs /init from an initramfs; this one is the whole system.
+ln -sf /sbin/init "$ROOTFS/init"
+: > "$ROOTFS/etc/fstab"
 
-# Create custom initramfs that includes our rootfs
-cd "$WORK_DIR/rootfs"
-find . | cpio -H newc -o | gzip -9 > "$ISO_ROOT/boot/initramfs.img"
-ok "Initramfs: $(du -sh $ISO_ROOT/boot/initramfs.img | cut -f1)"
+# Services. The live system and the installed one share these; the few that
+# only make sense on a disk are enabled by the installer.
+enable() { chroot "$ROOTFS" /sbin/rc-update add "$1" "$2" >/dev/null; }
+for s in devfs dmesg mdev hwdrivers;          do enable "$s" sysinit; done
+for s in modules sysctl hostname bootmisc syslog networking; do enable "$s" boot; done
+enable caiman-host boot
+for s in sshd chronyd nginx caiman-api;       do enable "$s" default; done
+for s in killprocs savecache;                 do enable "$s" shutdown; done
+rm -f "$ROOTFS/etc/nginx/http.d/default.conf"
+ok "binaries, firmware, dashboard and services in place"
 
-# ── GRUB config ───────────────────────────────────────────────────────────
-step "Configuring bootloader"
+# ---------------------------------------------------------------------------
+step "Packing the live system"
 
-cp "$SCRIPT_DIR/../grub/grub.cfg" "$ISO_ROOT/boot/grub/grub.cfg"
-ok "GRUB config installed"
+cleanup
+rm -f "$ROOTFS/etc/resolv.conf"
+rm -rf "$ROOTFS"/var/cache/apk/* "$ROOTFS"/tmp/*
+# init needs a console before anything has mounted devtmpfs.
+[[ -e $ROOTFS/dev/console ]] || mknod -m 600 "$ROOTFS/dev/console" c 5 1
+[[ -e $ROOTFS/dev/null ]]    || mknod -m 666 "$ROOTFS/dev/null" c 1 3
 
-# ── Build GRUB EFI image ──────────────────────────────────────────────────
-$GRUB_MKSTANDALONE \
-    --format=x86_64-efi \
-    --output="$ISO_ROOT/boot/grub/efiboot.img" \
-    --modules="part_gpt part_msdos fat iso9660 all_video" \
-    "boot/grub/grub.cfg=$ISO_ROOT/boot/grub/grub.cfg"
-ok "GRUB EFI image built"
+cp "$ROOTFS/boot/vmlinuz-lts" "$ISO_ROOT/boot/vmlinuz"
+(cd "$ROOTFS" && find . -print0 | cpio --null -o -H newc --quiet | gzip -6) > "$ISO_ROOT/boot/initramfs.gz"
+ok "kernel $(du -h "$ISO_ROOT/boot/vmlinuz" | cut -f1), system image $(du -h "$ISO_ROOT/boot/initramfs.gz" | cut -f1)"
 
-# ── Pack ISO ──────────────────────────────────────────────────────────────
-step "Creating ISO"
+sed "s/@VERSION@/$VERSION/g" "$ISO_DIR/grub/grub.cfg" > "$ISO_ROOT/boot/grub/grub.cfg"
 
-# ── Copy syslinux from Alpine for BIOS boot ────────────────────────────
-ALPINE_ISO_CACHED="/tmp/alpine-virt.iso"
-SYSLINUX_SRC="/tmp/alpine-syslinux"
-mkdir -p "$SYSLINUX_SRC"
+# ---------------------------------------------------------------------------
+step "Creating the ISO"
 
-if [[ -f "$ALPINE_ISO_CACHED" ]]; then
-    ALPINE_MNT="/tmp/alpine-mnt-$$"
-    mkdir -p "$ALPINE_MNT"
-    mount -o loop "$ALPINE_ISO_CACHED" "$ALPINE_MNT" 2>/dev/null || true
-    if [[ -d "$ALPINE_MNT/boot/syslinux" ]]; then
-        cp "$ALPINE_MNT"/boot/syslinux/*.bin            "$ALPINE_MNT"/boot/syslinux/*.c32            "$SYSLINUX_SRC/" 2>/dev/null || true
-    fi
-    umount "$ALPINE_MNT" 2>/dev/null || true
-    rmdir "$ALPINE_MNT"
-fi
+mkdir -p "$OUT"
+# One image for both: BIOS (El Torito and MBR) and UEFI (an EFI partition).
+"$GRUB_MKRESCUE" --output="$OUT/$ISO_NAME" "$ISO_ROOT" -- -volid CAIMAN >"$WORK/mkrescue.log" 2>&1 \
+    || { tail -n 20 "$WORK/mkrescue.log"; die "grub-mkrescue failed"; }
+BOOT_REPORT=$(xorriso -indev "$OUT/$ISO_NAME" -report_el_torito plain 2>/dev/null || true)
+grep -q 'UEFI' <<<"$BOOT_REPORT" || die "the ISO has no UEFI boot entry"
+grep -q 'BIOS' <<<"$BOOT_REPORT" || die "the ISO has no BIOS boot entry"
 
-# Create syslinux config for BIOS boot
-mkdir -p "$ISO_ROOT/boot/syslinux"
-if [[ -d "$SYSLINUX_SRC" ]] && ls "$SYSLINUX_SRC"/*.bin &>/dev/null; then
-    cp "$SYSLINUX_SRC"/*.bin "$SYSLINUX_SRC"/*.c32        "$ISO_ROOT/boot/syslinux/" 2>/dev/null || true
-    ISOHDPFX="$ISO_ROOT/boot/syslinux/isohdpfx.bin"
-    ISOLINUX="boot/syslinux/isolinux.bin"
-else
-    # Fallback: use system syslinux if available
-    SYSLINUX_DATA=$(find /usr -name "isolinux.bin" 2>/dev/null | head -1)
-    if [[ -n "$SYSLINUX_DATA" ]]; then
-        cp "$(dirname $SYSLINUX_DATA)"/*.bin            "$(dirname $SYSLINUX_DATA)"/*.c32            "$ISO_ROOT/boot/syslinux/" 2>/dev/null || true
-    fi
-    ISOHDPFX="$ISO_ROOT/boot/syslinux/isohdpfx.bin"
-    ISOLINUX="boot/syslinux/isolinux.bin"
-fi
-
-cat > "$ISO_ROOT/boot/syslinux/isolinux.cfg" << 'SYSEOF'
-DEFAULT caiman
-LABEL caiman
-  MENU LABEL Install Caiman OS
-  LINUX /boot/vmlinuz
-  APPEND quiet console=ttyS0,115200 caiman.mode=install
-  INITRD /boot/initramfs.img
-LABEL live
-  MENU LABEL Live (no install)
-  LINUX /boot/vmlinuz
-  APPEND quiet console=ttyS0,115200 caiman.mode=live
-  INITRD /boot/initramfs.img
-SYSEOF
-
-# ── Build hybrid BIOS+UEFI ISO ─────────────────────────────────────────
-if [[ -f "$ISOHDPFX" ]]; then
-    xorriso -as mkisofs \
-        -iso-level 3 \
-        -full-iso9660-filenames \
-        -volid "CAIMAN${VERSION//./}" \
-        -isohybrid-mbr "$ISOHDPFX" \
-        -b boot/syslinux/isolinux.bin \
-        -c boot/syslinux/boot.cat \
-        -no-emul-boot \
-        -boot-load-size 4 \
-        -boot-info-table \
-        -eltorito-alt-boot \
-        -e boot/grub/efiboot.img \
-        -no-emul-boot \
-        -isohybrid-gpt-basdat \
-        -append_partition 2 0xef "$ISO_ROOT/boot/grub/efiboot.img" \
-        -output "$ISO_NAME" \
-        "$ISO_ROOT"
-else
-    # EFI only fallback
-    xorriso -as mkisofs \
-        -iso-level 3 \
-        -full-iso9660-filenames \
-        -volid "CAIMAN${VERSION//./}" \
-        -eltorito-alt-boot \
-        -e boot/grub/efiboot.img \
-        -no-emul-boot \
-        -isohybrid-gpt-basdat \
-        -append_partition 2 0xef "$ISO_ROOT/boot/grub/efiboot.img" \
-        -output "$ISO_NAME" \
-        "$ISO_ROOT"
-fi
-
-ISO_SIZE=$(du -sh "$ISO_NAME" | cut -f1)
-ISO_SHA=$(sha256sum "$ISO_NAME" | cut -d' ' -f1)
-
-ok "ISO created: $ISO_NAME ($ISO_SIZE)"
-ok "SHA256: $ISO_SHA"
-
-echo "$ISO_SHA  $ISO_NAME" > "${ISO_NAME}.sha256"
-ok "Checksum saved: ${ISO_NAME}.sha256"
-
-# ── Done ─────────────────────────────────────────────────────────────────
-echo ""
-echo -e "${BRT}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${BRT}  🐊 Caimán OS ${VERSION} ISO ready!${NC}"
-echo ""
-echo -e "  ${GRN}File:${NC}    $(pwd)/$ISO_NAME"
-echo -e "  ${GRN}Size:${NC}    $ISO_SIZE"
-echo -e "  ${GRN}SHA256:${NC}  $ISO_SHA"
-echo ""
-echo -e "  ${DIM}Flash to USB:${NC}"
-echo -e "  dd if=$ISO_NAME of=/dev/sdX bs=4M status=progress"
-echo ""
-echo -e "  ${DIM}Or test with QEMU:${NC}"
-echo -e "  qemu-system-x86_64 -cdrom $ISO_NAME -m 4G -enable-kvm"
-echo -e "${BRT}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+(cd "$OUT" && sha256sum "$ISO_NAME" > "$ISO_NAME.sha256")
+ok "$OUT/$ISO_NAME ($(du -h "$OUT/$ISO_NAME" | cut -f1))"
+echo
+echo "Write it to a USB drive:  dd if=$ISO_NAME of=/dev/sdX bs=4M conv=fsync status=progress"

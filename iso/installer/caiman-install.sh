@@ -1,460 +1,319 @@
-#!/bin/sh
-# ==========================================================================
-#  Caiman OS Installer v1.2.0
-#  Named after the Cuban crocodile. Built for the cloud.
-#  Supports: x86_64, aarch64 (ARM) -- any PC, Mac Mini, Raspberry Pi
-# ==========================================================================
+#!/bin/bash
+# Caiman OS installer.
+#
+# Runs on the live system booted from the install media, which is a complete
+# Caiman OS node held in memory. Installing copies that running system to a
+# disk and makes the disk bootable; no network and no mounted media needed.
+set -uo pipefail
 
-set -e
+VERSION=$(cat /etc/caiman/version 2>/dev/null || echo dev)
+TARGET=/mnt/target
+MIN_DISK_BYTES=$((8 * 1024 * 1024 * 1024))
+MIN_PASSWORD=12
 
-G='\033[38;2;22;163;74m'
-W='\033[38;2;248;250;252m'
-D='\033[38;2;71;85;105m'
-R='\033[38;2;220;38;38m'
-A='\033[38;2;217;119;6m'
-C='\033[38;2;0;212;255m'
-NC='\033[0m'
+B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; N=$'\033[0m'
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n%s== %s%s\n' "$B" "$*" "$N"; }
+ok()   { printf '   %sok%s  %s\n' "$G" "$N" "$*"; }
+warn() { printf '   %s!!%s  %s\n' "$Y" "$N" "$*"; }
+ask()  { printf '%s ' "$*" >&2; }
 
-VERSION="1.2.0"
-
-step() { echo -e "\n${G}  == $1${NC}"; }
-ok()   { echo -e "  ${G}[OK]${NC} $1"; }
-info() { echo -e "  ${C}[..]${NC} $1"; }
-warn() { echo -e "  ${A}[!!]${NC} $1"; }
-die()  { echo -e "  ${R}[XX]${NC} $1"; exit 1; }
-ask()  { printf "${G}  ?${NC} $1 "; }
-
-# ── Welcome screen ────────────────────────────────────────────────────────
-clear
-echo ""
-echo -e "${G}     ______      _                    ____  ____${NC}"
-echo -e "${G}    / ____/___ _(_)___ ___  ____ ___ / __ \/ ___/${NC}"
-echo -e "${G}   / /   / __ \`/ / __ \`__ \/ __ \`__ / / / /\__ \ ${NC}"
-echo -e "${G}  / /___/ /_/ / / / / / / / / / / / / /_/ /___/ /${NC}"
-echo -e "${G}  \____/\__,_/_/_/ /_/ /_/_/ /_/ /_/\____//____/ ${NC}"
-echo ""
-echo -e "  ${C}v${VERSION}${NC}  ${D}Named after the Cuban crocodile.${NC}"
-echo -e "  ${D}Open source hypervisor for everyone.${NC}"
-echo ""
-echo -e "  ${D}Supports: x86_64 -- aarch64 (ARM) -- any PC${NC}"
-echo -e "${G}  ==========================================================${NC}"
-echo ""
-
-sleep 1
-
-# ── Hardware detection ────────────────────────────────────────────────────
-step "Detecting hardware"
-
-ARCH=$(uname -m)
-ok "Architecture: $ARCH"
-
-# CPU
-CPU_MODEL=$(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs || echo "Unknown CPU")
-CPU_CORES=$(nproc 2>/dev/null || echo 1)
-ok "CPU: $CPU_MODEL ($CPU_CORES cores)"
-
-# RAM
-RAM_MIB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-RAM_GIB=$((RAM_MIB / 1024))
-if [ "$RAM_MIB" -lt 2048 ]; then
-    warn "Only ${RAM_GIB}GiB RAM -- minimum 2GiB recommended"
-else
-    ok "RAM: ${RAM_GIB}GiB"
-fi
-
-# KVM
-if [ -c /dev/kvm ] || grep -qE "vmx|svm" /proc/cpuinfo 2>/dev/null; then
-    ok "KVM virtualization: supported"
-    KVM_AVAILABLE=1
-else
-    warn "KVM not detected -- will run in demo mode"
-    KVM_AVAILABLE=0
-fi
-
-# Storage
-TOTAL_DISK=0
-for disk in /sys/block/sd* /sys/block/nvme* /sys/block/vd* /sys/block/mmcblk*; do
-    [ -e "$disk" ] || continue
-    SIZE_GB=$(cat "$disk/size" 2>/dev/null | awk '{printf "%.0f", $1*512/1024/1024/1024}')
-    [ "${SIZE_GB:-0}" -gt 0 ] || continue
-    TOTAL_DISK=$((TOTAL_DISK + SIZE_GB))
-done
-ok "Storage: ${TOTAL_DISK}GB total"
-
-echo ""
-echo -e "  ${D}Hardware summary: ${CPU_CORES} cores / ${RAM_GIB}GiB RAM / ${TOTAL_DISK}GB disk${NC}"
-
-# ── Disk selection ────────────────────────────────────────────────────────
-step "Select installation disk"
-
-echo ""
-DISKS=""
-IDX=1
-for disk in /sys/block/sd* /sys/block/nvme* /sys/block/vd* /sys/block/mmcblk*; do
-    [ -e "$disk" ] || continue
-    NAME=$(basename "$disk")
-    SIZE_GB=$(cat "$disk/size" 2>/dev/null | awk '{printf "%.0f", $1*512/1024/1024/1024}')
-    [ "${SIZE_GB:-0}" -gt 0 ] || continue
-    MODEL=$(cat "$disk/device/model" 2>/dev/null | xargs 2>/dev/null || echo "")
-    ROTATIONAL=$(cat "$disk/queue/rotational" 2>/dev/null || echo "1")
-    TYPE=$([ "$ROTATIONAL" = "0" ] && echo "SSD/NVMe" || echo "HDD")
-    echo -e "  ${W}[$IDX]${NC} /dev/$NAME  ${G}${SIZE_GB}GB${NC}  $TYPE  $MODEL"
-    DISKS="$DISKS /dev/$NAME"
-    IDX=$((IDX + 1))
-done
-
-echo ""
-ask "Select disk [1]:"
-read -r DISK_NUM
-DISK_NUM=${DISK_NUM:-1}
-TARGET_DISK=$(echo "$DISKS" | tr ' ' '\n' | grep -v '^$' | sed -n "${DISK_NUM}p")
-[ -n "$TARGET_DISK" ] || die "Invalid selection"
-
-echo ""
-warn "ALL DATA ON $TARGET_DISK WILL BE ERASED"
-ask "Type 'yes' to confirm:"
-read -r CONFIRM
-[ "$CONFIRM" = "yes" ] || { echo "  Aborted."; exit 0; }
-
-# ── Network ───────────────────────────────────────────────────────────────
-step "Network configuration"
-
-# Auto-detect interface
-IFACES=$(ip -o link show 2>/dev/null | grep -v lo | awk -F': ' '{print $2}' | cut -d@ -f1)
-PRIMARY=$(echo "$IFACES" | head -1)
-
-echo ""
-echo -e "  ${D}Detected interfaces: $(echo $IFACES | tr '\n' ' ')${NC}"
-echo ""
-
-ask "Primary interface [$PRIMARY]:"
-read -r IFACE
-IFACE=${IFACE:-$PRIMARY}
-
-echo ""
-echo -e "  ${W}[1]${NC} DHCP ${D}(recommended -- automatic)${NC}"
-echo -e "  ${W}[2]${NC} Static IP ${D}(for servers)${NC}"
-echo ""
-ask "IP mode [1]:"
-read -r IP_MODE
-IP_MODE=${IP_MODE:-1}
-
-if [ "$IP_MODE" = "2" ]; then
-    ask "IP address (e.g. 192.168.1.100/24):"
-    read -r STATIC_IP
-    ask "Gateway:"
-    read -r GATEWAY
-    ask "DNS [1.1.1.1]:"
-    read -r DNS
-    DNS=${DNS:-1.1.1.1}
-fi
-
-# ── VM Network mode ───────────────────────────────────────────────────────
-step "VM Network mode"
-
-echo ""
-echo -e "  ${W}[1]${NC} NAT ${D}(recommended -- VMs share host IP, works everywhere)${NC}"
-echo -e "  ${W}[2]${NC} Bridge ${D}(VMs get their own LAN IP, visible on network)${NC}"
-echo -e "  ${W}[3]${NC} Isolated ${D}(VMs only talk to each other, no internet)${NC}"
-echo ""
-ask "VM network mode [1]:"
-read -r NET_MODE_NUM
-case "${NET_MODE_NUM:-1}" in
-    2) NET_MODE="bridge" ;;
-    3) NET_MODE="none" ;;
-    *) NET_MODE="nat" ;;
-esac
-ok "VM network: $NET_MODE"
-
-# ── System config ─────────────────────────────────────────────────────────
-step "System configuration"
-
-ask "Hostname [caiman-node-01]:"
-read -r HOSTNAME
-HOSTNAME=${HOSTNAME:-caiman-node-01}
-
-ask "Admin password:"
-read -rs PASSWORD
-echo ""
-ask "Confirm password:"
-read -rs PASSWORD2
-echo ""
-[ "$PASSWORD" = "$PASSWORD2" ] || die "Passwords do not match"
-
-# ── Cluster mode ──────────────────────────────────────────────────────────
-step "Deployment mode"
-
-echo ""
-echo -e "  ${W}[1]${NC} Standalone ${D}(single node -- perfect for recycled PCs)${NC}"
-echo -e "  ${W}[2]${NC} Join cluster ${D}(add this node to existing Caiman cluster)${NC}"
-echo ""
-ask "Mode [1]:"
-read -r CLUSTER_MODE
-CLUSTER_MODE=${CLUSTER_MODE:-1}
-
-if [ "$CLUSTER_MODE" = "2" ]; then
-    ask "Cluster API URL (e.g. https://192.168.1.10:8765):"
-    read -r CLUSTER_URL
-    ask "Cluster join token (caim_...):"
-    read -r JOIN_TOKEN
-fi
-
-# ── Summary ───────────────────────────────────────────────────────────────
-echo ""
-echo -e "${G}  ==========================================================${NC}"
-echo -e "${G}  Installation summary${NC}"
-echo -e "${G}  ==========================================================${NC}"
-echo ""
-echo -e "  ${D}Disk:${NC}       $TARGET_DISK"
-echo -e "  ${D}Hostname:${NC}   $HOSTNAME"
-echo -e "  ${D}Network:${NC}    $IFACE -- $([ "$IP_MODE" = "2" ] && echo "$STATIC_IP" || echo "DHCP")"
-echo -e "  ${D}VM Net:${NC}     $NET_MODE"
-echo -e "  ${D}KVM:${NC}        $([ "$KVM_AVAILABLE" = "1" ] && echo "enabled" || echo "demo mode")"
-echo -e "  ${D}Mode:${NC}       $([ "$CLUSTER_MODE" = "2" ] && echo "Join $CLUSTER_URL" || echo "Standalone")"
-echo -e "  ${D}Version:${NC}    Caiman OS $VERSION"
-echo ""
-ask "Start installation? [y/N]:"
-read -r START
-[ "$START" = "y" ] || [ "$START" = "Y" ] || { echo "  Aborted."; exit 0; }
-
-# ── Install ───────────────────────────────────────────────────────────────
-step "Installing Caiman OS"
-echo ""
-
-# 1. Partition
-info "Partitioning $TARGET_DISK..."
-parted -s "$TARGET_DISK" mklabel gpt
-parted -s "$TARGET_DISK" mkpart ESP fat32 1MiB 512MiB
-parted -s "$TARGET_DISK" set 1 esp on
-parted -s "$TARGET_DISK" mkpart primary ext4 512MiB 100%
-sleep 1
-
-if echo "$TARGET_DISK" | grep -qE "nvme|mmcblk"; then
-    BOOT_PART="${TARGET_DISK}p1"
-    ROOT_PART="${TARGET_DISK}p2"
-else
-    BOOT_PART="${TARGET_DISK}1"
-    ROOT_PART="${TARGET_DISK}2"
-fi
-ok "Partitioned: $BOOT_PART (EFI) + $ROOT_PART (root)"
-
-# 2. Format
-info "Formatting..."
-mkfs.fat -F32 "$BOOT_PART" -n CAIMAN-BOOT >/dev/null 2>&1
-mkfs.ext4 -q -L caiman-root "$ROOT_PART"
-ok "Formatted ext4 + FAT32"
-
-# 3. Mount
-mkdir -p /mnt/caiman
-mount "$ROOT_PART" /mnt/caiman
-mkdir -p /mnt/caiman/boot/efi
-mount "$BOOT_PART" /mnt/caiman/boot/efi
-ok "Mounted"
-
-# 4. Base system
-info "Installing base system..."
-if [ -f /media/cdrom/caiman-rootfs.tar.gz ]; then
-    tar -xzf /media/cdrom/caiman-rootfs.tar.gz -C /mnt/caiman/ >/dev/null 2>&1
-else
-    apk --root /mnt/caiman --initdb add alpine-base >/dev/null 2>&1 || true
-fi
-ok "Base system installed"
-
-# 5. Binaries
-info "Installing Caiman OS binaries..."
-mkdir -p /mnt/caiman/usr/local/bin
-mkdir -p /mnt/caiman/etc/caiman
-mkdir -p /mnt/caiman/var/run/caiman
-mkdir -p /mnt/caiman/var/lib/caiman/{disks,kernels,ipam}
-
-for bin in caiman-vmm caiman-api caiman-cni caiman-drs caiman-bts \
-           caiman-mcp caiman-storage caiman-gpu caiman-livemig; do
-    if [ -f "/media/cdrom/bin/$bin" ]; then
-        cp "/media/cdrom/bin/$bin" "/mnt/caiman/usr/local/bin/$bin"
-        chmod +x "/mnt/caiman/usr/local/bin/$bin"
-    fi
-done
-ok "Binaries installed"
-
-# 6. Generate JWT secret
-info "Generating security credentials..."
-JWT_SECRET=$(cat /dev/urandom | tr -dc 'a-f0-9' | head -c 64)
-echo "$JWT_SECRET" > /mnt/caiman/etc/caiman/jwt-secret
-chmod 600 /mnt/caiman/etc/caiman/jwt-secret
-ok "JWT secret generated"
-
-# 7. System config
-info "Configuring system..."
-echo "$HOSTNAME" > /mnt/caiman/etc/hostname
-
-cat > /mnt/caiman/etc/hosts << EOF
-127.0.0.1   localhost
-127.0.1.1   $HOSTNAME
-::1         localhost ip6-localhost ip6-loopback
-EOF
-
-mkdir -p /mnt/caiman/etc/network
-if [ "$IP_MODE" = "2" ]; then
-    cat > /mnt/caiman/etc/network/interfaces << EOF
-auto lo
-iface lo inet loopback
-
-auto $IFACE
-iface $IFACE inet static
-    address $STATIC_IP
-    gateway $GATEWAY
-    dns-nameservers ${DNS:-1.1.1.1}
-EOF
-else
-    cat > /mnt/caiman/etc/network/interfaces << EOF
-auto lo
-iface lo inet loopback
-
-auto $IFACE
-iface $IFACE inet dhcp
-EOF
-fi
-
-# 8. Caiman config
-cat > /mnt/caiman/etc/caiman/config.toml << EOF
-[node]
-hostname  = "$HOSTNAME"
-arch      = "$ARCH"
-role      = "$([ "$CLUSTER_MODE" = "2" ] && echo "worker" || echo "standalone")"
-version   = "$VERSION"
-kvm       = $KVM_AVAILABLE
-
-[api]
-listen    = "0.0.0.0:8765"
-demo_mode = $([ "$KVM_AVAILABLE" = "1" ] && echo "false" || echo "true")
-
-[network]
-mode      = "$NET_MODE"
-uplink    = "$IFACE"
-bridge    = "caiman0"
-subnet    = "10.100.0.0/24"
-gateway   = "10.100.0.1"
-
-[storage]
-data_dir  = "/var/lib/caiman"
-
-[ui]
-listen    = "0.0.0.0:80"
-EOF
-
-[ "$CLUSTER_MODE" = "2" ] && cat >> /mnt/caiman/etc/caiman/config.toml << EOF
-
-[cluster]
-api_url    = "$CLUSTER_URL"
-join_token = "$JOIN_TOKEN"
-EOF
-
-ok "Configuration written"
-
-# 9. OpenRC services
-info "Setting up services..."
-
-cat > /mnt/caiman/etc/init.d/caiman-api << EOF
-#!/sbin/openrc-run
-name="caiman-api"
-description="Caiman OS API"
-command="/usr/local/bin/caiman-api"
-pidfile="/var/run/caiman-api.pid"
-command_background=true
-output_log="/var/log/caiman-api.log"
-environment="CAIMAN_JWT_SECRET=\$(cat /etc/caiman/jwt-secret) CAIMAN_NET_MODE=$NET_MODE"
-depend() { need net; }
-EOF
-chmod +x /mnt/caiman/etc/init.d/caiman-api
-
-# nginx for UI
-cat > /mnt/caiman/etc/nginx/conf.d/caiman-ui.conf << 'EOF'
-server {
-    listen 80 default_server;
-    root /var/www/caiman-ui;
-    index index.html;
-    location / { try_files $uri /index.html; }
-    location /api/ {
-        proxy_pass http://127.0.0.1:8765;
-        proxy_set_header Host $host;
-        add_header Access-Control-Allow-Origin "*" always;
-        add_header Access-Control-Allow-Headers "Content-Type, Authorization" always;
-        if ($request_method = OPTIONS) { return 204; }
-    }
+fail() {
+    printf '\n%sInstallation failed:%s %s\n' "$R" "$N" "$*" >&2
+    say "Nothing boots from the target disk in this state. Fix the cause and run 'caiman-install' again."
+    cleanup
+    exit 1
 }
-EOF
 
-# Copy UI from ISO
-if [ -d /media/cdrom/ui ]; then
-    mkdir -p /mnt/caiman/var/www/caiman-ui
-    cp -r /media/cdrom/ui/* /mnt/caiman/var/www/caiman-ui/
+cleanup() {
+    for m in dev/pts dev proc sys boot/efi ""; do
+        mountpoint -q "$TARGET/$m" 2>/dev/null && umount "$TARGET/$m" 2>/dev/null
+    done
+    return 0
+}
+
+# Run a command; on failure show its output and stop.
+run() {
+    local out
+    if ! out=$("$@" 2>&1); then
+        printf '%s\n' "$out" | tail -n 15 >&2
+        fail "'$*'"
+    fi
+}
+
+in_target() { chroot "$TARGET" "$@"; }
+
+[[ $EUID -eq 0 ]] || { say "The installer must run as root."; exit 1; }
+
+clear 2>/dev/null || true
+say "${B}Caiman OS $VERSION installer${N}"
+say "This erases one disk and installs a Caiman OS node on it."
+
+# ---------------------------------------------------------------------------
+step "This machine"
+
+CPU=$(awk -F: '/model name/ {print $2; exit}' /proc/cpuinfo | sed 's/^ *//')
+RAM_GIB=$(awk '/MemTotal/ {printf "%.0f", $2 / 1048576}' /proc/meminfo)
+say "   CPU: ${CPU:-unknown}, $(nproc) threads, ${RAM_GIB} GiB of memory"
+if grep -qE 'vmx|svm' /proc/cpuinfo; then
+    if [[ -c /dev/kvm ]]; then
+        ok "hardware virtualization available"
+    else
+        warn "the CPU supports virtualization but it is switched off; enable VT-x / AMD-V in the firmware setup"
+    fi
+else
+    warn "this CPU has no hardware virtualization: the node will install but cannot run VMs"
+fi
+if [[ -d /sys/firmware/efi ]]; then BOOT_MODE=uefi; else BOOT_MODE=bios; fi
+say "   Booted in ${BOOT_MODE^^} mode"
+
+# ---------------------------------------------------------------------------
+step "Disk to install on"
+
+mapfile -t DISKS < <(lsblk -dnb -o NAME,SIZE,TYPE,MODEL -e 1,7,11 2>/dev/null | awk '$3 == "disk"')
+(( ${#DISKS[@]} > 0 )) || { say "No disks found. The storage controller may need a driver this image lacks."; exit 1; }
+
+i=0
+for line in "${DISKS[@]}"; do
+    i=$((i + 1))
+    read -r name size _type model <<<"$line"
+    printf '   %d) /dev/%-10s %6d GiB  %s\n' "$i" "$name" $((size / 1073741824)) "${model:-}"
+done
+while :; do
+    ask "Disk number [1]:"; read -r choice; choice=${choice:-1}
+    [[ $choice =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#DISKS[@]} )) && break
+    say "   Enter a number from the list."
+done
+read -r DISK_NAME DISK_SIZE _ <<<"${DISKS[$((choice - 1))]}"
+DISK=/dev/$DISK_NAME
+(( DISK_SIZE >= MIN_DISK_BYTES )) || { say "$DISK is smaller than 8 GiB."; exit 1; }
+
+# Partition device names: /dev/sda1 but /dev/nvme0n1p1.
+part() { case $DISK in *[0-9]) echo "${DISK}p$1" ;; *) echo "$DISK$1" ;; esac; }
+
+# ---------------------------------------------------------------------------
+step "Node settings"
+
+while :; do
+    ask "Host name [caiman-node-01]:"; read -r NODE_NAME; NODE_NAME=${NODE_NAME:-caiman-node-01}
+    [[ $NODE_NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] && break
+    say "   Use lower-case letters, digits and hyphens."
+done
+
+say "   The administrator password is for 'root' on the console and 'admin' in the dashboard."
+while :; do
+    ask "Administrator password (at least $MIN_PASSWORD characters):"; read -rs PASSWORD; echo
+    (( ${#PASSWORD} >= MIN_PASSWORD )) || { say "   Too short."; continue; }
+    ask "Again:"; read -rs PASSWORD2; echo
+    [[ $PASSWORD == "$PASSWORD2" ]] && break
+    say "   The two do not match."
+done
+unset PASSWORD2
+
+say "   Remote root login over SSH works with a key only."
+ask "SSH public key for root (optional, one line):"; read -r SSH_KEY
+if [[ -n $SSH_KEY && ! $SSH_KEY =~ ^(ssh-|ecdsa-|sk-) ]]; then
+    warn "that does not look like a public key; ignoring it"
+    SSH_KEY=""
 fi
 
-chroot /mnt/caiman rc-update add caiman-api default 2>/dev/null || true
-chroot /mnt/caiman rc-update add nginx default 2>/dev/null || true
-chroot /mnt/caiman rc-update add sshd default 2>/dev/null || true
-ok "Services enabled"
+# ---------------------------------------------------------------------------
+step "Network"
 
-# 10. Bootloader
-info "Installing GRUB..."
-grub-install --target=x86_64-efi \
-    --efi-directory=/mnt/caiman/boot/efi \
-    --boot-directory=/mnt/caiman/boot \
-    --removable >/dev/null 2>&1 || true
+mapfile -t NICS < <(ls /sys/class/net | grep -vE '^(lo|caiman|caim|docker|br-|veth|tap|sit|bond)' || true)
+if (( ${#NICS[@]} == 0 )); then
+    warn "no network card found; the node will be configured without one"
+    NIC=""; NET=none
+else
+    i=0
+    for n in "${NICS[@]}"; do
+        i=$((i + 1))
+        state=$(cat "/sys/class/net/$n/operstate" 2>/dev/null || echo unknown)
+        printf '   %d) %-10s %s  link %s\n' "$i" "$n" "$(cat "/sys/class/net/$n/address" 2>/dev/null)" "$state"
+    done
+    while :; do
+        ask "Network card for management [1]:"; read -r choice; choice=${choice:-1}
+        [[ $choice =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#NICS[@]} )) && break
+        say "   Enter a number from the list."
+    done
+    NIC=${NICS[$((choice - 1))]}
+    ask "Address: 1) automatic (DHCP)  2) static  [1]:"; read -r choice
+    if [[ ${choice:-1} == 2 ]]; then
+        NET=static
+        while :; do
+            ask "Address with prefix (e.g. 192.168.1.50/24):"; read -r ADDRESS
+            [[ $ADDRESS =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] && break
+            say "   Use the form a.b.c.d/prefix."
+        done
+        ask "Gateway:"; read -r GATEWAY
+        ask "DNS server [1.1.1.1]:"; read -r DNS; DNS=${DNS:-1.1.1.1}
+    else
+        NET=dhcp
+    fi
+fi
 
-cp /media/cdrom/boot/vmlinuz /mnt/caiman/boot/ 2>/dev/null || true
-cp /media/cdrom/boot/initramfs.img /mnt/caiman/boot/ 2>/dev/null || true
+# ---------------------------------------------------------------------------
+step "Summary"
 
-mkdir -p /mnt/caiman/boot/grub
-cat > /mnt/caiman/boot/grub/grub.cfg << EOF
-set default=0
+say "   Disk:      $DISK ($((DISK_SIZE / 1073741824)) GiB) ${R}will be erased${N}"
+say "   Host name: $NODE_NAME"
+case $NET in
+    static) say "   Network:   $NIC, $ADDRESS via ${GATEWAY:-no gateway}" ;;
+    dhcp)   say "   Network:   $NIC, automatic" ;;
+    none)   say "   Network:   none" ;;
+esac
+# Erasing a disk takes more than a stray Enter, but a slip should not send
+# the person back to the first question either.
+while :; do
+    ask "Type the disk name ($DISK_NAME) to erase it and install, or 'no' to cancel:"; read -r confirm
+    [[ $confirm == "$DISK_NAME" ]] && break
+    case $confirm in
+        no|n|q|quit|cancel) say "Cancelled. Nothing was changed."; exit 0 ;;
+    esac
+    say "   Type exactly: $DISK_NAME"
+done
+
+# ---------------------------------------------------------------------------
+step "Installing"
+
+cleanup
+# Anything still using the disk (a previous attempt, swap) would block it.
+for p in $(lsblk -lno NAME "$DISK" | tail -n +2); do umount "/dev/$p" 2>/dev/null; done
+
+run wipefs -a "$DISK"
+# A BIOS boot partition and an EFI system partition: the disk then boots
+# whichever way this or a later machine starts it.
+run sfdisk --quiet --wipe always --wipe-partitions always "$DISK" <<EOF
+label: gpt
+size=1MiB,   type=21686148-6449-6E6F-744E-656564454649, name="bios-boot"
+size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="efi"
+             type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="caiman-root"
+EOF
+partprobe "$DISK" 2>/dev/null || blockdev --rereadpt "$DISK" 2>/dev/null
+mdev -s 2>/dev/null
+for _ in $(seq 1 20); do [[ -b $(part 3) ]] && break; sleep 0.5; mdev -s 2>/dev/null; done
+[[ -b $(part 3) ]] || fail "the new partitions on $DISK did not appear"
+ok "partitioned $DISK"
+
+run mkfs.vfat -F 32 -n CAIMAN-EFI "$(part 2)"
+run mkfs.ext4 -q -F -L caiman-root "$(part 3)"
+ROOT_UUID=$(blkid -s UUID -o value "$(part 3)")
+EFI_UUID=$(blkid -s UUID -o value "$(part 2)")
+[[ -n $ROOT_UUID && -n $EFI_UUID ]] || fail "could not read the new filesystems' identifiers"
+
+mkdir -p "$TARGET"
+run mount "$(part 3)" "$TARGET"
+mkdir -p "$TARGET/boot/efi"
+run mount "$(part 2)" "$TARGET/boot/efi"
+ok "filesystems created"
+
+# The running system is the system to install. It lives in memory as one
+# filesystem, so staying on it leaves out /proc, /sys, /dev, /run and the
+# target itself.
+if ! tar -C / --one-file-system --exclude='./tmp/*' -cf - . | tar -C "$TARGET" -xpf -; then
+    fail "copying the system to $DISK"
+fi
+ok "system copied"
+
+cat > "$TARGET/etc/fstab" <<EOF
+UUID=$ROOT_UUID  /          ext4  defaults,noatime  0 1
+UUID=$EFI_UUID   /boot/efi  vfat  defaults          0 2
+EOF
+
+echo "$NODE_NAME" > "$TARGET/etc/hostname"
+cat > "$TARGET/etc/hosts" <<EOF
+127.0.0.1  localhost
+127.0.1.1  $NODE_NAME
+::1        localhost ip6-localhost ip6-loopback
+EOF
+
+{
+    printf 'auto lo\niface lo inet loopback\n'
+    case $NET in
+        dhcp)   printf '\nauto %s\niface %s inet dhcp\n' "$NIC" "$NIC" ;;
+        static) printf '\nauto %s\niface %s inet static\n    address %s\n' "$NIC" "$NIC" "$ADDRESS"
+                [[ -n ${GATEWAY:-} ]] && printf '    gateway %s\n' "$GATEWAY" ;;
+    esac
+} > "$TARGET/etc/network/interfaces"
+[[ $NET == static ]] && echo "nameserver $DNS" > "$TARGET/etc/resolv.conf"
+ok "host name and network configured"
+
+mount --bind /dev "$TARGET/dev" && mount --bind /dev/pts "$TARGET/dev/pts" \
+    && mount -t proc proc "$TARGET/proc" && mount -t sysfs sys "$TARGET/sys" \
+    || fail "preparing the target system"
+
+# On a disk these matter; in the live system there was nothing to mount
+# read-only at shutdown and no clock to save.
+for pair in "mount-ro shutdown" "hwclock boot"; do
+    # shellcheck disable=SC2086
+    in_target rc-update add $pair >/dev/null 2>&1
+done
+
+# One password, two places: the system account and the API's administrator.
+printf 'root:%s\n' "$PASSWORD" | in_target chpasswd -c sha512 >/dev/null 2>&1 || fail "setting the root password"
+printf '%s\n' "$PASSWORD" | in_target /usr/local/bin/caiman-api set-admin-password >/dev/null \
+    || fail "setting the dashboard administrator password"
+unset PASSWORD
+if [[ -n $SSH_KEY ]]; then
+    install -d -m 700 "$TARGET/root/.ssh"
+    printf '%s\n' "$SSH_KEY" > "$TARGET/root/.ssh/authorized_keys"
+    chmod 600 "$TARGET/root/.ssh/authorized_keys"
+fi
+ok "administrator credentials set"
+
+# A real initramfs: just the drivers needed to find and mount the root disk.
+KVER=$(ls "$TARGET/lib/modules" | head -n 1)
+run in_target mkinitfs -o /boot/initramfs-lts "$KVER"
+ok "boot image built for kernel $KVER"
+
+# Keep whatever consoles this boot used, so a machine installed over a
+# serial line stays reachable over it.
+CONSOLES=$(grep -o 'console=[^ ]*' /proc/cmdline | tr '\n' ' ')
+mkdir -p "$TARGET/boot/grub"
+cat > "$TARGET/boot/grub/grub.cfg" <<EOF
 set timeout=3
+set default=0
+serial --unit=0 --speed=115200
+terminal_input  console serial
+terminal_output console serial
+
+insmod part_gpt
+insmod ext2
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
 
 menuentry "Caiman OS $VERSION" {
-    linux  /boot/vmlinuz quiet root=LABEL=caiman-root
-    initrd /boot/initramfs.img
+    linux  /boot/vmlinuz-lts root=UUID=$ROOT_UUID rootfstype=ext4 modules=ext4 rw quiet ${CONSOLES:-console=tty0}
+    initrd /boot/initramfs-lts
 }
 EOF
-ok "GRUB installed"
 
-# 11. Root password
-info "Setting password..."
-echo "root:$PASSWORD" | chroot /mnt/caiman chpasswd 2>/dev/null || true
-ok "Password set"
+EFI_OK=no; BIOS_OK=no
+# --removable puts the loader at the path firmware tries by default, so the
+# disk boots without an entry in this machine's firmware settings.
+in_target grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+    --removable --no-nvram >/tmp/grub-efi.log 2>&1 && EFI_OK=yes
+in_target grub-install --target=i386-pc --boot-directory=/boot "$DISK" >/tmp/grub-bios.log 2>&1 && BIOS_OK=yes
+if [[ $BOOT_MODE == uefi && $EFI_OK != yes ]]; then tail -n 10 /tmp/grub-efi.log >&2; fail "installing the UEFI boot loader"; fi
+if [[ $BOOT_MODE == bios && $BIOS_OK != yes ]]; then tail -n 10 /tmp/grub-bios.log >&2; fail "installing the BIOS boot loader"; fi
+ok "boot loader installed (UEFI: $EFI_OK, BIOS: $BIOS_OK)"
 
-# 12. Generate first admin token
-info "Generating admin token..."
-ADMIN_TOKEN="caim_$(cat /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c 48)"
-echo "$ADMIN_TOKEN" > /mnt/caiman/etc/caiman/admin-token
-chmod 600 /mnt/caiman/etc/caiman/admin-token
-ok "Admin token generated"
-
-# 13. Unmount
-info "Finalizing..."
 sync
-umount /mnt/caiman/boot/efi 2>/dev/null || true
-umount /mnt/caiman 2>/dev/null || true
-ok "Done"
+cleanup
+ok "disk unmounted"
 
-# ── Complete ──────────────────────────────────────────────────────────────
-IP_DISPLAY=$([ "$IP_MODE" = "2" ] && echo "${STATIC_IP%%/*}" || echo "<dhcp-ip>")
-
-echo ""
-echo -e "${G}  ==========================================================${NC}"
-echo -e "${G}  🐊 Caiman OS ${VERSION} installed successfully!${NC}"
-echo -e "${G}  ==========================================================${NC}"
-echo ""
-echo -e "  ${D}Remove the USB drive and reboot.${NC}"
-echo ""
-echo -e "  ${C}Dashboard:${NC}   http://${IP_DISPLAY}"
-echo -e "  ${C}API:${NC}         http://${IP_DISPLAY}:8765"
-echo ""
-echo -e "  ${A}Admin token (save this!):${NC}"
-echo -e "  ${W}${ADMIN_TOKEN}${NC}"
-echo ""
-echo -e "  ${D}Use this token to connect from caiman-ui.${NC}"
-echo -e "${G}  ==========================================================${NC}"
-echo ""
-ask "Reboot now? [Y/n]:"
-read -r REBOOT
-[ "$REBOOT" = "n" ] || reboot
+# ---------------------------------------------------------------------------
+say
+say "${G}${B}Caiman OS $VERSION is installed on $DISK.${N}"
+say
+say "   Remove the install media and restart."
+case $NET in
+    static) say "   Dashboard:  http://${ADDRESS%%/*}" ;;
+    dhcp)   say "   Dashboard:  http://<the address DHCP gives this machine; it is shown at console login>" ;;
+esac
+say "   Sign in as 'admin' with the administrator password."
+say "   On the console, log in as 'root' with the same password."
+say
+say "   To add a guest image:  caiman-fetch-image debian-12"
+say
+ask "Restart now? [Y/n]:"; read -r answer
+[[ ${answer:-y} =~ ^[Nn] ]] || reboot
