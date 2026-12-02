@@ -176,6 +176,14 @@ fn is_admin_name(username: &str) -> bool {
     username == "root" || username == "admin"
 }
 
+/// A request made on the host itself. A reverse proxy on the same machine
+/// also connects from loopback, on behalf of anyone: a request that carries
+/// a forwarding header came through one and is not local.
+fn is_local_caller(peer: &std::net::SocketAddr, headers: &axum::http::HeaderMap) -> bool {
+    const FORWARDING: [&str; 4] = ["x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"];
+    peer.ip().is_loopback() && !FORWARDING.iter().any(|h| headers.contains_key(*h))
+}
+
 /// POST /auth/bootstrap -- a token without credentials.
 ///
 /// From the host itself (loopback) it is an administrator token, which is
@@ -183,8 +191,9 @@ fn is_admin_name(username: &str) -> bool {
 /// read-only.
 pub async fn bootstrap_token(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
-    if peer.ip().is_loopback() {
+    if is_local_caller(&peer, &headers) {
         make_token("admin", ROLE_ADMIN, "local")
     } else {
         make_token("guest", ROLE_VIEWER, "anonymous")
@@ -297,6 +306,19 @@ mod tests {
         // Roles this build does not know, such as the old "operator", read only.
         assert!(!is_allowed("operator", &Method::POST, "/api/vms"));
         assert!(is_allowed("operator", &Method::GET, "/api/vms"));
+    }
+
+    #[test]
+    fn only_direct_loopback_requests_count_as_local() {
+        let local: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let remote: std::net::SocketAddr = "62.169.25.124:5000".parse().unwrap();
+        let none = axum::http::HeaderMap::new();
+        let mut proxied = axum::http::HeaderMap::new();
+        proxied.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert!(is_local_caller(&local, &none));
+        assert!(is_local_caller(&"[::1]:5000".parse().unwrap(), &none));
+        assert!(!is_local_caller(&remote, &none));
+        assert!(!is_local_caller(&local, &proxied), "through a local reverse proxy");
     }
 
     #[test]
