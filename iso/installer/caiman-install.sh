@@ -162,8 +162,16 @@ case $NET in
     dhcp)   say "   Network:   $NIC, automatic" ;;
     none)   say "   Network:   none" ;;
 esac
-ask "Type the disk name ($DISK_NAME) to erase it and install:"; read -r confirm
-[[ $confirm == "$DISK_NAME" ]] || { say "Not confirmed. Nothing was changed."; exit 0; }
+# Erasing a disk takes more than a stray Enter, but a slip should not send
+# the person back to the first question either.
+while :; do
+    ask "Type the disk name ($DISK_NAME) to erase it and install, or 'no' to cancel:"; read -r confirm
+    [[ $confirm == "$DISK_NAME" ]] && break
+    case $confirm in
+        no|n|q|quit|cancel) say "Cancelled. Nothing was changed."; exit 0 ;;
+    esac
+    say "   Type exactly: $DISK_NAME"
+done
 
 # ---------------------------------------------------------------------------
 step "Installing"
