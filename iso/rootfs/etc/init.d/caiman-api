@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="caiman-api"
+description="Caiman OS API server"
+supervisor=supervise-daemon
+command=/usr/local/bin/caiman-api
+output_log=/var/log/caiman/api.log
+error_log=/var/log/caiman/api.log
+respawn_delay=2
+
+export RUST_LOG=info
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+
+depend() {
+    need net
+    after caiman-host
+}
+
+start_pre() {
+    checkpath -d -m 0755 /var/run/caiman /var/log/caiman
+    checkpath -d -m 0700 /etc/caiman
+}

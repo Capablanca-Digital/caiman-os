@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+# Prepare the machine to run VMs: KVM for this CPU, tap devices, bridging.
+
+description="Caiman OS host preparation"
+
+depend() {
+    after modules
+    before caiman-api
+}
+
+start() {
+    ebegin "Preparing the host for virtual machines"
+    if grep -q vmx /proc/cpuinfo; then
+        modprobe -q kvm_intel
+    elif grep -q svm /proc/cpuinfo; then
+        modprobe -q kvm_amd
+    fi
+    modprobe -q tun
+    modprobe -q bridge
+    if [ ! -c /dev/kvm ]; then
+        ewarn "/dev/kvm is missing: enable virtualization (VT-x / AMD-V) in the firmware setup"
+    fi
+    checkpath -d -m 0755 /var/run/caiman /var/log/caiman
+    eend 0
+}

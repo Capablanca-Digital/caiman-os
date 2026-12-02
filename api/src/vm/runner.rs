@@ -48,7 +48,12 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
 }
 
 /// Firmware used when a request asks for `"default"`.
-pub const DEFAULT_FIRMWARE: &str = "/var/lib/caiman/firmware/CLOUDHV.fd";
+pub const FIRMWARE_DIR: &str = "/var/lib/caiman/firmware";
+/// Firmware images by preference: the one Caiman builds, then the upstream
+/// CloudHv build nodes set up by hand may still have.
+const DEFAULT_FIRMWARE_NAMES: [&str; 2] = ["CAIMAN-UEFI.fd", "CLOUDHV.fd"];
+/// For guests whose boot loader predates UEFI memory protection (RHEL 8).
+const COMPAT_FIRMWARE_NAME: &str = "CAIMAN-UEFI-compat.fd";
 
 /// The MAC of a VM's network card: locally administered, with the 32 bits of
 /// the VM id as its last four octets (an id is `vm-` plus eight hex digits).
@@ -126,11 +131,23 @@ fn seed_dir_for(id: &str) -> String {
     format!("/var/lib/caiman/vms/{id}/seed")
 }
 
+/// Turn what a request says about firmware into a file: `"default"`,
+/// `"compat"`, or a path of the caller's choosing.
 fn resolve_firmware(requested: &str) -> String {
-    if requested.is_empty() || requested == "default" {
-        DEFAULT_FIRMWARE.to_string()
-    } else {
-        requested.to_string()
+    resolve_firmware_in(std::path::Path::new(FIRMWARE_DIR), requested)
+}
+
+fn resolve_firmware_in(dir: &std::path::Path, requested: &str) -> String {
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    match requested {
+        "" | "default" => DEFAULT_FIRMWARE_NAMES
+            .iter()
+            .find(|name| dir.join(name).is_file())
+            // None present: name the preferred one, so the error says which
+            // file is missing.
+            .map_or_else(|| path(DEFAULT_FIRMWARE_NAMES[0]), |name| path(name)),
+        "compat" => path(COMPAT_FIRMWARE_NAME),
+        other => other.to_string(),
     }
 }
 
@@ -259,7 +276,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
             checked_path(what, path)?;
         }
     }
-    if let Some(fw) = req.firmware.as_deref().filter(|f| !f.is_empty() && *f != "default") {
+    if let Some(fw) = req.firmware.as_deref().filter(|f| !matches!(*f, "" | "default" | "compat")) {
         checked_path("firmware", fw)?;
     }
     if let Some(image) = &req.base_image {
@@ -917,7 +934,17 @@ mod boot_args_tests {
 
     #[test]
     fn default_firmware_is_resolved() {
-        assert_eq!(resolve_firmware("default"), DEFAULT_FIRMWARE);
-        assert_eq!(resolve_firmware("/x/fw"), "/x/fw");
+        let dir = std::env::temp_dir().join(format!("caiman-fw-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        // Nothing installed: the preferred name, so the failure is explicit.
+        assert_eq!(resolve_firmware_in(&dir, "default"), at("CAIMAN-UEFI.fd"));
+        std::fs::write(dir.join("CLOUDHV.fd"), b"x").unwrap();
+        assert_eq!(resolve_firmware_in(&dir, "default"), at("CLOUDHV.fd"));
+        std::fs::write(dir.join("CAIMAN-UEFI.fd"), b"x").unwrap();
+        assert_eq!(resolve_firmware_in(&dir, ""), at("CAIMAN-UEFI.fd"));
+        assert_eq!(resolve_firmware_in(&dir, "compat"), at("CAIMAN-UEFI-compat.fd"));
+        assert_eq!(resolve_firmware_in(&dir, "/x/fw"), "/x/fw");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

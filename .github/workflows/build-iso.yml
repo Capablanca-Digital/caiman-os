@@ -8,7 +8,7 @@ on:
       version:
         description: 'Version'
         required: true
-        default: '1.1.0'
+        default: 'dev'
 
 permissions:
   contents: write
@@ -23,12 +23,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y \
-            xorriso grub-efi-amd64-bin grub-pc-bin \
-            squashfs-tools mtools curl isolinux
+          sudo apt-get install -y --no-install-recommends \
+            musl-tools xorriso mtools cpio curl \
+            grub-pc-bin grub-efi-amd64-bin grub-common \
+            build-essential nasm acpica-tools uuid-dev python3 git
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -36,16 +39,28 @@ jobs:
           path: |
             ~/.cargo/registry
             target/
-          key: iso-${{ hashFiles('**/Cargo.toml') }}
+          key: iso-musl-${{ hashFiles('**/Cargo.toml') }}
 
-      - name: Build Rust binaries
-        run: cargo build --release --workspace
-
+      # The script builds the static binaries and the UEFI firmware itself.
+      # It runs as root (chroot, device nodes) but with this user's Rust.
       - name: Build ISO
         run: |
-          VERSION="${{ github.ref_name || inputs.version }}"
+          VERSION="${{ inputs.version || github.ref_name }}"
           VERSION="${VERSION#v}"
-          sudo ./iso/scripts/build-iso.sh "$VERSION"
+          sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" \
+            "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            ./iso/scripts/build-iso.sh "$VERSION"
+          sudo chown -R "$(id -u):$(id -g)" target caiman-os-*.iso*
+
+      - name: Keep the ISO from manual runs
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: caiman-os-iso
+          path: |
+            caiman-os-*.iso
+            caiman-os-*.sha256
+          retention-days: 7
 
       - name: Upload ISO to release
         uses: softprops/action-gh-release@v2

@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import { addCluster, setActiveCluster } from '../components/clusters/ClusterStore.js'
 
-const API_URL = 'https://api.caimanos.com'
+// The public demo has its API on a separate host. Anywhere else the
+// dashboard is served by the node itself, next to its API.
+const API_URL = window.location.hostname.endsWith('caimanos.com')
+  ? 'https://api.caimanos.com'
+  : window.location.origin
 
 export default function Login({ onLogin }) {
   const [username, setUsername] = useState('admin')

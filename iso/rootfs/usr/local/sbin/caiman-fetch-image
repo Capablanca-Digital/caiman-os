@@ -1,0 +1,39 @@
+#!/bin/sh
+# Download a cloud image into the image store, ready to boot unmodified.
+#
+#   caiman-fetch-image debian-12
+#
+# Only images published as raw disks are listed: Caiman OS does not read
+# qcow2. Create a VM from one with "Boot from: its own disk" in the
+# dashboard, giving the image name printed at the end.
+set -eu
+
+STORE=/var/lib/caiman/base-images
+
+case ${1:-} in
+    debian-12)    URL=https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.tar.xz ;;
+    debian-13)    URL=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.tar.xz ;;
+    ubuntu-22.04) URL=https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.tar.gz ;;
+    ubuntu-24.04) URL=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.tar.gz ;;
+    *)
+        echo "usage: caiman-fetch-image debian-12 | debian-13 | ubuntu-22.04 | ubuntu-24.04" >&2
+        exit 2
+        ;;
+esac
+
+NAME=$1.img
+TMP=$(mktemp -d "$STORE/.fetch.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+echo "Downloading $URL"
+case $URL in
+    *.tar.xz) curl -fL --progress-bar "$URL" | tar -xJ -C "$TMP" ;;
+    *.tar.gz) curl -fL --progress-bar "$URL" | tar -xz -C "$TMP" ;;
+esac
+
+# The archive holds one disk image; its name differs per distribution.
+IMAGE=$(find "$TMP" -type f \( -name '*.raw' -o -name '*.img' \) | head -n 1)
+[ -n "$IMAGE" ] || { echo "no disk image found in the archive" >&2; exit 1; }
+mv "$IMAGE" "$STORE/$NAME"
+echo "Saved as $STORE/$NAME"
+echo "Image name to use: $NAME"

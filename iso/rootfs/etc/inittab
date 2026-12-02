@@ -1,0 +1,12 @@
+# Caiman OS: busybox init hands everything to OpenRC.
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+tty1::respawn:/sbin/getty -n -l /usr/local/sbin/caiman-console 38400 tty1
+tty2::respawn:/sbin/getty 38400 tty2
+# A serial console, only when the kernel was told to use one.
+::respawn:/usr/local/sbin/caiman-serial-getty
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown
