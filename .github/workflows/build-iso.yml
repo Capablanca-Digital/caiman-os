@@ -16,7 +16,8 @@ permissions:
 jobs:
   iso:
     name: Build Caimán OS ISO
-    runs-on: ubuntu-22.04
+    # Same release as the host the ISO build is tested on by hand.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
