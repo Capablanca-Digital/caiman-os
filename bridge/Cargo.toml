@@ -6,3 +6,9 @@ edition = "2021"
 [dependencies]
 russh = "0.61.1"
 tokio = { workspace = true, features = ["fs", "io-util"] }
+# Both decoders are pure Rust: nothing to link, so the musl build stays static.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.7"
+
+[dev-dependencies]
+sha2 = "0.10"

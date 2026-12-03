@@ -28,6 +28,8 @@ jobs:
             pkg: caiman-api
           - crate: cni
             pkg: caiman-cni
+          - crate: bridge
+            pkg: caiman-bridge
           - crate: drs
             pkg: caiman-drs
           - crate: bts

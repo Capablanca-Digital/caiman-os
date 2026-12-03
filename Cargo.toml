@@ -12,6 +12,7 @@ members = [
     "api",
     "cli",
     "mcp",
+    "bridge",
 ]
 
 [workspace.package]
