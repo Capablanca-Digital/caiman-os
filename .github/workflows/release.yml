@@ -35,7 +35,9 @@ jobs:
 
       - name: Build workspace
         run: |
-          cargo build --release --workspace \
+          # caiman-microseg is left out: five of its modules were never
+          # committed, so it does not compile. Nothing ships it.
+          cargo build --release --workspace --exclude caiman-microseg \
             --target x86_64-unknown-linux-musl
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
