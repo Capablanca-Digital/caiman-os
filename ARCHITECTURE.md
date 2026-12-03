@@ -671,8 +671,11 @@ Today: JWT issued by caiman-api after a username/password login. Tokens
 are short-lived (24 hours by default), signed with HS256, and validated
 on every API call.
 
-v1.0: PAM integration so operators can use OS users instead of a
-hardcoded admin:admin123.
+The administrator signs in as `admin` with a password set with
+`caiman-api set-admin-password` (stored as a PBKDF2 hash). Every other
+login gets a read-only role. There is no default password.
+
+Later: PAM integration so operators can use OS users.
 
 v1.2: LDAP and OIDC for enterprise identity providers.
 
@@ -854,7 +857,8 @@ See ROADMAP.md for the detailed release plan. At a high level:
 - v1.6 (4-6 weeks): Intra-cluster live migration; Caiman Bridge warm
   mode for vSphere.
 
-- v1.7 (3-4 weeks): HA failover; DRS active across nodes.
+- v1.7 (3-4 weeks): HA failover first, then DRS active across nodes.
+  HA does not need live migration; DRS does.
 - v1.8 (4-6 weeks): XDP networking finalized; micro-segmentation
   enforcing.
 

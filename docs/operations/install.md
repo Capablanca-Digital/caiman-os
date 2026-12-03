@@ -1,5 +1,11 @@
 # Installation Guide
 
+> **This page has not been re-checked against the current code.** It was
+> written before the API required an administrator password, before guests
+> booted through UEFI firmware, and before the repository moved. Container
+> image names and ports below may be wrong. The path that is tested today is
+> the installer ISO: see [iso.md](./iso.md).
+
 ## Requirements
 
 | Requirement | Minimum | Recommended |
@@ -84,7 +90,7 @@ echo "net.ipv4.ip_forward = 1" >> /etc/sysctl.conf
 ### 5. Start the stack
 
 ```bash
-git clone https://github.com/teampmladv/caiman-os
+git clone https://github.com/Capablanca-Digital/caiman-os
 cd caiman-os
 docker compose up -d
 ```
