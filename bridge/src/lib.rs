@@ -4,4 +4,4 @@ pub mod acquire;
 pub mod qcow2;
 
 pub use acquire::{acquire_disk, AcquireError, SshAuth, SshTarget};
-pub use qcow2::{Qcow2Error, Qcow2Reader};
+pub use qcow2::{ConvertStats, Qcow2Error, Qcow2Reader};
