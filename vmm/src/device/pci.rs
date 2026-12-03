@@ -310,6 +310,10 @@ impl PciHostBridge {
                 return;
             }
             let byte_off = reg + (port - PCI_CONFIG_DATA) as usize;
+            // A read of the vendor ID is a guest looking for a device.
+            if byte_off == 0 && bus == 0 && func == 0 && dev < 4 {
+                tracing::debug!("pci: probe 00:{dev:02x}.0");
+            }
             match Self::slot_of(bus, dev, func).and_then(|s| self.slots[s].as_ref()) {
                 Some(d) => d.config().read(byte_off, data),
                 None => data.fill(0xFF), // absent device -> all ones

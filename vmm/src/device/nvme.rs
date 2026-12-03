@@ -750,7 +750,10 @@ impl Nvme {
         let mut config = PciConfig::new(PCI_VENDOR, PCI_DEVICE, 0x02, (0x01, 0x08, 0x02));
         config.set_subsystem(PCI_VENDOR, PCI_DEVICE);
         config.set_interrupt_pin_a();
-        config.set_memory_bar0_64(BAR_SIZE);
+        // A 32-bit BAR on purpose. NVMe suggests a 64-bit one, but firmware
+        // then places it above the guest's RAM, outside the only memory
+        // window the DSDT declares for the host bridge (_CRS in dsdt.asl).
+        config.set_memory_bar0(BAR_SIZE);
         Ok(NvmePciDevice { config, state: self.state.clone(), kick: self.kick.try_clone()? })
     }
 
@@ -1156,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pci_function_is_an_nvme_controller_with_a_64_bit_bar() {
+    fn the_pci_function_is_an_nvme_controller_with_a_32_bit_bar() {
         let nvme = {
             let r = Rig::new("pci");
             Nvme::new(r.path.to_str().unwrap(), true, "vm-test").unwrap().pci_device().unwrap()
@@ -1166,6 +1169,6 @@ mod tests {
         assert_eq!(&id[1..], &[0x02, 0x08, 0x01], "prog-if, subclass, class");
         let mut bar = [0u8; 4];
         nvme.config().read(0x10, &mut bar);
-        assert_eq!(bar[0] & 0x7, 0x4, "64-bit memory BAR");
+        assert_eq!(bar[0] & 0x7, 0x0, "32-bit memory BAR, see pci_device()");
     }
 }
