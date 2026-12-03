@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react'
-import { getActiveCluster } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, loadClusters, saveClusters } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
 export function useApp() { return useContext(AppContext) }
@@ -90,39 +90,80 @@ async function clusterFetch(path) {
 }
 
 // ── Normalize API node to store format ────────────────────────────────────
+// The API answers in camelCase. Older builds used snake_case, so both are read.
+const pick = (o, ...keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]; return undefined }
+
+function fmtUptime(secs) {
+  if (!secs) return '—'
+  const d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60)
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`
+}
+
 function normalizeNode(n, idx) {
+  const memTotal = pick(n, 'memTotalMib', 'mem_total_mib') || 0
+  const memUsed  = pick(n, 'memUsedMib', 'mem_used_mib') || 0
+  const diskTotal = pick(n, 'diskTotalGib', 'disk_total_gib') || 0
+  const diskUsed  = pick(n, 'diskUsedGib', 'disk_used_gib') || 0
   return {
     id:     n.id       || `n${idx+1}`,
     name:   n.hostname || n.name || `node-${idx+1}`,
     ip:     n.ip       || '—',
-    cpu:    n.cpu_usage_pct   || n.cpu || 0,
-    mem:    n.mem_usage_pct   || n.mem || 0,
-    cores:  n.cpu_cores       || n.cores || 1,
-    ram:    Math.round((n.mem_total_mib || 0) / 1024) || n.ram || 0,
-    vms:    n.vm_count        || n.vms || 0,
-    status: 'HEALTHY',
+    cpu:    pick(n, 'cpuUsagePct', 'cpu_usage_pct', 'cpu') || 0,
+    mem:    memTotal ? (memUsed / memTotal) * 100 : (pick(n, 'mem_usage_pct', 'mem') || 0),
+    cores:  pick(n, 'cpuCores', 'cpu_cores', 'cores') || 1,
+    ram:    Math.round(memTotal / 1024) || n.ram || 0,
+    memUsedGib: memUsed / 1024,
+    diskTotalGib: diskTotal,
+    diskUsedGib: diskUsed,
+    netRxMbps: pick(n, 'netRxMbps', 'net_rx_mbps') || 0,
+    netTxMbps: pick(n, 'netTxMbps', 'net_tx_mbps') || 0,
+    vms:    pick(n, 'vmCount', 'vm_count', 'vms') || 0,
+    status: (n.status || 'HEALTHY').toUpperCase(),
     gpu:    n.gpu || false,
-    uptime: n.uptime || '—',
+    uptime: fmtUptime(pick(n, 'uptimeSecs', 'uptime_secs')) ,
   }
 }
 
 // ── Normalize API VM to store format ─────────────────────────────────────
-function normalizeVm(v) {
+// The API says ACTIVE / SHUT_OFF; the views were written for RUNNING / STOPPED.
+const STATUS = { ACTIVE: 'RUNNING', SHUT_OFF: 'STOPPED', SHUTOFF: 'STOPPED' }
+
+export function normalizeVm(v) {
+  const status = String(v.status || '').toUpperCase()
+  const uptime = pick(v, 'uptimeSecs', 'uptime_secs')
   return {
     ...v,
-    cpu:    v.cpu_usage_pct || v.cpu || 0,
-    mem:    v.mem_mib       || v.mem || 256,
-    node:   v.node_name     || v.node || '—',
+    // Names the older views still read.
+    mem_mib:       pick(v, 'memMib', 'mem_mib'),
+    mem_used_mib:  pick(v, 'memUsedMib', 'mem_used_mib'),
+    cpu_usage_pct: pick(v, 'cpuUsagePct', 'cpu_usage_pct'),
+    node_name:     pick(v, 'nodeName', 'node_name'),
+    uptime_secs:   pick(v, 'uptimeSecs', 'uptime_secs'),
+    net_rx_mbps:   pick(v, 'netRxMbps', 'net_rx_mbps'),
+    net_tx_mbps:   pick(v, 'netTxMbps', 'net_tx_mbps'),
+    disk_path:     pick(v, 'diskPath', 'disk_path'),
+    base_image:    pick(v, 'baseImage', 'base_image'),
+    created_at:    pick(v, 'createdAt', 'created_at'),
+    status: STATUS[status] || status,
+    cpu:    pick(v, 'cpuUsagePct', 'cpu_usage_pct', 'cpu') || 0,
+    mem:    pick(v, 'memMib', 'mem_mib', 'mem') || 0,
+    node:   pick(v, 'nodeName', 'node_name', 'node') || '—',
     ip:     v.ip            || '—',
     tenant: v.tenant        || 'default',
-    uptime: v.uptime_secs   ? `${Math.floor(v.uptime_secs/3600)}h` : '—',
+    uptime: uptime ? fmtUptime(uptime) : '—',
   }
 }
 
 // ── AppProvider ───────────────────────────────────────────────────────────
 export function AppProvider({ children }) {
-  const [nodes, setNodes]         = useState(INITIAL_NODES)
-  const [vms, setVms]             = useState(INITIAL_VMS)
+  // Sample nodes and VMs are only for running the interface with no node
+  // connected. Signed in to a node, nothing is shown until it answers.
+  const connected = !!getActiveCluster()
+  const [nodes, setNodes]         = useState(connected ? [] : INITIAL_NODES)
+  const [vms, setVms]             = useState(connected ? [] : INITIAL_VMS)
+  const [history, setHistory]     = useState([])
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [unreachable, setUnreachable] = useState(false)
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
   const [tenants]                 = useState(INITIAL_TENANTS)
   const [alerts, setAlerts]       = useState(INITIAL_ALERTS)
@@ -171,9 +212,17 @@ export function AppProvider({ children }) {
       clusterFetch('/api/vms'),
     ])
 
+    setUnreachable(!clusterData && !vmsData)
     if (clusterData?.nodes) {
-      setNodes(clusterData.nodes.map(normalizeNode))
+      const list = clusterData.nodes.map(normalizeNode)
+      setNodes(list)
       setIsLive(true)
+      setLastUpdated(new Date())
+      // Usage is kept only for this browser session: the node stores no history.
+      if (list.length) {
+        const avg = (key) => list.reduce((a, n) => a + (n[key] || 0), 0) / list.length
+        setHistory(h => [...h.slice(-119), { t: Date.now(), cpu: +avg('cpu').toFixed(1), mem: +avg('mem').toFixed(1) }])
+      }
     }
     if (Array.isArray(vmsData)) {
       setVms(vmsData.map(normalizeVm))
@@ -191,7 +240,7 @@ export function AppProvider({ children }) {
 
   // ── Simulate metrics when using mock data ────────────────────────────
   useEffect(() => {
-    if (isLive) return
+    if (isLive || getActiveCluster()) return
     const t = setInterval(() => {
       setNodes(prev => prev.map(n => ({ ...n, cpu: Math.max(5, Math.min(92, n.cpu + (Math.random()-.5)*6)), mem: Math.max(20, Math.min(92, n.mem + (Math.random()-.5)*3)) })))
       setVms(prev => prev.map(v => v.status === 'RUNNING' ? { ...v, cpu: Math.max(1, Math.min(98, v.cpu + (Math.random()-.5)*8)) } : v))
@@ -231,7 +280,7 @@ export function AppProvider({ children }) {
   return (
     <AppContext.Provider value={{
       nodes, vms, snapshots, tenants, alerts, apiKeys, backups, gpus,
-      view, setView, toast, showToast, isLive,
+      view, setView, toast, showToast, isLive, history, lastUpdated, unreachable,
       deleteVM, stopVM, startVM, migrateVM, createSnapshot,
       deleteSnapshot, revokeKey, toggleAlert, migrating,
       segRules: SEG_RULES, drsRules: DRS_RULES,

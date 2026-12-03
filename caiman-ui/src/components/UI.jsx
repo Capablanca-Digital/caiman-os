@@ -1,10 +1,15 @@
+// Colours are theme variables (index.html defines the night and light sets),
+// so every view follows the theme without knowing which one is active.
 export const C = {
-  bg: '#0a0e1a', bg2: '#0d1220', bg3: '#111827',
-  brd: '#1e2a3a', brd2: '#2d3f55',
-  txt: '#e2e8f0', dim: '#64748b', muted: '#334155',
-  g: '#22c55e', g2: '#16a34a',
-  red: '#f87171', amb: '#fbbf24', blu: '#60a5fa', pur: '#a78bfa',
+  bg: 'var(--bg)', bg2: 'var(--panel)', bg3: 'var(--panel2)',
+  brd: 'var(--line)', brd2: 'var(--line2)',
+  txt: 'var(--text)', dim: 'var(--dim)', muted: 'var(--faint)',
+  g: 'var(--green)', g2: 'var(--green2)',
+  red: 'var(--red)', amb: 'var(--amber)', blu: 'var(--blue)', pur: 'var(--purple)',
 }
+
+// A translucent version of any colour, variable or literal.
+export const alpha = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`
 
 export function Card({ children, style = {} }) {
   return <div style={{ background: C.bg2, border: `1px solid ${C.brd}`, padding: '14px', ...style }}>{children}</div>
@@ -12,7 +17,7 @@ export function Card({ children, style = {} }) {
 
 export function Badge({ children, color = C.g, style = {} }) {
   return (
-    <span style={{ fontSize: 9, padding: '2px 6px', background: color + '18', color, border: `1px solid ${color}30`, letterSpacing: '0.08em', ...style }}>
+    <span style={{ fontSize: 9, padding: '2px 6px', background: alpha(color, 12), color, border: `1px solid ${alpha(color, 30)}`, letterSpacing: '0.08em', ...style }}>
       {children}
     </span>
   )
@@ -36,12 +41,12 @@ export function Bar({ pct, color }) {
 export function Btn({ children, onClick, primary, danger, small, disabled, style = {} }) {
   const bg = primary ? C.g2 : 'transparent'
   const color = primary ? '#fff' : danger ? C.red : C.dim
-  const border = primary ? C.g2 : danger ? `${C.red}40` : C.brd
+  const border = primary ? C.g2 : danger ? alpha(C.red, 35) : C.brd
   return (
     <button onClick={onClick} disabled={disabled} style={{
       background: bg, color, border: `1px solid ${border}`,
       padding: small ? '3px 8px' : '6px 14px',
-      fontFamily: 'IBM Plex Mono, monospace', fontSize: small ? 10 : 11,
+      fontFamily: 'Roboto, sans-serif', fontSize: small ? 10 : 11,
       letterSpacing: '0.06em', cursor: disabled ? 'not-allowed' : 'pointer',
       opacity: disabled ? 0.5 : 1, transition: 'all 0.15s',
       ...style
@@ -61,7 +66,7 @@ export function SectionHeader({ title, action }) {
 export function MetricCard({ label, value, sub, color = C.g }) {
   return (
     <Card>
-      <div style={{ fontFamily: 'Syne, sans-serif', fontWeight: 800, fontSize: 28, color, lineHeight: 1, marginBottom: 4 }}>{value}</div>
+      <div style={{ fontFamily: 'Roboto, sans-serif', fontWeight: 800, fontSize: 28, color, lineHeight: 1, marginBottom: 4 }}>{value}</div>
       <div style={{ fontSize: 10, color: C.dim, letterSpacing: '0.08em', textTransform: 'uppercase' }}>{label}</div>
       {sub && <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>{sub}</div>}
     </Card>
