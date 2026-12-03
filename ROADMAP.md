@@ -41,7 +41,8 @@ real state, and dates are directional, not commitments.
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
-| Import wizard — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; disk conversion stubbed) |
+| Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
+| Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console does not call the converter yet) |
 | Distributed storage, live migration, DRS, micro-seg | scaffolding / skeleton |
 | HA / auto-failover | not started |
 
@@ -91,14 +92,23 @@ hand to an evaluator.
 **Goal:** move real workloads off an existing hypervisor and onto Caimán, with a
 scheduled maintenance window.
 
-The discovery layer already calls real source APIs. The missing piece is the
-disk-conversion data path — and it is shared across all source types, so
-finishing it once unlocks every source.
+The discovery layer already calls real source APIs, and the converter reads
+the disks. What is missing is the part in between: nothing drives the
+converter from the API or the console yet.
 
-- [ ] Complete the disk-conversion data path (the currently stubbed step).
-- [ ] End-to-end **cold** import for **Proxmox** and **libvirt/KVM** sources
-      (these are KVM-native, so disk formats are closest to ours).
-- [ ] Migrated VMs boot and run on Caimán.
+- [x] Convert qcow2 disks to the raw disk the VMM takes: compressed images,
+      snapshot and clone chains, extended L2. Checked byte for byte against
+      qemu-img. A backing file is followed only inside the directory of the
+      image, so a crafted image cannot pull other files of the node in.
+- [x] A converted disk boots: the official Debian 12 cloud image, converted
+      from qcow2, reaches a login prompt.
+- [ ] An import entry point in the API: take an image, convert it, create the
+      virtual machine.
+- [ ] The console shows the real progress of an import. Today the transfer
+      it shows is not real.
+- [ ] Fetch the disk from the source over SSH, with the host key verified.
+- [ ] End-to-end **cold** import of a virtual machine exported from a real
+      **Proxmox** and from **libvirt/KVM**.
 
 **Scope note:** this phase is *cold* migration only — power off at the source,
 convert, boot on Caimán. Warm / continuous sync depends on live migration

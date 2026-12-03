@@ -49,7 +49,8 @@ works today.
 | **caiman-ui** (React dashboard) | works | VM management, interactive xterm console, import wizard. Served without TLS. |
 | **caiman-cni** (NAT + bridge) | works | Per-VM TAP on a bridge, NAT to the host uplink, address fixed per VM. |
 | **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |
-| **Import wizard** | partial | UI supports 9 sources; Proxmox / vSphere / oVirt / Nutanix / Oracle backends call real APIs to discover. Disk conversion is stubbed. |
+| **Import: disk conversion** | works | qcow2 disks, as Proxmox and libvirt store them, are converted to the raw disk the VMM takes: compressed images, snapshot and clone chains, every layout current QEMU writes. Checked byte for byte against qemu-img. An official Debian cloud image converted this way boots to a login prompt. VMDK and VHDX are not read yet. |
+| **Import: from the console** | partial | The console discovers virtual machines on Proxmox, vSphere, oVirt, Nutanix and Oracle through their APIs. It does not call the converter yet: the transfer it shows is not real. For now a disk is converted from the command line. |
 | **caiman-drs** | scaffolding | sigma-balancer algorithm + Kubernetes extender protocol in place; needs multi-node testing |
 | **caiman-storage** | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented |
 | **caiman-livemig** | scaffolding | Pre-copy protocol designed; dirty-page tracking and full transfer not yet implemented |
@@ -205,11 +206,12 @@ source of truth. Summary below.
 - [x] REST API + JWT + WebSocket; single-node VM lifecycle; administrator and read-only roles
 - [x] React dashboard with interactive console
 - [x] Installer ISO that installs a working node
-- [x] Import wizard — discovery against 9 sources (disk conversion in progress)
+- [x] Disk conversion from qcow2 (Proxmox, libvirt), checked against qemu-img
+- [x] Import wizard, discovery only, against 9 sources
 
 **Next**
 - [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
-- [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt (finish disk-conversion data path)
+- [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt. The converter is done; what is left is driving it from the API and the console
 - [ ] **Phase 3** · Caimán Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
 - [ ] **Phase 4** · Cluster and HA / auto-failover first; then distributed storage, live migration and DRS
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
