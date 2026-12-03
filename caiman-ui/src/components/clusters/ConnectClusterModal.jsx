@@ -41,14 +41,14 @@ export default function ConnectClusterModal({ onClose, onConnected }) {
   return (
     <div style={{ position:'fixed', inset:0, zIndex:1000, background:'rgba(0,0,0,0.8)', backdropFilter:'blur(4px)', display:'flex', alignItems:'center', justifyContent:'center' }}
       onClick={e => e.target === e.currentTarget && onClose()}>
-      <div style={{ background:'var(--panel)', border:`1px solid ${C.brd}`, borderRadius:10, width:460, maxWidth:'95vw', color:C.txt, fontFamily:'IBM Plex Mono, monospace', boxShadow:'0 24px 80px #000a' }}>
+      <div style={{ background:'var(--panel)', border:`1px solid ${C.brd}`, borderRadius:10, width:460, maxWidth:'95vw', color:C.txt, fontFamily:'Roboto, sans-serif', boxShadow:'0 24px 80px #000a' }}>
 
         {/* Header */}
         <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'18px 22px 14px', borderBottom:`1px solid ${C.brd}` }}>
           <div style={{ display:'flex', gap:10, alignItems:'center' }}>
             <span style={{ fontSize:26 }}>🐊</span>
             <div>
-              <div style={{ fontSize:16, fontWeight:700, fontFamily:'Syne, sans-serif' }}>Connect Cluster</div>
+              <div style={{ fontSize:16, fontWeight:700, fontFamily:'Roboto, sans-serif' }}>Connect Cluster</div>
               <div style={{ fontSize:11, color:C.dim }}>Add a remote Caiman OS node</div>
             </div>
           </div>

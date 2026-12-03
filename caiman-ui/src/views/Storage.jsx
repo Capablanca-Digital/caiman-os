@@ -22,7 +22,7 @@ export default function Storage() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 8, marginBottom: 16 }}>
         {[['Total Capacity','2.1 TB',C.g],['Used','720 GB',C.amb],['Available','1.4 TB',C.g],['IOPS Total','955K',C.blu]].map(([l,v,c]) => (
           <Card key={l}>
-            <div style={{ fontSize: 22, fontFamily: 'Syne', fontWeight: 800, color: c }}>{v}</div>
+            <div style={{ fontSize: 22, fontFamily: Roboto, fontWeight: 800, color: c }}>{v}</div>
             <div style={{ fontSize: 10, color: C.dim, textTransform: 'uppercase', letterSpacing: '0.08em' }}>{l}</div>
           </Card>
         ))}

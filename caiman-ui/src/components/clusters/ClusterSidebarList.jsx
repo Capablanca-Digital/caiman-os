@@ -48,7 +48,7 @@ export default function ClusterSidebarList({ onSelect }) {
               animation: isActive ? 'pulse 2s infinite' : 'none' }} />
             <div style={{ flex:1, minWidth:0 }}>
               <div style={{ fontSize:11, color: isActive ? h : 'var(--dim)',
-                fontFamily:'IBM Plex Mono, monospace', overflow:'hidden',
+                fontFamily:'Roboto, sans-serif', overflow:'hidden',
                 textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
                 {c.name}
               </div>
@@ -67,7 +67,7 @@ export default function ClusterSidebarList({ onSelect }) {
         style={{ width:'100%', display:'flex', alignItems:'center', gap:8, padding:'6px 16px 10px',
           background:'transparent', border:'none', borderLeft:'2px solid transparent',
           color:'var(--faint)', cursor:'pointer', fontSize:11,
-          fontFamily:'IBM Plex Mono, monospace', textAlign:'left' }}>
+          fontFamily:'Roboto, sans-serif', textAlign:'left' }}>
         <span style={{ fontSize:16, fontWeight:300 }}>+</span>
         <span>Connect cluster</span>
       </button>

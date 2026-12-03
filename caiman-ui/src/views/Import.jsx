@@ -52,7 +52,7 @@ function StepCredentials({ source, onNext, onBack }) {
 
   const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--bg)',
     border:`1px solid ${C.brd}`, color:C.txt, padding:'9px 11px',
-    fontSize:13, outline:'none', fontFamily:'IBM Plex Mono, monospace', borderRadius:4 }
+    fontSize:13, outline:'none', fontFamily:'Roboto, sans-serif', borderRadius:4 }
   const labelStyle = { fontSize:10, color:C.dim, letterSpacing:'0.08em', textTransform:'uppercase', marginBottom:6, display:'block' }
 
   const renderFields = () => {
@@ -232,7 +232,7 @@ function StepDiscover({ source, creds, onNext, onBack }) {
       {status === 'loading' && (
         <div style={{ textAlign:'center', padding:'48px 0' }}>
           <div style={{ fontSize:24, marginBottom:12, animation:'pulse 1s infinite' }}>🔍</div>
-          <div style={{ fontSize:12, color:C.dim, fontFamily:'IBM Plex Mono, monospace' }}>
+          <div style={{ fontSize:12, color:C.dim, fontFamily:'Roboto, sans-serif' }}>
             Scanning {source.label}...
           </div>
         </div>
@@ -345,7 +345,7 @@ function StepImport({ source, vms, onDone }) {
             <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:8 }}>
               <div style={{ fontSize:12, color:C.txt, fontWeight:600 }}>{job.name}</div>
               <span style={{ fontSize:10, color: STATUS_COLOR[job.status] || C.dim,
-                fontFamily:'IBM Plex Mono, monospace', letterSpacing:'0.06em' }}>
+                fontFamily:'Roboto, sans-serif', letterSpacing:'0.06em' }}>
                 {job.status.toUpperCase()}
               </span>
             </div>
@@ -354,7 +354,7 @@ function StepImport({ source, vms, onDone }) {
                 width:`${job.progress}%`,
                 background: job.status === 'error' ? C.red : job.status === 'done' ? C.g : '#00d4ff' }} />
             </div>
-            <div style={{ fontSize:10, color:C.dim, fontFamily:'IBM Plex Mono, monospace' }}>{job.message}</div>
+            <div style={{ fontSize:10, color:C.dim, fontFamily:'Roboto, sans-serif' }}>{job.message}</div>
           </Card>
         ))}
       </div>
@@ -383,7 +383,7 @@ export default function Import() {
     <Scroller>
       {/* Header */}
       <div style={{ marginBottom:24 }}>
-        <div style={{ fontFamily:'Syne, sans-serif', fontWeight:800, fontSize:20, color:C.txt, marginBottom:4 }}>
+        <div style={{ fontFamily:'Roboto, sans-serif', fontWeight:800, fontSize:20, color:C.txt, marginBottom:4 }}>
           Import & Migrate
         </div>
         <div style={{ fontSize:12, color:C.dim }}>

@@ -84,16 +84,16 @@ function CreateVMModal({ onClose, onCreated }) {
   const hint = { fontSize: 10, color: C.dim, marginTop: 5, lineHeight: 1.5 }
   const choice = (field, value, label) => (
     <button key={value} onClick={() => setForm(f => ({ ...f, [field]: value }))}
-      style={{ flex: 1, padding: '7px 0', background: form[field] === value ? '#22c55e22' : 'transparent', border: `1px solid ${form[field] === value ? C.g : C.brd}`, color: form[field] === value ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+      style={{ flex: 1, padding: '7px 0', background: form[field] === value ? '#22c55e22' : 'transparent', border: `1px solid ${form[field] === value ? C.g : C.brd}`, color: form[field] === value ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
       {label}
     </button>
   )
-  const inp = { background: 'var(--bg)', border: `1px solid ${C.brd}`, color: C.txt, padding: '8px 10px', fontSize: 12, outline: 'none', fontFamily: 'IBM Plex Mono, monospace', width: '100%', boxSizing: 'border-box', borderRadius: 3 }
+  const inp = { background: 'var(--bg)', border: `1px solid ${C.brd}`, color: C.txt, padding: '8px 10px', fontSize: 12, outline: 'none', fontFamily: 'Roboto, sans-serif', width: '100%', boxSizing: 'border-box', borderRadius: 3 }
 
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       onClick={e => e.target === e.currentTarget && onClose()}>
-      <div style={{ background: 'var(--panel)', border: `1px solid ${C.brd}`, borderRadius: 10, width: 480, fontFamily: 'Syne, sans-serif', color: C.txt, boxShadow: '0 24px 80px #000a' }}>
+      <div style={{ background: 'var(--panel)', border: `1px solid ${C.brd}`, borderRadius: 10, width: 480, fontFamily: 'Roboto, sans-serif', color: C.txt, boxShadow: '0 24px 80px #000a' }}>
 
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px 14px', borderBottom: `1px solid ${C.brd}` }}>
@@ -116,7 +116,7 @@ function CreateVMModal({ onClose, onCreated }) {
                   <span style={{ fontSize: 20 }}>{t.icon}</span>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontSize: 13, color: C.txt, fontWeight: 600 }}>{t.label}</div>
-                    <div style={{ fontSize: 11, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>{t.desc}</div>
+                    <div style={{ fontSize: 11, color: C.dim, fontFamily: 'Roboto, sans-serif' }}>{t.desc}</div>
                   </div>
                   {tpl?.id === t.id && <span style={{ color: C.g }}>✓</span>}
                 </button>
@@ -193,13 +193,13 @@ function CreateVMModal({ onClose, onCreated }) {
                 <div style={{ display: 'flex', gap: 6 }}>
                   {['nat', 'bridge', 'none'].map(m => (
                     <button key={m} onClick={() => setForm(f => ({ ...f, net_mode: m }))}
-                      style={{ flex: 1, padding: '7px 0', background: form.net_mode === m ? '#22c55e22' : 'transparent', border: `1px solid ${form.net_mode === m ? C.g : C.brd}`, color: form.net_mode === m ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+                      style={{ flex: 1, padding: '7px 0', background: form.net_mode === m ? '#22c55e22' : 'transparent', border: `1px solid ${form.net_mode === m ? C.g : C.brd}`, color: form.net_mode === m ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
                       {m}
                     </button>
                   ))}
                 </div>
               </div>
-              {error && <div style={{ background: '#ff446611', border: '1px solid #ff446633', padding: '8px 10px', fontSize: 11, color: '#ff4466', fontFamily: 'IBM Plex Mono, monospace' }}>{error}</div>}
+              {error && <div style={{ background: '#ff446611', border: '1px solid #ff446633', padding: '8px 10px', fontSize: 11, color: '#ff4466', fontFamily: 'Roboto, sans-serif' }}>{error}</div>}
             </div>
           )}
 
@@ -286,39 +286,39 @@ function VMDetail({ vm, onAction, onClose }) {
           <span style={{ width: 10, height: 10, borderRadius: '50%', background: s.color, boxShadow: s.dot ? `0 0 6px ${s.color}` : 'none', animation: s.dot ? 'pulse 2s infinite' : 'none', flexShrink: 0 }} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 15, fontWeight: 700, color: C.txt, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{vm.name}</div>
-            <div style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>{vm.id}</div>
+            <div style={{ fontSize: 10, color: C.dim, fontFamily: 'Roboto, sans-serif' }}>{vm.id}</div>
           </div>
           <button onClick={onClose} style={{ background: 'none', border: 'none', color: C.dim, cursor: 'pointer', fontSize: 16, padding: 4 }}>✕</button>
         </div>
 
         {/* Action buttons */}
         {!isAdmin() && (
-          <div style={{ fontSize: 11, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>Read-only access: sign in as administrator to operate this VM.</div>
+          <div style={{ fontSize: 11, color: C.dim, fontFamily: 'Roboto, sans-serif' }}>Read-only access: sign in as administrator to operate this VM.</div>
         )}
         <div style={{ display: isAdmin() ? 'flex' : 'none', gap: 6 }}>
           {vm.status === 'RUNNING' || vm.status === 'BOOTING' ? (
             <>
               <button onClick={() => action('stop')} disabled={loading}
-                style={{ flex: 1, background: '#ff446618', border: '1px solid #ff446633', color: '#ff4466', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+                style={{ flex: 1, background: '#ff446618', border: '1px solid #ff446633', color: '#ff4466', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
                 ■ Stop
               </button>
               <button onClick={() => action('force-stop')} disabled={loading}
-                style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+                style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
                 ⚡ Kill
               </button>
             </>
           ) : (
             <button onClick={() => action('start')} disabled={loading}
-              style={{ flex: 1, background: '#22c55e18', border: '1px solid #22c55e33', color: 'var(--green)', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              style={{ flex: 1, background: '#22c55e18', border: '1px solid #22c55e33', color: 'var(--green)', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
               ▶ Start
             </button>
           )}
           <button onClick={() => action('snapshot')} disabled={loading}
-            style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+            style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
             📸
           </button>
           <button onClick={() => action('delete')} disabled={loading}
-            style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+            style={{ background: 'transparent', border: `1px solid ${C.brd}`, color: C.dim, padding: '6px 10px', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
             🗑
           </button>
         </div>
@@ -328,7 +328,7 @@ function VMDetail({ vm, onAction, onClose }) {
       <div style={{ display: 'flex', borderBottom: `1px solid ${C.brd}`, flexShrink: 0 }}>
         {['overview', 'console', 'snapshots'].filter(t => t !== 'console' || isAdmin()).map(t => (
           <button key={t} onClick={() => setTab(t)}
-            style={{ flex: 1, padding: '9px 0', background: 'none', border: 'none', borderBottom: tab === t ? `2px solid ${C.g}` : '2px solid transparent', color: tab === t ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            style={{ flex: 1, padding: '9px 0', background: 'none', border: 'none', borderBottom: tab === t ? `2px solid ${C.g}` : '2px solid transparent', color: tab === t ? C.g : C.dim, cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
             {t}
           </button>
         ))}
@@ -379,7 +379,7 @@ function VMDetail({ vm, onAction, onClose }) {
               ].map(([k, v]) => (
                 <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: `1px solid ${C.brd}`, fontSize: 11 }}>
                   <span style={{ color: C.dim }}>{k}</span>
-                  <span style={{ color: C.txt, fontFamily: 'IBM Plex Mono, monospace', fontSize: 10 }}>{v}</span>
+                  <span style={{ color: C.txt, fontFamily: 'Roboto, sans-serif', fontSize: 10 }}>{v}</span>
                 </div>
               ))}
             </div>
@@ -390,7 +390,7 @@ function VMDetail({ vm, onAction, onClose }) {
                 <div style={{ fontSize: 9, color: C.dim, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8 }}>Labels</div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   {Object.entries(vm.labels).map(([k, v]) => (
-                    <span key={k} style={{ fontSize: 10, padding: '2px 7px', background: '#00d4ff11', color: '#00d4ff', border: '1px solid #00d4ff22', fontFamily: 'IBM Plex Mono, monospace' }}>
+                    <span key={k} style={{ fontSize: 10, padding: '2px 7px', background: '#00d4ff11', color: '#00d4ff', border: '1px solid #00d4ff22', fontFamily: 'Roboto, sans-serif' }}>
                       {k}={v}
                     </span>
                   ))}
@@ -404,10 +404,10 @@ function VMDetail({ vm, onAction, onClose }) {
         {tab === 'console' && (
           <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', borderBottom: `1px solid ${C.brd}`, flexShrink: 0 }}>
-              <span style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>Serial console — {vm.name}</span>
-              <button onClick={() => setLogs([])} style={{ background: 'none', border: 'none', color: C.dim, cursor: 'pointer', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace' }}>Clear</button>
+              <span style={{ fontSize: 10, color: C.dim, fontFamily: 'Roboto, sans-serif' }}>Serial console — {vm.name}</span>
+              <button onClick={() => setLogs([])} style={{ background: 'none', border: 'none', color: C.dim, cursor: 'pointer', fontSize: 10, fontFamily: 'Roboto, sans-serif' }}>Clear</button>
             </div>
-            <div ref={consoleRef} className="term" style={{ flex: 1, overflow: 'auto', padding: 12, fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, lineHeight: 1.6, color: 'var(--green)', background: '#020408' }}>
+            <div ref={consoleRef} className="term" style={{ flex: 1, overflow: 'auto', padding: 12, fontFamily: "'Roboto Mono', monospace", fontSize: 11, lineHeight: 1.6, color: 'var(--green)', background: '#020408' }}>
               {consoleLogs.length === 0
                 ? <span style={{ color: 'var(--faint)' }}>[waiting for output...]</span>
                 : consoleLogs.map((line, i) => <div key={i}>{line}</div>)
@@ -422,7 +422,7 @@ function VMDetail({ vm, onAction, onClose }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <div style={{ fontSize: 11, color: C.dim }}>Snapshots</div>
               <button onClick={() => action('snapshot')}
-                style={{ background: '#22c55e18', border: '1px solid #22c55e33', color: C.g, padding: '5px 12px', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+                style={{ background: '#22c55e18', border: '1px solid #22c55e33', color: C.g, padding: '5px 12px', cursor: 'pointer', fontSize: 11, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
                 + Snapshot
               </button>
             </div>
@@ -521,17 +521,17 @@ export default function VMs() {
         {/* Toolbar */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderBottom: `1px solid ${C.brd}`, flexShrink: 0, background: C.bg }}>
           <input value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search..." style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 9px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, width: 120, outline: 'none', borderRadius: 3 }} />
+            placeholder="Search..." style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 9px', fontFamily: 'Roboto, sans-serif', fontSize: 11, width: 120, outline: 'none', borderRadius: 3 }} />
           <div style={{ flex: 1 }} />
-          <div style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>{running}/{vms.length}</div>
+          <div style={{ fontSize: 10, color: C.dim, fontFamily: 'Roboto, sans-serif' }}>{running}/{vms.length}</div>
           {isAdmin() ? (
             <button onClick={() => setCreate(true)}
-              style={{ background: C.g, border: 'none', color: '#000', padding: '6px 12px', cursor: 'pointer', fontSize: 11, fontWeight: 700, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              style={{ background: C.g, border: 'none', color: '#000', padding: '6px 12px', cursor: 'pointer', fontSize: 11, fontWeight: 700, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
               + New
             </button>
           ) : (
             <span title="Sign in as administrator to create or change VMs"
-              style={{ border: `1px solid ${C.brd}`, color: C.dim, padding: '5px 10px', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              style={{ border: `1px solid ${C.brd}`, color: C.dim, padding: '5px 10px', fontSize: 10, fontFamily: 'Roboto, sans-serif', borderRadius: 3 }}>
               read-only
             </span>
           )}
@@ -541,7 +541,7 @@ export default function VMs() {
         <div style={{ display: 'flex', borderBottom: `1px solid ${C.brd}`, flexShrink: 0 }}>
           {[['', 'All'], ['RUNNING', 'Running'], ['STOPPED', 'Stopped']].map(([val, label]) => (
             <button key={val} onClick={() => setFilter(val)}
-              style={{ flex: 1, padding: '7px 0', background: 'none', border: 'none', borderBottom: filter === val ? `2px solid ${C.g}` : '2px solid transparent', color: filter === val ? C.g : C.dim, cursor: 'pointer', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace', letterSpacing: '0.04em' }}>
+              style={{ flex: 1, padding: '7px 0', background: 'none', border: 'none', borderBottom: filter === val ? `2px solid ${C.g}` : '2px solid transparent', color: filter === val ? C.g : C.dim, cursor: 'pointer', fontSize: 10, fontFamily: 'Roboto, sans-serif', letterSpacing: '0.04em' }}>
               {label}
             </button>
           ))}
@@ -576,7 +576,7 @@ export default function VMs() {
                 {/* Info */}
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 12, color: C.txt, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{vm.name}</div>
-                  <div style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace', marginTop: 2 }}>
+                  <div style={{ fontSize: 10, color: C.dim, fontFamily: 'Roboto, sans-serif', marginTop: 2 }}>
                     {vm.cpus}vCPU · {vm.mem_mib || vm.mem}M
                   </div>
                   {/* Mini CPU bar */}
@@ -589,7 +589,7 @@ export default function VMs() {
 
                 {/* CPU % */}
                 {cpuPct > 0 && (
-                  <span style={{ fontSize: 10, color: cpuPct > 80 ? C.red : C.dim, fontFamily: 'IBM Plex Mono, monospace', flexShrink: 0 }}>
+                  <span style={{ fontSize: 10, color: cpuPct > 80 ? C.red : C.dim, fontFamily: 'Roboto, sans-serif', flexShrink: 0 }}>
                     {Math.round(cpuPct)}%
                   </span>
                 )}

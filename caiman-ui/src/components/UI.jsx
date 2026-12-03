@@ -46,7 +46,7 @@ export function Btn({ children, onClick, primary, danger, small, disabled, style
     <button onClick={onClick} disabled={disabled} style={{
       background: bg, color, border: `1px solid ${border}`,
       padding: small ? '3px 8px' : '6px 14px',
-      fontFamily: 'IBM Plex Mono, monospace', fontSize: small ? 10 : 11,
+      fontFamily: 'Roboto, sans-serif', fontSize: small ? 10 : 11,
       letterSpacing: '0.06em', cursor: disabled ? 'not-allowed' : 'pointer',
       opacity: disabled ? 0.5 : 1, transition: 'all 0.15s',
       ...style
@@ -66,7 +66,7 @@ export function SectionHeader({ title, action }) {
 export function MetricCard({ label, value, sub, color = C.g }) {
   return (
     <Card>
-      <div style={{ fontFamily: 'Syne, sans-serif', fontWeight: 800, fontSize: 28, color, lineHeight: 1, marginBottom: 4 }}>{value}</div>
+      <div style={{ fontFamily: 'Roboto, sans-serif', fontWeight: 800, fontSize: 28, color, lineHeight: 1, marginBottom: 4 }}>{value}</div>
       <div style={{ fontSize: 10, color: C.dim, letterSpacing: '0.08em', textTransform: 'uppercase' }}>{label}</div>
       {sub && <div style={{ fontSize: 10, color: C.muted, marginTop: 2 }}>{sub}</div>}
     </Card>

@@ -255,11 +255,11 @@ export default function Dashboard() {
 
 const CSS = `
 .hv { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: ${T.bg}; color: ${T.text};
-  font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .hv h1, .hv h2, .hv h3, .hv p, .hv ul, .hv dl, .hv dd { margin: 0; padding: 0; }
 .hv ul { list-style: none; }
 .hv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.hv-head h1 { font-family: 'Syne', sans-serif; font-weight: 800; font-size: 30px; letter-spacing: -0.01em; }
+.hv-head h1 { font-family: Roboto, sans-serif; font-weight: 800; font-size: 30px; letter-spacing: -0.01em; }
 .hv-state { color: ${T.dim}; font-size: 14px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .hv-state i { width: 8px; height: 8px; border-radius: 50%; background: ${T.green}; }
 .hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
@@ -267,7 +267,7 @@ const CSS = `
 .hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
 .hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 132px; }
 .hv-tile h3 { font-size: 15px; font-weight: 600; color: ${T.text}; }
-.hv-figure { font-family: 'Syne', sans-serif; font-size: 40px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.hv-figure { font-family: Roboto, sans-serif; font-size: 40px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .hv-figure span { font-size: 18px; font-weight: 500; color: ${T.dim}; }
 .hv-detail { font-size: 14px; color: ${T.dim}; position: relative; z-index: 1; }
 .hv-spark { position: absolute; left: 0; right: 0; bottom: 0; height: 38px; opacity: .9; pointer-events: none; }
@@ -277,14 +277,14 @@ const CSS = `
 .hv-row-b { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start; }
 .hv-stack { display: grid; gap: 12px; }
 .hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 16px; min-width: 0; }
-.hv-panel h2 { font-family: 'Syne', sans-serif; font-size: 19px; font-weight: 800; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
-.hv-panel h2 small { font-family: 'IBM Plex Sans', sans-serif; font-size: 13.5px; font-weight: 400; color: ${T.dim}; }
+.hv-panel h2 { font-family: Roboto, sans-serif; font-size: 19px; font-weight: 800; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
+.hv-panel h2 small { font-family: Roboto, sans-serif; font-size: 13.5px; font-weight: 400; color: ${T.dim}; }
 .hv-empty { color: ${T.dim}; font-size: 14.5px; max-width: 46ch; }
 
 .hv-row-a > .hv-panel { display: flex; flex-direction: column; }
 .hv-health { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px 18px; flex: 1; }
 .hv-ring { width: 124px; flex: none; }
-.hv-ring-n { fill: ${T.text}; font-family: 'Syne', sans-serif; font-weight: 800; font-size: 26px; }
+.hv-ring-n { fill: ${T.text}; font-family: Roboto, sans-serif; font-weight: 800; font-size: 26px; }
 .hv-ring-l { fill: ${T.dim}; font-size: 13px; }
 .hv-health ul { flex: 1 1 190px; min-width: 190px; }
 .hv-health li { display: flex; align-items: center; gap: 8px; padding: 7px 0; font-size: 15px; font-weight: 500; }
@@ -307,7 +307,7 @@ const CSS = `
 .hv-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 14px; border-top: 1px solid ${T.line}; }
 .hv-facts dt { color: ${T.dim}; font-size: 13.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15.5px; }
 
-.hv-btn { margin-left: auto; font: inherit; font-family: 'IBM Plex Sans', sans-serif; font-size: 14px; font-weight: 600; color: var(--on-green);
+.hv-btn { margin-left: auto; font: inherit; font-family: Roboto, sans-serif; font-size: 14px; font-weight: 600; color: var(--on-green);
   background: ${T.green}; border: 1px solid ${T.green}; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
 .hv-btn:hover { filter: brightness(1.1); }
 .hv-btn:focus-visible, .hv-table tr:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; }
@@ -317,7 +317,7 @@ const CSS = `
 .hv-table td:first-child { font-weight: 600; }
 .hv-table td { padding: 10px 12px 10px 0; border-top: 1px solid ${T.line}; white-space: nowrap; }
 .hv-table .n { text-align: right; font-variant-numeric: tabular-nums; }
-.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: ${T.dim}; }
+.hv-table .m { font-family: 'Roboto Mono', monospace; font-size: 13.5px; color: ${T.dim}; }
 .hv-table tbody tr { cursor: pointer; } .hv-table tbody tr:hover td { background: ${T.panel2}; }
 .hv-pill { display: inline-block; font-size: 13px; font-weight: 600; padding: 1px 10px; border: 1px solid; border-radius: 999px; }
 

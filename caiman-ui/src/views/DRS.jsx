@@ -14,7 +14,7 @@ export default function DRS() {
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 16 }}>
         <Card>
           <div style={{ fontSize: 10, color: C.dim, marginBottom: 8 }}>DRS STATUS</div>
-          <div style={{ fontSize: 22, fontFamily: 'Syne', fontWeight: 800, color: needsBalance ? C.amb : C.g, marginBottom: 4 }}>{needsBalance ? 'IMBALANCED' : 'BALANCED'}</div>
+          <div style={{ fontSize: 22, fontFamily: Roboto, fontWeight: 800, color: needsBalance ? C.amb : C.g, marginBottom: 4 }}>{needsBalance ? 'IMBALANCED' : 'BALANCED'}</div>
           <div style={{ fontSize: 10, color: C.dim }}>CPU spread: {Math.round(maxCpu - Math.min(...nodes.map(n=>n.cpu)))}% across nodes</div>
           <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 11, color: C.dim }}>Auto-balance</span>

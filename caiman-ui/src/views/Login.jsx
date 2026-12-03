@@ -51,7 +51,7 @@ export default function Login({ onLogin }) {
       }}>
         <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
           <div style={{ fontSize: 40, marginBottom: 8 }}>🐊</div>
-          <div style={{ fontFamily: 'Syne, sans-serif', fontSize: 22, fontWeight: 700, color: '#fff' }}>
+          <div style={{ fontFamily: 'Roboto, sans-serif', fontSize: 22, fontWeight: 700, color: '#fff' }}>
             Caiman OS
           </div>
           <div style={{ color: 'var(--dim)', fontSize: 13, marginTop: 4 }}>

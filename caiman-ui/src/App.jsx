@@ -174,11 +174,11 @@ const SHELL_CSS = `
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.2} }
 @keyframes fadeIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
 .sh { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100vh; background: ${K.bg}; color: ${K.text};
-  font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+  font-family: Roboto, system-ui, sans-serif; }
 .sh-side { background: ${K.side}; border-right: 1px solid ${K.line}; display: flex; flex-direction: column; overflow: hidden; }
 .sh-brand { display: flex; align-items: center; gap: 12px; padding: 18px 18px 16px; border-bottom: 1px solid ${K.line}; }
-.sh-brand strong { display: block; font-family: 'Syne', sans-serif; font-weight: 800; font-size: 20px; line-height: 1.1; }
-.sh-brand span { display: block; font-family: 'Syne', sans-serif; font-weight: 700; font-size: 14px; color: ${K.green}; letter-spacing: 0.22em; text-transform: uppercase; margin-top: 2px; }
+.sh-brand strong { display: block; font-family: Roboto, sans-serif; font-weight: 800; font-size: 20px; line-height: 1.1; }
+.sh-brand span { display: block; font-family: Roboto, sans-serif; font-weight: 700; font-size: 14px; color: ${K.green}; letter-spacing: 0.22em; text-transform: uppercase; margin-top: 2px; }
 .sh-nav { flex: 1; overflow-y: auto; padding: 10px 10px 16px; }
 .sh-nav h4 { font-size: 13px; font-weight: 600; color: ${K.dim}; margin: 0; padding: 14px 10px 6px; }
 .sh-nav .sh-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 8px 10px; margin: 1px 0; background: transparent; border: 1px solid transparent;
@@ -204,7 +204,7 @@ const SHELL_CSS = `
 .sh-top { height: 60px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid ${K.line}; background: ${K.side}; }
 .sh-menu { display: none; background: transparent; border: 1px solid ${K.line2}; border-radius: 8px; color: ${K.text}; padding: 6px; cursor: pointer; }
 .sh-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.sh-title strong { font-family: 'Syne', sans-serif; font-weight: 800; font-size: 22px; }
+.sh-title strong { font-family: Roboto, sans-serif; font-weight: 800; font-size: 22px; }
 .sh-title span { font-size: 15px; color: ${K.dim}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sh-where { margin-left: auto; font-size: 14.5px; color: ${K.dim}; }
 .sh-theme { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 14px; font-weight: 500; color: ${K.text}; background: transparent;

@@ -48,7 +48,7 @@ function TokenGenerator() {
       <div style={{ display:'flex', flexDirection:'column', gap:12 }}>
         <div>
           <div style={{ fontSize:10, color:C.dim, letterSpacing:'0.08em', textTransform:'uppercase', marginBottom:6 }}>Token Name</div>
-          <input style={{ width:'100%', boxSizing:'border-box', background:'var(--bg)', border:`1px solid ${C.brd}`, color:C.txt, padding:'8px 10px', fontSize:12, outline:'none', fontFamily:'IBM Plex Mono, monospace' }}
+          <input style={{ width:'100%', boxSizing:'border-box', background:'var(--bg)', border:`1px solid ${C.brd}`, color:C.txt, padding:'8px 10px', fontSize:12, outline:'none', fontFamily:'Roboto, sans-serif' }}
             placeholder="my-automation-token" value={form.name} onChange={e => setForm({...form, name:e.target.value})} />
         </div>
 
@@ -58,7 +58,7 @@ function TokenGenerator() {
             {Object.entries(ROLE_INFO).map(([key, r]) => (
               <button key={key} onClick={() => setForm({...form, role:key})}
                 style={{ display:'flex', flexDirection:'column', gap:2, textAlign:'left', background: form.role===key ? r.color+'11' : 'transparent', border:`1px solid ${form.role===key ? r.color : C.brd}`, padding:'8px 12px', cursor:'pointer', transition:'all 0.15s' }}>
-                <span style={{ fontSize:12, fontWeight:600, color: form.role===key ? r.color : C.txt, fontFamily:'IBM Plex Mono, monospace' }}>{r.label}</span>
+                <span style={{ fontSize:12, fontWeight:600, color: form.role===key ? r.color : C.txt, fontFamily:'Roboto, sans-serif' }}>{r.label}</span>
                 <span style={{ fontSize:10, color:C.dim }}>{r.desc}</span>
               </button>
             ))}
@@ -70,7 +70,7 @@ function TokenGenerator() {
           <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
             {['1h','7d','30d','1y','never'].map(v => (
               <button key={v} onClick={() => setForm({...form, expires:v})}
-                style={{ background: form.expires===v ? '#00d4ff22' : 'transparent', border:`1px solid ${form.expires===v ? '#00d4ff' : C.brd}`, color: form.expires===v ? '#00d4ff' : C.dim, padding:'5px 14px', cursor:'pointer', fontSize:11, fontFamily:'IBM Plex Mono, monospace' }}>
+                style={{ background: form.expires===v ? '#00d4ff22' : 'transparent', border:`1px solid ${form.expires===v ? '#00d4ff' : C.brd}`, color: form.expires===v ? '#00d4ff' : C.dim, padding:'5px 14px', cursor:'pointer', fontSize:11, fontFamily:'Roboto, sans-serif' }}>
                 {v}
               </button>
             ))}
@@ -91,8 +91,8 @@ function TokenGenerator() {
             <span style={{ fontSize:10, color:C.dim }}>{ROLE_INFO[result.role]?.label} · {result.expires_at ? `expires ${new Date(result.expires_at).toLocaleDateString()}` : 'never expires'}</span>
           </div>
           <div style={{ display:'flex', gap:8, alignItems:'center', background:'var(--bg)', padding:'8px 10px' }}>
-            <code style={{ flex:1, fontSize:10, color:'#00d4ff', wordBreak:'break-all', fontFamily:'IBM Plex Mono, monospace' }}>{result.token}</code>
-            <button onClick={copy} style={{ background:'var(--line)', border:'none', color:C.txt, padding:'4px 10px', cursor:'pointer', fontSize:10, whiteSpace:'nowrap', fontFamily:'IBM Plex Mono, monospace' }}>
+            <code style={{ flex:1, fontSize:10, color:'#00d4ff', wordBreak:'break-all', fontFamily:'Roboto, sans-serif' }}>{result.token}</code>
+            <button onClick={copy} style={{ background:'var(--line)', border:'none', color:C.txt, padding:'4px 10px', cursor:'pointer', fontSize:10, whiteSpace:'nowrap', fontFamily:'Roboto, sans-serif' }}>
               {copied ? 'Copied' : 'Copy'}
             </button>
           </div>
@@ -136,7 +136,7 @@ export default function APIKeys() {
         <div style={{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:12 }}>
           {[['Total Calls','47.2K'],['Auth Errors','3'],['P50 Latency','12ms'],['Rate Limited','0']].map(([l,v]) => (
             <div key={l} style={{ textAlign:'center' }}>
-              <div style={{ fontSize:20, fontFamily:'Syne', fontWeight:800, color:C.g }}>{v}</div>
+              <div style={{ fontSize:20, fontFamily:Roboto, fontWeight:800, color:C.g }}>{v}</div>
               <div style={{ fontSize:10, color:C.dim }}>{l}</div>
             </div>
           ))}

@@ -54,7 +54,7 @@ export default function Billing() {
                 <div style={{ fontSize: 10, color: C.dim }}>{tvms.length} VMs · {t.vcpus} vCPU · {t.ram/1024}GiB RAM</div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: 16, fontFamily: 'Syne', fontWeight: 800, color: t.color }}>${Math.round(cost)}</div>
+                <div style={{ fontSize: 16, fontFamily: Roboto, fontWeight: 800, color: t.color }}>${Math.round(cost)}</div>
                 <div style={{ fontSize: 9, color: C.dim }}>this month</div>
               </div>
             </Card>

@@ -10,7 +10,7 @@ export default function Backup() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8, marginBottom: 16 }}>
         {[['Total Policies', backups.length, C.g],['Last Run', 'OK', C.g],['Storage Used', '34 GB', C.blu]].map(([l,v,c]) => (
           <Card key={l}>
-            <div style={{ fontSize: 22, fontFamily: 'Syne', fontWeight: 800, color: c }}>{v}</div>
+            <div style={{ fontSize: 22, fontFamily: Roboto, fontWeight: 800, color: c }}>{v}</div>
             <div style={{ fontSize: 10, color: C.dim, textTransform: 'uppercase', letterSpacing: '0.08em' }}>{l}</div>
           </Card>
         ))}

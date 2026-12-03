@@ -59,7 +59,7 @@ export default function Console() {
       <div style={{ display: 'flex', gap: 1, padding: '8px 12px', borderBottom: `1px solid ${C.brd}`, background: 'var(--side)', flexShrink: 0, overflowX: 'auto' }}>
         {vms.filter(v => v.status === 'RUNNING').map(v => (
           <button key={v.id} onClick={() => { setActiveVM(v.id); setLines(BOOT_LOG) }}
-            style={{ padding: '4px 12px', background: activeVM === v.id ? alpha(C.g, 10) : 'transparent', border: `1px solid ${activeVM === v.id ? C.g : C.brd}`, color: activeVM === v.id ? C.g : C.dim, fontFamily: 'IBM Plex Mono, monospace', fontSize: 10, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            style={{ padding: '4px 12px', background: activeVM === v.id ? alpha(C.g, 10) : 'transparent', border: `1px solid ${activeVM === v.id ? C.g : C.brd}`, color: activeVM === v.id ? C.g : C.dim, fontFamily: "'Roboto Mono', monospace", fontSize: 10, cursor: 'pointer', whiteSpace: 'nowrap' }}>
             {v.name}
           </button>
         ))}
@@ -74,7 +74,7 @@ export default function Console() {
         <span style={{ fontSize: 10, color: C.dim }}>Serial console · KVM direct</span>
       </div>
       {/* Body */}
-      <div ref={bodyRef} style={{ flex: 1, overflowY: 'auto', padding: 14, fontFamily: 'IBM Plex Mono, monospace', fontSize: 12, lineHeight: 1.6 }}>
+      <div ref={bodyRef} style={{ flex: 1, overflowY: 'auto', padding: 14, fontFamily: "'Roboto Mono', monospace", fontSize: 12, lineHeight: 1.6 }}>
         {lines.map((line, i) => (
           <div key={i} style={{ color: colorMap[line[0]] || C.txt, whiteSpace: 'pre-wrap' }}>{line[1] || '\u00a0'}</div>
         ))}
@@ -83,7 +83,7 @@ export default function Console() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', background: 'var(--panel)', borderTop: `1px solid ${C.brd}`, flexShrink: 0 }}>
         <span style={{ color: C.g, fontSize: 12 }}>root@{vm?.name || 'vm'}:~#</span>
         <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={submit}
-          style={{ background: 'transparent', border: 'none', color: C.txt, fontFamily: 'IBM Plex Mono, monospace', fontSize: 12, flex: 1, outline: 'none' }}
+          style={{ background: 'transparent', border: 'none', color: C.txt, fontFamily: "'Roboto Mono', monospace", fontSize: 12, flex: 1, outline: 'none' }}
           placeholder="type command..." autoFocus />
       </div>
     </div>

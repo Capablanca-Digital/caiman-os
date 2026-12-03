@@ -33,7 +33,7 @@ export default function ClusterSwitcher({ onClusterChange }) {
 
   return (
     <>
-      <div ref={ref} style={{ position:'relative', fontFamily:'IBM Plex Mono, monospace' }}>
+      <div ref={ref} style={{ position:'relative', fontFamily:'Roboto, sans-serif' }}>
         <button onClick={() => setOpen(!open)} style={{ display:'flex', alignItems:'center', gap:7, background:C.bg2, border:`1px solid ${C.brd}`, borderRadius:3, padding:'5px 10px', cursor:'pointer', color:C.txt, fontSize:11 }}>
           <span style={{ width:7, height:7, borderRadius:'50%', background:hex, boxShadow:`0 0 5px ${hex}`, flexShrink:0 }} />
           <span style={{ maxWidth:140, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{active ? active.name : 'No cluster'}</span>

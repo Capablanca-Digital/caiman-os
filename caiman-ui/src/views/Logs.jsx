@@ -56,13 +56,13 @@ export default function Logs() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderBottom: `1px solid ${C.brd}`, flexShrink: 0, background: C.bg }}>
-        <select value={lvlFilter} onChange={e => setLvlFilter(e.target.value)} style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 8px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, outline: 'none' }}>
+        <select value={lvlFilter} onChange={e => setLvlFilter(e.target.value)} style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 8px', fontFamily: 'Roboto, sans-serif', fontSize: 11, outline: 'none' }}>
           <option value="">All levels</option>
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERR">ERR</option>
         </select>
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Filter logs..." style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 10px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, width: 180, outline: 'none' }} />
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Filter logs..." style={{ background: C.bg3, border: `1px solid ${C.brd}`, color: C.txt, padding: '5px 10px', fontFamily: 'Roboto, sans-serif', fontSize: 11, width: 180, outline: 'none' }} />
         <div style={{ flex: 1 }} />
         <Btn small onClick={() => setPaused(v => !v)} style={{ borderColor: paused ? C.amb : C.brd, color: paused ? C.amb : C.dim }}>{paused ? 'Resume' : 'Pause'}</Btn>
         <Btn small onClick={() => setLogs([])}>Clear</Btn>
@@ -71,7 +71,7 @@ export default function Logs() {
           {paused ? 'PAUSED' : 'STREAMING'}
         </div>
       </div>
-      <div ref={bodyRef} style={{ flex: 1, overflowY: 'auto', padding: '8px 16px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, lineHeight: 1.6 }}>
+      <div ref={bodyRef} style={{ flex: 1, overflowY: 'auto', padding: '8px 16px', fontFamily: 'Roboto, sans-serif', fontSize: 11, lineHeight: 1.6 }}>
         {filtered.map(l => (
           <div key={l.id} style={{ display: 'flex', gap: 12, padding: '2px 0', borderBottom: `1px solid ${C.brd}` }}>
             <span style={{ color: C.dim, flexShrink: 0, width: 60 }}>{l.ts}</span>

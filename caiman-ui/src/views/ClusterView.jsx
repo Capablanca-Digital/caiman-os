@@ -56,13 +56,13 @@ export default function ClusterView() {
 
   if (loading && !data) return (
     <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100%' }}>
-      <div style={{ fontSize:11, color:C.dim, fontFamily:'IBM Plex Mono, monospace' }}>Connecting to {cluster.name}...</div>
+      <div style={{ fontSize:11, color:C.dim, fontFamily:'Roboto, sans-serif' }}>Connecting to {cluster.name}...</div>
     </div>
   )
 
   if (error) return (
     <div style={{ display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', height:'100%', gap:12 }}>
-      <div style={{ fontSize:11, color:C.red, fontFamily:'IBM Plex Mono, monospace' }}>{error}</div>
+      <div style={{ fontSize:11, color:C.red, fontFamily:'Roboto, sans-serif' }}>{error}</div>
       <button onClick={load} style={{ background:'none', border:`1px solid ${C.brd}`, color:C.dim, padding:'6px 16px', cursor:'pointer', fontSize:11 }}>Retry</button>
     </div>
   )
@@ -78,9 +78,9 @@ export default function ClusterView() {
       {/* Cluster header */}
       <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:16 }}>
         <span style={{ width:10, height:10, borderRadius:'50%', background:hex, boxShadow:`0 0 8px ${hex}`, animation:'pulse 2s infinite' }} />
-        <div style={{ fontFamily:'Syne, sans-serif', fontWeight:800, fontSize:16, color:hex }}>{cluster.name}</div>
-        <div style={{ fontSize:10, color:C.dim, fontFamily:'IBM Plex Mono, monospace' }}>{cluster.url}</div>
-        <div style={{ marginLeft:'auto', fontSize:10, color:C.dim, fontFamily:'IBM Plex Mono, monospace' }}>
+        <div style={{ fontFamily:'Roboto, sans-serif', fontWeight:800, fontSize:16, color:hex }}>{cluster.name}</div>
+        <div style={{ fontSize:10, color:C.dim, fontFamily:'Roboto, sans-serif' }}>{cluster.url}</div>
+        <div style={{ marginLeft:'auto', fontSize:10, color:C.dim, fontFamily:'Roboto, sans-serif' }}>
           v{data?.version || '—'} · {data?.demo ? 'demo' : 'production'}
         </div>
       </div>
