@@ -180,6 +180,9 @@ function Detail({ vm, admin, onAction, onClose }) {
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const termRef = useRef(null)
+  const wsRef = useRef(null)
+  const [live, setLive] = useState(false)
+  const [typed, setTyped] = useState('')
 
   useEffect(() => { setTab('details'); setConfirmDelete(false); setLines([]) }, [vm.id])
 
@@ -191,14 +194,41 @@ function Detail({ vm, admin, onAction, onClose }) {
     const fallback = () => fetch(`${cluster.url}/api/vms/${vm.id}/console`, { headers: { Authorization: `Bearer ${cluster.token}` } })
       .then(r => r.json()).then(l => { setLines(Array.isArray(l) ? l : []); scroll() })
       .catch(() => setLines(['The console of this virtual machine could not be read.']))
+    // The socket carries the raw bytes of the serial port, in pieces of any
+    // size: decode them as a stream and rebuild the lines here.
     let ws
+    let text = ''
+    const decoder = new TextDecoder()
+    const add = (chunk) => {
+      text = (text + chunk)
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')   // cursor and colour sequences
+        .replace(/\x1b[()][A-Za-z0-9]/g, '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[^\n]\x08/g, '')                // backspace erases a character
+        .replace(/[\x00-\x08\x0b-\x1f]/g, '')
+        .slice(-60000)
+      setLines(text.split('\n').slice(-600))
+      scroll()
+    }
     try {
       ws = new WebSocket(`${cluster.url.replace(/^http/, 'ws')}/api/vms/${vm.id}/console/ws?token=${encodeURIComponent(cluster.token || '')}`)
-      ws.onmessage = (e) => { setLines(l => [...l.slice(-400), e.data]); scroll() }
+      ws.binaryType = 'arraybuffer'
+      ws.onmessage = (e) => add(typeof e.data === 'string' ? e.data + '\n' : decoder.decode(e.data, { stream: true }))
+      ws.onopen = () => setLive(true)
+      ws.onclose = () => setLive(false)
       ws.onerror = fallback
+      wsRef.current = ws
     } catch { fallback() }
-    return () => ws?.close()
+    return () => { wsRef.current = null; setLive(false); ws?.close() }
   }, [tab, vm.id])
+
+  const send = (e) => {
+    e.preventDefault()
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== 1) return
+    ws.send(new TextEncoder().encode(typed + '\r'))
+    setTyped('')
+  }
 
   const run = async (type) => {
     setBusy(true)
@@ -282,7 +312,15 @@ function Detail({ vm, admin, onAction, onClose }) {
       ) : (
         <div className="vm-console">
           <pre ref={termRef} className="term">{lines.length ? lines.join('\n') : isOn(vm) ? 'Waiting for output from the serial console.' : 'This virtual machine is stopped.'}</pre>
-          <p>Serial console output. Reading only.</p>
+          {live ? (
+            <form className="vm-send" onSubmit={send}>
+              <input value={typed} onChange={e => setTyped(e.target.value)} placeholder="Type a line and press Enter"
+                aria-label="Send a line to the serial console" autoComplete="off" spellCheck={false} />
+              <button className="vm-btn" type="submit">Send</button>
+            </form>
+          ) : (
+            <p>Serial console output. Reading only.</p>
+          )}
         </div>
       )}
     </aside>
@@ -475,6 +513,10 @@ const CSS = `
 .vm-console { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .vm-console pre { flex: 1; overflow: auto; padding: 14px 16px; background: #020604; color: var(--green);
   font-family: 'Roboto Mono', monospace; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vm-send { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
+.vm-send input { flex: 1; min-width: 0; padding: 8px 10px; font: inherit; font-family: 'Roboto Mono', monospace; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.vm-send input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .vm-console p { padding: 8px 20px; font-size: 13.5px; color: var(--dim); border-top: 1px solid var(--line); }
 
 .vm-veil { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; overflow-y: auto; }
