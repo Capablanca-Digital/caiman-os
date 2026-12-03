@@ -3,7 +3,7 @@ import { getActiveCluster } from '../components/clusters/ClusterStore.js'
 import { C, Card, Bar, Badge, StatusDot, MetricCard, SectionHeader, Scroller } from '../components/UI.jsx'
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 
-const COLOR_HEX = { cyan:'#00d4ff', green:'#22c55e', amber:'#ffb800', rose:'#ff4466', violet:'#a855f7' }
+const COLOR_HEX = { cyan:'#00d4ff', green:'var(--green)', amber:'#ffb800', rose:'#ff4466', violet:'#a855f7' }
 
 async function apiFetch(cluster, path) {
   const res = await fetch(`${cluster.url}${path}`, {
@@ -44,7 +44,7 @@ export default function ClusterView() {
     return () => { clearInterval(interval); window.removeEventListener('caiman:cluster-changed', handler) }
   }, [])
 
-  const hex = cluster ? (COLOR_HEX[cluster.color] || '#22c55e') : '#22c55e'
+  const hex = cluster ? (COLOR_HEX[cluster.color] || 'var(--green)') : 'var(--green)'
 
   if (!cluster) return (
     <div style={{ display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', height:'100%', gap:12 }}>

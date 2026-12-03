@@ -6,19 +6,48 @@
   <title>Havana, Caimán OS</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Syne:wght@400;700;800&display=swap" rel="stylesheet">
+  <script>
+    // Before anything paints: the saved theme, or the system's preference.
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem('caiman_theme'); } catch (e) {}
+      if (t !== 'light' && t !== 'night') t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'night';
+      document.documentElement.setAttribute('data-theme', t);
+    })();
+  </script>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body, #root { height: 100%; width: 100%; overflow: hidden; }
+
+    /* Night. Also what a terminal uses in either theme. */
+    :root, :root[data-theme="night"], .term {
+      color-scheme: dark;
+      --bg: #040906; --side: #070f0b; --panel: #0b1611; --panel2: #10201a;
+      --line: #1d3d2e; --line2: #2f6349;
+      --text: #f4fbf7; --dim: #b4cbbf; --faint: #86a094;
+      --green: #3df07c; --green2: #1fb857; --on-green: #03130a;
+      --red: #ff7b7b; --amber: #ffc457; --blue: #6cb8ff; --purple: #b9a2ff;
+      --shadow: 0 24px 80px rgba(0,0,0,.6);
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #eef3ef; --side: #ffffff; --panel: #ffffff; --panel2: #e6eee9;
+      --line: #cfdcd4; --line2: #9db5a7;
+      --text: #07140d; --dim: #2f463a; --faint: #5b7265;
+      --green: #0b7a34; --green2: #0b7a34; --on-green: #ffffff;
+      --red: #b3261e; --amber: #8a5300; --blue: #0f5fb5; --purple: #5b3bb0;
+      --shadow: 0 16px 48px rgba(12,40,24,.18);
+    }
     body {
-      background: #0a0e1a;
-      color: #e2e8f0;
+      background: var(--bg);
+      color: var(--text);
       font-family: 'IBM Plex Mono', monospace;
       font-size: 13px;
     }
-    ::-webkit-scrollbar { width: 4px; height: 4px; }
-    ::-webkit-scrollbar-track { background: #0a0e1a; }
-    ::-webkit-scrollbar-thumb { background: #1e2a3a; border-radius: 2px; }
-    ::-webkit-scrollbar-thumb:hover { background: #2d3f55; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--line2); }
   </style>
 </head>
 <body>

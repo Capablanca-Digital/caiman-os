@@ -73,7 +73,7 @@ export default function Logs() {
       </div>
       <div ref={bodyRef} style={{ flex: 1, overflowY: 'auto', padding: '8px 16px', fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, lineHeight: 1.6 }}>
         {filtered.map(l => (
-          <div key={l.id} style={{ display: 'flex', gap: 12, padding: '2px 0', borderBottom: `1px solid ${C.brd}30` }}>
+          <div key={l.id} style={{ display: 'flex', gap: 12, padding: '2px 0', borderBottom: `1px solid ${C.brd}` }}>
             <span style={{ color: C.dim, flexShrink: 0, width: 60 }}>{l.ts}</span>
             <span style={{ color: LC[l.l] || C.dim, width: 40, flexShrink: 0, textAlign: 'right' }}>{l.l}</span>
             <span style={{ color: C.dim, width: 100, flexShrink: 0 }}>[{l.s}]</span>

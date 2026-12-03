@@ -3,7 +3,7 @@ import { loadClusters, getActiveCluster, setActiveCluster, removeCluster } from 
 import ConnectClusterModal from './ConnectClusterModal.jsx'
 import { C } from '../UI.jsx'
 
-const COLOR_HEX = { cyan:'#00d4ff', green:'#22c55e', amber:'#ffb800', rose:'#ff4466', violet:'#a855f7' }
+const COLOR_HEX = { cyan:'#00d4ff', green:'var(--green)', amber:'#ffb800', rose:'#ff4466', violet:'#a855f7' }
 
 export default function ClusterSwitcher({ onClusterChange }) {
   const [clusters, setClusters] = useState(loadClusters)
@@ -29,7 +29,7 @@ export default function ClusterSwitcher({ onClusterChange }) {
   }
   const onConnected = (cluster) => { setClusters(loadClusters()); select(cluster) }
 
-  const hex = active ? (COLOR_HEX[active.color] || '#22c55e') : C.dim
+  const hex = active ? (COLOR_HEX[active.color] || 'var(--green)') : C.dim
 
   return (
     <>
@@ -41,11 +41,11 @@ export default function ClusterSwitcher({ onClusterChange }) {
         </button>
 
         {open && (
-          <div style={{ position:'absolute', top:'calc(100% + 5px)', right:0, background:'#0d1117', border:`1px solid ${C.brd}`, borderRadius:6, width:280, zIndex:500, boxShadow:'0 12px 40px #000a', overflow:'hidden' }}>
+          <div style={{ position:'absolute', top:'calc(100% + 5px)', right:0, background:'var(--panel)', border:`1px solid ${C.brd}`, borderRadius:6, width:280, zIndex:500, boxShadow:'0 12px 40px #000a', overflow:'hidden' }}>
             <div style={{ fontSize:9, color:C.dim, letterSpacing:'0.1em', textTransform:'uppercase', padding:'10px 14px 6px' }}>Clusters</div>
             {clusters.length === 0 && <div style={{ fontSize:11, color:C.dim, padding:'8px 14px 12px', textAlign:'center' }}>No clusters connected</div>}
             {clusters.map(c => {
-              const h = COLOR_HEX[c.color] || '#22c55e'
+              const h = COLOR_HEX[c.color] || 'var(--green)'
               const isActive = active?.id === c.id
               return (
                 <div key={c.id} onClick={() => select(c)}

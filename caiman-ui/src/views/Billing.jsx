@@ -29,10 +29,10 @@ export default function Billing() {
             <XAxis dataKey="m" tick={{ fill: C.dim, fontSize: 10 }} />
             <YAxis tick={{ fill: C.dim, fontSize: 10 }} />
             <Tooltip contentStyle={{ background: C.bg3, border: `1px solid ${C.brd}`, fontSize: 10 }} />
-            <Bar dataKey="prod" fill="#22c55e" stackId="a" />
-            <Bar dataKey="ml" fill="#a78bfa" stackId="a" />
-            <Bar dataKey="dev" fill="#60a5fa" stackId="a" />
-            <Bar dataKey="ops" fill="#fbbf24" stackId="a" />
+            <Bar dataKey="prod" fill="var(--green)" stackId="a" />
+            <Bar dataKey="ml" fill="var(--purple)" stackId="a" />
+            <Bar dataKey="dev" fill="var(--blue)" stackId="a" />
+            <Bar dataKey="ops" fill="var(--amber)" stackId="a" />
           </BarChart>
         </ResponsiveContainer>
       </Card>

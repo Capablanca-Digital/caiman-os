@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
-import { useApp } from '../store.jsx'
-import { C, Card, Bar, StatusDot, Badge, Btn } from '../components/UI.jsx'
+import { useApp, normalizeVm } from '../store.jsx'
+import { C, Card, Bar, StatusDot, Badge, Btn, alpha } from '../components/UI.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
 
 // The API decides what a token may do; this only keeps the dashboard from
@@ -26,9 +26,9 @@ async function apiCall(method, path, body) {
 
 // ── Status colors ─────────────────────────────────────────────────────────
 const STATUS = {
-  RUNNING: { color: '#22c55e', label: 'Running', dot: true  },
+  RUNNING: { color: 'var(--green)', label: 'Running', dot: true  },
   BOOTING: { color: '#ffb800', label: 'Booting', dot: true  },
-  STOPPED: { color: '#475569', label: 'Stopped', dot: false },
+  STOPPED: { color: 'var(--faint)', label: 'Stopped', dot: false },
   ERROR:   { color: '#ff4466', label: 'Error',   dot: false },
 }
 
@@ -88,12 +88,12 @@ function CreateVMModal({ onClose, onCreated }) {
       {label}
     </button>
   )
-  const inp = { background: '#080c12', border: `1px solid ${C.brd}`, color: C.txt, padding: '8px 10px', fontSize: 12, outline: 'none', fontFamily: 'IBM Plex Mono, monospace', width: '100%', boxSizing: 'border-box', borderRadius: 3 }
+  const inp = { background: 'var(--bg)', border: `1px solid ${C.brd}`, color: C.txt, padding: '8px 10px', fontSize: 12, outline: 'none', fontFamily: 'IBM Plex Mono, monospace', width: '100%', boxSizing: 'border-box', borderRadius: 3 }
 
   return (
     <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       onClick={e => e.target === e.currentTarget && onClose()}>
-      <div style={{ background: '#0d1117', border: `1px solid ${C.brd}`, borderRadius: 10, width: 480, fontFamily: 'Syne, sans-serif', color: C.txt, boxShadow: '0 24px 80px #000a' }}>
+      <div style={{ background: 'var(--panel)', border: `1px solid ${C.brd}`, borderRadius: 10, width: 480, fontFamily: 'Syne, sans-serif', color: C.txt, boxShadow: '0 24px 80px #000a' }}>
 
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px 14px', borderBottom: `1px solid ${C.brd}` }}>
@@ -309,7 +309,7 @@ function VMDetail({ vm, onAction, onClose }) {
             </>
           ) : (
             <button onClick={() => action('start')} disabled={loading}
-              style={{ flex: 1, background: '#22c55e18', border: '1px solid #22c55e33', color: '#22c55e', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
+              style={{ flex: 1, background: '#22c55e18', border: '1px solid #22c55e33', color: 'var(--green)', padding: '6px 0', cursor: 'pointer', fontSize: 11, fontFamily: 'IBM Plex Mono, monospace', borderRadius: 3 }}>
               ▶ Start
             </button>
           )}
@@ -377,7 +377,7 @@ function VMDetail({ vm, onAction, onClose }) {
                 ['Disk',    vm.disk || '—'],
                 ['Created', vm.created_at ? new Date(vm.created_at).toLocaleDateString() : '—'],
               ].map(([k, v]) => (
-                <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: `1px solid ${C.brd}22`, fontSize: 11 }}>
+                <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: `1px solid ${C.brd}`, fontSize: 11 }}>
                   <span style={{ color: C.dim }}>{k}</span>
                   <span style={{ color: C.txt, fontFamily: 'IBM Plex Mono, monospace', fontSize: 10 }}>{v}</span>
                 </div>
@@ -407,9 +407,9 @@ function VMDetail({ vm, onAction, onClose }) {
               <span style={{ fontSize: 10, color: C.dim, fontFamily: 'IBM Plex Mono, monospace' }}>Serial console — {vm.name}</span>
               <button onClick={() => setLogs([])} style={{ background: 'none', border: 'none', color: C.dim, cursor: 'pointer', fontSize: 10, fontFamily: 'IBM Plex Mono, monospace' }}>Clear</button>
             </div>
-            <div ref={consoleRef} style={{ flex: 1, overflow: 'auto', padding: 12, fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, lineHeight: 1.6, color: '#22c55e', background: '#020408' }}>
+            <div ref={consoleRef} className="term" style={{ flex: 1, overflow: 'auto', padding: 12, fontFamily: 'IBM Plex Mono, monospace', fontSize: 11, lineHeight: 1.6, color: 'var(--green)', background: '#020408' }}>
               {consoleLogs.length === 0
-                ? <span style={{ color: '#334155' }}>[waiting for output...]</span>
+                ? <span style={{ color: 'var(--faint)' }}>[waiting for output...]</span>
                 : consoleLogs.map((line, i) => <div key={i}>{line}</div>)
               }
             </div>
@@ -450,7 +450,7 @@ export default function VMs() {
     if (!cluster) { setVms(mockVms); return }
     try {
       const data = await apiCall('GET', '/api/vms')
-      setVms(Array.isArray(data) ? data : [])
+      setVms(Array.isArray(data) ? data.map(normalizeVm) : [])
     } catch(e) {
       setVms(mockVms)
     }
@@ -568,7 +568,7 @@ export default function VMs() {
 
             return (
               <div key={vm.id} onClick={() => setSelected(isSelected ? null : vm)}
-                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', cursor: 'pointer', background: isSelected ? `${C.g}0a` : 'transparent', borderLeft: `3px solid ${isSelected ? C.g : 'transparent'}`, borderBottom: `1px solid ${C.brd}`, transition: 'all 0.1s' }}>
+                style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', cursor: 'pointer', background: isSelected ? alpha(C.g, 8) : 'transparent', borderLeft: `3px solid ${isSelected ? C.g : 'transparent'}`, borderBottom: `1px solid ${C.brd}`, transition: 'all 0.1s' }}>
 
                 {/* Status dot */}
                 <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color, boxShadow: s.dot ? `0 0 5px ${s.color}` : 'none', flexShrink: 0, animation: s.dot ? 'pulse 2s infinite' : 'none' }} />

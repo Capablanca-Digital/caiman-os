@@ -128,11 +128,22 @@ function normalizeNode(n, idx) {
 // The API says ACTIVE / SHUT_OFF; the views were written for RUNNING / STOPPED.
 const STATUS = { ACTIVE: 'RUNNING', SHUT_OFF: 'STOPPED', SHUTOFF: 'STOPPED' }
 
-function normalizeVm(v) {
+export function normalizeVm(v) {
   const status = String(v.status || '').toUpperCase()
   const uptime = pick(v, 'uptimeSecs', 'uptime_secs')
   return {
     ...v,
+    // Names the older views still read.
+    mem_mib:       pick(v, 'memMib', 'mem_mib'),
+    mem_used_mib:  pick(v, 'memUsedMib', 'mem_used_mib'),
+    cpu_usage_pct: pick(v, 'cpuUsagePct', 'cpu_usage_pct'),
+    node_name:     pick(v, 'nodeName', 'node_name'),
+    uptime_secs:   pick(v, 'uptimeSecs', 'uptime_secs'),
+    net_rx_mbps:   pick(v, 'netRxMbps', 'net_rx_mbps'),
+    net_tx_mbps:   pick(v, 'netTxMbps', 'net_tx_mbps'),
+    disk_path:     pick(v, 'diskPath', 'disk_path'),
+    base_image:    pick(v, 'baseImage', 'base_image'),
+    created_at:    pick(v, 'createdAt', 'created_at'),
     status: STATUS[status] || status,
     cpu:    pick(v, 'cpuUsagePct', 'cpu_usage_pct', 'cpu') || 0,
     mem:    pick(v, 'memMib', 'mem_mib', 'mem') || 0,

@@ -29,7 +29,7 @@ export default function Login({ onLogin }) {
         name:  'caiman-bare-01',
         url:   API_URL,
         token: data.token,
-        color: '#22c55e',
+        color: 'var(--green)',
       })
       setActiveCluster(cluster.id)
       onLogin()
@@ -43,10 +43,10 @@ export default function Login({ onLogin }) {
   return (
     <div style={{
       minHeight: '100vh', display: 'flex', alignItems: 'center',
-      justifyContent: 'center', background: '#0a0f1a',
+      justifyContent: 'center', background: 'var(--bg)',
     }}>
       <div style={{
-        background: '#111827', border: '1px solid #1f2937',
+        background: 'var(--panel2)', border: '1px solid var(--line)',
         borderRadius: 12, padding: '2.5rem', width: 360,
       }}>
         <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
@@ -54,39 +54,39 @@ export default function Login({ onLogin }) {
           <div style={{ fontFamily: 'Syne, sans-serif', fontSize: 22, fontWeight: 700, color: '#fff' }}>
             Caiman OS
           </div>
-          <div style={{ color: '#6b7280', fontSize: 13, marginTop: 4 }}>
+          <div style={{ color: 'var(--dim)', fontSize: 13, marginTop: 4 }}>
             Hypervisor Management Platform
           </div>
         </div>
         <form onSubmit={handleLogin}>
           <div style={{ marginBottom: 16 }}>
-            <label style={{ color: '#9ca3af', fontSize: 12, display: 'block', marginBottom: 6 }}>USERNAME</label>
+            <label style={{ color: 'var(--dim)', fontSize: 12, display: 'block', marginBottom: 6 }}>USERNAME</label>
             <input value={username} onChange={e => setUsername(e.target.value)}
-              style={{ width: '100%', background: '#1f2937', border: '1px solid #374151',
+              style={{ width: '100%', background: 'var(--line)', border: '1px solid var(--line2)',
                 borderRadius: 8, padding: '10px 12px', color: '#fff', fontSize: 14,
                 outline: 'none', boxSizing: 'border-box' }} autoFocus />
           </div>
           <div style={{ marginBottom: 24 }}>
-            <label style={{ color: '#9ca3af', fontSize: 12, display: 'block', marginBottom: 6 }}>PASSWORD</label>
+            <label style={{ color: 'var(--dim)', fontSize: 12, display: 'block', marginBottom: 6 }}>PASSWORD</label>
             <input type="password" value={password} onChange={e => setPassword(e.target.value)}
-              style={{ width: '100%', background: '#1f2937', border: '1px solid #374151',
+              style={{ width: '100%', background: 'var(--line)', border: '1px solid var(--line2)',
                 borderRadius: 8, padding: '10px 12px', color: '#fff', fontSize: 14,
                 outline: 'none', boxSizing: 'border-box' }} />
           </div>
           {error && (
             <div style={{ background: '#1f0a0a', border: '1px solid #7f1d1d',
-              borderRadius: 8, padding: '10px 12px', color: '#f87171',
+              borderRadius: 8, padding: '10px 12px', color: 'var(--red)',
               fontSize: 13, marginBottom: 16 }}>{error}</div>
           )}
           <button type="submit" disabled={loading}
-            style={{ width: '100%', background: '#16a34a', color: '#fff',
+            style={{ width: '100%', background: 'var(--green2)', color: '#fff',
               border: 'none', borderRadius: 8, padding: '11px',
               fontSize: 14, fontWeight: 600, cursor: loading ? 'wait' : 'pointer',
               opacity: loading ? 0.7 : 1 }}>
             {loading ? 'Authenticating...' : 'Sign In'}
           </button>
         </form>
-        <div style={{ textAlign: 'center', marginTop: 20, color: '#374151', fontSize: 12 }}>
+        <div style={{ textAlign: 'center', marginTop: 20, color: 'var(--line2)', fontSize: 12 }}>
           Caiman OS v1.3.0 · Capablanca Digital
         </div>
       </div>

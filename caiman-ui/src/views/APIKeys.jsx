@@ -48,7 +48,7 @@ function TokenGenerator() {
       <div style={{ display:'flex', flexDirection:'column', gap:12 }}>
         <div>
           <div style={{ fontSize:10, color:C.dim, letterSpacing:'0.08em', textTransform:'uppercase', marginBottom:6 }}>Token Name</div>
-          <input style={{ width:'100%', boxSizing:'border-box', background:'#080c12', border:`1px solid ${C.brd}`, color:C.txt, padding:'8px 10px', fontSize:12, outline:'none', fontFamily:'IBM Plex Mono, monospace' }}
+          <input style={{ width:'100%', boxSizing:'border-box', background:'var(--bg)', border:`1px solid ${C.brd}`, color:C.txt, padding:'8px 10px', fontSize:12, outline:'none', fontFamily:'IBM Plex Mono, monospace' }}
             placeholder="my-automation-token" value={form.name} onChange={e => setForm({...form, name:e.target.value})} />
         </div>
 
@@ -87,12 +87,12 @@ function TokenGenerator() {
       {result && (
         <div style={{ background:'#22c55e08', border:'1px solid #22c55e33', borderRadius:4, padding:14, marginTop:14, display:'flex', flexDirection:'column', gap:10 }}>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center' }}>
-            <span style={{ fontSize:12, color:'#22c55e', fontWeight:700 }}>Token generated</span>
+            <span style={{ fontSize:12, color:'var(--green)', fontWeight:700 }}>Token generated</span>
             <span style={{ fontSize:10, color:C.dim }}>{ROLE_INFO[result.role]?.label} · {result.expires_at ? `expires ${new Date(result.expires_at).toLocaleDateString()}` : 'never expires'}</span>
           </div>
-          <div style={{ display:'flex', gap:8, alignItems:'center', background:'#080c12', padding:'8px 10px' }}>
+          <div style={{ display:'flex', gap:8, alignItems:'center', background:'var(--bg)', padding:'8px 10px' }}>
             <code style={{ flex:1, fontSize:10, color:'#00d4ff', wordBreak:'break-all', fontFamily:'IBM Plex Mono, monospace' }}>{result.token}</code>
-            <button onClick={copy} style={{ background:'#1e2a3a', border:'none', color:C.txt, padding:'4px 10px', cursor:'pointer', fontSize:10, whiteSpace:'nowrap', fontFamily:'IBM Plex Mono, monospace' }}>
+            <button onClick={copy} style={{ background:'var(--line)', border:'none', color:C.txt, padding:'4px 10px', cursor:'pointer', fontSize:10, whiteSpace:'nowrap', fontFamily:'IBM Plex Mono, monospace' }}>
               {copied ? 'Copied' : 'Copy'}
             </button>
           </div>

@@ -7,9 +7,9 @@ import { AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
 // yet is listed as such and shows no figures.
 
 const T = {
-  bg: '#050b08', panel: '#0a1410', panel2: '#0d1a14', line: '#173427', line2: '#24503b',
-  text: '#e6f2ea', dim: '#8aa596', faint: '#4f6a5c',
-  green: '#2fe06b', blue: '#4aa8ff', amber: '#f2b441', red: '#ff6b6b',
+  bg: 'var(--bg)', panel: 'var(--panel)', panel2: 'var(--panel2)', line: 'var(--line)', line2: 'var(--line2)',
+  text: 'var(--text)', dim: 'var(--dim)', faint: 'var(--faint)',
+  green: 'var(--green)', blue: 'var(--blue)', amber: 'var(--amber)', red: 'var(--red)',
 }
 
 const STATUS = {
@@ -166,14 +166,14 @@ export default function Dashboard() {
           ) : (
             <div className="hv-chart">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+                <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -10 }}>
                   <CartesianGrid stroke={T.line} vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: T.faint, fontSize: 11 }} tickLine={false} axisLine={{ stroke: T.line }} minTickGap={48} />
-                  <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: T.faint, fontSize: 11 }} tickLine={false} axisLine={false} unit="%" />
-                  <Tooltip contentStyle={{ background: T.panel2, border: `1px solid ${T.line2}`, borderRadius: 6, fontSize: 12 }}
+                  <XAxis dataKey="label" tick={{ fill: T.dim, fontSize: 12.5 }} tickLine={false} axisLine={{ stroke: T.line }} minTickGap={48} />
+                  <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: T.dim, fontSize: 12.5 }} tickLine={false} axisLine={false} unit="%" />
+                  <Tooltip contentStyle={{ background: T.panel2, border: `1px solid ${T.line2}`, borderRadius: 6, fontSize: 13.5, color: T.text }}
                     labelStyle={{ color: T.dim }} formatter={(v, k) => [`${v}%`, k === 'cpu' ? 'CPU' : 'Memory']} />
-                  <Line type="monotone" dataKey="cpu" stroke={T.green} strokeWidth={2} dot={false} isAnimationActive={false} />
-                  <Line type="monotone" dataKey="mem" stroke={T.blue} strokeWidth={2} dot={false} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="cpu" stroke={T.green} strokeWidth={2.5} dot={false} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="mem" stroke={T.blue} strokeWidth={2.5} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -216,7 +216,7 @@ export default function Dashboard() {
                     return (
                       <tr key={v.id} onClick={() => setView('vms')}>
                         <td>{v.name}</td>
-                        <td><span className="hv-pill" style={{ color: st.color, borderColor: st.color + '55' }}>{st.label}</span></td>
+                        <td><span className="hv-pill" style={{ color: st.color, borderColor: `color-mix(in srgb, ${st.color} 45%, transparent)` }}>{st.label}</span></td>
                         <td className="n">{v.cpus}</td>
                         <td className="n">{fmtMem(v.mem)}</td>
                         <td className="m">{v.ip}</td>
@@ -255,21 +255,21 @@ export default function Dashboard() {
 
 const CSS = `
 .hv { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: ${T.bg}; color: ${T.text};
-  font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; line-height: 1.45; }
+  font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .hv h1, .hv h2, .hv h3, .hv p, .hv ul, .hv dl, .hv dd { margin: 0; padding: 0; }
 .hv ul { list-style: none; }
 .hv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.hv-head h1 { font-family: 'Syne', sans-serif; font-weight: 700; font-size: 26px; letter-spacing: -0.01em; }
-.hv-state { color: ${T.dim}; font-size: 13px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.hv-head h1 { font-family: 'Syne', sans-serif; font-weight: 800; font-size: 30px; letter-spacing: -0.01em; }
+.hv-state { color: ${T.dim}; font-size: 14px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .hv-state i { width: 8px; height: 8px; border-radius: 50%; background: ${T.green}; }
 .hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
 
 .hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
-.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 112px; }
-.hv-tile h3 { font-size: 13px; font-weight: 500; color: ${T.dim}; }
-.hv-figure { font-family: 'Syne', sans-serif; font-size: 34px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.hv-figure span { font-size: 16px; font-weight: 400; color: ${T.dim}; }
-.hv-detail { font-size: 12.5px; color: ${T.dim}; position: relative; z-index: 1; }
+.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 132px; }
+.hv-tile h3 { font-size: 15px; font-weight: 600; color: ${T.text}; }
+.hv-figure { font-family: 'Syne', sans-serif; font-size: 40px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.hv-figure span { font-size: 18px; font-weight: 500; color: ${T.dim}; }
+.hv-detail { font-size: 14px; color: ${T.dim}; position: relative; z-index: 1; }
 .hv-spark { position: absolute; left: 0; right: 0; bottom: 0; height: 38px; opacity: .9; pointer-events: none; }
 
 .hv-row { display: grid; gap: 12px; margin-bottom: 12px; }
@@ -277,17 +277,17 @@ const CSS = `
 .hv-row-b { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start; }
 .hv-stack { display: grid; gap: 12px; }
 .hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 16px; min-width: 0; }
-.hv-panel h2 { font-family: 'Syne', sans-serif; font-size: 16px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
-.hv-panel h2 small { font-family: 'IBM Plex Sans', sans-serif; font-size: 12.5px; font-weight: 400; color: ${T.dim}; }
-.hv-empty { color: ${T.dim}; font-size: 13.5px; max-width: 46ch; }
+.hv-panel h2 { font-family: 'Syne', sans-serif; font-size: 19px; font-weight: 800; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
+.hv-panel h2 small { font-family: 'IBM Plex Sans', sans-serif; font-size: 13.5px; font-weight: 400; color: ${T.dim}; }
+.hv-empty { color: ${T.dim}; font-size: 14.5px; max-width: 46ch; }
 
 .hv-row-a > .hv-panel { display: flex; flex-direction: column; }
 .hv-health { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px 18px; flex: 1; }
 .hv-ring { width: 124px; flex: none; }
-.hv-ring-n { fill: ${T.text}; font-family: 'Syne', sans-serif; font-weight: 700; font-size: 24px; }
-.hv-ring-l { fill: ${T.dim}; font-size: 12px; }
+.hv-ring-n { fill: ${T.text}; font-family: 'Syne', sans-serif; font-weight: 800; font-size: 26px; }
+.hv-ring-l { fill: ${T.dim}; font-size: 13px; }
 .hv-health ul { flex: 1 1 190px; min-width: 190px; }
-.hv-health li { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13.5px; }
+.hv-health li { display: flex; align-items: center; gap: 8px; padding: 7px 0; font-size: 15px; font-weight: 500; }
 .hv-health li + li { border-top: 1px solid ${T.line}; }
 .hv-health li span { flex: 1; }
 .hv-health li b { font-weight: 400; color: ${T.dim}; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -295,39 +295,40 @@ const CSS = `
 .hv-health i.ok { background: ${T.green}; } .hv-health i.bad { background: ${T.red}; }
 
 .hv-chart { flex: 1; min-height: 176px; }
-.hv-legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: ${T.dim}; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hv-legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: ${T.text}; font-size: 14px; font-variant-numeric: tabular-nums; }
 .hv-legend i { width: 10px; height: 3px; border-radius: 2px; margin-left: 12px; } .hv-legend i:first-child { margin-left: 0; }
 
 .hv-meter { margin-bottom: 14px; }
-.hv-meter > div:first-child { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 6px; }
-.hv-meter b { font-weight: 600; font-variant-numeric: tabular-nums; }
-.hv-track { height: 6px; background: ${T.line}; border-radius: 3px; overflow: hidden; }
+.hv-meter > div:first-child { display: flex; justify-content: space-between; font-size: 15px; font-weight: 500; margin-bottom: 6px; }
+.hv-meter b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.hv-track { height: 8px; background: ${T.line}; border-radius: 3px; overflow: hidden; }
 .hv-track i { display: block; height: 100%; border-radius: 3px; }
-.hv-meter small { display: block; margin-top: 5px; color: ${T.dim}; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hv-meter small { display: block; margin-top: 5px; color: ${T.dim}; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .hv-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 14px; border-top: 1px solid ${T.line}; }
-.hv-facts dt { color: ${T.dim}; font-size: 12.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; }
+.hv-facts dt { color: ${T.dim}; font-size: 13.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15.5px; }
 
-.hv-btn { margin-left: auto; font: inherit; font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; font-weight: 500; color: ${T.green};
-  background: transparent; border: 1px solid ${T.line2}; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
-.hv-btn:hover { background: ${T.panel2}; border-color: ${T.green}; }
+.hv-btn { margin-left: auto; font: inherit; font-family: 'IBM Plex Sans', sans-serif; font-size: 14px; font-weight: 600; color: var(--on-green);
+  background: ${T.green}; border: 1px solid ${T.green}; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+.hv-btn:hover { filter: brightness(1.1); }
 .hv-btn:focus-visible, .hv-table tr:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; }
 .hv-scroll { overflow-x: auto; margin: 0 -16px -6px; padding: 0 16px; }
-.hv-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.hv-table th { text-align: left; font-weight: 500; color: ${T.dim}; font-size: 12.5px; padding: 0 12px 8px 0; white-space: nowrap; }
-.hv-table td { padding: 9px 12px 9px 0; border-top: 1px solid ${T.line}; white-space: nowrap; }
+.hv-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.hv-table th { text-align: left; font-weight: 600; color: ${T.dim}; font-size: 13.5px; padding: 0 12px 8px 0; white-space: nowrap; }
+.hv-table td:first-child { font-weight: 600; }
+.hv-table td { padding: 10px 12px 10px 0; border-top: 1px solid ${T.line}; white-space: nowrap; }
 .hv-table .n { text-align: right; font-variant-numeric: tabular-nums; }
-.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: ${T.dim}; }
+.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: ${T.dim}; }
 .hv-table tbody tr { cursor: pointer; } .hv-table tbody tr:hover td { background: ${T.panel2}; }
-.hv-pill { display: inline-block; font-size: 12px; padding: 1px 9px; border: 1px solid; border-radius: 999px; }
+.hv-pill { display: inline-block; font-size: 13px; font-weight: 600; padding: 1px 10px; border: 1px solid; border-radius: 999px; }
 
-.hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 13.5px; }
+.hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 15px; }
 .hv-events li + li { border-top: 1px solid ${T.line}; }
-.hv-events time { color: ${T.dim}; font-size: 12.5px; white-space: nowrap; }
+.hv-events time { color: ${T.dim}; font-size: 13.5px; white-space: nowrap; }
 .hv-planned { border-style: dashed; background: transparent; }
 .hv-planned h2 { color: ${T.amber}; }
-.hv-planned li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 5px 0; font-size: 13.5px; color: ${T.dim}; }
-.hv-planned li b { font-weight: 500; color: ${T.text}; }
-.hv-planned p { margin-top: 12px; font-size: 12.5px; color: ${T.faint}; max-width: 52ch; }
+.hv-planned li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 6px 0; font-size: 14.5px; color: ${T.dim}; }
+.hv-planned li b { font-weight: 600; color: ${T.text}; }
+.hv-planned p { margin-top: 12px; font-size: 13.5px; color: ${T.dim}; max-width: 52ch; }
 
 @media (max-width: 1180px) { .hv-row-a { grid-template-columns: 1fr 1fr; } .hv-row-a > :nth-child(2) { grid-column: 1 / -1; order: 3; } }
 @media (max-width: 900px) {

@@ -15,7 +15,7 @@ const SOURCES = [
   { id: 'ovf',        label: 'OVF / OVA File',    icon: '📦', desc: 'Upload exported OVF/OVA',           auth: 'file' },
 ]
 
-const STATUS_COLOR = { pending:'#475569', discovering:'#ffb800', ready:'#22c55e', importing:'#00d4ff', done:'#22c55e', error:'#ff4466' }
+const STATUS_COLOR = { pending:'var(--faint)', discovering:'#ffb800', ready:'var(--green)', importing:'#00d4ff', done:'var(--green)', error:'#ff4466' }
 
 // ── Step components ───────────────────────────────────────────────────────
 function StepSource({ onNext }) {
@@ -28,14 +28,14 @@ function StepSource({ onNext }) {
           <button key={s.id} onClick={() => setSelected(s.id)}
             style={{ display:'flex', alignItems:'center', gap:14, padding:'14px 16px',
               background: selected === s.id ? '#22c55e0a' : C.bg2,
-              border: `1px solid ${selected === s.id ? '#22c55e' : C.brd}`,
+              border: `1px solid ${selected === s.id ? 'var(--green)' : C.brd}`,
               borderRadius:6, cursor:'pointer', textAlign:'left', transition:'all 0.15s' }}>
             <span style={{ fontSize:24 }}>{s.icon}</span>
             <div style={{ flex:1 }}>
               <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{s.label}</div>
               <div style={{ fontSize:11, color:C.dim, marginTop:2 }}>{s.desc}</div>
             </div>
-            {selected === s.id && <span style={{ color:'#22c55e', fontSize:16 }}>✓</span>}
+            {selected === s.id && <span style={{ color:'var(--green)', fontSize:16 }}>✓</span>}
           </button>
         ))}
       </div>
@@ -50,7 +50,7 @@ function StepCredentials({ source, onNext, onBack }) {
   const [form, setForm] = useState({ host:'', user:'', pass:'', port:'', region:'', key:'', secret:'', file:null })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
-  const inputStyle = { width:'100%', boxSizing:'border-box', background:'#080c12',
+  const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--bg)',
     border:`1px solid ${C.brd}`, color:C.txt, padding:'9px 11px',
     fontSize:13, outline:'none', fontFamily:'IBM Plex Mono, monospace', borderRadius:4 }
   const labelStyle = { fontSize:10, color:C.dim, letterSpacing:'0.08em', textTransform:'uppercase', marginBottom:6, display:'block' }
@@ -251,11 +251,11 @@ function StepDiscover({ source, creds, onNext, onBack }) {
               <div key={vm.id} onClick={() => toggle(vm.id)}
                 style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
                   background: selected.has(vm.id) ? '#22c55e0a' : C.bg2,
-                  border:`1px solid ${selected.has(vm.id) ? '#22c55e' : C.brd}`,
+                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd}`,
                   borderRadius:4, cursor:'pointer', transition:'all 0.15s' }}>
                 <div style={{ width:16, height:16, borderRadius:3,
-                  border:`1px solid ${selected.has(vm.id) ? '#22c55e' : C.brd}`,
-                  background: selected.has(vm.id) ? '#22c55e' : 'transparent',
+                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd}`,
+                  background: selected.has(vm.id) ? 'var(--green)' : 'transparent',
                   display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
                   {selected.has(vm.id) && <span style={{ color:'#000', fontSize:10, fontWeight:700 }}>✓</span>}
                 </div>
