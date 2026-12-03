@@ -17,32 +17,6 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
     Scope (_SB)
     {
         /*
-         * Legacy devices at fixed ports. Linux finds these without help, but
-         * FreeBSD and Windows only attach a serial port (and so only offer a
-         * console and a login on it) if ACPI declares one.
-         */
-        Device (COM1)
-        {
-            Name (_HID, EisaId ("PNP0501"))
-            Name (_UID, Zero)
-            Name (_CRS, ResourceTemplate ()
-            {
-                IO (Decode16, 0x03F8, 0x03F8, 0x01, 0x08)
-                IRQNoFlags () {4}
-            })
-        }
-
-        Device (RTC)
-        {
-            Name (_HID, EisaId ("PNP0B00"))
-            Name (_CRS, ResourceTemplate ()
-            {
-                IO (Decode16, 0x0070, 0x0070, 0x01, 0x02)
-                IRQNoFlags () {8}
-            })
-        }
-
-        /*
          * PCI host bridge (config mechanism #1 at 0xCF8/0xCFC). With ACPI
          * enabled the guest only scans bus 0 if this device exists.
          * The 32-bit MMIO window starts at the device hole
@@ -85,6 +59,37 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
                 DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed, NonCacheable, ReadWrite,
                     0x00000000, 0xC0000000, 0xFBFFFFFF, 0x00000000, 0x3C000000)
             })
+
+            /*
+             * Legacy devices at fixed ports. Linux finds these without help, but
+             * FreeBSD and Windows only attach a serial port (and so only offer a
+             * console and a login on it) if ACPI declares one.
+             *
+             * They are children of PCI0 because their ports lie inside the I/O
+             * range PCI0 claims in _CRS. As siblings they compete with the host
+             * bridge for those ports; Windows then leaves the bridge unstarted
+             * and never scans the bus (INACCESSIBLE_BOOT_DEVICE).
+             */
+            Device (COM1)
+            {
+                Name (_HID, EisaId ("PNP0501"))
+                Name (_UID, Zero)
+                Name (_CRS, ResourceTemplate ()
+                {
+                    IO (Decode16, 0x03F8, 0x03F8, 0x01, 0x08)
+                    IRQNoFlags () {4}
+                })
+            }
+
+            Device (RTC)
+            {
+                Name (_HID, EisaId ("PNP0B00"))
+                Name (_CRS, ResourceTemplate ()
+                {
+                    IO (Decode16, 0x0070, 0x0070, 0x01, 0x02)
+                    IRQNoFlags () {8}
+                })
+            }
         }
     }
 }
