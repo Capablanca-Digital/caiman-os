@@ -285,6 +285,10 @@ impl PciHostBridge {
             }
             let byte_off = reg + (port - PCI_CONFIG_DATA) as usize;
             if let Some(d) = Self::slot_of(bus, dev, func).and_then(|s| self.slots[s].as_mut()) {
+                // What a guest does to a device's configuration (BARs, the
+                // command register) is the first thing to look at when it
+                // enumerates the bus but never starts a driver.
+                tracing::debug!("pci: 00:{dev:02x}.0 config {byte_off:#04x} <- {data:02x?}");
                 d.config_mut().write(byte_off, data);
             }
         }
@@ -306,6 +310,10 @@ impl PciHostBridge {
                 return;
             }
             let byte_off = reg + (port - PCI_CONFIG_DATA) as usize;
+            // A read of the vendor ID is a guest looking for a device.
+            if byte_off == 0 && bus == 0 && func == 0 && dev < 4 {
+                tracing::debug!("pci: probe 00:{dev:02x}.0");
+            }
             match Self::slot_of(bus, dev, func).and_then(|s| self.slots[s].as_ref()) {
                 Some(d) => d.config().read(byte_off, data),
                 None => data.fill(0xFF), // absent device -> all ones

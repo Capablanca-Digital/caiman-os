@@ -200,8 +200,12 @@ impl NvmeState {
     /// Returns true if the worker has something to look at.
     fn reg_write32(&mut self, offset: u64, val: u32) -> bool {
         match offset {
-            REG_INTMS => self.intms |= val,
+            REG_INTMS => {
+                tracing::trace!("nvme: INTMS <- {val:#x}");
+                self.intms |= val;
+            }
             REG_INTMC => {
+                tracing::trace!("nvme: INTMC <- {val:#x}");
                 self.intms &= !val;
                 self.raise_irq_if_pending();
             }
@@ -218,6 +222,7 @@ impl NvmeState {
     }
 
     fn write_cc(&mut self, val: u32) {
+        debug!("nvme: CC <- {val:#x}");
         let was_enabled = self.cc & CC_EN != 0;
         self.cc = val;
         match (was_enabled, val & CC_EN != 0) {
@@ -281,6 +286,7 @@ impl NvmeState {
 
     fn raise_irq_if_pending(&self) {
         if self.irq_pending() {
+            tracing::trace!("nvme: interrupt raised");
             let _ = self.irqfd.write(1);
         }
     }
@@ -355,6 +361,7 @@ impl NvmeState {
     }
 
     fn admin(&mut self, cmd: &Command, mem: &GuestMemory) -> Outcome {
+        debug!("nvme: admin opcode {:#04x} nsid={} cdw10={:#x} cdw11={:#x}", cmd.opcode, cmd.nsid, cmd.cdw10, cmd.cdw11);
         let status = match cmd.opcode {
             0x00 => self.delete_sq(cmd),
             0x01 => self.create_sq(cmd),
@@ -565,6 +572,7 @@ impl NvmeState {
     }
 
     fn io(&mut self, cmd: &Command, mem: &GuestMemory) -> Outcome {
+        tracing::trace!("nvme: io opcode {:#04x} lba={:#x} blocks={}", cmd.opcode, cmd.cdw10 as u64 | (cmd.cdw11 as u64) << 32, (cmd.cdw12 & 0xFFFF) + 1);
         if cmd.nsid != 1 {
             return Some((0, SC_INVALID_NAMESPACE));
         }
@@ -748,7 +756,10 @@ impl Nvme {
         let mut config = PciConfig::new(PCI_VENDOR, PCI_DEVICE, 0x02, (0x01, 0x08, 0x02));
         config.set_subsystem(PCI_VENDOR, PCI_DEVICE);
         config.set_interrupt_pin_a();
-        config.set_memory_bar0_64(BAR_SIZE);
+        // A 32-bit BAR on purpose. NVMe suggests a 64-bit one, but firmware
+        // then places it above the guest's RAM, outside the only memory
+        // window the DSDT declares for the host bridge (_CRS in dsdt.asl).
+        config.set_memory_bar0(BAR_SIZE);
         Ok(NvmePciDevice { config, state: self.state.clone(), kick: self.kick.try_clone()? })
     }
 
@@ -1154,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pci_function_is_an_nvme_controller_with_a_64_bit_bar() {
+    fn the_pci_function_is_an_nvme_controller_with_a_32_bit_bar() {
         let nvme = {
             let r = Rig::new("pci");
             Nvme::new(r.path.to_str().unwrap(), true, "vm-test").unwrap().pci_device().unwrap()
@@ -1164,6 +1175,6 @@ mod tests {
         assert_eq!(&id[1..], &[0x02, 0x08, 0x01], "prog-if, subclass, class");
         let mut bar = [0u8; 4];
         nvme.config().read(0x10, &mut bar);
-        assert_eq!(bar[0] & 0x7, 0x4, "64-bit memory BAR");
+        assert_eq!(bar[0] & 0x7, 0x0, "32-bit memory BAR, see pci_device()");
     }
 }
