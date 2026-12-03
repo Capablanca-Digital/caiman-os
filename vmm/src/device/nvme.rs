@@ -200,8 +200,12 @@ impl NvmeState {
     /// Returns true if the worker has something to look at.
     fn reg_write32(&mut self, offset: u64, val: u32) -> bool {
         match offset {
-            REG_INTMS => self.intms |= val,
+            REG_INTMS => {
+                tracing::trace!("nvme: INTMS <- {val:#x}");
+                self.intms |= val;
+            }
             REG_INTMC => {
+                tracing::trace!("nvme: INTMC <- {val:#x}");
                 self.intms &= !val;
                 self.raise_irq_if_pending();
             }
@@ -282,6 +286,7 @@ impl NvmeState {
 
     fn raise_irq_if_pending(&self) {
         if self.irq_pending() {
+            tracing::trace!("nvme: interrupt raised");
             let _ = self.irqfd.write(1);
         }
     }
@@ -567,6 +572,7 @@ impl NvmeState {
     }
 
     fn io(&mut self, cmd: &Command, mem: &GuestMemory) -> Outcome {
+        tracing::trace!("nvme: io opcode {:#04x} lba={:#x} blocks={}", cmd.opcode, cmd.cdw10 as u64 | (cmd.cdw11 as u64) << 32, (cmd.cdw12 & 0xFFFF) + 1);
         if cmd.nsid != 1 {
             return Some((0, SC_INVALID_NAMESPACE));
         }
