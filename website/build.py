@@ -191,7 +191,10 @@ def build():
     missing = [en[:70] for en, _, _ in T if en not in src]
     if missing:
         sys.exit('These pieces are no longer in src/index.en.html:\n  ' + '\n  '.join(missing))
-    for i, (lang, out, base, path) in enumerate([('en', 'index.html', '', ''), ('it', 'it/index.html', '../', 'it/'), ('es', 'es/index.html', '../', 'es/')]):
+    # Every address in the page starts at the root of the site. A page reached
+    # through an unexpected address (a server that answers any path with the
+    # home page, say) still finds its images, its fonts and the other languages.
+    for i, (lang, out, base, path) in enumerate([('en', 'index.html', '/', ''), ('it', 'it/index.html', '/', 'it/'), ('es', 'es/index.html', '/', 'es/')]):
         page = src
         if i:
             for row in T:
