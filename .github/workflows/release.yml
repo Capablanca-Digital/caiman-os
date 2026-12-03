@@ -12,7 +12,7 @@ jobs:
   # ── Build static binaries ─────────────────────────────────────────────────
   build:
     name: Build binaries
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -41,6 +41,8 @@ jobs:
             --target x86_64-unknown-linux-musl
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          # Plain static executables, not static PIEs: see iso/scripts/build-iso.sh.
+          RUSTFLAGS: -C target-feature=+crt-static -C relocation-model=static
           PKG_CONFIG_ALLOW_CROSS: 1
 
       - name: Package binaries
@@ -50,6 +52,9 @@ jobs:
                      caiman-mcp caiman-livemig caiman-gpu caiman-storage caiman; do
             BIN_PATH="target/x86_64-unknown-linux-musl/release/$bin"
             if [ -f "$BIN_PATH" ]; then
+              # Do not publish a binary that crashes at start.
+              rc=0; timeout 20 "$BIN_PATH" --version </dev/null >/dev/null 2>&1 || rc=$?
+              if [ "$rc" -ge 128 ]; then echo "::error::$bin crashes at start (status $rc)"; exit 1; fi
               OUT="dist/${bin}-linux-amd64"
               cp "$BIN_PATH" "$OUT"
               chmod +x "$OUT"

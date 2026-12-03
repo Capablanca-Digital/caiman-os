@@ -88,8 +88,12 @@ for b in "${BINARIES[@]}"; do PACKAGES+=(-p "$b"); done
     cd "$REPO"
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
     export CC_x86_64_unknown_linux_musl=musl-gcc
-    # Without this a "musl" binary can still be dynamically linked.
-    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+    # Without crt-static a "musl" binary can still be dynamically linked.
+    # relocation-model=static asks for a plain static executable instead of
+    # a static PIE: the v1.4.0 ISO built on Ubuntu 22.04 carried binaries
+    # that crashed at start, and the musl-gcc wrapper of older musl-tools
+    # is known not to link static PIEs correctly.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static -C relocation-model=static"
     cargo build --release --target "$TARGET" "${PACKAGES[@]}"
 )
 BIN_DIR=$REPO/target/$TARGET/release
@@ -100,6 +104,14 @@ for b in "${BINARIES[@]}"; do
     if grep -aq '/lib64/ld-linux' "$BIN_DIR/$b"; then
         die "$b is linked against glibc and would not run on Alpine"
     fi
+    # Static binaries run on the build host too. One that dies from a
+    # signal here (v1.4.0: all three, segmentation fault) would die the same
+    # way on the node, and the installer would fail halfway.
+    rc=0
+    # The time limit is a guard: a binary that ignored --version and started
+    # serving would otherwise hang the build.
+    timeout 20 "$BIN_DIR/$b" --version </dev/null >/dev/null 2>&1 || rc=$?
+    (( rc == 0 )) || die "$b --version failed (status $rc; 124 = did not exit, 139 = crash); refusing to build an ISO around it"
     ok "$b ($(du -h "$BIN_DIR/$b" | cut -f1))"
 done
 
