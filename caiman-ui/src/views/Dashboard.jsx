@@ -1,161 +1,340 @@
-import { useState, useEffect } from 'react'
 import { useApp } from '../store.jsx'
-import { C, Card, Bar, StatusDot, MetricCard, SectionHeader, Scroller, Badge } from '../components/UI.jsx'
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 
-export default function Dashboard() {
-  const { nodes, vms, alerts, isLive } = useApp()
-  const [history, setHistory] = useState(
-    Array.from({ length: 20 }, (_, i) => ({
-      t: i,
-      cpu: Math.round(Math.random() * 30 + 25),
-      net: Math.round(Math.random() * 40 + 10),
-    }))
-  )
+// Havana: the overview of the Infrastructure Command Center.
+// Everything on this page comes from the node. What the platform cannot do
+// yet is listed as such and shows no figures.
 
-  // Accumulate real CPU history from live data
-  useEffect(() => {
-    if (nodes.length === 0) return
-    const avgCpuNow = Math.round(nodes.reduce((a, n) => a + (n.cpu || 0), 0) / nodes.length)
-    const netNow    = Math.round(nodes.reduce((a, n) => a + (n.net_rx_mbps || n.net || 0), 0))
-    setHistory(h => {
-      const next = [...h.slice(-19), { t: h.length, cpu: avgCpuNow, net: netNow }]
-      return next
-    })
-  }, [nodes])
+const T = {
+  bg: '#050b08', panel: '#0a1410', panel2: '#0d1a14', line: '#173427', line2: '#24503b',
+  text: '#e6f2ea', dim: '#8aa596', faint: '#4f6a5c',
+  green: '#2fe06b', blue: '#4aa8ff', amber: '#f2b441', red: '#ff6b6b',
+}
 
-  const running  = vms.filter(v => v.status === 'RUNNING' || v.status === 'running').length
-  const avgCpu   = nodes.length ? Math.round(nodes.reduce((a, n) => a + (n.cpu || 0), 0) / nodes.length) : 0
-  const fired    = alerts.filter(a => a.active && a.fired > 0).length
-  const highCpu  = vms.filter(v => (v.cpu_usage_pct || v.cpu || 0) > 80).length
+const STATUS = {
+  RUNNING: { label: 'Running', color: T.green },
+  BOOTING: { label: 'Starting', color: T.amber },
+  MIGRATING: { label: 'Migrating', color: T.amber },
+  STOPPED: { label: 'Stopped', color: T.dim },
+  ERROR: { label: 'Error', color: T.red },
+}
 
-  // Normalize VM fields for display
-  const normalVms = vms.map(v => ({
-    ...v,
-    cpu:  v.cpu_usage_pct || v.cpu || 0,
-    mem:  v.mem_mib       || v.mem || 0,
-    node: v.node_name     || v.node || '—',
-  }))
+const PLANNED = [
+  ['High availability', 'Restart the VMs of a failed node on another one'],
+  ['Live migration', 'Move a running VM between nodes'],
+  ['DRS', 'Balance VMs across nodes'],
+  ['Distributed storage', 'Replicated disks without a SAN'],
+  ['Micro-segmentation', 'Per-VM network policy'],
+]
 
+function ago(date) {
+  const s = Math.max(0, (Date.now() - new Date(date).getTime()) / 1000)
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  return `${Math.floor(s / 86400)} d ago`
+}
+
+function fmtMem(mib) {
+  return mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
+}
+
+function Spark({ data, dataKey, color }) {
+  if (data.length < 2) return <div className="hv-spark" />
   return (
-    <Scroller>
-      {/* Live indicator */}
-      {isLive && (
-        <div style={{ display:'flex', alignItems:'center', gap:6, marginBottom:12, fontSize:10, color:C.g, fontFamily:'IBM Plex Mono, monospace' }}>
-          <span style={{ width:6, height:6, borderRadius:'50%', background:C.g, animation:'pulse 2s infinite', display:'inline-block' }} />
-          Live data from cluster
-        </div>
-      )}
-
-      {/* Metric cards */}
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(4, 1fr)', gap:8, marginBottom:16 }}>
-        <MetricCard label="Virtual Machines" value={vms.length}    sub={`${running} running`} />
-        <MetricCard label="Cluster Nodes"    value={nodes.length}  sub={isLive ? 'connected' : 'simulated'} />
-        <MetricCard label="Avg CPU %"        value={`${avgCpu}%`}  sub={`${highCpu} VMs high`} color={avgCpu > 70 ? C.amb : C.g} />
-        <MetricCard label="Active Alerts"    value={fired}         sub={fired > 0 ? 'action needed' : 'all clear'} color={fired > 0 ? C.red : C.g} />
-      </div>
-
-      {/* Charts */}
-      <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:16 }}>
-        <Card>
-          <SectionHeader title={`Cluster CPU History ${isLive ? '(live)' : '(demo)'}`} />
-          <ResponsiveContainer width="100%" height={120}>
-            <AreaChart data={history}>
-              <defs>
-                <linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%"  stopColor="#22c55e" stopOpacity={0.2}/>
-                  <stop offset="95%" stopColor="#22c55e" stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <XAxis dataKey="t" hide />
-              <YAxis hide domain={[0, 100]} />
-              <Tooltip contentStyle={{ background:C.bg3, border:`1px solid ${C.brd}`, fontSize:10 }}
-                formatter={(v) => [`${v}%`, 'CPU']} />
-              <Area type="monotone" dataKey="cpu" stroke="#22c55e" fill="url(#cg)" strokeWidth={1.5} dot={false} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </Card>
-        <Card>
-          <SectionHeader title="Network Throughput" />
-          <ResponsiveContainer width="100%" height={120}>
-            <AreaChart data={history}>
-              <defs>
-                <linearGradient id="ng" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%"  stopColor="#60a5fa" stopOpacity={0.2}/>
-                  <stop offset="95%" stopColor="#60a5fa" stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <XAxis dataKey="t" hide />
-              <YAxis hide />
-              <Tooltip contentStyle={{ background:C.bg3, border:`1px solid ${C.brd}`, fontSize:10 }}
-                formatter={(v) => [`${v} Mbps`, 'Net']} />
-              <Area type="monotone" dataKey="net" stroke="#60a5fa" fill="url(#ng)" strokeWidth={1.5} dot={false} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </Card>
-      </div>
-
-      {/* Nodes */}
-      <SectionHeader title="Cluster Nodes" />
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(3, 1fr)', gap:8, marginBottom:16 }}>
-        {nodes.length === 0 && (
-          <div style={{ gridColumn:'1/-1', textAlign:'center', padding:32, color:C.dim, fontSize:12 }}>
-            {isLive ? 'No nodes reported by cluster' : 'Connect a cluster to see real nodes'}
-          </div>
-        )}
-        {nodes.map((n, i) => {
-          const cpu = Math.round(n.cpu || 0)
-          const mem = Math.round(n.mem || 0)
-          return (
-            <Card key={n.id || i}>
-              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:10 }}>
-                <div style={{ fontSize:12, color:C.txt, fontWeight:500 }}>{n.name}</div>
-                <Badge color={C.g}>HEALTHY</Badge>
-              </div>
-              <div style={{ marginBottom:6 }}>
-                <div style={{ display:'flex', justifyContent:'space-between', fontSize:10, color:C.dim, marginBottom:2 }}>
-                  <span>CPU</span>
-                  <span style={{ color: cpu > 80 ? C.red : cpu > 60 ? C.amb : C.g }}>{cpu}%</span>
-                </div>
-                <Bar pct={cpu} />
-              </div>
-              <div style={{ marginBottom:8 }}>
-                <div style={{ display:'flex', justifyContent:'space-between', fontSize:10, color:C.dim, marginBottom:2 }}>
-                  <span>RAM</span>
-                  <span style={{ color: mem > 80 ? C.red : mem > 60 ? C.amb : C.g }}>{mem}%</span>
-                </div>
-                <Bar pct={mem} />
-              </div>
-              <div style={{ fontSize:10, color:C.dim, display:'flex', gap:12, flexWrap:'wrap' }}>
-                {n.cores > 0 && <span>{n.cores}c · {n.ram}GiB</span>}
-                <span>{n.vms} VMs</span>
-                {n.ip && n.ip !== '—' && <span>{n.ip}</span>}
-                {n.gpu && <Badge color={C.pur}>GPU</Badge>}
-              </div>
-            </Card>
-          )
-        })}
-      </div>
-
-      {/* Top VMs */}
-      <SectionHeader title={`VM Overview — Top ${Math.min(normalVms.length, 5)} by CPU`} />
-      <Card>
-        {normalVms.length === 0 && (
-          <div style={{ textAlign:'center', padding:24, color:C.dim, fontSize:12 }}>
-            No VMs running
-          </div>
-        )}
-        {[...normalVms].sort((a,b) => b.cpu - a.cpu).slice(0, 5).map(vm => (
-          <div key={vm.id} style={{ display:'flex', alignItems:'center', gap:12, padding:'8px 0', borderBottom:`1px solid ${C.brd}` }}>
-            <StatusDot status={vm.status?.toUpperCase()} />
-            <span style={{ width:130, fontSize:12, color:C.txt, fontWeight:500, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{vm.name}</span>
-            <span style={{ width:70, fontSize:10, color:C.dim }}>{vm.cpus}vCPU · {vm.mem}M</span>
-            <div style={{ flex:1 }}><Bar pct={vm.cpu} /></div>
-            <span style={{ width:35, fontSize:11, color: vm.cpu > 80 ? C.red : vm.cpu > 60 ? C.amb : C.g, textAlign:'right' }}>{Math.round(vm.cpu)}%</span>
-            <span style={{ fontSize:10, color:C.dim, width:100, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{String(vm.node).replace('caiman-','')}</span>
-          </div>
-        ))}
-      </Card>
-    </Scroller>
+    <div className="hv-spark">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
+          <YAxis hide domain={[0, 100]} />
+          <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={1.5} fill={color} fillOpacity={0.12} dot={false} isAnimationActive={false} />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
   )
 }
+
+function Tile({ name, value, unit, detail, children }) {
+  return (
+    <section className="hv-tile">
+      <h3>{name}</h3>
+      <p className="hv-figure">{value}{unit && <span>{unit}</span>}</p>
+      <p className="hv-detail">{detail}</p>
+      {children}
+    </section>
+  )
+}
+
+function Ring({ part, total, color }) {
+  const r = 52, c = 2 * Math.PI * r
+  const frac = total ? part / total : 0
+  return (
+    <svg viewBox="0 0 128 128" className="hv-ring" role="img" aria-label={`${part} of ${total} virtual machines running`}>
+      <circle cx="64" cy="64" r={r} fill="none" stroke={T.line} strokeWidth="10" />
+      <circle cx="64" cy="64" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
+        strokeDasharray={`${c * frac} ${c}`} transform="rotate(-90 64 64)" />
+      <text x="64" y="62" textAnchor="middle" className="hv-ring-n">{part}/{total}</text>
+      <text x="64" y="82" textAnchor="middle" className="hv-ring-l">running</text>
+    </svg>
+  )
+}
+
+function Meter({ name, pct, text }) {
+  const color = pct > 85 ? T.red : pct > 65 ? T.amber : T.green
+  return (
+    <div className="hv-meter">
+      <div><span>{name}</span><b style={{ color }}>{Math.round(pct)}%</b></div>
+      <div className="hv-track"><i style={{ width: `${Math.min(100, pct)}%`, background: color }} /></div>
+      <small>{text}</small>
+    </div>
+  )
+}
+
+export default function Dashboard() {
+  const { nodes, vms, history, lastUpdated, unreachable, isLive, setView } = useApp()
+  const cluster = getActiveCluster()
+  const role = decodeTokenInfo(cluster?.token || '')?.role
+  const admin = role === 'admin'
+
+  const node = nodes[0]
+  const cores = nodes.reduce((a, n) => a + (n.cores || 0), 0)
+  const cpu = nodes.length ? nodes.reduce((a, n) => a + n.cpu, 0) / nodes.length : 0
+  const memTotal = nodes.reduce((a, n) => a + (n.ram || 0), 0)
+  const memUsed = nodes.reduce((a, n) => a + (n.memUsedGib || 0), 0)
+  const memPct = memTotal ? (memUsed / memTotal) * 100 : 0
+  const running = vms.filter(v => v.status === 'RUNNING').length
+  const failed = vms.filter(v => v.status === 'ERROR').length
+  const healthy = nodes.filter(n => n.status === 'HEALTHY').length
+  const vcpus = vms.reduce((a, v) => a + (v.cpus || 0), 0)
+  const vmMem = vms.reduce((a, v) => a + (v.mem || 0), 0)
+
+  const events = vms.flatMap(v => [
+    v.startedAt && v.status === 'RUNNING' && { at: v.startedAt, text: `${v.name} started` },
+    v.createdAt && { at: v.createdAt, text: `${v.name} created` },
+    v.terminatedAt && { at: v.terminatedAt, text: `${v.name} stopped` },
+  ]).filter(Boolean).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6)
+
+  const checks = [
+    ['Node API', !unreachable && isLive, unreachable ? 'not answering' : 'answering'],
+    ['Nodes reporting', healthy === nodes.length && nodes.length > 0, `${healthy}/${nodes.length}`],
+    ['Virtual machines', failed === 0, failed ? `${failed} in error` : `${running}/${vms.length} running`],
+    ['Your access', true, admin ? 'administrator' : 'read-only'],
+  ]
+  // Under five minutes of data the minute alone repeats on every tick.
+  const short = history.length > 1 && history[history.length - 1].t - history[0].t < 5 * 60000
+  const chart = history.map(p => ({ ...p, label: new Date(p.t).toLocaleTimeString([], short ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false } : { hour: '2-digit', minute: '2-digit', hour12: false }) }))
+
+  return (
+    <div className="hv">
+      <style>{CSS}</style>
+
+      <header className="hv-head">
+        <h1>Overview</h1>
+        <p className={unreachable ? 'hv-state bad' : 'hv-state'}>
+          <i />{unreachable ? 'The node is not answering' : lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : 'Waiting for the node'}
+        </p>
+      </header>
+
+      <div className="hv-tiles">
+        <Tile name="CPU" value={Math.round(cpu)} unit="%" detail={`${cores} threads on ${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}`}>
+          <Spark data={history} dataKey="cpu" color={T.green} />
+        </Tile>
+        <Tile name="Memory" value={memUsed.toFixed(memUsed < 10 ? 1 : 0)} unit=" GiB" detail={`of ${memTotal} GiB, ${Math.round(memPct)}% used`}>
+          <Spark data={history} dataKey="mem" color={T.blue} />
+        </Tile>
+        <Tile name="Virtual machines" value={vms.length} detail={`${running} running, ${vcpus} vCPU and ${fmtMem(vmMem)} assigned`} />
+        <Tile name="Nodes" value={nodes.length} detail={nodes.length ? `${healthy} reporting healthy` : 'none reporting'} />
+      </div>
+
+      <div className="hv-row hv-row-a">
+        <section className="hv-panel">
+          <h2>Health</h2>
+          <div className="hv-health">
+            <Ring part={running} total={vms.length} color={failed ? T.amber : T.green} />
+            <ul>
+              {checks.map(([name, ok, text]) => (
+                <li key={name}><i className={ok ? 'ok' : 'bad'} /><span>{name}</span><b>{text}</b></li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="hv-panel">
+          <h2>Resource usage <small>since you opened this page</small></h2>
+          {chart.length < 2 ? (
+            <p className="hv-empty">Collecting. The node keeps no history yet, so this chart starts when the page opens.</p>
+          ) : (
+            <div className="hv-chart">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+                  <CartesianGrid stroke={T.line} vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: T.faint, fontSize: 11 }} tickLine={false} axisLine={{ stroke: T.line }} minTickGap={48} />
+                  <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: T.faint, fontSize: 11 }} tickLine={false} axisLine={false} unit="%" />
+                  <Tooltip contentStyle={{ background: T.panel2, border: `1px solid ${T.line2}`, borderRadius: 6, fontSize: 12 }}
+                    labelStyle={{ color: T.dim }} formatter={(v, k) => [`${v}%`, k === 'cpu' ? 'CPU' : 'Memory']} />
+                  <Line type="monotone" dataKey="cpu" stroke={T.green} strokeWidth={2} dot={false} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="mem" stroke={T.blue} strokeWidth={2} dot={false} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+          <p className="hv-legend"><i style={{ background: T.green }} />CPU {Math.round(cpu)}%<i style={{ background: T.blue }} />Memory {Math.round(memPct)}%</p>
+        </section>
+
+        <section className="hv-panel">
+          <h2>{node ? node.name : 'Node'}</h2>
+          {!node ? <p className="hv-empty">No node is reporting.</p> : (
+            <>
+              <Meter name="CPU" pct={node.cpu} text={`${node.cores} threads`} />
+              <Meter name="Memory" pct={node.mem} text={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />
+              {node.diskTotalGib > 0 && <Meter name="Disk" pct={(node.diskUsedGib / node.diskTotalGib) * 100} text={`${node.diskUsedGib} of ${node.diskTotalGib} GiB`} />}
+              <dl className="hv-facts">
+                <div><dt>Up</dt><dd>{node.uptime}</dd></div>
+                <div><dt>VMs</dt><dd>{node.vms}</dd></div>
+                <div><dt>Network in</dt><dd>{node.netRxMbps.toFixed(1)} Mb/s</dd></div>
+                <div><dt>Network out</dt><dd>{node.netTxMbps.toFixed(1)} Mb/s</dd></div>
+              </dl>
+            </>
+          )}
+        </section>
+      </div>
+
+      <div className="hv-row hv-row-b">
+        <section className="hv-panel">
+          <h2>Virtual machines <small>{vms.length}</small>
+            {admin && <button className="hv-btn" onClick={() => setView('vms')}>New VM</button>}
+          </h2>
+          {vms.length === 0 ? (
+            <p className="hv-empty">{admin ? 'No virtual machines yet. Create the first one from Virtual Machines.' : 'No virtual machines on this node.'}</p>
+          ) : (
+            <div className="hv-scroll">
+              <table className="hv-table">
+                <thead><tr><th>Name</th><th>State</th><th className="n">vCPU</th><th className="n">Memory</th><th>Address</th><th>Node</th></tr></thead>
+                <tbody>
+                  {vms.map(v => {
+                    const st = STATUS[v.status] || { label: v.status, color: T.dim }
+                    return (
+                      <tr key={v.id} onClick={() => setView('vms')}>
+                        <td>{v.name}</td>
+                        <td><span className="hv-pill" style={{ color: st.color, borderColor: st.color + '55' }}>{st.label}</span></td>
+                        <td className="n">{v.cpus}</td>
+                        <td className="n">{fmtMem(v.mem)}</td>
+                        <td className="m">{v.ip}</td>
+                        <td>{v.node}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <div className="hv-stack">
+          <section className="hv-panel">
+            <h2>Recent activity</h2>
+            {events.length === 0 ? <p className="hv-empty">Nothing yet.</p> : (
+              <ul className="hv-events">
+                {events.map((e, i) => <li key={i}><span>{e.text}</span><time>{ago(e.at)}</time></li>)}
+              </ul>
+            )}
+          </section>
+
+          <section className="hv-panel hv-planned">
+            <h2>Not built yet</h2>
+            <ul>
+              {PLANNED.map(([name, what]) => <li key={name}><b>{name}</b><span>{what}</span></li>)}
+            </ul>
+            <p>This node runs on its own. These need a cluster, which comes next on the roadmap.</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const CSS = `
+.hv { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: ${T.bg}; color: ${T.text};
+  font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 14px; line-height: 1.45; }
+.hv h1, .hv h2, .hv h3, .hv p, .hv ul, .hv dl, .hv dd { margin: 0; padding: 0; }
+.hv ul { list-style: none; }
+.hv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.hv-head h1 { font-family: 'Syne', sans-serif; font-weight: 700; font-size: 26px; letter-spacing: -0.01em; }
+.hv-state { color: ${T.dim}; font-size: 13px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.hv-state i { width: 8px; height: 8px; border-radius: 50%; background: ${T.green}; }
+.hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
+
+.hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 112px; }
+.hv-tile h3 { font-size: 13px; font-weight: 500; color: ${T.dim}; }
+.hv-figure { font-family: 'Syne', sans-serif; font-size: 34px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.hv-figure span { font-size: 16px; font-weight: 400; color: ${T.dim}; }
+.hv-detail { font-size: 12.5px; color: ${T.dim}; position: relative; z-index: 1; }
+.hv-spark { position: absolute; left: 0; right: 0; bottom: 0; height: 38px; opacity: .9; pointer-events: none; }
+
+.hv-row { display: grid; gap: 12px; margin-bottom: 12px; }
+.hv-row-a { grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr) minmax(260px, 1fr); }
+.hv-row-b { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start; }
+.hv-stack { display: grid; gap: 12px; }
+.hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 16px; min-width: 0; }
+.hv-panel h2 { font-family: 'Syne', sans-serif; font-size: 16px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
+.hv-panel h2 small { font-family: 'IBM Plex Sans', sans-serif; font-size: 12.5px; font-weight: 400; color: ${T.dim}; }
+.hv-empty { color: ${T.dim}; font-size: 13.5px; max-width: 46ch; }
+
+.hv-row-a > .hv-panel { display: flex; flex-direction: column; }
+.hv-health { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px 18px; flex: 1; }
+.hv-ring { width: 124px; flex: none; }
+.hv-ring-n { fill: ${T.text}; font-family: 'Syne', sans-serif; font-weight: 700; font-size: 24px; }
+.hv-ring-l { fill: ${T.dim}; font-size: 12px; }
+.hv-health ul { flex: 1 1 190px; min-width: 190px; }
+.hv-health li { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13.5px; }
+.hv-health li + li { border-top: 1px solid ${T.line}; }
+.hv-health li span { flex: 1; }
+.hv-health li b { font-weight: 400; color: ${T.dim}; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hv-health i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.hv-health i.ok { background: ${T.green}; } .hv-health i.bad { background: ${T.red}; }
+
+.hv-chart { flex: 1; min-height: 176px; }
+.hv-legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: ${T.dim}; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hv-legend i { width: 10px; height: 3px; border-radius: 2px; margin-left: 12px; } .hv-legend i:first-child { margin-left: 0; }
+
+.hv-meter { margin-bottom: 14px; }
+.hv-meter > div:first-child { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 6px; }
+.hv-meter b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.hv-track { height: 6px; background: ${T.line}; border-radius: 3px; overflow: hidden; }
+.hv-track i { display: block; height: 100%; border-radius: 3px; }
+.hv-meter small { display: block; margin-top: 5px; color: ${T.dim}; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.hv-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 14px; border-top: 1px solid ${T.line}; }
+.hv-facts dt { color: ${T.dim}; font-size: 12.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; }
+
+.hv-btn { margin-left: auto; font: inherit; font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; font-weight: 500; color: ${T.green};
+  background: transparent; border: 1px solid ${T.line2}; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+.hv-btn:hover { background: ${T.panel2}; border-color: ${T.green}; }
+.hv-btn:focus-visible, .hv-table tr:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; }
+.hv-scroll { overflow-x: auto; margin: 0 -16px -6px; padding: 0 16px; }
+.hv-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.hv-table th { text-align: left; font-weight: 500; color: ${T.dim}; font-size: 12.5px; padding: 0 12px 8px 0; white-space: nowrap; }
+.hv-table td { padding: 9px 12px 9px 0; border-top: 1px solid ${T.line}; white-space: nowrap; }
+.hv-table .n { text-align: right; font-variant-numeric: tabular-nums; }
+.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: ${T.dim}; }
+.hv-table tbody tr { cursor: pointer; } .hv-table tbody tr:hover td { background: ${T.panel2}; }
+.hv-pill { display: inline-block; font-size: 12px; padding: 1px 9px; border: 1px solid; border-radius: 999px; }
+
+.hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; font-size: 13.5px; }
+.hv-events li + li { border-top: 1px solid ${T.line}; }
+.hv-events time { color: ${T.dim}; font-size: 12.5px; white-space: nowrap; }
+.hv-planned { border-style: dashed; background: transparent; }
+.hv-planned h2 { color: ${T.amber}; }
+.hv-planned li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 5px 0; font-size: 13.5px; color: ${T.dim}; }
+.hv-planned li b { font-weight: 500; color: ${T.text}; }
+.hv-planned p { margin-top: 12px; font-size: 12.5px; color: ${T.faint}; max-width: 52ch; }
+
+@media (max-width: 1180px) { .hv-row-a { grid-template-columns: 1fr 1fr; } .hv-row-a > :nth-child(2) { grid-column: 1 / -1; order: 3; } }
+@media (max-width: 900px) {
+  .hv { padding: 16px; }
+  .hv-tiles { grid-template-columns: 1fr 1fr; }
+  .hv-row-a, .hv-row-b { grid-template-columns: 1fr; }
+  .hv-planned li { grid-template-columns: 1fr; gap: 0; }
+}
+@media (max-width: 480px) { .hv-tiles { grid-template-columns: 1fr; } .hv-health { flex-direction: column; align-items: stretch; } .hv-ring { align-self: center; } }
+`
