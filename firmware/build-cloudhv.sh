@@ -5,7 +5,7 @@
 #
 # Without arguments it builds the stock firmware (CAIMAN-UEFI.fd). With
 # "compat" it builds the variant for old boot loaders (CAIMAN-UEFI-compat.fd),
-# see patch-edk2.py.
+# see patch-edk2.py. Both carry patch-edk2-facs.py.
 #
 # Needs: git gcc g++ make nasm iasl python3 and the libuuid headers.
 #   CentOS/Alma: dnf install -y gcc gcc-c++ make nasm acpica-tools python3 libuuid-devel
@@ -36,6 +36,8 @@ case "$VARIANT" in
             python3 "$HERE/patch-edk2.py" "$SRC" ;;
     *) echo "unknown variant: $VARIANT (use: stock | compat)" >&2; exit 1 ;;
 esac
+# Both variants: hand the FACS on to the guest (Windows needs it).
+python3 "$HERE/patch-edk2-facs.py" "$SRC"
 
 cd "$SRC"
 make -C BaseTools -j"$(nproc)" >"$WORK/basetools-$VARIANT.log" 2>&1 \
