@@ -1,226 +1,145 @@
-# ISO Installation Guide
+# Installing from the ISO
 
-## Download
+The ISO installs a Caimán OS node on a blank disk. It is alpha software:
+use it on a test machine.
 
-| Version | Size | Download | SHA256 |
-|---------|------|----------|--------|
-| v1.1.0 | 111 MB | [caiman-os-1.1.0-x86_64.iso](https://github.com/teampmladv/caiman-os/releases/download/v1.1.0/caiman-os-1.1.0-x86_64.iso) | `f6b513b069da67e7ffb84602f9aac753023df94e0d2b2ffeb29d4abae2484509` |
+**What has been tested:** the ISO inside a caiman-vmm virtual machine with
+UEFI firmware, from boot to an installed node that reboots and powers off.
 
-**vs. competition:**
+**What has not:** physical hardware, BIOS boot of the installed system, and
+network cards that need a firmware file (the ISO carries none).
 
-| Product | ISO Size |
-|---------|----------|
-| **Caimán OS** | **111 MB** |
-| VMware ESXi | 350 MB |
-| Proxmox VE | 1.2 GB |
-| Nutanix CE | 8.5 GB |
+## Download and verify
 
----
+Get `caiman-os-<version>-x86_64.iso` and its `.sha256` file from the
+[latest release](https://github.com/Capablanca-Digital/caiman-os/releases/latest),
+then:
+
+```bash
+sha256sum -c caiman-os-<version>-x86_64.iso.sha256
+```
+
+Do not use v1.4.0: its ISO did not install and was removed.
 
 ## Requirements
 
-| Component | Minimum | Recommended |
-|-----------|---------|-------------|
-| CPU | x86_64 + VT-x/AMD-V | Intel Xeon / AMD EPYC |
-| RAM | 4 GiB | 32+ GiB |
-| Storage | 50 GiB | 1+ TiB NVMe |
-| Network | 1 GbE | 25/100 GbE |
-| Boot | UEFI | UEFI |
+- x86_64 with VT-x or AMD-V enabled
+- 4 GiB of memory or more
+- A disk the installer may erase completely
+- UEFI boot (BIOS boot loaders are installed too, but untested)
 
----
-
-## Flash to USB
+## Write it to a USB drive
 
 ```bash
-# Linux / macOS
-dd if=caiman-os-1.1.0-x86_64.iso of=/dev/sdX bs=4M status=progress
-
-# Or use Balena Etcher (GUI) — https://etcher.balena.io
+dd if=caiman-os-<version>-x86_64.iso of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
----
+`/dev/sdX` is the USB drive, not a partition of it. Everything on it is lost.
 
-## Boot from USB
+## Boot
 
-1. Insert the USB drive
-2. Boot your server from USB (F11 or F12 for boot menu)
-3. Select **"🐊 Install Caimán OS"**
+The boot menu has two entries:
 
----
+- **Install Caiman OS**
+- **Caiman OS live**: runs from memory and changes nothing on the machine
 
-## Installer walkthrough
+Both start the same system. It runs entirely from memory and is already a
+working node, so the USB drive can be removed once it is up. Output goes to
+the screen and to the first serial port (115200 baud).
 
-The TUI installer guides you through:
+Every console shows *Press Enter to install from this console*. Press Enter
+on the one you are sitting at.
 
-### 1. Hardware check
-```
-━━ Checking hardware
-  ✓ CPU virtualization supported (AMD EPYC 7443P)
-  ✓ 256 GiB RAM
-  ✓ Architecture: x86_64
-```
+## The installer
 
-### 2. Disk selection
-```
-━━ Select installation disk
+It asks, in this order:
 
-  [1] /dev/nvme0n1  2000 GiB  Samsung PM9A3
-  [2] /dev/nvme1n1  2000 GiB  Samsung PM9A3
-  [3] /dev/sda       500 GiB  HGST HUS726500
+1. **Disk.** Lists the disks it found. The one you choose is erased.
+2. **Host name.** Default `caiman-node-01`.
+3. **Administrator password.** At least 12 characters. It becomes the
+   password of `root` on the console and of `admin` in the dashboard.
+4. **SSH public key for root.** Optional. Root can log in over SSH with a
+   key only, never with the password.
+5. **Network.** The card to manage the node through, and either automatic
+   addressing (DHCP) or a static address, gateway and DNS server.
 
-  ? Enter disk number [1]: 1
+It then shows a summary. Nothing is written until you type the name of the
+disk to confirm; `no` cancels.
 
-  ⚠ ALL DATA ON /dev/nvme0n1 WILL BE ERASED
-  ? Type 'yes' to confirm: yes
-```
+Installation copies the running system to the disk: a GPT partition table
+with a BIOS boot partition, an EFI system partition and an ext4 root, and
+GRUB for both UEFI and BIOS. It takes about a minute.
 
-### 3. Network
-```
-  ? Primary interface [eth0]: eth0
-  ? IP configuration — (1) DHCP  (2) Static [1]: 2
-  ? IP address (e.g. 192.168.1.100/24): 10.0.1.10/24
-  ? Gateway: 10.0.1.1
-  ? DNS [1.1.1.1]: 1.1.1.1
-```
-
-### 4. System
-```
-  ? Hostname [caiman-node-01]: prod-node-01
-  ? Admin password: ********
-  ? Confirm password: ********
-```
-
-### 5. Cluster mode
-```
-  ? Cluster mode — (1) Standalone  (2) Join existing cluster [1]:
-```
-
-**Standalone** — first node, creates a new cluster.
-
-**Join cluster** — additional node. Needs the API URL and join token from the first node:
-```
-  ? Cluster API URL: https://10.0.1.10:8765
-  ? Cluster join token: caiman-join-xxxxxxxxxxxx
-```
-
-### 6. Installation summary
-```
-━━ Installation summary
-
-  Disk:      /dev/nvme0n1
-  Hostname:  prod-node-01
-  Network:   eth0 10.0.1.10/24
-  Mode:      Standalone
-  Version:   Caimán OS 1.1.0
-
-  ? Start installation? [y/N]: y
-```
-
-### 7. Installation progress
-```
-━━ Installing Caimán OS
-
-  Partitioning /dev/nvme0n1... ✓
-  Formatting partitions... ✓
-  Installing Alpine base... ✓
-  Installing Caimán OS binaries... ✓
-  Configuring system... ✓
-  Installing GRUB2 bootloader... ✓
-  Setting password... ✓
-  Enabling services... ✓
-  Finalizing... ✓
-
-  ─────────────────────────────────────────────────────────
-  🐊 Caimán OS 1.1.0 installed successfully!
-
-  Remove the installation media and reboot.
-  Dashboard will be available at:
-    http://prod-node-01:3000
-    http://10.0.1.10:3000
-
-  ? Reboot now? [Y/n]: Y
-```
-
----
+If a step fails the installer says which one and stops. The disk does not
+boot in that state; fix the cause and run `caiman-install` again.
 
 ## After installation
 
-After rebooting, Caimán OS starts automatically:
+Remove the install media and restart.
 
-```
-caiman-api    → http://<ip>:8765   REST API
-caiman-ui     → http://<ip>:3000   Dashboard
-caiman-drs    → http://<ip>:8766   DRS scheduler
-caiman-grafana→ http://<ip>:3001   Metrics (admin/caiman)
-```
+- **Dashboard:** `http://<node address>`. Sign in as `admin` with the
+  administrator password. It is served without TLS.
+- **Console:** log in as `root` with the same password.
+- **API:** on the same address, under `/api`, `/auth` and `/health`.
 
-### First VM
+With DHCP, the address is shown at the console login prompt.
 
-```bash
-curl -X POST http://10.0.1.10:8765/api/vms \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "name":   "web-01",
-    "cpus":   2,
-    "memMib": 1024,
-    "kernel": "/var/lib/caiman/vmlinuz"
-  }'
-```
-
-### Add a second node
-
-On the second server, boot from the same ISO and select **"Join existing cluster"**:
-- Cluster API URL: `https://10.0.1.10:8765`
-- Join token: get it from the first node:
+The node runs Alpine Linux with OpenRC. Its services:
 
 ```bash
-curl http://10.0.1.10:8765/api/cluster/join-token
+rc-status | grep -E "caiman|nginx|sshd"
 ```
 
----
+### A first virtual machine
 
-## Verify ISO integrity
+Fetch an unmodified cloud image:
 
 ```bash
-sha256sum -c caiman-os-1.1.0-x86_64.iso.sha256
-# caiman-os-1.1.0-x86_64.iso: OK
+caiman-fetch-image debian-12     # or debian-13, ubuntu-22.04, ubuntu-24.04
 ```
 
----
+Then in the dashboard, **Create VM**, *Boot from: its own disk*, and pick
+the image. Creating a virtual machine on a node installed from the ISO has
+not been tested end to end yet.
 
-## Test with QEMU (no hardware needed)
+## Trying the ISO without hardware
+
+caiman-vmm takes one disk and has no CD-ROM drive, so the ISO is copied to
+the start of the disk it will install to. The live system runs from memory,
+which lets the installer overwrite the disk it booted from.
 
 ```bash
-# Install QEMU
-apt-get install -y qemu-system-x86
+cp caiman-os-<version>-x86_64.iso /var/lib/caiman/iso-test.raw
+truncate -s 20G /var/lib/caiman/iso-test.raw
 
-# Boot the ISO
-qemu-system-x86_64 \
-  -cdrom caiman-os-1.1.0-x86_64.iso \
-  -m 4G \
-  -enable-kvm \
-  -cpu host \
-  -smp 2 \
-  -boot d \
-  -nographic
+stty raw -echo
+caiman-vmm --firmware /var/lib/caiman/firmware/CLOUDHV.fd \
+    --disk /var/lib/caiman/iso-test.raw \
+    --mem-mib 4096 --cpus 2 --nested-virt --vm-id iso-test
+stty sane
 ```
 
----
+After the installer's restart the same virtual machine boots the installed
+system.
 
-## Build from source
+## Building the ISO
+
+On Ubuntu 24.04 or Debian, as root:
 
 ```bash
-git clone https://github.com/teampmladv/caiman-os
-cd caiman-os
-sudo ./iso/scripts/build-iso.sh 1.1.0
-# → caiman-os-1.1.0-x86_64.iso (111 MB)
+apt-get install -y musl-tools xorriso mtools cpio curl grub-pc-bin \
+    grub-efi-amd64-bin grub-common build-essential nasm acpica-tools \
+    uuid-dev python3 git
+rustup target add x86_64-unknown-linux-musl
+
+iso/scripts/build-iso.sh 1.4.1
 ```
 
-Build requirements:
-```bash
-# Ubuntu/Debian
-apt-get install -y xorriso grub-efi-amd64-bin squashfs-tools curl
+The script builds the static binaries, the dashboard and the UEFI firmware,
+and stops if any binary fails to start. `OUT` sets where the ISO is written
+and `FIRMWARE_DIR` reuses firmware that is already built; both are described
+at the top of the script.
 
-# CentOS/RHEL
-dnf install -y xorriso grub2-tools-extra squashfs-tools curl
-```
+Released ISOs are built by the `Build ISO` workflow. Before tagging a
+version, run that workflow by hand, download the ISO it produces and install
+it. v1.4.0 skipped that step and shipped binaries that crashed at start.

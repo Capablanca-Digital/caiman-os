@@ -11,13 +11,14 @@
 
 ---
 
-> **Project status: Alpha (v0.x).**
+> **Project status: Alpha.** Latest build: [v1.4.1](https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1).
+> A version tag is a build, not a maturity level (see [ROADMAP.md](./ROADMAP.md)).
 > The VMM, REST API, and UI are functional and run real VMs without QEMU.
 > Higher-level subsystems (distributed storage, live migration, DRS, GPU,
 > micro-segmentation, backup) are in active development — most exist today
 > as designed scaffolding (types, REST routes, algorithm sketches) and need
 > further implementation before reaching the performance targets below.
-> Pre-1.0 = breaking changes expected.
+> Alpha = breaking changes expected.
 
 ---
 
@@ -29,9 +30,10 @@ into a single Rust codebase running on commodity x86 hardware — without
 QEMU, without a SAN, without a separate network controller.
 
 The key technical bet is **no QEMU**: Caimán's VMM speaks directly to
-`/dev/kvm` via ioctls in Rust. The current VMM is ~5K lines of Rust and
-boots Linux 6.6 on AMD bare metal in ~1.3 seconds. This is the part that
-exists and works today.
+`/dev/kvm` via ioctls in Rust. The current VMM is about 8,500 lines of Rust.
+It boots unmodified cloud images of the common server distributions from
+their own disk, through UEFI firmware. This is the part that exists and
+works today.
 
 ---
 
@@ -39,21 +41,25 @@ exists and works today.
 
 | Component | State | Notes |
 |---|---|---|
-| **caiman-vmm** (KVM without QEMU) | works | Linux 6.6 boots in ~1.3s; virtio-blk + virtio-net + serial console |
-| **caiman-api** (REST + JWT + WebSocket) | works | Single-node lifecycle: create / start / stop / delete / console |
-| **caiman-ui** (React dashboard) | works | VM management, interactive xterm console, import wizard |
-| **caiman-cni** (NAT + bridge) | works | Per-VM TAP, basic NAT to host |
+| **caiman-vmm** (KVM without QEMU) | works | ACPI, PCI, virtio-blk and virtio-net (MMIO and PCI), serial console, SMBIOS. Boots a prepared kernel directly or an unmodified disk through UEFI firmware (edk2). A guest reboot restarts the VM. One disk per VM, no graphical console. |
+| **Guests** | works | Reach a login prompt from their own unmodified disk: Debian 12 and 13, Ubuntu 22.04 and 24.04, AlmaLinux 9, Rocky Linux 8 and 9, Oracle Linux 10, FreeBSD 15.0. Rocky 8 needs the `compat` firmware variant. **Windows does not work yet.** |
+| **Compatibility devices** | works | Emulated NVMe disk and Intel e1000 network card, for guests without virtio drivers. Tested with Linux guests. |
+| **cloud-init** | works | Host name, network and credentials handed to the guest on a seed disk. |
+| **caiman-api** (REST + JWT + WebSocket) | works | Single-node lifecycle: create / start / stop / delete / console. Administrator password required to change anything; other logins are read-only. |
+| **caiman-ui** (React dashboard) | works | VM management, interactive xterm console, import wizard. Served without TLS. |
+| **caiman-cni** (NAT + bridge) | works | Per-VM TAP on a bridge, NAT to the host uplink, address fixed per VM. |
+| **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |
 | **Import wizard** | partial | UI supports 9 sources; Proxmox / vSphere / oVirt / Nutanix / Oracle backends call real APIs to discover. Disk conversion is stubbed. |
 | **caiman-drs** | scaffolding | sigma-balancer algorithm + Kubernetes extender protocol in place; needs multi-node testing |
 | **caiman-storage** | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented |
 | **caiman-livemig** | scaffolding | Pre-copy protocol designed; dirty-page tracking and full transfer not yet implemented |
 | **caiman-gpu** | partial | VFIO passthrough flow present; NVIDIA MIG / vGPU code is skeleton |
-| **caiman-microseg** | partial | Policy compiler (labels -> BPF map entries); BPF program not yet attached in production |
+| **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
 | **caiman-bts** | scaffolding | Snapshot / backup / template REST routes defined; storage backend not implemented |
 | **caiman_net.ko** (XDP) | skeleton | Module structure in place; XDP program not finalized |
+| **HA / auto-failover** | not started | No cluster membership, shared state or fencing yet. |
 | **Live migration < 200ms** | target | Goal — not measured yet |
 | **8us network latency** | target | Goal — not measured yet |
-| **Bootable ISO** | in progress | Earlier ISOs published; current rebuild for v0.x in progress |
 
 works = functional today · partial = partially working · scaffolding = designed but not implemented · skeleton = stub · target = stated goal
 
@@ -66,10 +72,11 @@ and decades of compatibility. Caimán does not need most of that. We support:
 
 - One architecture (x86_64)
 - Modern KVM-only acceleration (no software emulation fallback)
-- A small fixed set of devices (16550 UART, virtio-blk, virtio-net)
+- A small fixed set of devices: 16550 UART, virtio-blk, virtio-net, and for
+  guests without virtio drivers an NVMe controller and an Intel e1000 card
 
-The result is a VMM in roughly 5,000 lines of Rust instead of hundreds of
-thousands of lines of C. The trade-off is intentional: less compatibility,
+The result is a VMM in roughly 8,500 lines of Rust instead of hundreds of
+thousands of lines of C. Firmware is not ours: guests boot through edk2. The trade-off is intentional: less compatibility,
 more auditability and a smaller attack surface.
 
 ---
@@ -81,7 +88,7 @@ published as features land and stabilize.
 
 | Metric | Target | Status |
 |---|---|---|
-| VM boot time (Alpine) | < 500ms | ~1.3s measured today |
+| VM boot time (Alpine, direct kernel) | < 500ms | ~1.3s in an earlier measurement; not re-measured on the current VMM |
 | VMM binary size | < 5 MB | 1.8 MB in earlier builds; current binary larger |
 | Network latency (XDP) | < 10us | Goal — XDP module not yet finalized |
 | Live migration blackout | < 1s | Goal — pre-copy not yet implemented end-to-end |
@@ -118,35 +125,49 @@ building. Everything else needs to be earned through implementation.
 
 > Alpha software — not for production. Run on a test host.
 
+**From the ISO.** Download `caiman-os-<version>-x86_64.iso` from the
+[latest release](https://github.com/Capablanca-Digital/caiman-os/releases/latest),
+write it to a USB drive and boot it. The installer asks for a disk, a host
+name, an administrator password and the network, and installs a node. See
+[docs/operations/iso.md](./docs/operations/iso.md).
+
 ```bash
-curl -fsSL https://caimanos.com/install.sh | sudo bash
+dd if=caiman-os-<version>-x86_64.iso of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
-**Requirements:** x86_64 · VT-x / AMD-V · CentOS 8+ / Ubuntu 22.04+ /
-Debian 12+ · 4 GiB RAM minimum.
+**On an existing Linux host.** See
+[docs/operations/install.md](./docs/operations/install.md).
 
-See [docs/operations/install.md](./docs/operations/install.md) for manual
-install.
+**Requirements:** x86_64 · VT-x / AMD-V · 4 GiB RAM minimum.
 
 ---
 
 ## Quick start
 
+On a node installed from the ISO the dashboard is at `http://<node address>`.
+Sign in as `admin` with the administrator password chosen during
+installation. The same over the API:
+
 ```bash
-# Get an auth token (default admin/admin123 -- change this!)
+# On a host set up by hand, choose the administrator password first:
+#   caiman-api set-admin-password
+
 TOKEN=$(curl -s -X POST http://localhost:8765/auth/token \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin123"}' | jq -r .token)
+  -d '{"username":"admin","password":"<administrator password>"}' | jq -r .token)
 
-# Create a VM
+# Fetch an unmodified cloud image (on an ISO node)
+caiman-fetch-image debian-12
+
+# Create a VM that boots it through UEFI firmware
 curl -X POST http://localhost:8765/api/vms \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"web-01","cpus":1,"memMib":256}'
-
-# Open the dashboard
-open http://localhost:3000
+  -d '{"name":"web-01","cpus":2,"memMib":2048,"firmware":"default",
+       "baseImage":"debian-12.img","sshKeys":["ssh-ed25519 AAAA... you@host"]}'
 ```
+
+Any other user name gets a read-only session: it can list, not change.
 
 ---
 
@@ -156,17 +177,19 @@ open http://localhost:3000
 |---|---|---|
 | [vmm/](./vmm) | works | KVM VMM without QEMU |
 | [api/](./api) | works | REST API + WebSocket + JWT |
-| [ui/](./ui) | works | React dashboard, xterm console |
+| [caiman-ui/](./caiman-ui) | works | React dashboard, xterm console |
 | [cni/](./cni) | works | NAT + bridge networking |
 | [drs/](./drs) | scaffolding | DRS scheduler (k8s extender) |
 | [storage/](./storage) | scaffolding | VSAN + vVols (designed, not implemented) |
 | [livemig/](./livemig) | scaffolding | Pre-copy live migration (designed) |
 | [gpu/](./gpu) | partial | VFIO passthrough; MIG / vGPU stubs |
-| [microseg/](./microseg) | partial | Policy compiler; BPF program stub |
+| [microseg/](./microseg) | skeleton | Policy compiler; does not build |
 | [bts/](./bts) | scaffolding | Backup + Templates + Snapshots |
 | [mcp/](./mcp) | stub | AI / MCP server |
 | [cli/](./cli) | partial | Terminal CLI |
 | [kernel/](./kernel) | skeleton | XDP module (caiman_net.ko) |
+| [firmware/](./firmware) | works | Build of the edk2 UEFI firmware guests boot with |
+| [iso/](./iso) | works | Installer ISO |
 
 ---
 
@@ -177,17 +200,23 @@ source of truth. Summary below.
 
 **Done**
 - [x] KVM VMM without QEMU; virtio-blk / virtio-net / serial console
-- [x] REST API + JWT + WebSocket; single-node VM lifecycle
+- [x] Guests boot from their own unmodified disk through UEFI firmware
+- [x] NVMe and e1000 for guests without virtio drivers; cloud-init
+- [x] REST API + JWT + WebSocket; single-node VM lifecycle; administrator and read-only roles
 - [x] React dashboard with interactive console
+- [x] Installer ISO that installs a working node
 - [x] Import wizard — discovery against 9 sources (disk conversion in progress)
 
 **Next**
-- [ ] **Phase 1** · Solidify the single-node core — boot latency, virtio-net in default images, PAM auth, LVM thin-pool storage with snapshots, ISO rebuild
+- [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
 - [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt (finish disk-conversion data path)
 - [ ] **Phase 3** · Caimán Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
-- [ ] **Phase 4** · Cluster federation, distributed storage, live migration, HA / auto-failover
+- [ ] **Phase 4** · Cluster and HA / auto-failover first; then distributed storage, live migration and DRS
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
 - [ ] **Phase 6** · Self-service deploy (PaaS)
+
+Windows guests are being evaluated: the emulated hardware they need is in
+place, a first boot test decides how far to take it.
 
 XDP networking, micro-segmentation enforcement, and MCP / AI integration are
 tracked but off the critical path.
@@ -206,8 +235,8 @@ component README to understand current state vs. designed state.
 
 ```bash
 git clone https://github.com/Capablanca-Digital/caiman-os
-cargo build --workspace
-cd ui && npm install && npm run dev
+cargo build --workspace --exclude caiman-microseg
+cd caiman-ui && npm install && npm run dev
 ```
 
 ---

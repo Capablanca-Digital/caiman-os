@@ -162,9 +162,12 @@ For backend work (API, VMM, storage):
 
 Create your first VM via API:
 
+    # Once: choose the administrator password (it is read from stdin)
+    ./target/release/caiman-api set-admin-password
+
     TOKEN=$(curl -s -X POST http://localhost:8765/auth/token \
         -H 'Content-Type: application/json' \
-        -d '{"username":"admin","password":"admin123"}' | jq -r .token)
+        -d '{"username":"admin","password":"<administrator password>"}' | jq -r .token)
 
     curl -X POST http://localhost:8765/api/vms \
         -H "Authorization: Bearer $TOKEN" \
