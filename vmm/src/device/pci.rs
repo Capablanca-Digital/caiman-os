@@ -285,6 +285,10 @@ impl PciHostBridge {
             }
             let byte_off = reg + (port - PCI_CONFIG_DATA) as usize;
             if let Some(d) = Self::slot_of(bus, dev, func).and_then(|s| self.slots[s].as_mut()) {
+                // What a guest does to a device's configuration (BARs, the
+                // command register) is the first thing to look at when it
+                // enumerates the bus but never starts a driver.
+                tracing::debug!("pci: 00:{dev:02x}.0 config {byte_off:#04x} <- {data:02x?}");
                 d.config_mut().write(byte_off, data);
             }
         }

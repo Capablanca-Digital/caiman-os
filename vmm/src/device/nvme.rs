@@ -218,6 +218,7 @@ impl NvmeState {
     }
 
     fn write_cc(&mut self, val: u32) {
+        debug!("nvme: CC <- {val:#x}");
         let was_enabled = self.cc & CC_EN != 0;
         self.cc = val;
         match (was_enabled, val & CC_EN != 0) {
@@ -355,6 +356,7 @@ impl NvmeState {
     }
 
     fn admin(&mut self, cmd: &Command, mem: &GuestMemory) -> Outcome {
+        debug!("nvme: admin opcode {:#04x} nsid={} cdw10={:#x} cdw11={:#x}", cmd.opcode, cmd.nsid, cmd.cdw10, cmd.cdw11);
         let status = match cmd.opcode {
             0x00 => self.delete_sq(cmd),
             0x01 => self.create_sq(cmd),
