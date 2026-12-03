@@ -108,8 +108,10 @@ for b in "${BINARIES[@]}"; do
     # signal here (v1.4.0: all three, segmentation fault) would die the same
     # way on the node, and the installer would fail halfway.
     rc=0
-    "$BIN_DIR/$b" --version >/dev/null 2>&1 || rc=$?
-    (( rc < 128 )) || die "$b crashes at start (status $rc); refusing to build an ISO around it"
+    # The time limit is a guard: a binary that ignored --version and started
+    # serving would otherwise hang the build.
+    timeout 20 "$BIN_DIR/$b" --version </dev/null >/dev/null 2>&1 || rc=$?
+    (( rc == 0 )) || die "$b --version failed (status $rc; 124 = did not exit, 139 = crash); refusing to build an ISO around it"
     ok "$b ($(du -h "$BIN_DIR/$b" | cut -f1))"
 done
 

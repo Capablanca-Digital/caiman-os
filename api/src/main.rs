@@ -229,6 +229,11 @@ async fn drs() -> Json<Value> {
 
 #[tokio::main]
 async fn main() {
+    // Without this, "--version" was ignored and the server started.
+    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
+        println!("caiman-api {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("set-admin-password") {
         if let Err(e) = auth::set_admin_password_from_stdin() {
             eprintln!("caiman-api: {e}");
