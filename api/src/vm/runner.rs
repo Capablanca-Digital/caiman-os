@@ -271,6 +271,22 @@ async fn cni_del(vm_id: &str) {
 
 /// Spawn caiman-vmm and return the VM state with PID
 pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> {
+    spawn_vm_on(req, node_name, None).await
+}
+
+/// A disk prepared for a virtual machine before it exists: an import puts
+/// the converted disk in place first and creates the machine around it.
+pub struct PreparedDisk {
+    pub vm_id: String,
+    pub path:  String,
+}
+
+/// A fresh identifier for a virtual machine.
+pub fn new_vm_id() -> String {
+    format!("vm-{}", &Uuid::new_v4().to_string()[..8])
+}
+
+pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
     for (what, path) in [("kernel", &req.kernel), ("initrd", &req.initrd), ("disk", &req.disk)] {
         if let Some(path) = path {
             checked_path(what, path)?;
@@ -282,7 +298,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     if let Some(image) = &req.base_image {
         checked_image_name(image)?;
     }
-    let id      = format!("vm-{}", &Uuid::new_v4().to_string()[..8]);
+    let id      = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
     let kernel  = req.kernel.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/vmlinuz-alpine".into());
@@ -292,7 +308,7 @@ pub async fn spawn_vm(req: CreateVmRequest, node_name: &str) -> Result<VmState> 
     let firmware = req.firmware.as_deref().map(resolve_firmware);
     let disk_bus = device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware.is_some())?;
     let net_model = device_choice("network model", req.net_model.as_deref(), "e1000", firmware.is_some())?;
-    let disk = match VmState::create_disk(&id, &base) {
+    let disk = match prepared.map(|p| Ok(p.path)).unwrap_or_else(|| VmState::create_disk(&id, &base)) {
         Ok(path) => Some(path),
         // A firmware guest boots from its own disk: there is no shared fallback.
         Err(e) if firmware.is_some() => {

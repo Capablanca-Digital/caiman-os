@@ -73,6 +73,8 @@ pub enum Qcow2Error {
     BackingOutsideDirectory(String),
     BackingMissing(String),
     ChainTooLong,
+    /// An image in a format that is recognised but not read.
+    UnsupportedFormat(&'static str),
 }
 
 impl From<io::Error> for Qcow2Error {
@@ -99,6 +101,7 @@ impl std::fmt::Display for Qcow2Error {
             Qcow2Error::BadCompressedCluster(c) => write!(f, "compressed cluster {c} could not be decompressed; the image is damaged"),
             Qcow2Error::BackingOutsideDirectory(p) => write!(f, "the image depends on a backing file outside its own directory ({p}); copy the whole chain into one directory"),
             Qcow2Error::BackingMissing(p) => write!(f, "the image depends on a backing file that is not there ({p})"),
+            Qcow2Error::UnsupportedFormat(name) => write!(f, "this is a {name} image, which cannot be read yet; convert it to qcow2 or raw on the source"),
             Qcow2Error::ChainTooLong => write!(f, "the backing chain is longer than {MAX_CHAIN} images"),
         }
     }

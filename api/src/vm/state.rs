@@ -113,7 +113,7 @@ pub struct VmState {
 }
 
 impl VmState {
-    fn dir(id: &str) -> PathBuf {
+    pub fn dir(id: &str) -> PathBuf {
         PathBuf::from(STATE_DIR).join(id)
     }
 
