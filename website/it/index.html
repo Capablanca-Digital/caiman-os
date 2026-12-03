@@ -225,6 +225,7 @@ footer a:hover { color: var(--text); }
             <li><b>Nome, rete e chiavi al primo avvio</b><span>Consegnati al sistema ospite con cloud-init.</span></li>
             <li><b>Un’API e una console</b><span>Creare, avviare, fermare ed eliminare macchine virtuali, e leggerne la console. Una password di amministratore per modificare qualsiasi cosa, sola lettura per tutti gli altri.</span></li>
             <li><b>Un programma di installazione</b><span>Una ISO trasforma una macchina vuota in un nodo.</span></li>
+            <li><b>Dischi da Proxmox e libvirt</b><span>Un disco qcow2 viene convertito in uno che Caimán esegue: immagini compresse, snapshot e cloni compresi. Verificato byte per byte con qemu-img.</span></li>
           </ul>
         </div>
         <div>
@@ -234,7 +235,7 @@ footer a:hover { color: var(--text); }
             <li><b>Più di un nodo</b><span>Niente cluster, niente alta disponibilità, niente migrazione a caldo, niente bilanciamento.</span></li>
             <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul nodo. Niente snapshot, niente replica.</span></li>
             <li><b>Una console grafica</b><span>Ai sistemi ospiti si accede dalla console seriale o dalla rete.</span></li>
-            <li><b>Importazione da altre piattaforme</b><span>La console trova le macchine virtuali su altri hypervisor. Non sa ancora convertirne i dischi.</span></li>
+            <li><b>Importazione dalla console</b><span>La console trova le macchine virtuali su altri hypervisor, ma non le porta ancora dentro. Per ora i loro dischi si convertono dalla riga di comando.</span></li>
             <li><b>Misure di prestazioni</b><span>Nessuna pubblicata. Quando ci saranno, saranno misurate su questo codice e riproducibili.</span></li>
           </ul>
         </div>

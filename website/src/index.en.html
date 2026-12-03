@@ -225,6 +225,7 @@ footer a:hover { color: var(--text); }
             <li><b>Name, network and keys at first boot</b><span>Handed to the guest with cloud-init.</span></li>
             <li><b>An API and a console</b><span>Create, start, stop and delete virtual machines, and read their console. An administrator password to change anything, read-only for everyone else.</span></li>
             <li><b>An installer</b><span>One ISO turns a blank machine into a node.</span></li>
+            <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk is converted to one Caimán runs: compressed images, snapshots and clones included. Checked byte for byte against qemu-img.</span></li>
           </ul>
         </div>
         <div>
@@ -234,7 +235,7 @@ footer a:hover { color: var(--text); }
             <li><b>More than one node</b><span>No cluster, no high availability, no live migration, no balancing.</span></li>
             <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on the node. No snapshots, no replication.</span></li>
             <li><b>A graphical console</b><span>Guests are reached over the serial console or the network.</span></li>
-            <li><b>Import from other platforms</b><span>The console finds virtual machines on other hypervisors. It cannot convert their disks yet.</span></li>
+            <li><b>Import from the console</b><span>The console finds virtual machines on other hypervisors, but does not bring them in yet. Their disks are converted from the command line for now.</span></li>
             <li><b>Benchmarks</b><span>None published. When there are, they will be measured on this code and reproducible.</span></li>
           </ul>
         </div>

@@ -225,6 +225,7 @@ footer a:hover { color: var(--text); }
             <li><b>Nombre, red y claves en el primer arranque</b><span>Entregados al sistema invitado con cloud-init.</span></li>
             <li><b>Una API y una consola</b><span>Crear, arrancar, parar y borrar máquinas virtuales, y leer su consola. Contraseña de administrador para cambiar cualquier cosa, solo lectura para los demás.</span></li>
             <li><b>Un instalador</b><span>Una ISO convierte una máquina vacía en un nodo.</span></li>
+            <li><b>Discos de Proxmox y libvirt</b><span>Un disco qcow2 se convierte en uno que Caimán ejecuta: imágenes comprimidas, instantáneas y clones incluidos. Comprobado byte a byte con qemu-img.</span></li>
           </ul>
         </div>
         <div>
@@ -234,7 +235,7 @@ footer a:hover { color: var(--text); }
             <li><b>Más de un nodo</b><span>Sin clúster, sin alta disponibilidad, sin migración en vivo, sin equilibrado.</span></li>
             <li><b>Almacenamiento más allá de un fichero</b><span>Cada máquina virtual tiene un solo disco, un fichero en el nodo. Sin instantáneas y sin réplica.</span></li>
             <li><b>Una consola gráfica</b><span>A los sistemas invitados se llega por la consola serie o por la red.</span></li>
-            <li><b>Importación desde otras plataformas</b><span>La consola encuentra máquinas virtuales en otros hipervisores. Aún no sabe convertir sus discos.</span></li>
+            <li><b>Importación desde la consola</b><span>La consola encuentra máquinas virtuales en otros hipervisores, pero todavía no las trae. Por ahora sus discos se convierten desde la línea de órdenes.</span></li>
             <li><b>Mediciones de rendimiento</b><span>Ninguna publicada. Cuando las haya, estarán medidas sobre este código y se podrán reproducir.</span></li>
           </ul>
         </div>
