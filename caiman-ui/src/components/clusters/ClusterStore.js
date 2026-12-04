@@ -8,9 +8,20 @@ export function loadClusters() {
 export function saveClusters(clusters) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(clusters));
 }
+// crypto.randomUUID exists only on pages served over https or from
+// localhost. A node reached at http://its-address has no such thing, and
+// this id only tells apart the nodes one browser is signed in to.
+function newId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function addCluster({ name, url, token, color }) {
   const clusters = loadClusters();
-  const id = crypto.randomUUID();
+  const id = newId();
   const entry = { id, name, url: url.replace(/\/$/, ''), token, color, addedAt: new Date().toISOString() };
   saveClusters([...clusters, entry]);
   return entry;
