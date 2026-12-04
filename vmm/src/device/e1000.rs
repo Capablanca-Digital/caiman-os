@@ -287,8 +287,15 @@ impl E1000State {
                 if val & CTRL_RST != 0 {
                     self.reset();
                 } else {
+                    // The link comes up when the driver first asks for it. A
+                    // driver also rewrites CTRL, with the bit still set, while
+                    // it handles a link change: reporting another change each
+                    // time keeps it handling link changes for ever, and the
+                    // guest's network stack restarting the interface.
+                    let was_up = self.get(CTRL) & CTRL_SLU != 0;
                     self.set(CTRL, val);
-                    if val & CTRL_SLU != 0 {
+                    if val & CTRL_SLU != 0 && !was_up {
+                        tracing::trace!("e1000: link up reported (CTRL.SLU set)");
                         self.cause(ICR_LSC);
                     }
                 }
@@ -304,7 +311,10 @@ impl E1000State {
             }
             MDIC => self.write_mdic(val),
             ICR => self.icr &= !val,
-            ICS => self.cause(val),
+            ICS => {
+                tracing::trace!("e1000: ICS <- {val:#x}");
+                self.cause(val)
+            }
             IMS => {
                 tracing::trace!("e1000: IMS <- {val:#x}");
                 self.ims |= val;
@@ -386,6 +396,7 @@ impl E1000State {
                 // link then comes (back) up.
                 self.phy[0] = data & !(0x8000 | 0x0200);
                 if data & (0x8000 | 0x0200) != 0 {
+                    tracing::trace!("e1000: link change reported (PHY control <- {data:#06x})");
                     self.icr |= ICR_LSC;
                 }
             } else if !PHY_READ_ONLY.contains(&reg) {
@@ -1058,6 +1069,22 @@ mod tests {
         assert_eq!(r.st.read(MDIC) & 0x24, 0x24, "link up, autonegotiation complete");
         r.st.write(MDIC, 2 << 26 | 5 << 21 | 2 << 16);
         assert_ne!(r.st.read(MDIC) & 1 << 30, 0, "error for an absent PHY");
+    }
+
+    #[test]
+    fn the_link_comes_up_once_however_often_ctrl_is_rewritten() {
+        let mut r = Rig::new();
+        r.st.write(IMS, ICR_LSC);
+        r.st.write(CTRL, CTRL_SLU);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, ICR_LSC, "the driver asked for the link");
+        // What a driver does while handling that change.
+        r.st.write(CTRL, CTRL_SLU | 1); // full duplex, link still asked for
+        r.st.write(CTRL, CTRL_SLU | 1);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, 0, "no further change to report");
+        // Dropping the link and asking again is a change.
+        r.st.write(CTRL, 0);
+        r.st.write(CTRL, CTRL_SLU);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, ICR_LSC);
     }
 
     #[test]
