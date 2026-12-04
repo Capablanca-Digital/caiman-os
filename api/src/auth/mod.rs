@@ -235,6 +235,8 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         && !path.contains("/console")
         && !path.starts_with("/api/imports")
+        // The join token is the cluster's secret.
+        && path != "/api/cluster/token"
 }
 
 pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {

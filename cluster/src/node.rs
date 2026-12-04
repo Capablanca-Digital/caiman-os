@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use openraft::error::{ClientWriteError, RaftError};
 use openraft::{BasicNode, Config, Instant as _, ServerState};
@@ -134,6 +134,46 @@ impl Cluster {
 
     pub fn id(&self) -> NodeId {
         self.inner.id
+    }
+
+    /// How the other members reach this node.
+    pub fn addr(&self) -> &str {
+        &self.inner.addr
+    }
+
+    /// Whether `given` is the cluster's secret.
+    pub fn knows(&self, given: &str) -> bool {
+        same(given.as_bytes(), self.inner.secret.as_bytes())
+    }
+
+    /// Ask the cluster the member at `member` belongs to, to take this node
+    /// in. This node must be running and in no cluster.
+    pub async fn join(&self, member: &str) -> Result<()> {
+        let member = member.trim_end_matches('/');
+        let ask = |request: reqwest::RequestBuilder| {
+            request.header(SECRET_HEADER, &self.inner.secret).timeout(Duration::from_secs(60)).send()
+        };
+        let status: Status = ask(self.inner.http.get(format!("{member}/cluster/raft/status")))
+            .await
+            .with_context(|| format!("reaching the member at {member}"))?
+            .error_for_status()
+            .with_context(|| format!("the member at {member} refused; is the join token right?"))?
+            .json()
+            .await
+            .context("reading the member's answer")?;
+        let leader = status
+            .members
+            .iter()
+            .find(|m| m.leader)
+            .context("that cluster has no leader right now; a majority of its members must be running")?;
+        let add = AddMember { id: self.inner.id, addr: self.inner.addr.clone() };
+        let response = ask(self.inner.http.post(format!("{}/cluster/raft/add-member", leader.addr)).json(&add))
+            .await
+            .with_context(|| format!("asking the leader at {}", leader.addr))?;
+        if !response.status().is_success() {
+            bail!("the leader at {} refused: {}", leader.addr, response.text().await.unwrap_or_default());
+        }
+        Ok(())
     }
 
     /// Make this node the first and only member of a new cluster. Refused if
@@ -297,6 +337,7 @@ impl Cluster {
             .route("/cluster/raft/write", post(forwarded_write))
             .route("/cluster/raft/add-member", post(forwarded_add))
             .route("/cluster/raft/remove-member", post(forwarded_remove))
+            .route("/cluster/raft/status", get(peer_status))
             .with_state(self.clone());
         let secret = self.inner.secret.clone();
         peer_routes(self.inner.raft.clone()).merge(forwarded).layer(axum::middleware::from_fn(
@@ -329,6 +370,10 @@ type Failure = (StatusCode, String);
 
 fn failure(e: anyhow::Error) -> Failure {
     (StatusCode::CONFLICT, format!("{e:#}"))
+}
+
+async fn peer_status(State(cluster): State<Cluster>) -> Json<Status> {
+    Json(cluster.status())
 }
 
 async fn forwarded_write(State(cluster): State<Cluster>, Json(command): Json<Command>) -> Result<Json<Reply>, Failure> {
