@@ -104,7 +104,7 @@ h2 { font-size: clamp(30px, 3.8vw, 46px); line-height: 1.1; font-weight: 700; le
 .ledger li span { color: var(--dim); font-size: 17px; }
 
 /* Guests */
-.guests { display: grid; grid-template-columns: repeat(3, 1fr); max-width: 860px; gap: 0; margin-top: 36px; border-top: 1px solid var(--line2); border-left: 1px solid var(--line2); }
+.guests { display: grid; grid-template-columns: repeat(4, 1fr); max-width: 980px; gap: 0; margin-top: 36px; border-top: 1px solid var(--line2); border-left: 1px solid var(--line2); }
 .guests li { padding: 16px 18px; border-right: 1px solid var(--line2); border-bottom: 1px solid var(--line2); background: var(--panel); }
 .guests b { display: block; font-weight: 700; }
 .guests span { font-size: 16px; color: var(--dim); }
@@ -214,28 +214,30 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>Where it stands</h2>
-      <p class="intro">One node runs virtual machines well. Everything that needs more than one node is still ahead.</p>
+      <p class="intro">One node runs virtual machines well, Windows Server included. Three nodes form a cluster and notice when one of them stops. Restarting its virtual machines on another node is what is being built now.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Works today</h3>
           <ul>
             <li><b>Virtual machines without QEMU</b><span>A monitor of about 8,500 lines of Rust, with ACPI, PCI, virtio disks and network, and a serial console.</span></li>
             <li><b>Guests boot from their own disk</b><span>An unmodified cloud image starts through UEFI firmware. No special kernel, no changes to the image.</span></li>
-            <li><b>Hardware for guests without virtio</b><span>An emulated NVMe disk and an Intel e1000 network card. Tested with Linux guests.</span></li>
-            <li><b>Name, network and keys at first boot</b><span>Handed to the guest with cloud-init.</span></li>
-            <li><b>An API and a console</b><span>Create, start, stop and delete virtual machines, and read their console. An administrator password to change anything, read-only for everyone else.</span></li>
+            <li><b>Hardware for guests without virtio</b><span>An emulated NVMe disk and an Intel e1000 network card. Linux and Windows Server run on them with the drivers they ship with.</span></li>
+            <li><b>Windows Server 2025</b><span>Boots from an imported disk with its disk, its network and its own management console on the serial port. Installing it from an ISO is not possible yet: bring it in already installed.</span></li>
+            <li><b>Name, network and keys at first boot</b><span>Handed to the guest with cloud-init. A guest that does not read it gets its address by DHCP, the same one the console shows.</span></li>
+            <li><b>An API and a console</b><span>Create, start, stop and delete virtual machines, and work in their serial console from the browser. An administrator password to change anything, read-only for everyone else.</span></li>
             <li><b>An installer</b><span>One ISO turns a blank machine into a node.</span></li>
-            <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk is converted to one Caimán runs: compressed images, snapshots and clones included. Checked byte for byte against qemu-img.</span></li>
+            <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk becomes a running virtual machine with one call to the API: compressed images, snapshots and clones included. The conversion is checked byte for byte against qemu-img.</span></li>
+            <li><b>A cluster of nodes</b><span>Three or more nodes keep one shared record and carry on when one of them stops. The console shows which are active and which are not responding. Tested with three nodes in a lab.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Not yet</h3>
           <ul>
-            <li><b>Windows guests</b><span>Do not work. The emulated hardware they need is in place and a first boot test is next.</span></li>
-            <li><b>More than one node</b><span>No cluster, no high availability, no live migration, no balancing.</span></li>
+            <li><b>High availability</b><span>The cluster knows when a node stops, but does not restart its virtual machines on another yet. That needs shared storage and a safe way to cut off the failed node. Both are next.</span></li>
+            <li><b>Live migration and balancing</b><span>Not started.</span></li>
             <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on the node. No snapshots, no replication.</span></li>
-            <li><b>A graphical console</b><span>Guests are reached over the serial console or the network.</span></li>
-            <li><b>Import from the console</b><span>The console finds virtual machines on other hypervisors, but does not bring them in yet. Their disks are converted from the command line for now.</span></li>
+            <li><b>A graphical console</b><span>Guests are reached over the serial console or the network. Windows too, through the management console it offers on the serial port.</span></li>
+            <li><b>Import from the console</b><span>The import page of the console is not connected yet. Bringing a virtual machine in is one call to the API, and its disk has to be copied to the node by hand first.</span></li>
             <li><b>Benchmarks</b><span>None published. When there are, they will be measured on this code and reproducible.</span></li>
           </ul>
         </div>
@@ -254,8 +256,9 @@ footer a:hover { color: var(--text); }
         <li><b>Rocky Linux</b><span>8 and 9</span></li>
         <li><b>Oracle Linux</b><span>10</span></li>
         <li><b>FreeBSD</b><span>15.0</span></li>
+        <li><b>Windows Server</b><span>2025</span></li>
       </ul>
-      <p class="fine">Tested on one AMD host with two virtual CPUs and 2 GiB of memory. Rocky Linux 8 needs the compatibility variant of the firmware, because its boot loader predates a memory protection that current firmware enforces.</p>
+      <p class="fine">Tested on one AMD host with two virtual CPUs and 2 GiB of memory. Rocky Linux 8 needs the compatibility variant of the firmware, because its boot loader predates a memory protection that current firmware enforces. Windows Server 2025 was tested from Microsoft’s evaluation disk, with four virtual CPUs and 8 GiB, after turning on its serial management console.</p>
     </div>
   </section>
 
@@ -335,12 +338,12 @@ footer a:hover { color: var(--text); }
   <section class="band" id="roadmap">
     <div class="wrap">
       <h2>What comes next</h2>
-      <p class="intro">In this order. Version numbers mark builds, not maturity, so the plan is written in phases.</p>
+      <p class="intro">Version numbers mark builds, not maturity, so the plan is written in phases. They are not strictly in order: the cluster was brought forward.</p>
       <ol class="road">
-        <li class="now"><b>Phase 1, now</b><span>Finish the single node: more than one disk per virtual machine, local volumes with snapshots, the installer on physical hardware, TLS for the console.</span></li>
-        <li><b>Phase 2</b><span>Bring virtual machines in from Proxmox and libvirt, powered off.</span></li>
+        <li><b>Phase 1</b><span>Finish the single node: more than one disk per virtual machine, local volumes with snapshots, the installer on physical hardware, TLS for the console.</span></li>
+        <li><b>Phase 2</b><span>Bring virtual machines in from Proxmox and libvirt, powered off. Their disks already come in through the API. Fetching them from the other hypervisor is what is missing.</span></li>
         <li><b>Phase 3</b><span>The same from vSphere, then Nutanix, OpenStack and Harvester.</span></li>
-        <li><b>Phase 4</b><span>A cluster. High availability first, so the virtual machines of a failed node restart on another. Then replicated storage, live migration and balancing.</span></li>
+        <li class="now"><b>Phase 4, now</b><span>A cluster. Nodes already form one and notice a member that stops. Next comes high availability, so the virtual machines of a failed node restart on another. Then replicated storage, live migration and balancing.</span></li>
         <li><b>Phase 5</b><span>Named users with SPID, CIE and eIDAS sign-in, and audit logging.</span></li>
         <li><b>Phase 6</b><span>Self-service deployment.</span></li>
       </ol>
