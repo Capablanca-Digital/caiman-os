@@ -12,8 +12,10 @@
 //! the API restarts.
 //!
 //! RFC 2131 as far as a reservation server needs it: DISCOVER, REQUEST,
-//! INFORM. Replies to a client that has no address yet are broadcast, which
-//! every client accepts and needs no raw socket.
+//! INFORM. A client that has no address yet is answered at its hardware
+//! address unless it asked for a broadcast: Windows Server 2025 keeps asking
+//! when the answer to a request it sent without the broadcast flag comes
+//! back as a broadcast.
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::fd::FromRawFd;
@@ -113,9 +115,20 @@ fn parse(packet: &[u8]) -> Option<Request> {
     (request.kind != 0).then_some(request)
 }
 
+/// How a reply gets to the client.
+#[derive(Debug, PartialEq)]
+enum Deliver {
+    /// The client has this address configured and answers ARP for it.
+    Configured(Ipv4Addr),
+    /// The client does not have the address yet: straight to its hardware
+    /// address, with this IP destination.
+    Hardware(Ipv4Addr, [u8; 6]),
+    Broadcast,
+}
+
 /// The answer to a request from a client whose reservation is `reserved`,
-/// and the address to send it to. `None`: stay silent.
-fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Ipv4Addr)> {
+/// and how to deliver it. `None`: stay silent.
+fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
     if request.giaddr != Ipv4Addr::UNSPECIFIED {
         return None; // relayed from another network: not ours to answer
     }
@@ -173,9 +186,16 @@ fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Ipv4Addr)> 
     reply.push(OPT_END);
     reply.resize(reply.len().max(300), 0); // the minimum some clients insist on
 
-    // A client that already has the address is answered there; one that has
-    // none yet can only be reached by broadcast.
-    let to = if kind != NAK && request.ciaddr != Ipv4Addr::UNSPECIFIED { request.ciaddr } else { Ipv4Addr::BROADCAST };
+    let wants_broadcast = request.flags[0] & 0x80 != 0;
+    let to = if kind == NAK {
+        Deliver::Broadcast // the client must not use any address it holds
+    } else if request.ciaddr != Ipv4Addr::UNSPECIFIED {
+        Deliver::Configured(request.ciaddr)
+    } else if wants_broadcast {
+        Deliver::Broadcast
+    } else {
+        Deliver::Hardware(yiaddr, request.mac)
+    };
     Some((reply, to))
 }
 
@@ -227,6 +247,31 @@ fn open() -> std::io::Result<UdpSocket> {
     }
 }
 
+/// Tell the kernel which hardware address `ip` is at on the bridge, so that
+/// a packet for it goes out without an ARP question the client, which does
+/// not have the address yet, could not answer.
+fn pin_neighbour(socket: &UdpSocket, ip: Ipv4Addr, mac: [u8; 6]) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe {
+        let mut entry: libc::arpreq = std::mem::zeroed();
+        let pa = &mut entry.arp_pa as *mut libc::sockaddr as *mut libc::sockaddr_in;
+        (*pa).sin_family = libc::AF_INET as libc::sa_family_t;
+        (*pa).sin_addr.s_addr = u32::from_ne_bytes(ip.octets());
+        entry.arp_ha.sa_family = libc::ARPHRD_ETHER;
+        for (to, from) in entry.arp_ha.sa_data.iter_mut().zip(mac) {
+            *to = from as libc::c_char;
+        }
+        entry.arp_flags = libc::ATF_COM;
+        for (to, from) in entry.arp_dev.iter_mut().zip(BRIDGE.bytes()) {
+            *to = from as libc::c_char;
+        }
+        if libc::ioctl(socket.as_raw_fd(), libc::SIOCSARP as _, &entry) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Serve DHCP on the bridge for as long as the process lives. The bridge is
 /// created with the first VM, so its absence is waited out, not an error.
 pub fn spawn() {
@@ -262,7 +307,18 @@ pub fn spawn() {
                 debug!("dhcp: {mac} is not one of this node's VMs; no answer");
                 continue;
             };
-            let Some((reply, to)) = answer(&request, reserved) else { continue };
+            let Some((reply, deliver)) = answer(&request, reserved) else { continue };
+            let to = match deliver {
+                Deliver::Configured(ip) => ip,
+                Deliver::Broadcast => Ipv4Addr::BROADCAST,
+                Deliver::Hardware(ip, mac) => match pin_neighbour(&socket, ip, mac) {
+                    Ok(()) => ip,
+                    Err(e) => {
+                        debug!("dhcp: no neighbour entry for {ip} ({e}); broadcasting");
+                        Ipv4Addr::BROADCAST
+                    }
+                },
+            };
             match socket.send_to(&reply, SocketAddrV4::new(to, 68)) {
                 Ok(_) => debug!("dhcp: {mac} type {} -> {reserved}", request.kind),
                 Err(e) => warn!("dhcp: answering {mac}: {e}"),
@@ -327,7 +383,7 @@ mod tests {
         let request = parse(&message(DISCOVER, Ipv4Addr::UNSPECIFIED, &[])).unwrap();
         let (reply, to) = answer(&request, RESERVED).unwrap();
 
-        assert_eq!(to, Ipv4Addr::BROADCAST, "the client has no address to be reached at yet");
+        assert_eq!(to, Deliver::Hardware(RESERVED, MAC), "no address yet and no broadcast asked for");
         assert_eq!(reply[0], BOOTREPLY);
         assert_eq!(reply[4..8], [0xde, 0xad, 0xbe, 0xef], "same transaction");
         assert_eq!(reply[28..34], MAC);
@@ -354,7 +410,16 @@ mod tests {
         let (reply, to) = answer(&request, RESERVED).unwrap();
         assert_eq!(options(&reply)[&OPT_TYPE], [ACK]);
         assert_eq!(yiaddr(&reply), RESERVED);
-        assert_eq!(to, Ipv4Addr::BROADCAST);
+        assert_eq!(to, Deliver::Hardware(RESERVED, MAC));
+    }
+
+    #[test]
+    fn a_client_that_asks_for_a_broadcast_gets_one() {
+        let mut discover = message(DISCOVER, Ipv4Addr::UNSPECIFIED, &[]);
+        discover[10] = 0x80;
+        let (reply, to) = answer(&parse(&discover).unwrap(), RESERVED).unwrap();
+        assert_eq!(to, Deliver::Broadcast);
+        assert_eq!(reply[10], 0x80, "the flag is returned");
     }
 
     #[test]
@@ -362,7 +427,7 @@ mod tests {
         let request = parse(&message(REQUEST, RESERVED, &[])).unwrap();
         let (reply, to) = answer(&request, RESERVED).unwrap();
         assert_eq!(options(&reply)[&OPT_TYPE], [ACK]);
-        assert_eq!(to, RESERVED);
+        assert_eq!(to, Deliver::Configured(RESERVED));
     }
 
     #[test]
@@ -375,7 +440,7 @@ mod tests {
         assert_eq!(o[&OPT_TYPE], [NAK]);
         assert!(!o.contains_key(&OPT_ROUTER));
         assert_eq!(yiaddr(&reply), Ipv4Addr::UNSPECIFIED);
-        assert_eq!(to, Ipv4Addr::BROADCAST);
+        assert_eq!(to, Deliver::Broadcast);
     }
 
     #[test]
@@ -394,7 +459,7 @@ mod tests {
         assert_eq!(yiaddr(&reply), Ipv4Addr::UNSPECIFIED);
         assert!(!o.contains_key(&OPT_LEASE));
         assert_eq!(o[&OPT_ROUTER], [10, 100, 0, 1]);
-        assert_eq!(to, RESERVED);
+        assert_eq!(to, Deliver::Configured(RESERVED));
     }
 
     #[test]
