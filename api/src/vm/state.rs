@@ -70,6 +70,9 @@ pub struct VmState {
     pub hypervisor:      String,
     pub zone: String,
     pub autostart:       bool,
+    /// The guest may run virtual machines of its own.
+    #[serde(default)]
+    pub nested_virt:     bool,
 
     // Console
     pub pty:             Option<String>,
@@ -178,6 +181,19 @@ impl VmState {
         }
     }
 
+    /// Grow a disk image to `gib` GiB. Never shrinks: an image already that
+    /// large is left alone. The guest sees a larger disk and its first boot
+    /// extends the file system into it (cloud images do so by themselves).
+    pub fn grow_disk(path: &str, gib: u64) -> Result<()> {
+        let wanted = gib.checked_mul(1 << 30).context("disk size out of range")?;
+        let file = std::fs::OpenOptions::new().write(true).open(path)
+            .with_context(|| format!("opening disk {path}"))?;
+        if file.metadata()?.len() < wanted {
+            file.set_len(wanted).with_context(|| format!("growing disk {path} to {gib} GiB"))?;
+        }
+        Ok(())
+    }
+
     /// Create VM directory and clone base image
     pub fn create_disk(id: &str, base_image: &str) -> Result<String> {
         let dir = Self::dir(id);
@@ -199,5 +215,25 @@ impl VmState {
                 Ok(disk_path.to_str().unwrap().to_string())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::VmState;
+
+    #[test]
+    fn a_disk_grows_to_the_size_asked_and_never_shrinks() {
+        let path = std::env::temp_dir().join(format!("caiman-grow-{}", std::process::id()));
+        std::fs::write(&path, b"image").unwrap();
+        let p = path.to_str().unwrap();
+
+        VmState::grow_disk(p, 2).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 2 << 30);
+        assert_eq!(&std::fs::read(&path).unwrap()[..5], b"image", "what was there stays");
+
+        VmState::grow_disk(p, 1).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 2 << 30, "asking for less changes nothing");
+        std::fs::remove_file(&path).unwrap();
     }
 }
