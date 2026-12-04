@@ -348,8 +348,8 @@ pub async fn command(args: &[String]) -> Result<()> {
                 if status["hasQuorum"] == json!(true) { "yes" } else { "NO" });
             for m in status["members"].as_array().into_iter().flatten() {
                 let hears = match m["responding"].as_bool() {
-                    Some(true) => "answering",
-                    Some(false) => "NOT ANSWERING",
+                    Some(true) => "active",
+                    Some(false) => "NOT RESPONDING",
                     None => "",
                 };
                 println!("  {:<18} {:<28} {}{} {}", m["id"], m["addr"].as_str().unwrap_or(""),
