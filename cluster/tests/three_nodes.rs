@@ -229,3 +229,25 @@ async fn only_members_may_use_the_peer_routes() {
     assert_eq!(write(Some(SECRET)).await.unwrap().status(), 200);
     assert_eq!(a.cluster.get("k").await, Some(json!(1)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_joins_by_asking_any_member() {
+    let scratch = Scratch::new();
+    let a = Node::start(&scratch.0.join("a"), 0).await;
+    let b = Node::start(&scratch.0.join("b"), 0).await;
+    let c = Node::start(&scratch.0.join("c"), 0).await;
+    a.cluster.found().await.unwrap();
+    until("the founder leads", || a.cluster.status().role == "leader").await;
+
+    b.cluster.join(&a.url()).await.unwrap();
+    // The third asks the second, which is not the leader.
+    c.cluster.join(&b.url()).await.unwrap();
+    for node in [&a, &b, &c] {
+        until("every member knows the three", || {
+            let s = node.cluster.status();
+            s.members.len() == 3 && s.members.iter().all(|m| m.voter)
+        })
+        .await;
+    }
+    assert!(a.cluster.knows(SECRET) && !a.cluster.knows("other"));
+}

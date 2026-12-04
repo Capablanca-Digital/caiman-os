@@ -31,3 +31,5 @@ base64       = "0.22"
 ring         = "0.17"
 # Disk conversion only; fetching over SSH stays out of the API for now.
 caiman-bridge = { path = "../bridge", default-features = false }
+caiman-cluster = { path = "../cluster" }
+tower = { version = "0.5", features = ["util"] }

@@ -22,6 +22,7 @@ use tower_http::cors::CorsLayer;
 use tracing::info;
 
 mod auth;
+mod cluster;
 mod dhcp;
 mod import;
 mod vm;
@@ -203,11 +204,6 @@ async fn vm_logs(Path(id): Path<String>) -> impl IntoResponse {
     ok(lines[from..].to_vec()).into_response()
 }
 
-async fn get_nodes_real() -> Json<Value> {
-    let vms = VmState::list_all();
-    Json(json!([NodeMetrics::collect(vms.len())]))
-}
-
 async fn get_cluster_real() -> Json<Value> {
     let mut vms = VmState::list_all();
     for vm in &mut vms { vm.reconcile(); }
@@ -256,6 +252,14 @@ async fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("cluster") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if let Err(e) = cluster::command(&args).await {
+            eprintln!("caiman-api: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
@@ -264,7 +268,13 @@ async fn main() {
     info!("caiman-api v{} -- demo_mode={}", env!("CARGO_PKG_VERSION"), demo_mode);
 
     let cors = CorsLayer::permissive();
-    let addr: SocketAddr = "0.0.0.0:8765".parse().unwrap();
+    // CAIMAN_API_LISTEN moves the listener, e.g. "127.0.0.1:8765" to keep the
+    // API off the network, or another port to run a second instance.
+    let listen = std::env::var("CAIMAN_API_LISTEN").unwrap_or_else(|_| "0.0.0.0:8765".into());
+    let addr: SocketAddr = match listen.parse() {
+        Ok(addr) => addr,
+        Err(e) => { eprintln!("CAIMAN_API_LISTEN={listen}: {e}"); std::process::exit(1); }
+    };
 
     // - Public routes (no token needed) -
     let public = Router::new()
@@ -308,6 +318,8 @@ async fn main() {
         let _ = std::fs::create_dir_all(import::local::IMPORTS_DIR);
         // Guests that do not read cloud-init get their reserved address this way.
         dhcp::spawn();
+        // A node that is a member of a cluster takes its place again.
+        cluster::resume().await;
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))
@@ -317,8 +329,12 @@ async fn main() {
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
-            .route("/api/nodes",                      get(get_nodes_real))
+            .route("/api/nodes",                      get(cluster::nodes))
             .route("/api/cluster",                    get(get_cluster_real))
+            .route("/api/cluster/members",            get(cluster::members))
+            .route("/api/cluster/init",               post(cluster::init))
+            .route("/api/cluster/join",               post(cluster::join))
+            .route("/api/cluster/token",              get(cluster::join_token))
             .route("/api/drs/recommendations",        get(drs))
             .route("/api/import/discover",                post(import::discover))
             .route("/api/import/vm",                      post(import::import_vm))
@@ -327,9 +343,16 @@ async fn main() {
             .route("/api/imports/:id",                get(import::local::get_job))
             .layer(middleware::from_fn(auth::require_auth));
 
+        // The members' own routes: guarded by the cluster secret, not by a
+        // user's token.
+        let peers = Router::new()
+            .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
+            .route("/cluster/node", get(cluster::node_for_peers));
+
         let app = Router::new()
             .merge(public)
             .merge(protected)
+            .merge(peers)
             .layer(cors);
 
         info!("PRODUCTION MODE -- listening on {addr}");
