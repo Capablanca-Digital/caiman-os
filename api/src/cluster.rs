@@ -54,8 +54,13 @@ fn slot() -> &'static RwLock<Option<Cluster>> {
     SLOT.get_or_init(|| RwLock::new(None))
 }
 
-async fn current() -> Option<Cluster> {
+pub(crate) async fn current() -> Option<Cluster> {
     slot().read().await.clone()
+}
+
+/// The secret members show each other.
+pub(crate) fn secret() -> String {
+    std::fs::read_to_string(secret_file()).unwrap_or_default().trim().to_string()
 }
 
 /// A secret nobody could guess, as text.

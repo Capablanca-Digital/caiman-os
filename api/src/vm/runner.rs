@@ -221,7 +221,10 @@ pub struct CreateVmRequest {
 
 /// Call caiman-cni ADD to setup network for a VM
 /// Returns the TAP interface name and IP config string
-async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str) -> Result<(String, String)> {
+///
+/// `fixed_ip` is the address the cluster's record gave the machine; without
+/// it caiman-cni picks one from this node's own pool.
+async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&str>) -> Result<(String, String)> {
     let tap_name = format!("caim{}", &vm_id[vm_id.len().saturating_sub(8)..]);
 
     let output = Command::new(CNI_BINARY)
@@ -232,6 +235,7 @@ async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str) -> Result<(String, S
         .env("CNI_PATH",        "/usr/local/bin")
         .env("CAIMAN_NET_MODE", net_mode)
         .env("CAIMAN_UPLINK",   uplink)
+        .env("CAIMAN_IP",       fixed_ip.unwrap_or(""))
         .output().await;
 
     match output {
@@ -290,6 +294,29 @@ pub fn new_vm_id() -> String {
 }
 
 pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
+    let id = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
+    // In a cluster the machine's address is claimed in the shared record
+    // before anything is built, and the machine is entered once it runs.
+    let fixed_ip = crate::registry::reserve(&id).await?;
+    match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref()).await {
+        Ok(state) => {
+            crate::registry::created(&state, fixed_ip.as_deref()).await;
+            Ok(state)
+        }
+        Err(e) => {
+            crate::registry::abandoned(&id, fixed_ip.as_deref()).await;
+            Err(e)
+        }
+    }
+}
+
+async fn spawn_reserved(
+    req: CreateVmRequest,
+    node_name: &str,
+    prepared: Option<PreparedDisk>,
+    id: String,
+    fixed_ip: Option<&str>,
+) -> Result<VmState> {
     for (what, path) in [("kernel", &req.kernel), ("initrd", &req.initrd), ("disk", &req.disk)] {
         if let Some(path) = path {
             checked_path(what, path)?;
@@ -301,7 +328,6 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     if let Some(image) = &req.base_image {
         checked_image_name(image)?;
     }
-    let id      = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
     let kernel  = req.kernel.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/vmlinuz-alpine".into());
@@ -341,7 +367,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     let mac = mac_for(&id);
 
     // 1. Setup network via CNI
-    let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink).await?;
+    let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink, fixed_ip).await?;
 
     // 2. Write initial state
     let disk_id = disk.as_ref().map(|d| {
@@ -477,6 +503,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
             st.pid         = None;
             let _ = st.save();
         }
+        crate::registry::exited(&reap_id).await;
     });
     Ok(state)
 }
@@ -487,11 +514,8 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     let mut state = VmState::load(id)?;
 
     // Check not already running
-    if let Some(pid) = state.pid {
-        let alive = unsafe { libc::kill(pid as i32, 0) == 0 };
-        if alive {
-            anyhow::bail!("VM {id} is already running (pid={pid})");
-        }
+    if state.is_alive() {
+        anyhow::bail!("VM {id} is already running (pid={})", state.pid.unwrap_or(0));
     }
 
     let kernel   = state.kernel.clone();
@@ -507,7 +531,8 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     let tap_exists = std::path::Path::new(&format!("/sys/class/net/{tap}")).exists();
     let mut ip_config = String::new();
     if !tap_exists {
-        let (_new_tap, ipc) = cni_add(id, &net_mode, &uplink).await?;
+        // The same address as before: caiman-cni remembers it per machine.
+        let (_new_tap, ipc) = cni_add(id, &net_mode, &uplink, state.ip.as_deref()).await?;
         ip_config = ipc;
         if !ip_config.is_empty() {
             state.ip = ip_config.splitn(2, '=').nth(1)
@@ -576,6 +601,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
             st.pid         = None;
             let _ = st.save();
         }
+        crate::registry::exited(&reap_id).await;
     });
     Ok(state)
 }
@@ -602,7 +628,9 @@ fn detect_uplink() -> String {
 
 /// Send SIGTERM to a VM process (graceful stop)
 pub fn stop_vm(state: &mut VmState) -> Result<()> {
-    if let Some(pid) = state.pid {
+    // Only a monitor is signalled: a noted number that now belongs to
+    // another process (the node was rebooted) is left alone.
+    if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
         let rc = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
         if rc != 0 {
             let err = std::io::Error::last_os_error();
@@ -619,7 +647,7 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
 
 /// Send SIGKILL to a VM process (force stop)
 pub fn kill_vm(state: &mut VmState) -> Result<()> {
-    if let Some(pid) = state.pid {
+    if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
     }

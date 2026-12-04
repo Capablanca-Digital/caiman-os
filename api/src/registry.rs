@@ -1,0 +1,648 @@
+//! The cluster's record of virtual machines.
+//!
+//! In a cluster, what a virtual machine *is* lives in the shared record:
+//! its definition, the node that owns it, whether it should be running, and
+//! its address. What it is *doing* stays on the owner: the process, the tap,
+//! the console, the disk file, the figures. Nobody but the owner knows
+//! whether a machine is running right now, so that is asked of the owner
+//! each time and never copied into the record, where it could go stale.
+//!
+//! Keys: `vm/<id>` holds a [`VmRecord`]; `ip/<address>` holds the id of the
+//! machine the address belongs to. Both are claimed with a conditional
+//! write, so of two nodes that want the same identifier or address exactly
+//! one gets it.
+//!
+//! A node that is in no cluster uses none of this: its `state.json` files
+//! are the whole truth, as before.
+
+use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use caiman_cluster::node::SECRET_HEADER;
+use caiman_cluster::types::Command;
+use caiman_cluster::Cluster;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::vm::state::{VmState, VmStatus};
+
+const VM: &str = "vm/";
+const IP: &str = "ip/";
+/// The addresses machines get, the same pool caiman-cni hands out alone.
+const FIRST_IP: u32 = 0x0A64_0002; // 10.100.0.2
+const LAST_IP: u32 = 0x0A64_00FE; // 10.100.0.254
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Desired {
+    Running,
+    Stopped,
+}
+
+/// One virtual machine, as the whole cluster knows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VmRecord {
+    pub id: String,
+    pub name: String,
+    /// The member that runs it and holds its disk.
+    pub owner: u64,
+    pub desired: Desired,
+    pub cpus: u8,
+    pub mem_mib: u64,
+    pub disk_gib: Option<u64>,
+    pub firmware: Option<String>,
+    pub disk_bus: Option<String>,
+    pub net_model: Option<String>,
+    pub nested_virt: bool,
+    pub mac: String,
+    /// None for a machine that came with an address another one already
+    /// holds in the cluster: it keeps its own on its node's network.
+    pub ip: Option<String>,
+    pub uuid: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl VmRecord {
+    pub fn of(state: &VmState, owner: u64, desired: Desired, ip: Option<String>) -> Self {
+        Self {
+            id: state.id.clone(),
+            name: state.name.clone(),
+            owner,
+            desired,
+            cpus: state.cpus,
+            mem_mib: state.mem_mib,
+            disk_gib: state.disk_size_gib,
+            firmware: state.firmware.clone(),
+            disk_bus: state.disk_bus.clone(),
+            net_model: state.net_model.clone(),
+            nested_virt: state.nested_virt,
+            mac: state.mac.clone(),
+            ip,
+            uuid: state.uuid.clone(),
+            created_at: state.created_at,
+        }
+    }
+}
+
+/// Why a change was not made. Each has its own answer to the caller.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The machine belongs to another member.
+    Elsewhere { id: String, owner: u64, addr: Option<String> },
+    /// This node cannot reach a majority, so it must not change anything:
+    /// the rest of the cluster may be deciding otherwise right now.
+    NoMajority,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Elsewhere { id, owner, addr } => match addr {
+                Some(addr) => write!(f, "{id} runs on another node of the cluster ({addr}); ask that node"),
+                None => write!(f, "{id} runs on another node of the cluster (member {owner}); ask that node"),
+            },
+            Refusal::NoMajority => write!(
+                f,
+                "this node cannot reach a majority of the cluster, so it changes nothing; running machines keep running"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// The status a failed change is answered with.
+pub fn status_of(error: &anyhow::Error) -> StatusCode {
+    match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Elsewhere { .. }) => StatusCode::CONFLICT,
+        Some(Refusal::NoMajority) => StatusCode::SERVICE_UNAVAILABLE,
+        None => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+// ---- the record itself ----------------------------------------------------------
+
+fn parse(value: Value) -> Option<VmRecord> {
+    serde_json::from_value(value).ok()
+}
+
+pub async fn record(cluster: &Cluster, id: &str) -> Option<VmRecord> {
+    cluster.get(&format!("{VM}{id}")).await.and_then(parse)
+}
+
+pub async fn records(cluster: &Cluster) -> Vec<VmRecord> {
+    cluster.list(VM).await.into_iter().filter_map(|(_, v)| parse(v)).collect()
+}
+
+/// Claim an address for `id`: `prefer` if given, the lowest free one
+/// otherwise. Claiming one the machine already holds succeeds.
+pub async fn claim_ip(cluster: &Cluster, id: &str, prefer: Option<&str>) -> Result<String> {
+    let mine = json!(id);
+    let take = |ip: String| {
+        let (cluster, mine) = (cluster.clone(), mine.clone());
+        async move {
+            let reply = cluster
+                .write(Command::Swap { key: format!("{IP}{ip}"), expect: None, value: Some(mine.clone()) })
+                .await?;
+            Ok::<bool, anyhow::Error>(reply.applied || reply.previous.as_ref() == Some(&mine))
+        }
+    };
+    if let Some(ip) = prefer {
+        let n = u32::from(ip.parse::<Ipv4Addr>().with_context(|| format!("{ip} is not an address"))?);
+        if !(FIRST_IP..=LAST_IP).contains(&n) {
+            bail!("{ip} is outside the machines' network");
+        }
+        if take(ip.to_string()).await? {
+            return Ok(ip.to_string());
+        }
+        bail!("{ip} belongs to another machine of the cluster");
+    }
+    let held = cluster.list(IP).await;
+    if let Some((key, _)) = held.iter().find(|(_, holder)| *holder == mine) {
+        return Ok(key.trim_start_matches(IP).to_string());
+    }
+    let used: BTreeSet<u32> = held
+        .iter()
+        .filter_map(|(key, _)| key.trim_start_matches(IP).parse::<Ipv4Addr>().ok())
+        .map(u32::from)
+        .collect();
+    for n in (FIRST_IP..=LAST_IP).filter(|n| !used.contains(n)) {
+        let ip = Ipv4Addr::from(n).to_string();
+        // Lost to another node between the look and the claim: next one.
+        if take(ip.clone()).await? {
+            return Ok(ip);
+        }
+    }
+    bail!("the cluster has no free address left for a machine")
+}
+
+/// Give an address back, if `id` is the one that holds it.
+pub async fn release_ip(cluster: &Cluster, id: &str, ip: &str) -> Result<()> {
+    cluster.write(Command::Swap { key: format!("{IP}{ip}"), expect: Some(json!(id)), value: None }).await?;
+    Ok(())
+}
+
+/// Enter a new machine. Fails if the identifier is taken.
+pub async fn enter(cluster: &Cluster, record: &VmRecord) -> Result<()> {
+    let reply = cluster
+        .write(Command::Swap {
+            key: format!("{VM}{}", record.id),
+            expect: None,
+            value: Some(serde_json::to_value(record)?),
+        })
+        .await?;
+    if !reply.applied {
+        bail!("the cluster already has a machine called {}", record.id);
+    }
+    Ok(())
+}
+
+/// Say whether a machine should be running. Returns false if the cluster
+/// has no such machine.
+pub async fn want(cluster: &Cluster, id: &str, desired: Desired) -> Result<bool> {
+    let key = format!("{VM}{id}");
+    // Someone else may change the record between the read and the write;
+    // the write then does nothing and it is read again.
+    for _ in 0..5 {
+        let Some(current) = cluster.get(&key).await else { return Ok(false) };
+        let Some(mut record) = parse(current.clone()) else { return Ok(false) };
+        if record.desired == desired {
+            return Ok(true);
+        }
+        record.desired = desired;
+        let reply = cluster
+            .write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&record)?) })
+            .await?;
+        if reply.applied {
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the record of {id} kept changing; try again")
+}
+
+/// Take a machine out of the record and free its address.
+pub async fn forget(cluster: &Cluster, id: &str) -> Result<()> {
+    let reply = cluster.write(Command::Delete { key: format!("{VM}{id}") }).await?;
+    if let Some(ip) = reply.previous.and_then(parse).and_then(|r| r.ip) {
+        release_ip(cluster, id, &ip).await?;
+    }
+    Ok(())
+}
+
+// ---- what the rest of the API calls ---------------------------------------------
+
+fn must_have_majority(cluster: &Cluster) -> Result<()> {
+    if cluster.status().has_quorum {
+        Ok(())
+    } else {
+        Err(Refusal::NoMajority.into())
+    }
+}
+
+/// Before a machine is created. In a cluster: an address for it, claimed in
+/// the record. Alone: nothing, the node picks the address itself.
+pub async fn reserve(id: &str) -> Result<Option<String>> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(None) };
+    must_have_majority(&cluster)?;
+    Ok(Some(claim_ip(&cluster, id, None).await?))
+}
+
+/// After a machine was created here and is running.
+pub async fn created(state: &VmState, reserved: Option<&str>) {
+    let Some(cluster) = crate::cluster::current().await else { return };
+    // The address in the record is the one claimed for it, whatever the
+    // node's network set-up reported back.
+    let ip = reserved.map(str::to_string).or_else(|| state.ip.clone());
+    let record = VmRecord::of(state, cluster.id(), Desired::Running, ip);
+    // Not fatal: the machine runs, and the next pass of `run` enters it.
+    if let Err(e) = enter(&cluster, &record).await {
+        warn!("cluster: {} runs here but is not in the record yet: {e:#}", state.id);
+    }
+}
+
+/// A machine that was reserved for and then could not be created.
+pub async fn abandoned(id: &str, ip: Option<&str>) {
+    let (Some(cluster), Some(ip)) = (crate::cluster::current().await, ip) else { return };
+    if let Err(e) = release_ip(&cluster, id, ip).await {
+        warn!("cluster: could not give {ip} back after {id} failed to start: {e:#}");
+    }
+}
+
+/// Before starting, stopping or deleting `id` on this node: it must be this
+/// node's, and this node must be with the majority.
+pub async fn may_change(id: &str) -> Result<()> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    if let Some(record) = record(&cluster, id).await {
+        if record.owner != cluster.id() {
+            let addr = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr);
+            return Err(Refusal::Elsewhere { id: id.to_string(), owner: record.owner, addr }.into());
+        }
+    }
+    must_have_majority(&cluster)
+}
+
+/// Record whether a machine of this node should be running.
+pub async fn wanted(id: &str, desired: Desired) -> Result<()> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    want(&cluster, id, desired).await.map(|_| ())
+}
+
+/// A machine of this node was deleted.
+pub async fn deleted(id: &str) -> Result<()> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    forget(&cluster, id).await
+}
+
+/// A machine's process ended by itself: the guest powered off, or the
+/// monitor died. Either way it is no longer wanted running, or the next
+/// start of this API would bring back a machine its user switched off.
+pub async fn exited(id: &str) {
+    let Some(cluster) = crate::cluster::current().await else { return };
+    match record(&cluster, id).await {
+        Some(r) if r.owner == cluster.id() && r.desired == Desired::Running => {}
+        _ => return,
+    }
+    if let Err(e) = want(&cluster, id, Desired::Stopped).await {
+        warn!("cluster: {id} stopped by itself and the record could not be told: {e:#}");
+    }
+}
+
+// ---- the list every node gives ---------------------------------------------------
+
+fn host_of(addr: &str) -> String {
+    let rest = addr.split_once("://").map(|(_, r)| r).unwrap_or(addr);
+    rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest).to_string()
+}
+
+/// What is shown for a machine whose owner could not say how it is doing.
+fn placeholder(record: &VmRecord, status: &str, power: &str, node: &str) -> Value {
+    json!({
+        "id": record.id, "uuid": record.uuid, "name": record.name,
+        "status": status, "powerState": power,
+        "cpus": record.cpus, "memMib": record.mem_mib, "diskSizeGib": record.disk_gib,
+        "ip": record.ip, "mac": record.mac, "nodeName": node,
+        "firmware": record.firmware, "diskBus": record.disk_bus, "netModel": record.net_model,
+        "nestedVirt": record.nested_virt, "createdAt": record.created_at,
+        "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0,
+    })
+}
+
+/// Put the record and the owners' answers together. `local` is what this
+/// node runs; `remote` has, for each other member that was asked, its
+/// machines, or None if it did not answer.
+pub fn merge(
+    records: &[VmRecord],
+    me: u64,
+    addrs: &HashMap<u64, String>,
+    local: Vec<Value>,
+    remote: &HashMap<u64, Option<Vec<Value>>>,
+) -> Vec<Value> {
+    let id_of = |vm: &Value| vm["id"].as_str().unwrap_or("").to_string();
+    let find = |vms: &[Value], id: &str| vms.iter().find(|vm| vm["id"] == json!(id)).cloned();
+    let mut out = Vec::new();
+    for record in records {
+        let node = addrs.get(&record.owner).map(|a| host_of(a)).unwrap_or_else(|| format!("member {}", record.owner));
+        let mut vm = if record.owner == me {
+            find(&local, &record.id).unwrap_or_else(|| placeholder(record, "ERROR", "Missing", &node))
+        } else {
+            match remote.get(&record.owner) {
+                Some(Some(vms)) => find(vms, &record.id).unwrap_or_else(|| placeholder(record, "ERROR", "Missing", &node)),
+                // The owner is silent: it may be down with the machine, or
+                // cut off with the machine still running. Nobody here knows.
+                _ => placeholder(record, "UNKNOWN", "Unknown", &node),
+            }
+        };
+        if let Some(fields) = vm.as_object_mut() {
+            // The address is the record's to give.
+            if record.ip.is_some() {
+                fields.insert("ip".into(), json!(record.ip));
+            }
+            fields.insert("ownerId".into(), json!(record.owner.to_string()));
+            fields.insert("ownerAddr".into(), json!(addrs.get(&record.owner)));
+            fields.insert("desired".into(), json!(record.desired));
+            fields.insert("registered".into(), json!(true));
+        }
+        out.push(vm);
+    }
+    // Machines of this node that the record does not have yet.
+    let known: BTreeSet<&str> = records.iter().map(|r| r.id.as_str()).collect();
+    for mut vm in local {
+        if known.contains(id_of(&vm).as_str()) {
+            continue;
+        }
+        if let Some(fields) = vm.as_object_mut() {
+            fields.insert("ownerId".into(), json!(me.to_string()));
+            fields.insert("registered".into(), json!(false));
+        }
+        out.push(vm);
+    }
+    out
+}
+
+fn local_vms() -> Vec<Value> {
+    VmState::list_all().into_iter().filter_map(|vm| serde_json::to_value(vm).ok()).collect()
+}
+
+/// Every machine of the cluster, whichever node is asked. None if this node
+/// is in no cluster.
+pub async fn list() -> Option<Vec<Value>> {
+    let cluster = crate::cluster::current().await?;
+    let records = records(&cluster).await;
+    let me = cluster.id();
+    let addrs: HashMap<u64, String> = cluster.status().members.into_iter().map(|m| (m.id, m.addr)).collect();
+    let owners: BTreeSet<u64> = records.iter().map(|r| r.owner).filter(|o| *o != me).collect();
+    let secret = crate::cluster::secret();
+    let http = reqwest::Client::new();
+    let asked = owners.into_iter().map(|owner| {
+        let (http, secret, addr) = (http.clone(), secret.clone(), addrs.get(&owner).cloned());
+        async move {
+            let Some(addr) = addr else { return (owner, None) };
+            let answer = http
+                .get(format!("{addr}/cluster/vms"))
+                .header(SECRET_HEADER, &secret)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await;
+            let vms = match answer {
+                Ok(r) if r.status().is_success() => r.json::<Vec<Value>>().await.ok(),
+                _ => None,
+            };
+            (owner, vms)
+        }
+    });
+    let remote: HashMap<u64, Option<Vec<Value>>> = futures::future::join_all(asked).await.into_iter().collect();
+    Some(merge(&records, me, &addrs, local_vms(), &remote))
+}
+
+/// This node's own machines, for the other members.
+pub async fn vms_for_peers(headers: HeaderMap) -> Response {
+    let given = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
+    match crate::cluster::current().await {
+        Some(cluster) if cluster.knows(given) => Json(local_vms()).into_response(),
+        _ => StatusCode::FORBIDDEN.into_response(),
+    }
+}
+
+// ---- keeping this node and the record in step ------------------------------------
+
+/// Wait until this node has applied everything the cluster had decided up
+/// to now. It writes a mark and waits to see it in its own copy: whatever
+/// was decided before the mark is then in the copy too. Without this a node
+/// just back from a crash could act on a record it has not caught up with.
+async fn caught_up(cluster: &Cluster) -> bool {
+    let key = format!("node/{}/boot", cluster.id());
+    let mark = json!(Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true));
+    if cluster.write(Command::Put { key: key.clone(), value: mark.clone() }).await.is_err() {
+        return false;
+    }
+    for _ in 0..100 {
+        if cluster.get(&key).await.as_ref() == Some(&mark) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Machines of this node the record does not have: enter them. This is how
+/// the machines a node already had come into a cluster it founds or joins.
+async fn adopt(cluster: &Cluster) {
+    for state in VmState::list_all() {
+        if record(cluster, &state.id).await.is_some() {
+            continue;
+        }
+        let ip = match state.ip.as_deref() {
+            Some(ip) => match claim_ip(cluster, &state.id, Some(ip)).await {
+                Ok(ip) => Some(ip),
+                Err(e) => {
+                    warn!("cluster: {} keeps {ip} on this node only: {e:#}", state.id);
+                    None
+                }
+            },
+            None => None,
+        };
+        let desired = if state.status == VmStatus::Active { Desired::Running } else { Desired::Stopped };
+        match enter(cluster, &VmRecord::of(&state, cluster.id(), desired, ip)).await {
+            Ok(()) => info!("cluster: {} ({}) entered in the record", state.id, state.name),
+            Err(e) => warn!("cluster: {} could not be entered in the record: {e:#}", state.id),
+        }
+    }
+}
+
+/// Once, when this API starts: machines of this node that should be running
+/// and are not. That is a node coming back from a power cut or a reboot.
+async fn recover(cluster: &Cluster) {
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    for record in records(cluster).await {
+        if record.owner != cluster.id() || record.desired != Desired::Running {
+            continue;
+        }
+        match VmState::load(&record.id) {
+            Ok(state) if state.is_alive() => {}
+            Ok(_) => match crate::vm::runner::restart_vm(&record.id, &hostname).await {
+                Ok(_) => info!("cluster: {} ({}) started again, as the record wants", record.id, record.name),
+                Err(e) => warn!("cluster: {} should be running and could not be started: {e:#}", record.id),
+            },
+            Err(_) => warn!("cluster: the record says {} is on this node, and it is not here", record.id),
+        }
+    }
+}
+
+/// Runs for the life of the API.
+pub async fn run() {
+    static RECOVERED: AtomicBool = AtomicBool::new(false);
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let Some(cluster) = crate::cluster::current().await else { continue };
+        // Cut off from the majority, this node touches nothing.
+        if !cluster.status().has_quorum {
+            continue;
+        }
+        if !RECOVERED.load(Ordering::Relaxed) {
+            if !caught_up(&cluster).await {
+                continue;
+            }
+            recover(&cluster).await;
+            RECOVERED.store(true, Ordering::Relaxed);
+        }
+        adopt(&cluster).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cluster of one, which needs no network to decide.
+    async fn alone() -> (Cluster, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("caiman-registry-{}", uuid::Uuid::new_v4()));
+        let cluster = Cluster::start(&dir, "http://127.0.0.1:1", &"ab".repeat(32)).await.unwrap();
+        cluster.found().await.unwrap();
+        for _ in 0..100 {
+            if cluster.status().has_quorum {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        (cluster, dir)
+    }
+
+    fn rec(id: &str, owner: u64, ip: Option<&str>) -> VmRecord {
+        VmRecord {
+            id: id.into(), name: format!("name-of-{id}"), owner, desired: Desired::Running,
+            cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
+            nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
+            uuid: "u".into(), created_at: Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn addresses_are_handed_out_once_each_and_come_back() {
+        let (cluster, dir) = alone().await;
+        let a = claim_ip(&cluster, "vm-a", None).await.unwrap();
+        let b = claim_ip(&cluster, "vm-b", None).await.unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("10.100.0.2", "10.100.0.3"));
+        // Asking again for the same machine gives the same address.
+        assert_eq!(claim_ip(&cluster, "vm-a", None).await.unwrap(), a);
+        // A chosen address: free, already mine, or someone else's.
+        assert_eq!(claim_ip(&cluster, "vm-c", Some("10.100.0.50")).await.unwrap(), "10.100.0.50");
+        assert_eq!(claim_ip(&cluster, "vm-c", Some("10.100.0.50")).await.unwrap(), "10.100.0.50");
+        assert!(claim_ip(&cluster, "vm-d", Some("10.100.0.50")).await.is_err());
+        assert!(claim_ip(&cluster, "vm-d", Some("10.100.0.1")).await.is_err());
+        // Only the holder can give an address back.
+        release_ip(&cluster, "vm-b", &a).await.unwrap();
+        assert_eq!(claim_ip(&cluster, "vm-e", None).await.unwrap(), "10.100.0.4");
+        release_ip(&cluster, "vm-a", &a).await.unwrap();
+        assert_eq!(claim_ip(&cluster, "vm-f", None).await.unwrap(), a);
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_machine_is_entered_once_changed_and_forgotten() {
+        let (cluster, dir) = alone().await;
+        let ip = claim_ip(&cluster, "vm-a", None).await.unwrap();
+        let r = rec("vm-a", cluster.id(), Some(&ip));
+        enter(&cluster, &r).await.unwrap();
+        assert!(enter(&cluster, &r).await.is_err(), "the identifier is taken");
+        assert_eq!(record(&cluster, "vm-a").await, Some(r.clone()));
+
+        assert!(want(&cluster, "vm-a", Desired::Stopped).await.unwrap());
+        assert_eq!(record(&cluster, "vm-a").await.unwrap().desired, Desired::Stopped);
+        assert!(!want(&cluster, "vm-nobody", Desired::Stopped).await.unwrap());
+        assert_eq!(records(&cluster).await.len(), 1);
+
+        forget(&cluster, "vm-a").await.unwrap();
+        assert_eq!(record(&cluster, "vm-a").await, None);
+        // Its address is free again.
+        assert_eq!(claim_ip(&cluster, "vm-b", None).await.unwrap(), ip);
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_node_knows_when_it_has_caught_up() {
+        let (cluster, dir) = alone().await;
+        assert!(caught_up(&cluster).await);
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_list_says_what_each_owner_said_and_admits_what_nobody_knows() {
+        let records = vec![rec("vm-mine", 1, Some("10.100.0.2")), rec("vm-theirs", 2, Some("10.100.0.3")),
+                           rec("vm-silent", 3, Some("10.100.0.4")), rec("vm-lost", 2, None)];
+        let addrs: HashMap<u64, String> =
+            [(1, "http://10.0.0.1:8765"), (2, "http://10.0.0.2:8765"), (3, "http://10.0.0.3:8765")]
+                .into_iter().map(|(id, a)| (id, a.to_string())).collect();
+        let local = vec![json!({ "id": "vm-mine", "status": "ACTIVE", "nodeName": "one" }),
+                         json!({ "id": "vm-new", "status": "ACTIVE", "nodeName": "one" })];
+        let remote: HashMap<u64, Option<Vec<Value>>> =
+            [(2, Some(vec![json!({ "id": "vm-theirs", "status": "SHUT_OFF", "nodeName": "two" })])), (3, None)]
+                .into_iter().collect();
+        let list = merge(&records, 1, &addrs, local, &remote);
+        let get = |id: &str| list.iter().find(|vm| vm["id"] == json!(id)).unwrap().clone();
+
+        assert_eq!(list.len(), 5);
+        assert_eq!(get("vm-mine")["status"], "ACTIVE");
+        assert_eq!(get("vm-mine")["desired"], "RUNNING");
+        assert_eq!(get("vm-theirs")["status"], "SHUT_OFF");
+        assert_eq!(get("vm-theirs")["ownerAddr"], "http://10.0.0.2:8765");
+        // The owner does not answer: not "running", not "stopped".
+        assert_eq!(get("vm-silent")["status"], "UNKNOWN");
+        assert_eq!(get("vm-silent")["nodeName"], "10.0.0.3");
+        assert_eq!(get("vm-silent")["name"], "name-of-vm-silent");
+        // The owner answers and does not have it.
+        assert_eq!(get("vm-lost")["status"], "ERROR");
+        assert_eq!(get("vm-lost")["powerState"], "Missing");
+        // Here, and not in the record yet.
+        assert_eq!(get("vm-new")["registered"], false);
+        assert_eq!(get("vm-mine")["registered"], true);
+    }
+
+    #[test]
+    fn each_refusal_has_its_own_status() {
+        let elsewhere: anyhow::Error =
+            Refusal::Elsewhere { id: "vm-a".into(), owner: 2, addr: Some("http://10.0.0.2:8765".into()) }.into();
+        assert_eq!(status_of(&elsewhere), StatusCode::CONFLICT);
+        assert!(elsewhere.to_string().contains("http://10.0.0.2:8765"));
+        assert_eq!(status_of(&Refusal::NoMajority.into()), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn a_member_is_named_by_its_host() {
+        assert_eq!(host_of("http://10.100.0.43:8765"), "10.100.0.43");
+        assert_eq!(host_of("https://node-1"), "node-1");
+    }
+}

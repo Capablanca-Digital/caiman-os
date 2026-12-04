@@ -28,6 +28,7 @@ mod import;
 mod vm;
 mod node;
 mod demo;
+mod registry;
 
 use demo::state::{DemoStore, SharedDemo};
 use vm::state::{VmState, VmStatus};
@@ -127,17 +128,33 @@ async fn create_vm(Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match spawn_vm(req, &hostname).await {
         Ok(s)  => (StatusCode::CREATED, ok(s)).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => refused(e),
     }
 }
 
+/// A change that was not made, with the status its reason deserves: the
+/// machine is another node's, this node has no majority, or it just failed.
+fn refused(e: anyhow::Error) -> axum::response::Response {
+    err(registry::status_of(&e), format!("{e:#}")).into_response()
+}
+
 async fn list_vms() -> Json<Value> {
+    // In a cluster: every machine of the cluster, whichever node is asked.
+    if let Some(vms) = registry::list().await {
+        return Json(json!(vms));
+    }
     let mut vms = VmState::list_all();
     for vm in &mut vms { vm.reconcile(); }
     Json(json!(vms))
 }
 
 async fn get_vm(Path(id): Path<String>) -> impl IntoResponse {
+    if let Some(vms) = registry::list().await {
+        return match vms.into_iter().find(|vm| vm["id"] == json!(id)) {
+            Some(vm) => ok(vm).into_response(),
+            None     => err(StatusCode::NOT_FOUND, "not found").into_response(),
+        };
+    }
     match VmState::load(&id) {
         Ok(mut s) => { s.reconcile(); ok(s).into_response() }
         Err(_)    => err(StatusCode::NOT_FOUND, "not found").into_response(),
@@ -145,6 +162,9 @@ async fn get_vm(Path(id): Path<String>) -> impl IntoResponse {
 }
 
 async fn stop_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+    if let Err(e) = on_this_node(&id, Some(registry::Desired::Stopped)).await {
+        return refused(e);
+    }
     match VmState::load(&id) {
         Ok(mut s) => match stop_vm(&mut s) {
             Ok(_)  => ok(s).into_response(),
@@ -155,6 +175,9 @@ async fn stop_vm_h(Path(id): Path<String>) -> impl IntoResponse {
 }
 
 async fn start_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+    if let Err(e) = on_this_node(&id, Some(registry::Desired::Running)).await {
+        return refused(e);
+    }
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match restart_vm(&id, &hostname).await {
         Ok(s)  => ok(s).into_response(),
@@ -163,6 +186,9 @@ async fn start_vm_h(Path(id): Path<String>) -> impl IntoResponse {
 }
 
 async fn force_stop_h(Path(id): Path<String>) -> impl IntoResponse {
+    if let Err(e) = on_this_node(&id, Some(registry::Desired::Stopped)).await {
+        return refused(e);
+    }
     match VmState::load(&id) {
         Ok(mut s) => match kill_vm(&mut s) {
             Ok(_)  => ok(s).into_response(),
@@ -173,12 +199,30 @@ async fn force_stop_h(Path(id): Path<String>) -> impl IntoResponse {
 }
 
 async fn delete_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+    if let Err(e) = on_this_node(&id, None).await {
+        return refused(e);
+    }
     if let Ok(mut s) = VmState::load(&id) {
         if s.status == VmStatus::Active { let _ = kill_vm(&mut s); }
     }
-    match delete_vm(&id) {
+    if let Err(e) = delete_vm(&id) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    // Gone from this node; now from the cluster's record, with its address.
+    match registry::deleted(&id).await {
         Ok(_)  => (StatusCode::NO_CONTENT, "").into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => refused(e.context(format!("{id} was deleted here, but the cluster's record still lists it"))),
+    }
+}
+
+/// Before changing a machine: in a cluster it must be this node's and this
+/// node must be with the majority; `desired` is then written to the record
+/// before anything is done, so the record never says less than was asked.
+async fn on_this_node(id: &str, desired: Option<registry::Desired>) -> anyhow::Result<()> {
+    registry::may_change(id).await?;
+    match desired {
+        Some(desired) => registry::wanted(id, desired).await,
+        None => Ok(()),
     }
 }
 
@@ -320,6 +364,9 @@ async fn main() {
         dhcp::spawn();
         // A node that is a member of a cluster takes its place again.
         cluster::resume().await;
+        // In a cluster: start what should be running, enter what is not
+        // in the record yet.
+        tokio::spawn(registry::run());
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))
@@ -347,7 +394,8 @@ async fn main() {
         // user's token.
         let peers = Router::new()
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
-            .route("/cluster/node", get(cluster::node_for_peers));
+            .route("/cluster/node", get(cluster::node_for_peers))
+            .route("/cluster/vms", get(registry::vms_for_peers));
 
         let app = Router::new()
             .merge(public)
