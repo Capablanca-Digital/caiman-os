@@ -2,9 +2,6 @@
 //! v1.1.0: integra caiman-cni para red automatica (NAT/bridge)
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::os::unix::process::CommandExt;
-use std::os::unix::fs::OpenOptionsExt;
 use anyhow::{Context, Result};
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -423,154 +420,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
-    // Create PTY for serial console -- gives shell a real TTY
-    let log_path = format!("/var/lib/caiman/vms/{id}/console.log");
-    let err_path = format!("{STATE_DIR}/{id}.vmm.log");
-    let log_stderr = std::fs::File::create(&err_path)
-        .with_context(|| format!("creating vmm log {err_path}"))?;
-
-    // Open PTY master/slave
-    let pty_master = std::fs::OpenOptions::new()
-        .read(true).write(true)
-        .open("/dev/ptmx")
-        .context("opening /dev/ptmx")?;
-
-    // Grant and unlock PTY
-    unsafe {
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&pty_master);
-        libc::grantpt(fd);
-        libc::unlockpt(fd);
-        // Get slave PTY name and save it
-        let slave_name = std::ffi::CStr::from_ptr(libc::ptsname(fd)).to_str().unwrap_or("").to_string();
-        std::fs::write(&log_path, format!("PTY:{}
-", slave_name))
-            .with_context(|| format!("writing pty path to {log_path}"))?;
-        // Save pty master fd for WebSocket streaming
-        let pty_link = format!("{STATE_DIR}/{id}.pty");
-        let _ = std::os::unix::fs::symlink(&slave_name, &pty_link);
-        // Store PTY path -- will be saved to state after spawn
-    }
-
-    // Use PTY slave as stdout for VMM
-    let pty_slave = {
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&pty_master);
-        let slave_name = unsafe {
-            std::ffi::CStr::from_ptr(libc::ptsname(fd)).to_str().unwrap_or("/dev/null").to_string()
-        };
-        std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(&slave_name)
-            .unwrap_or_else(|_| std::fs::File::create("/dev/null").unwrap())
-    };
-    let pty_slave2 = pty_slave.try_clone()?;
-
-    cmd.stdout(pty_slave).stderr(log_stderr).stdin(pty_slave2).kill_on_drop(false).process_group(0);
-    unsafe {
-        cmd.pre_exec(|| {
-            // Become session leader, detach from controlling terminal
-            libc::setsid();
-            // Ignore SIGHUP from parent
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            // Ignore TTY signals so we don't get stopped on background read/write
-            libc::signal(libc::SIGTTIN, libc::SIG_IGN);
-            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-            Ok(())
-        })
-    };
-
-    // Console socket bridge -- bidirectional PTY <-> Unix socket
-    {
-        use std::os::unix::io::IntoRawFd;
-        let pty_fd = pty_master.into_raw_fd();
-        let sock_path = format!("/var/lib/caiman/vms/{id}/console.sock");
-        let _ = std::fs::remove_file(&sock_path);
-
-        // broadcast: PTY output -> all connected WS clients
-        let (bcast_tx, _bcast_init) = tokio::sync::broadcast::channel::<Vec<u8>>(256);
-        let bcast_tx_reader = bcast_tx.clone();
-
-        // ring buffer: last 64KB for late joiners
-        let ringbuf: Arc<Mutex<std::collections::VecDeque<u8>>> =
-            Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(65536)));
-        let ringbuf_writer = Arc::clone(&ringbuf);
-
-        // mpsc: client keystrokes -> PTY write thread
-        let (write_tx, write_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-
-        // Thread: blocking PTY read -> broadcast + ringbuf
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            loop {
-                let n = unsafe {
-                    libc::read(pty_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
-                };
-                if n <= 0 { break; }
-                let chunk = &buf[..n as usize];
-                // Always append to ring buffer regardless of receivers
-                if let Ok(mut rb) = ringbuf_writer.lock() {
-                    for &b in chunk {
-                        if rb.len() >= 65536 { rb.pop_front(); }
-                        rb.push_back(b);
-                    }
-                }
-                // Ignore send errors -- no receivers yet is fine
-                let _ = bcast_tx_reader.send(chunk.to_vec());
-            }
-        });
-
-        // Thread: mpsc -> blocking PTY write
-        std::thread::spawn(move || {
-            for data in write_rx {
-                unsafe {
-                    libc::write(pty_fd, data.as_ptr() as *const libc::c_void, data.len());
-                }
-            }
-        });
-
-        // Task: Unix socket listener -- one slot per WS client
-        tokio::spawn(async move {
-            use tokio::net::UnixListener;
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-            let Ok(listener) = UnixListener::bind(&sock_path) else { return };
-
-            loop {
-                let Ok((stream, _)) = listener.accept().await else { break };
-                let (mut srx, mut stx) = tokio::io::split(stream);
-                let mut brx = bcast_tx.subscribe();
-                let wtx = write_tx.clone();
-                let rb = Arc::clone(&ringbuf);
-
-                // PTY output -> socket (send backlog first, then live)
-                tokio::spawn(async move {
-                    // Drain ring buffer first
-                    let backlog: Vec<u8> = rb.lock()
-                        .map(|r| r.iter().copied().collect())
-                        .unwrap_or_default();
-                    if !backlog.is_empty() {
-                        if stx.write_all(&backlog).await.is_err() { return; }
-                    }
-                    // Then live stream
-                    loop {
-                        match brx.recv().await {
-                            Ok(data) => { if stx.write_all(&data).await.is_err() { break; } }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(_) => break,
-                        }
-                    }
-                });
-
-                // Socket input -> PTY
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 256];
-                    loop {
-                        match srx.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => { let _ = wtx.send(buf[..n].to_vec()); }
-                        }
-                    }
-                });
-            }
-        });
-    }
+    attach_console(&mut cmd, &id)?;
 
     let mut child = cmd.spawn()
         .with_context(|| format!("spawning {VMM_BINARY}"))?;
@@ -582,7 +432,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     state.pid        = Some(pid);
     state.power_state = "Running".to_string();
     state.launched_at = Some(Utc::now());
-    state.pty        = Some(format!("{STATE_DIR}/{id}.pty"));
+    state.pty        = None;
     state.started_at = Some(Utc::now());
     // Extract IP from ip_config
     if !ip_config.is_empty() {
@@ -673,115 +523,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
 
-    let vm_dir   = format!("/var/lib/caiman/vms/{id}");
-    let log_path = format!("{vm_dir}/console.log");
-    let err_path = format!("{STATE_DIR}/{id}.vmm.log");
-    let log_stderr = std::fs::File::create(&err_path)?;
-
-    let pty_master = std::fs::OpenOptions::new()
-        .read(true).write(true)
-        .open("/dev/ptmx")
-        .context("opening /dev/ptmx")?;
-
-    unsafe {
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&pty_master);
-        libc::grantpt(fd);
-        libc::unlockpt(fd);
-        let slave_name = std::ffi::CStr::from_ptr(libc::ptsname(fd)).to_str().unwrap_or("").to_string();
-        std::fs::write(&log_path, format!("PTY:{}
-", slave_name))?;
-        let pty_link = format!("{STATE_DIR}/{id}.pty");
-        let _ = std::fs::remove_file(&pty_link);
-        let _ = std::os::unix::fs::symlink(&slave_name, &pty_link);
-    }
-
-    let pty_slave = {
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&pty_master);
-        let slave_name = unsafe {
-            std::ffi::CStr::from_ptr(libc::ptsname(fd)).to_str().unwrap_or("/dev/null").to_string()
-        };
-        std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(&slave_name)
-            .unwrap_or_else(|_| std::fs::File::create("/dev/null").unwrap())
-    };
-    let pty_slave2 = pty_slave.try_clone()?;
-    cmd.stdout(pty_slave).stderr(log_stderr).stdin(pty_slave2).kill_on_drop(false).process_group(0);
-    unsafe {
-        cmd.pre_exec(|| {
-            // Become session leader, detach from controlling terminal
-            libc::setsid();
-            // Ignore SIGHUP from parent
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            // Ignore TTY signals so we don't get stopped on background read/write
-            libc::signal(libc::SIGTTIN, libc::SIG_IGN);
-            libc::signal(libc::SIGTTOU, libc::SIG_IGN);
-            Ok(())
-        })
-    };
-
-    // Console socket bridge
-    {
-        use std::os::unix::io::IntoRawFd;
-        let pty_fd = pty_master.into_raw_fd();
-        let sock_path = format!("{vm_dir}/console.sock");
-        let _ = std::fs::remove_file(&sock_path);
-
-        let (bcast_tx, _) = tokio::sync::broadcast::channel::<Vec<u8>>(256);
-        let bcast_tx_reader = bcast_tx.clone();
-        let ringbuf: Arc<Mutex<std::collections::VecDeque<u8>>> =
-            Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(65536)));
-        let ringbuf_writer = Arc::clone(&ringbuf);
-        let (write_tx, write_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            loop {
-                let n = unsafe { libc::read(pty_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-                if n <= 0 { break; }
-                let chunk = &buf[..n as usize];
-                if let Ok(mut rb) = ringbuf_writer.lock() {
-                    for &b in chunk { if rb.len() >= 65536 { rb.pop_front(); } rb.push_back(b); }
-                }
-                let _ = bcast_tx_reader.send(chunk.to_vec());
-            }
-        });
-        std::thread::spawn(move || {
-            for data in write_rx {
-                unsafe { libc::write(pty_fd, data.as_ptr() as *const libc::c_void, data.len()); }
-            }
-        });
-        tokio::spawn(async move {
-            use tokio::net::UnixListener;
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let Ok(listener) = UnixListener::bind(&sock_path) else { return };
-            loop {
-                let Ok((stream, _)) = listener.accept().await else { break };
-                let (mut srx, mut stx) = tokio::io::split(stream);
-                let mut brx = bcast_tx.subscribe();
-                let wtx = write_tx.clone();
-                let rb = Arc::clone(&ringbuf);
-                tokio::spawn(async move {
-                    let backlog: Vec<u8> = rb.lock().map(|r| r.iter().copied().collect()).unwrap_or_default();
-                    if !backlog.is_empty() { if stx.write_all(&backlog).await.is_err() { return; } }
-                    loop {
-                        match brx.recv().await {
-                            Ok(data) => { if stx.write_all(&data).await.is_err() { break; } }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(_) => break,
-                        }
-                    }
-                });
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 256];
-                    loop {
-                        match srx.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => { let _ = wtx.send(buf[..n].to_vec()); }
-                        }
-                    }
-                });
-            }
-        });
-    }
+    attach_console(&mut cmd, id)?;
 
     let mut child = cmd.spawn().with_context(|| format!("spawning {VMM_BINARY}"))?;
     let pid = child.id().unwrap_or(0);
@@ -792,7 +534,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     state.power_state = "Running".to_string();
     state.launched_at = Some(Utc::now());
     state.started_at  = Some(Utc::now());
-    state.pty         = Some(format!("{STATE_DIR}/{id}.pty"));
+    state.pty         = None;
     state.node_name   = node_name.to_string();
     state.save()?;
 
@@ -869,6 +611,47 @@ pub fn delete_vm(id: &str) -> Result<()> {
         std::fs::remove_file(&log)?;
     }
     info!("VM {id} deleted");
+    Ok(())
+}
+
+/// Where the VMM serves a VM's serial console (`--console-sock`).
+pub fn console_sock_path(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/console.sock")
+}
+
+/// Options that make the VMM itself serve and log the serial console, and
+/// the process settings every VMM is started with.
+///
+/// The console belongs to the VMM, not to this program: it outlives a
+/// restart of the API, and the bytes are not passed through a terminal that
+/// would echo them and turn carriage returns into line feeds.
+fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
+    let vm_dir = format!("/var/lib/caiman/vms/{id}");
+    std::fs::create_dir_all(&vm_dir).with_context(|| format!("creating {vm_dir}"))?;
+    let err_path = format!("{STATE_DIR}/{id}.vmm.log");
+    let log_stderr = std::fs::File::create(&err_path).with_context(|| format!("creating vmm log {err_path}"))?;
+
+    // What an earlier version left here was a note, not a log.
+    let log_path = format!("{vm_dir}/console.log");
+    if std::fs::read(&log_path).is_ok_and(|old| old.starts_with(b"PTY:")) {
+        let _ = std::fs::remove_file(&log_path);
+    }
+
+    cmd.arg("--console-sock").arg(console_sock_path(id))
+        .arg("--console-log").arg(&log_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log_stderr)
+        .kill_on_drop(false)
+        .process_group(0);
+    unsafe {
+        cmd.pre_exec(|| {
+            // Its own session, so that nothing sent to ours reaches it.
+            libc::setsid();
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        })
+    };
     Ok(())
 }
 
