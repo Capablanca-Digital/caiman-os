@@ -1,0 +1,20 @@
+[package]
+name        = "caiman-cluster"
+version     = "0.1.0"
+edition     = "2021"
+license     = "Apache-2.0"
+description = "Cluster membership and replicated state for Caimán nodes"
+
+[dependencies]
+openraft    = { version = "0.10", features = ["serde", "type-alias"] }
+openraft-rt-tokio = "0.10"
+tokio       = { version = "1", features = ["full"] }
+futures     = "0.3"
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+axum        = { version = "0.7" }
+reqwest     = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+anyhow      = "1"
+tracing     = "0.1"
+
+[dev-dependencies]

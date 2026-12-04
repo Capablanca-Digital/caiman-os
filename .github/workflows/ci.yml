@@ -30,6 +30,8 @@ jobs:
             pkg: caiman-cni
           - crate: bridge
             pkg: caiman-bridge
+          - crate: cluster
+            pkg: caiman-cluster
           - crate: drs
             pkg: caiman-drs
           - crate: bts
