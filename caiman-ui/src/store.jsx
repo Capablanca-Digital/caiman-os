@@ -109,7 +109,8 @@ function normalizeNode(n, idx) {
   const diskUsed  = pick(n, 'diskUsedGib', 'disk_used_gib') || 0
   return {
     id:     n.id       || `n${idx+1}`,
-    name:   n.hostname || n.name || `node-${idx+1}`,
+    // A member that cannot be asked its name is listed by its address.
+    name:   String(n.hostname || n.name || `node-${idx+1}`).replace(/^https?:\/\//, ''),
     ip:     n.ip       || '—',
     cpu:    pick(n, 'cpuUsagePct', 'cpu_usage_pct', 'cpu') || 0,
     mem:    memTotal ? (memUsed / memTotal) * 100 : (pick(n, 'mem_usage_pct', 'mem') || 0),
@@ -124,6 +125,11 @@ function normalizeNode(n, idx) {
     status: (n.status || 'HEALTHY').toUpperCase(),
     gpu:    n.gpu || false,
     uptime: fmtUptime(pick(n, 'uptimeSecs', 'uptime_secs')) ,
+    // Present only on a node that is a member of a cluster.
+    clusterId: n.clusterId || null,
+    addr:   n.clusterAddr || null,
+    leader: !!n.leader,
+    voter:  n.voter !== false,
   }
 }
 
@@ -167,6 +173,8 @@ export function AppProvider({ children }) {
   const [history, setHistory]     = useState([])
   const [lastUpdated, setLastUpdated] = useState(null)
   const [unreachable, setUnreachable] = useState(false)
+  // Who is in the cluster and who leads; null on a node that is in none.
+  const [membership, setMembership] = useState(null)
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
   const [tenants]                 = useState(INITIAL_TENANTS)
   const [alerts, setAlerts]       = useState(INITIAL_ALERTS)
@@ -210,14 +218,20 @@ export function AppProvider({ children }) {
     const cluster = getActiveCluster()
     if (!cluster) { setIsLive(false); return }
 
-    const [clusterData, vmsData] = await Promise.all([
+    const [clusterData, vmsData, nodesData, membersData] = await Promise.all([
       clusterFetch('/api/cluster'),
       clusterFetch('/api/vms'),
+      clusterFetch('/api/nodes'),
+      clusterFetch('/api/cluster/members'),
     ])
 
     setUnreachable(!clusterData && !vmsData)
-    if (clusterData?.nodes) {
-      const list = clusterData.nodes.map(normalizeNode)
+    setMembership(membersData?.clustered ? membersData.status : null)
+    // /api/nodes lists every member of a cluster; /api/cluster only knows
+    // the node that was asked.
+    const rawNodes = Array.isArray(nodesData) && nodesData.length ? nodesData : clusterData?.nodes
+    if (rawNodes) {
+      const list = rawNodes.map(normalizeNode)
       setNodes(list)
       setIsLive(true)
       setLastUpdated(new Date())
@@ -282,7 +296,7 @@ export function AppProvider({ children }) {
 
   return (
     <AppContext.Provider value={{
-      nodes, vms, snapshots, tenants, alerts, apiKeys, backups, gpus,
+      nodes, membership, vms, snapshots, tenants, alerts, apiKeys, backups, gpus,
       view, setView, toast, showToast, isLive, history, lastUpdated, unreachable,
       deleteVM, stopVM, startVM, migrateVM, createSnapshot,
       deleteSnapshot, revokeKey, toggleAlert, migrating,
