@@ -180,12 +180,26 @@ async fn delete_vm_h(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
+/// The end of the serial console log the VMM keeps, oldest line first.
 async fn vm_logs(Path(id): Path<String>) -> impl IntoResponse {
-    let path = format!("/var/run/caiman/{id}.log");
-    match std::fs::read_to_string(&path) {
-        Ok(c)  => { let lines: Vec<&str> = c.lines().rev().take(200).collect(); ok(lines).into_response() }
-        Err(_) => ok(Vec::<String>::new()).into_response(),
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 * 1024;
+    if id.contains('/') || id.contains("..") {
+        return ok(Vec::<String>::new()).into_response();
     }
+    let mut tail = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(format!("/var/lib/caiman/vms/{id}/console.log")) {
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = file.seek(SeekFrom::Start(len.saturating_sub(TAIL)));
+        let _ = file.take(TAIL).read_to_end(&mut tail);
+    }
+    let text = String::from_utf8_lossy(&tail);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if tail.len() as u64 == TAIL && !lines.is_empty() {
+        lines.remove(0); // cut mid-line
+    }
+    let from = lines.len().saturating_sub(200);
+    ok(lines[from..].to_vec()).into_response()
 }
 
 async fn get_nodes_real() -> Json<Value> {
@@ -347,7 +361,7 @@ async fn handle_console(mut socket: axum::extract::ws::WebSocket, id: String) {
     use axum::extract::ws::Message;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let sock_path = format!("/var/lib/caiman/vms/{id}/console.sock");
+    let sock_path = vm::runner::console_sock_path(&id);
 
     let stream = match tokio::net::UnixStream::connect(&sock_path).await {
         Ok(s) => s,
