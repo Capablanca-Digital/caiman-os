@@ -209,6 +209,12 @@ pub struct CreateVmRequest {
     pub labels:    Option<HashMap<String, String>>,
     /// Network mode: "nat" (default) | "bridge" | "none"
     pub net_mode:  Option<String>,
+    /// Let the guest run virtual machines of its own (a Caimán node inside a
+    /// VM, for instance). Off unless asked for.
+    pub nested_virt: Option<bool>,
+    /// Grow the VM's disk to this many GiB after cloning it from the base
+    /// image. Never shrinks it. 4096 at most.
+    pub disk_gib:  Option<u64>,
 }
 
 // ── CNI integration ───────────────────────────────────────────────────────
@@ -320,6 +326,18 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     let uplink  = req.uplink.clone().unwrap_or_else(detect_uplink);
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
 
+    let nested_virt = req.nested_virt.unwrap_or(false);
+    if let Some(gib) = req.disk_gib {
+        if gib == 0 || gib > 4096 {
+            anyhow::bail!("diskGib must be between 1 and 4096");
+        }
+        // Only a disk of the VM's own: the shared fallback image is not ours to resize.
+        match disk.as_deref() {
+            Some(path) if path.starts_with(&format!("/var/lib/caiman/vms/{id}/")) => VmState::grow_disk(path, gib)?,
+            _ => anyhow::bail!("diskGib needs a disk of the VM's own (a base image)"),
+        }
+    }
+
     let mac = mac_for(&id);
 
     // 1. Setup network via CNI
@@ -345,7 +363,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         net_model:     net_model.clone(),
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
-        disk_size_gib: None,
+        disk_size_gib: req.disk_gib,
         volumes:       vec![],
         ip:            None,
         tap:           Some(tap_name.clone()),
@@ -357,6 +375,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         hypervisor:    "caiman-vmm".to_string(),
         zone: "caiman-zone-1".to_string(),
         autostart:     false,
+        nested_virt,
         project_id:    None,
         user_id:       None,
         security_groups: vec![],
@@ -419,6 +438,9 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
+    if nested_virt {
+        cmd.arg("--nested-virt");
+    }
 
     attach_console(&mut cmd, &id)?;
 
@@ -522,6 +544,9 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
+    if state.nested_virt {
+        cmd.arg("--nested-virt");
+    }
 
     attach_console(&mut cmd, id)?;
 
