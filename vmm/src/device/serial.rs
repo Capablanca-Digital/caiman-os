@@ -42,7 +42,12 @@ pub struct Serial {
     /// input is never overwritten, however fast it arrives.
     rx_queue:   VecDeque<u8>,
     pub irqfd:  Option<Arc<EventFd>>,
+    /// Register accesses since the last report: [register][0 = read, 1 = write].
+    accesses:   [[u32; 2]; 8],
 }
+
+/// A guest that hammers the UART shows up in the log every this many accesses.
+const REPORT_EVERY: u32 = 500_000;
 
 impl Serial {
     pub fn new() -> Self {
@@ -61,6 +66,7 @@ impl Serial {
             output: Vec::new(),
             rx_queue: VecDeque::new(),
             irqfd: None,
+            accesses: [[0; 2]; 8],
         }
     }
 
@@ -85,6 +91,7 @@ impl Serial {
     /// Input from the host side (stdin / PTY). Bytes are handed to the guest
     /// one at a time, each only after the previous one has been read.
     pub fn enqueue_rx(&mut self, bytes: &[u8]) {
+        tracing::debug!("serial: {} byte(s) from the host: {:02x?}", bytes.len(), &bytes[..bytes.len().min(32)]);
         let room = RX_QUEUE_MAX.saturating_sub(self.rx_queue.len());
         self.rx_queue.extend(bytes.iter().take(room));
         self.load_rx();
@@ -101,8 +108,24 @@ impl Serial {
         }
     }
 
+    /// Count a register access; every so often say where they go. Ordinary
+    /// console use is far below the threshold, a guest stuck polling is not.
+    fn count(&mut self, reg: u16, write: bool) {
+        let Some(slot) = self.accesses.get_mut(reg as usize) else { return };
+        slot[write as usize] += 1;
+        let total: u32 = self.accesses.iter().flatten().sum();
+        if total >= REPORT_EVERY {
+            tracing::debug!(
+                "serial: {total} accesses, [read, write] by register 0..7: {:?}; ier={:#04x} iir={:#04x} lsr={:#04x} lcr={:#04x} mcr={:#04x} queued={}",
+                self.accesses, self.ier, self.iir, self.lsr, self.lcr, self.mcr, self.rx_queue.len()
+            );
+            self.accesses = [[0; 2]; 8];
+        }
+    }
+
     pub fn write_port(&mut self, port: u16, data: u8) {
         let reg = port - SERIAL_BASE;
+        self.count(reg, true);
         match reg {
             0 => {
                 if self.dlab {
@@ -136,6 +159,7 @@ impl Serial {
 
     pub fn read_port(&mut self, port: u16) -> u8 {
         let reg = port - SERIAL_BASE;
+        self.count(reg, false);
         match reg {
             0 => {
                 if self.dlab { self.dll }
