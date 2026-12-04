@@ -33,3 +33,5 @@ ring         = "0.17"
 caiman-bridge = { path = "../bridge", default-features = false }
 caiman-cluster = { path = "../cluster" }
 tower = { version = "0.5", features = ["util"] }
+# The console bundle, compiled into the binary.
+include_dir = "0.7"
