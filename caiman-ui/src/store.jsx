@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext } from 'react'
-import { getActiveCluster, loadClusters, saveClusters } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, loadClusters, saveClusters, signOut } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
 export function useApp() { return useContext(AppContext) }
@@ -84,6 +84,9 @@ async function clusterFetch(path) {
       headers: { Authorization: `Bearer ${cluster.token}` },
       signal: AbortSignal.timeout(8000),
     })
+    // The node no longer accepts this token (it expired, or the node's
+    // signing key changed): an empty console would hide that, so leave.
+    if (res.status === 401) { signOut(true); return null }
     if (!res.ok) return null
     return res.json()
   } catch { return null }

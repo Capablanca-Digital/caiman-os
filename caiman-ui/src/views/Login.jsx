@@ -7,7 +7,7 @@ const API_URL = window.location.hostname.endsWith('caimanos.com')
   ? 'https://api.caimanos.com'
   : window.location.origin
 
-export default function Login({ onLogin }) {
+export default function Login({ onLogin, notice = '' }) {
   const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
   const [error, setError]       = useState('')
@@ -73,6 +73,10 @@ export default function Login({ onLogin }) {
                 borderRadius: 8, padding: '10px 12px', color: '#fff', fontSize: 14,
                 outline: 'none', boxSizing: 'border-box' }} />
           </div>
+          {notice && !error && (
+            <div role="status" style={{ border: '1px solid var(--line2)', borderRadius: 8, padding: '10px 12px', color: 'var(--text)',
+              fontSize: 13, marginBottom: 16 }}>{notice}</div>
+          )}
           {error && (
             <div style={{ background: '#1f0a0a', border: '1px solid #7f1d1d',
               borderRadius: 8, padding: '10px 12px', color: 'var(--red)',

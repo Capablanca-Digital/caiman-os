@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { AppProvider, useApp } from './store.jsx'
 import Dashboard from './views/Dashboard.jsx'
 import VMs from './views/VMs.jsx'
@@ -7,7 +7,7 @@ import Import from './views/Import.jsx'
 import ClusterView from './views/ClusterView.jsx'
 import Planned, { PLANNED } from './views/Planned.jsx'
 import ClusterSidebarList from './components/clusters/ClusterSidebarList.jsx'
-import { getActiveCluster, decodeTokenInfo } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, signOut } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
 import Login from './views/Login.jsx'
 
@@ -137,6 +137,10 @@ function Layout() {
             <b>{who.name || 'signed in'}</b>
             <span>{admin ? 'Administrator' : 'Read-only'}{cluster?.name ? `, ${cluster.name}` : ''}</span>
           </div>
+          <button className="sh-theme sh-out" onClick={() => signOut()} aria-label="Sign out">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3M12.5 6.5L16 10l-3.5 3.5M16 10H8"/></svg>
+            <span>Sign out</span>
+          </button>
         </div>
 
         <div className="sh-view">
@@ -186,12 +190,12 @@ const SHELL_CSS = `
 .sh-title span { font-size: 15px; color: ${K.dim}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sh-where { margin-left: auto; font-size: 14.5px; color: ${K.dim}; }
 .sh-theme { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 14px; font-weight: 500; color: ${K.text}; background: transparent;
-  border: 1px solid ${K.line2}; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  border: 1px solid ${K.line2}; border-radius: 8px; padding: 6px 12px; cursor: pointer; white-space: nowrap; flex: none; }
 .sh-theme:hover { border-color: ${K.green}; }
 .sh-theme:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-user { text-align: right; line-height: 1.25; padding-left: 16px; border-left: 1px solid ${K.line}; }
+.sh-user { text-align: right; line-height: 1.25; padding-left: 16px; border-left: 1px solid ${K.line}; min-width: 0; white-space: nowrap; }
 .sh-user b { display: block; font-weight: 600; font-size: 15px; }
-.sh-user span { font-size: 13px; color: ${K.dim}; }
+.sh-user span { display: block; font-size: 13px; color: ${K.dim}; overflow: hidden; text-overflow: ellipsis; }
 .sh-view { flex: 1; overflow: hidden; }
 .sh-toast { position: fixed; bottom: 20px; right: 20px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 8px; padding: 10px 16px; font-size: 14.5px; color: ${K.text}; box-shadow: var(--shadow); z-index: 1000; animation: fadeIn 0.2s ease; }
 
@@ -201,7 +205,7 @@ const SHELL_CSS = `
   .sh-open .sh-side { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.6); }
   .sh-menu { display: inline-flex; }
   .sh-top { padding: 0 16px; gap: 12px; }
-  .sh-title span, .sh-where, .sh-theme span { display: none; }
+  .sh-title span, .sh-where, .sh-theme span, .sh-user span { display: none; }
   .sh-title { margin-right: auto; }
   .sh-theme { padding: 6px; }
   }
@@ -210,7 +214,13 @@ const SHELL_CSS = `
 
 export default function App() {
   const [authed, setAuthed] = useState(!!getActiveCluster())
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />
+  const [expired, setExpired] = useState(false)
+  useEffect(() => {
+    const left = (e) => { setExpired(!!e.detail?.expired); setAuthed(false) }
+    window.addEventListener('caiman:signed-out', left)
+    return () => window.removeEventListener('caiman:signed-out', left)
+  }, [])
+  if (!authed) return <Login onLogin={() => { setExpired(false); setAuthed(true) }} notice={expired ? 'Your session ended. Sign in again.' : ''} />
 
   return (
     <AppProvider>

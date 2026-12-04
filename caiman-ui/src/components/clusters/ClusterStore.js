@@ -19,6 +19,15 @@ export function removeCluster(id) {
   saveClusters(loadClusters().filter(c => c.id !== id));
   if (getActiveClusterId() === id) setActiveCluster(null);
 }
+/// End the session on this browser: forget the node's token and tell the
+/// app. `expired` is true when the node refused the token, false when the
+/// person asked to leave.
+export function signOut(expired = false) {
+  const id = getActiveClusterId();
+  if (!id) return;
+  removeCluster(id);
+  window.dispatchEvent(new CustomEvent('caiman:signed-out', { detail: { expired } }));
+}
 export function getActiveClusterId() { return localStorage.getItem(ACTIVE_KEY); }
 export function setActiveCluster(id) {
   if (id) localStorage.setItem(ACTIVE_KEY, id);
