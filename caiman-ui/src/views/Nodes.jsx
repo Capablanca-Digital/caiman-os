@@ -6,10 +6,11 @@ const bare = (text) => String(text || '').replace(/^https?:\/\//, '')
 
 // What the leader says about a member, in words.
 function standing(node, member) {
-  if (node.status === 'UNREACHABLE') return ['Unreachable', 'bad']
-  if (member?.responding === false) return ['Not answering', 'bad']
+  // Whether it is the leader that has lost it or this node that cannot
+  // reach it, the administrator's question is the same: is it working.
+  if (node.status === 'UNREACHABLE' || member?.responding === false) return ['Not responding', 'bad']
   if (member && !member.voter) return ['Joining', 'wait']
-  return ['Answering', 'good']
+  return ['Active', 'good']
 }
 
 export default function Nodes() {
@@ -25,7 +26,7 @@ export default function Nodes() {
   let summary
   if (!isLive) summary = 'No node connected.'
   else if (!membership) summary = 'This node is not part of a cluster.'
-  else if (!membership.hasQuorum) summary = `${rows.length} members. No majority reachable.`
+  else if (!membership.hasQuorum) summary = `${rows.length} members. No majority active.`
   else summary = `${rows.length} ${rows.length === 1 ? 'member' : 'members'}${leader ? `, led by ${bare(leader.name)}` : ', no leader yet'}.`
 
   return (
@@ -41,13 +42,13 @@ export default function Nodes() {
 
       {membership && !membership.hasQuorum && (
         <p className="nd-alert" role="alert">
-          Fewer than {needed} of {voters} members are reachable. Nothing in the cluster can be changed
+          Fewer than {needed} of {voters} members are active. Nothing in the cluster can be changed
           until {needed} are running again. Virtual machines that are running keep running.
         </p>
       )}
       {membership && membership.hasQuorum && down > 0 && (
         <p className="nd-warn" role="status">
-          {down} {down === 1 ? 'member is' : 'members are'} not answering. The cluster still has a
+          {down} {down === 1 ? 'member is' : 'members are'} not responding. The cluster still has a
           majority{voters - down === needed ? ', but cannot lose another member.' : '.'}
         </p>
       )}
