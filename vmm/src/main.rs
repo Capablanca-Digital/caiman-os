@@ -11,6 +11,7 @@ use tracing::{info, warn};
 
 mod acpi;
 mod cmdline;
+mod console;
 mod device;
 mod ebpf;
 mod kvm;
@@ -95,6 +96,18 @@ struct Args {
     /// End the VM when the guest asks for a reset instead of restarting it.
     #[arg(long)]
     no_reboot: bool,
+
+    /// Serve the serial console on this Unix socket instead of on standard
+    /// input and output. Whoever connects gets the recent output and then
+    /// talks to the guest, byte for byte. The socket lasts as long as the VM:
+    /// through guest resets, and whatever happens to the program that
+    /// started it.
+    #[arg(long)]
+    console_sock: Option<std::path::PathBuf>,
+
+    /// With --console-sock: also append the serial output to this file.
+    #[arg(long, requires = "console_sock")]
+    console_log: Option<std::path::PathBuf>,
 }
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
@@ -191,13 +204,18 @@ extern "C" fn forward_signal(signal: libc::c_int) {
 /// that died with SIGKILL partway through the exec, depending on timing,
 /// with vCPU and device threads still alive. Here the worker ends like any
 /// other process and nothing of it is carried over.
-fn supervise(vm_id: &str) -> Result<()> {
+fn supervise(vm_id: &str, console_sock: Option<&std::path::Path>, console_log: Option<&std::path::Path>) -> Result<()> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::sync::atomic::Ordering::SeqCst;
 
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
         unsafe { libc::signal(signal, forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
+
+    let mut console = match console_sock {
+        Some(sock) => Some(console::Console::open(sock, console_log)?),
+        None => None,
+    };
 
     let mut streak = 0;
     loop {
@@ -217,13 +235,31 @@ fn supervise(vm_id: &str) -> Result<()> {
                 Ok(())
             });
         }
+        if let Some(console) = &console {
+            let (stdin, stdout) = console.worker_stdio()?;
+            command.stdin(stdin).stdout(stdout);
+        }
         let mut worker = command.spawn().context("starting the VM worker process")?;
         WORKER_PID.store(worker.id() as i32, SeqCst);
         match PENDING_SIGNAL.swap(0, SeqCst) {
             0 => {}
             signal => unsafe { libc::kill(worker.id() as i32, signal); },
         }
-        let status = worker.wait();
+        let status = match console.as_mut() {
+            None => worker.wait(),
+            // Serve the console while the worker runs, looking in on it
+            // between rounds.
+            Some(console) => loop {
+                match worker.try_wait() {
+                    Ok(None) => console.pump(100),
+                    Ok(Some(status)) => {
+                        console.pump(0); // whatever it printed last
+                        break Ok(status);
+                    }
+                    Err(e) => break Err(e),
+                }
+            },
+        };
         WORKER_PID.store(0, SeqCst);
         let status = status.context("waiting for the VM worker process")?;
 
@@ -244,9 +280,13 @@ fn supervise(vm_id: &str) -> Result<()> {
                 return Ok(());
             }
             AfterWorker::Exit(0) => return Ok(()),
-            AfterWorker::Exit(code) => std::process::exit(code),
+            AfterWorker::Exit(code) => {
+                drop(console); // exit() runs no destructors; this removes the socket
+                std::process::exit(code)
+            }
             AfterWorker::Signal(signal) => {
                 remove_vm_state(vm_id);
+                drop(console);
                 unsafe {
                     libc::signal(signal, libc::SIG_DFL);
                     libc::raise(signal);
@@ -278,9 +318,10 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let args = Args::parse();
-    // With --no-reboot nothing is ever restarted, so there is nothing to supervise.
-    if !args.no_reboot && std::env::var_os(WORKER_ENV).is_none() {
-        return supervise(&args.vm_id);
+    // With --no-reboot nothing is ever restarted, so there is nothing to
+    // supervise, unless the console is served from here.
+    if (!args.no_reboot || args.console_sock.is_some()) && std::env::var_os(WORKER_ENV).is_none() {
+        return supervise(&args.vm_id, args.console_sock.as_deref(), args.console_log.as_deref());
     }
     // Started through /proc/self/exe the kernel names the process "exe";
     // tools that look processes up by name expect "caiman-vmm".
