@@ -246,6 +246,7 @@ impl E1000State {
 
     fn raise_irq_if_pending(&self) {
         if self.irq_pending() {
+            tracing::trace!("e1000: interrupt raised, icr={:#x} ims={:#x}", self.icr, self.ims);
             let _ = self.irqfd.write(1);
         }
     }
@@ -264,7 +265,10 @@ impl E1000State {
         }
         match reg {
             STATUS => STATUS_VALUE,
-            ICR => std::mem::take(&mut self.icr), // reading acknowledges
+            ICR => {
+                tracing::trace!("e1000: ICR read {:#x} (ims={:#x})", self.icr, self.ims);
+                std::mem::take(&mut self.icr) // reading acknowledges
+            }
             IMS => self.ims,
             EECD => self.read_eecd(),
             r if STATS.contains(&r) => 0,
@@ -283,8 +287,15 @@ impl E1000State {
                 if val & CTRL_RST != 0 {
                     self.reset();
                 } else {
+                    // The link comes up when the driver first asks for it. A
+                    // driver also rewrites CTRL, with the bit still set, while
+                    // it handles a link change: reporting another change each
+                    // time keeps it handling link changes for ever, and the
+                    // guest's network stack restarting the interface.
+                    let was_up = self.get(CTRL) & CTRL_SLU != 0;
                     self.set(CTRL, val);
-                    if val & CTRL_SLU != 0 {
+                    if val & CTRL_SLU != 0 && !was_up {
+                        tracing::trace!("e1000: link up reported (CTRL.SLU set)");
                         self.cause(ICR_LSC);
                     }
                 }
@@ -300,13 +311,23 @@ impl E1000State {
             }
             MDIC => self.write_mdic(val),
             ICR => self.icr &= !val,
-            ICS => self.cause(val),
+            ICS => {
+                tracing::trace!("e1000: ICS <- {val:#x}");
+                self.cause(val)
+            }
             IMS => {
+                tracing::trace!("e1000: IMS <- {val:#x}");
                 self.ims |= val;
                 self.raise_irq_if_pending();
             }
-            IMC => self.ims &= !val,
+            IMC => {
+                tracing::trace!("e1000: IMC <- {val:#x}");
+                self.ims &= !val;
+            }
             RDH | RDT | TDH | TDT => {
+                if reg == RDT {
+                    tracing::trace!("e1000: RDT <- {} (rdh={})", val & 0xFFFF, self.get(RDH));
+                }
                 self.set(reg, val & 0xFFFF);
                 return reg == RDT || reg == TDT;
             }
@@ -375,6 +396,7 @@ impl E1000State {
                 // link then comes (back) up.
                 self.phy[0] = data & !(0x8000 | 0x0200);
                 if data & (0x8000 | 0x0200) != 0 {
+                    tracing::trace!("e1000: link change reported (PHY control <- {data:#06x})");
                     self.icr |= ICR_LSC;
                 }
             } else if !PHY_READ_ONLY.contains(&reg) {
@@ -428,6 +450,7 @@ impl E1000State {
     /// Store one frame from the wire. Returns false if it was not delivered.
     pub fn receive(&mut self, mem: &GuestMemory, frame: &[u8]) -> bool {
         if self.get(RCTL) & RCTL_EN == 0 || frame.len() < 14 || !self.accepts(frame) {
+            tracing::trace!("e1000: frame of {} bytes not for the guest (rctl={:#x})", frame.len(), self.get(RCTL));
             return false;
         }
         let mut data = frame.to_vec();
@@ -443,6 +466,7 @@ impl E1000State {
         let need = data.len().div_ceil(size) as u32;
         let free = if n == 0 { 0 } else { (self.get(RDT) + n - self.get(RDH)) % n };
         if free < need {
+            tracing::trace!("e1000: no room for a frame of {} bytes (rdh={} rdt={})", frame.len(), self.get(RDH), self.get(RDT));
             self.cause(ICR_RXO);
             return false;
         }
@@ -464,6 +488,7 @@ impl E1000State {
             }
             self.set(RDH, (head + 1) % n);
         }
+        tracing::trace!("e1000: received {} bytes, rdh={} rdt={}", frame.len(), self.get(RDH), self.get(RDT));
         self.cause(ICR_RXT0);
         true
     }
@@ -479,6 +504,7 @@ impl E1000State {
         let base = (self.get(TDBAH) as u64) << 32 | self.get(TDBAL) as u64;
         let n = self.get(TDLEN) / DESC as u32;
         let mut causes = 0;
+        let mut took_any = false;
         // At most one lap: a guest cannot keep us here by chasing its tail.
         for _ in 0..n {
             let head = self.get(TDH);
@@ -490,6 +516,7 @@ impl E1000State {
                 warn!("e1000: transmit ring is not in guest memory");
                 break;
             };
+            took_any = true;
             self.tx_descriptor(mem, &raw, &mut frames);
             let lower = u32::from_le_bytes(raw[8..12].try_into().unwrap());
             if lower & TXD_RS != 0 {
@@ -498,10 +525,14 @@ impl E1000State {
             }
             self.set(TDH, (head + 1) % n);
         }
-        if n != 0 && self.get(TDH) == self.get(TDT) {
+        // "Queue empty" is news only when this pass emptied it: the worker
+        // also comes through here for every received frame, and telling the
+        // guest each time would interrupt it for nothing.
+        if took_any && self.get(TDH) == self.get(TDT) {
             causes |= ICR_TXQE;
         }
         if causes != 0 {
+            tracing::trace!("e1000: sent {} frame(s), tdh={} tdt={}", frames.len(), self.get(TDH), self.get(TDT));
             self.cause(causes);
         }
         frames
@@ -1038,6 +1069,22 @@ mod tests {
         assert_eq!(r.st.read(MDIC) & 0x24, 0x24, "link up, autonegotiation complete");
         r.st.write(MDIC, 2 << 26 | 5 << 21 | 2 << 16);
         assert_ne!(r.st.read(MDIC) & 1 << 30, 0, "error for an absent PHY");
+    }
+
+    #[test]
+    fn the_link_comes_up_once_however_often_ctrl_is_rewritten() {
+        let mut r = Rig::new();
+        r.st.write(IMS, ICR_LSC);
+        r.st.write(CTRL, CTRL_SLU);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, ICR_LSC, "the driver asked for the link");
+        // What a driver does while handling that change.
+        r.st.write(CTRL, CTRL_SLU | 1); // full duplex, link still asked for
+        r.st.write(CTRL, CTRL_SLU | 1);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, 0, "no further change to report");
+        // Dropping the link and asking again is a change.
+        r.st.write(CTRL, 0);
+        r.st.write(CTRL, CTRL_SLU);
+        assert_eq!(r.st.read(ICR) & ICR_LSC, ICR_LSC);
     }
 
     #[test]
