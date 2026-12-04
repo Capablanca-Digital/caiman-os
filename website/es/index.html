@@ -104,7 +104,7 @@ h2 { font-size: clamp(30px, 3.8vw, 46px); line-height: 1.1; font-weight: 700; le
 .ledger li span { color: var(--dim); font-size: 17px; }
 
 /* Guests */
-.guests { display: grid; grid-template-columns: repeat(3, 1fr); max-width: 860px; gap: 0; margin-top: 36px; border-top: 1px solid var(--line2); border-left: 1px solid var(--line2); }
+.guests { display: grid; grid-template-columns: repeat(4, 1fr); max-width: 980px; gap: 0; margin-top: 36px; border-top: 1px solid var(--line2); border-left: 1px solid var(--line2); }
 .guests li { padding: 16px 18px; border-right: 1px solid var(--line2); border-bottom: 1px solid var(--line2); background: var(--panel); }
 .guests b { display: block; font-weight: 700; }
 .guests span { font-size: 16px; color: var(--dim); }
@@ -214,28 +214,30 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>En qué punto está</h2>
-      <p class="intro">Un nodo ejecuta bien máquinas virtuales. Todo lo que necesita más de un nodo está todavía por hacer.</p>
+      <p class="intro">Un nodo ejecuta bien máquinas virtuales, Windows Server incluido. Tres nodos forman un clúster y se dan cuenta cuando uno de ellos se para. Volver a arrancar sus máquinas virtuales en otro nodo es lo que se está construyendo ahora.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Funciona hoy</h3>
           <ul>
             <li><b>Máquinas virtuales sin QEMU</b><span>Un monitor de unas 8.500 líneas de Rust, con ACPI, PCI, discos y red virtio, y una consola serie.</span></li>
             <li><b>Los sistemas invitados arrancan desde su propio disco</b><span>Una imagen de nube sin modificar arranca mediante firmware UEFI. Sin kernel especial y sin tocar la imagen.</span></li>
-            <li><b>Hardware para sistemas sin virtio</b><span>Un disco NVMe y una tarjeta de red Intel e1000 emulados. Probados con sistemas Linux.</span></li>
-            <li><b>Nombre, red y claves en el primer arranque</b><span>Entregados al sistema invitado con cloud-init.</span></li>
-            <li><b>Una API y una consola</b><span>Crear, arrancar, parar y borrar máquinas virtuales, y leer su consola. Contraseña de administrador para cambiar cualquier cosa, solo lectura para los demás.</span></li>
+            <li><b>Hardware para sistemas sin virtio</b><span>Un disco NVMe y una tarjeta de red Intel e1000 emulados. Linux y Windows Server funcionan sobre ellos con los controladores que ya traen.</span></li>
+            <li><b>Windows Server 2025</b><span>Arranca desde un disco importado, con su disco, su red y su propia consola de gestión por el puerto serie. Instalarlo desde una ISO todavía no es posible: hay que traerlo ya instalado.</span></li>
+            <li><b>Nombre, red y claves en el primer arranque</b><span>Entregados al sistema invitado con cloud-init. Un sistema que no lo lee recibe su dirección por DHCP, la misma que muestra la consola.</span></li>
+            <li><b>Una API y una consola</b><span>Crear, arrancar, parar y borrar máquinas virtuales, y trabajar en su consola serie desde el navegador. Contraseña de administrador para cambiar cualquier cosa, solo lectura para los demás.</span></li>
             <li><b>Un instalador</b><span>Una ISO convierte una máquina vacía en un nodo.</span></li>
-            <li><b>Discos de Proxmox y libvirt</b><span>Un disco qcow2 se convierte en uno que Caimán ejecuta: imágenes comprimidas, instantáneas y clones incluidos. Comprobado byte a byte con qemu-img.</span></li>
+            <li><b>Discos de Proxmox y libvirt</b><span>Un disco qcow2 se convierte en una máquina virtual en marcha con una sola llamada a la API: imágenes comprimidas, instantáneas y clones incluidos. La conversión está comprobada byte a byte contra qemu-img.</span></li>
+            <li><b>Un clúster de nodos</b><span>Tres o más nodos mantienen un único registro compartido y siguen adelante cuando uno de ellos se para. La consola muestra cuáles están activos y cuáles no responden. Probado con tres nodos en laboratorio.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Todavía no</h3>
           <ul>
-            <li><b>Sistemas Windows</b><span>No funcionan. El hardware emulado que necesitan ya está, y lo siguiente es una primera prueba de arranque.</span></li>
-            <li><b>Más de un nodo</b><span>Sin clúster, sin alta disponibilidad, sin migración en vivo, sin equilibrado.</span></li>
+            <li><b>Alta disponibilidad</b><span>El clúster sabe cuándo un nodo se para, pero todavía no vuelve a arrancar sus máquinas virtuales en otro. Hacen falta almacenamiento compartido y una forma segura de aislar el nodo caído. Es lo siguiente.</span></li>
+            <li><b>Migración en vivo y equilibrado</b><span>Sin empezar.</span></li>
             <li><b>Almacenamiento más allá de un fichero</b><span>Cada máquina virtual tiene un solo disco, un fichero en el nodo. Sin instantáneas y sin réplica.</span></li>
-            <li><b>Una consola gráfica</b><span>A los sistemas invitados se llega por la consola serie o por la red.</span></li>
-            <li><b>Importación desde la consola</b><span>La consola encuentra máquinas virtuales en otros hipervisores, pero todavía no las trae. Por ahora sus discos se convierten desde la línea de órdenes.</span></li>
+            <li><b>Una consola gráfica</b><span>A los sistemas invitados se llega por la consola serie o por la red. También a Windows, mediante la consola de gestión que ofrece por el puerto serie.</span></li>
+            <li><b>Importación desde la consola</b><span>La página de importación de la consola todavía no está conectada. Traer una máquina virtual es una llamada a la API, y antes hay que copiar su disco al nodo a mano.</span></li>
             <li><b>Mediciones de rendimiento</b><span>Ninguna publicada. Cuando las haya, estarán medidas sobre este código y se podrán reproducir.</span></li>
           </ul>
         </div>
@@ -254,8 +256,9 @@ footer a:hover { color: var(--text); }
         <li><b>Rocky Linux</b><span>8 y 9</span></li>
         <li><b>Oracle Linux</b><span>10</span></li>
         <li><b>FreeBSD</b><span>15.0</span></li>
+        <li><b>Windows Server</b><span>2025</span></li>
       </ul>
-      <p class="fine">Probados en un único host AMD, con dos CPU virtuales y 2 GiB de memoria. Rocky Linux 8 necesita la variante de compatibilidad del firmware, porque su cargador de arranque es anterior a una protección de memoria que el firmware actual exige.</p>
+      <p class="fine">Probados en un único host AMD, con dos CPU virtuales y 2 GiB de memoria. Rocky Linux 8 necesita la variante de compatibilidad del firmware, porque su cargador de arranque es anterior a una protección de memoria que el firmware actual exige. Windows Server 2025 se probó desde el disco de evaluación de Microsoft, con cuatro CPU virtuales y 8 GiB, después de activar su consola de gestión por el puerto serie.</p>
     </div>
   </section>
 
@@ -335,12 +338,12 @@ footer a:hover { color: var(--text); }
   <section class="band" id="roadmap">
     <div class="wrap">
       <h2>Lo que viene después</h2>
-      <p class="intro">En este orden. Los números de versión marcan compilaciones, no madurez, así que el plan está escrito por fases.</p>
+      <p class="intro">Los números de versión marcan compilaciones, no madurez, así que el plan está escrito por fases. El orden no es estricto: el clúster se ha adelantado.</p>
       <ol class="road">
-        <li class="now"><b>Fase 1, ahora</b><span>Terminar el nodo único: más de un disco por máquina virtual, volúmenes locales con instantáneas, el instalador sobre hardware físico, TLS para la consola.</span></li>
-        <li><b>Fase 2</b><span>Traer máquinas virtuales desde Proxmox y libvirt, apagadas.</span></li>
+        <li><b>Fase 1</b><span>Terminar el nodo único: más de un disco por máquina virtual, volúmenes locales con instantáneas, el instalador sobre hardware físico, TLS para la consola.</span></li>
+        <li><b>Fase 2</b><span>Traer máquinas virtuales desde Proxmox y libvirt, apagadas. Sus discos ya entran por la API. Falta ir a buscarlos al otro hipervisor.</span></li>
         <li><b>Fase 3</b><span>Lo mismo desde vSphere, y después desde Nutanix, OpenStack y Harvester.</span></li>
-        <li><b>Fase 4</b><span>Un clúster. Primero la alta disponibilidad, para que las máquinas virtuales de un nodo caído vuelvan a arrancar en otro. Después almacenamiento replicado, migración en vivo y equilibrado.</span></li>
+        <li class="now"><b>Fase 4, ahora</b><span>Un clúster. Los nodos ya forman uno y se dan cuenta de un miembro que se para. Lo siguiente es la alta disponibilidad, para que las máquinas virtuales de un nodo caído vuelvan a arrancar en otro. Después almacenamiento replicado, migración en vivo y equilibrado.</span></li>
         <li><b>Fase 5</b><span>Usuarios nominales con acceso mediante SPID, CIE y eIDAS, y registro de auditoría.</span></li>
         <li><b>Fase 6</b><span>Despliegue en autoservicio.</span></li>
       </ol>

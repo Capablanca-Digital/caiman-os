@@ -637,11 +637,12 @@ Phases:
 
 ### 7.4 Disk conversion
 
-Caiman Bridge uses qemu-img convert for format conversion and virt-v2v
-for Windows driver injection (Windows guests need virtio drivers added
-before they can boot on Caiman). These are shelled out to from
-caiman-bridge in the current design; long-term, a native Rust qcow2
-reader is a possibility.
+Caiman Bridge reads qcow2 with its own Rust reader and writes the raw
+disk the VMM takes; qemu-img is only the reference the result is checked
+against. VMDK and VHDX are not read yet. A Windows guest needs no driver
+injection: it boots on the emulated NVMe disk and e1000 card with the
+drivers it ships with. Before export it needs its serial management
+console turned on, because there is no graphical console.
 
 ### 7.5 Network mapping
 

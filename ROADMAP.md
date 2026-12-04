@@ -33,21 +33,26 @@ real state, and dates are directional, not commitments.
 | --- | --- |
 | caiman-vmm — KVM without QEMU: ACPI, PCI, virtio-blk / virtio-net, serial, SMBIOS | works |
 | Boots unmodified cloud images from their own disk through UEFI firmware (Debian 12/13, Ubuntu 22.04/24.04, AlmaLinux 9, Rocky 8/9, Oracle Linux 10, FreeBSD 15.0) | works |
-| Emulated NVMe disk and Intel e1000 card for guests without virtio drivers | works (Linux guests) |
+| Emulated NVMe disk and Intel e1000 card for guests without virtio drivers | works (Linux guests and Windows Server 2025) |
 | cloud-init seed: host name, network, credentials | works |
 | Guest reboot restarts the VM | works |
-| Windows guests | not working; first boot test pending |
-| caiman-api — REST + JWT + WebSocket, single-node lifecycle, administrator and read-only roles | works |
+| Windows Server 2025 | boots from an imported disk: disk, network, serial management console (SAC). No graphical console, no installation from an ISO |
+| DHCP on the node's bridge, with the address reserved for each VM | works |
+| caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, administrator and read-only roles | works |
+| Cluster — three or more nodes with one replicated record; a stopped member is detected; the console lists the nodes | works in a lab with three nodes; VMs are not in the shared record yet |
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
 | Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
-| Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console does not call the converter yet) |
+| Import — the API takes a qcow2 or raw disk copied to the node and creates the VM | works |
+| Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console's import page does not call the API yet) |
 | Distributed storage, live migration, DRS, micro-seg | scaffolding / skeleton |
-| HA / auto-failover | not started |
+| HA / auto-failover | in progress: membership and replicated state done; shared storage, fencing and the restart are next |
 
-The runtime exists and works on a single node. Everything above the single-node
-runtime needs implementation. That is what the phases below sequence.
+The runtime works on a single node, and nodes can form a cluster. What a
+cluster is for (restarting the virtual machines of a failed node, moving and
+balancing them) still needs implementation. That is what the phases below
+sequence. Phase 4 was brought forward and is being worked on now.
 
 ---
 
@@ -78,9 +83,15 @@ is solid.
 - [ ] Internal cleanup: unify `state.json` vocabulary, normalise per-VM file
       layout, unify component versions, repository hygiene. `caiman-microseg`
       does not build and has to be finished or removed from the workspace.
-- [ ] Windows guests: a first boot test of a Windows Server image on the
-      emulated NVMe and e1000 decides how far to take this. Open work beyond
-      it: graphical console, MSI-X, Hyper-V interfaces.
+- [x] Windows guests: Windows Server 2025, imported from Microsoft's
+      evaluation disk, boots on the emulated NVMe and e1000 with the drivers
+      it ships with and is managed over its serial console (SAC). Getting
+      there fixed three defects Linux tolerated: the firmware dropped the
+      FACS table, the serial port and clock were declared beside the PCI host
+      bridge instead of under it, and the e1000 reported a link change on
+      every control write.
+- [ ] Windows guests, open work: graphical console, a CD-ROM or second disk
+      to install from an ISO, MSI-X, virtio drivers, Hyper-V interfaces.
 
 **Outcome:** a single-node hypervisor that is honest, reproducible, and safe to
 hand to an evaluator.
@@ -92,9 +103,10 @@ hand to an evaluator.
 **Goal:** move real workloads off an existing hypervisor and onto Caimán, with a
 scheduled maintenance window.
 
-The discovery layer already calls real source APIs, and the converter reads
-the disks. What is missing is the part in between: nothing drives the
-converter from the API or the console yet.
+The discovery layer already calls real source APIs, the converter reads the
+disks, and the API turns a disk copied to the node into a running virtual
+machine. What is missing is the console's side and fetching the disk from
+the source.
 
 - [x] Convert qcow2 disks to the raw disk the VMM takes: compressed images,
       snapshot and clone chains, extended L2. Checked byte for byte against
@@ -102,8 +114,9 @@ converter from the API or the console yet.
       image, so a crafted image cannot pull other files of the node in.
 - [x] A converted disk boots: the official Debian 12 cloud image, converted
       from qcow2, reaches a login prompt.
-- [ ] An import entry point in the API: take an image, convert it, create the
-      virtual machine.
+- [x] An import entry point in the API: take an image, convert it, create the
+      virtual machine (`POST /api/imports`, with progress). Tested with a
+      Debian cloud image and with Windows Server 2025.
 - [ ] The console shows the real progress of an import. Today the transfer
       it shows is not real.
 - [ ] Fetch the disk from the source over SSH, with the host key verified.
@@ -144,8 +157,13 @@ is what lets someone trust a cluster with a real workload, and it does not
 need live migration. Balancing comes last: it is an optimisation and depends
 on live migration.
 
-- [ ] Cluster federation (3+ nodes; gossip + Raft consensus): membership,
-      shared VM state, quorum.
+- [x] Cluster membership and quorum (3+ nodes, Raft through the `openraft`
+      library): found a cluster, join it, a replicated key-value record, a
+      member that stops is detected, the console lists the nodes. Tested with
+      three nodes in a lab, including the loss and return of the leader.
+- [ ] Virtual machines in the shared record: which node owns each one, seen
+      from every node.
+- [ ] TLS between members. Today they share a secret sent in clear.
 - [ ] **HA / auto-failover**: VMs of a failed node restart on another one.
       Needs the VM's disk reachable from another node and fencing of the
       failed node. First version on shared storage (NFS), without live

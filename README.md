@@ -42,15 +42,17 @@ works today.
 | Component | State | Notes |
 |---|---|---|
 | **caiman-vmm** (KVM without QEMU) | works | ACPI, PCI, virtio-blk and virtio-net (MMIO and PCI), serial console, SMBIOS. Boots a prepared kernel directly or an unmodified disk through UEFI firmware (edk2). A guest reboot restarts the VM. One disk per VM, no graphical console. |
-| **Guests** | works | Reach a login prompt from their own unmodified disk: Debian 12 and 13, Ubuntu 22.04 and 24.04, AlmaLinux 9, Rocky Linux 8 and 9, Oracle Linux 10, FreeBSD 15.0. Rocky 8 needs the `compat` firmware variant. **Windows does not work yet.** |
-| **Compatibility devices** | works | Emulated NVMe disk and Intel e1000 network card, for guests without virtio drivers. Tested with Linux guests. |
+| **Guests** | works | Reach a login prompt from their own unmodified disk: Debian 12 and 13, Ubuntu 22.04 and 24.04, AlmaLinux 9, Rocky Linux 8 and 9, Oracle Linux 10, FreeBSD 15.0. Rocky 8 needs the `compat` firmware variant. **Windows Server 2025** boots from an imported disk (NVMe and e1000, the drivers it ships with), with disk, network and its serial management console (SAC); it cannot be installed from an ISO yet. |
+| **Compatibility devices** | works | Emulated NVMe disk and Intel e1000 network card, for guests without virtio drivers. Tested with Linux guests and with Windows Server 2025. |
 | **cloud-init** | works | Host name, network and credentials handed to the guest on a seed disk. |
-| **caiman-api** (REST + JWT + WebSocket) | works | Single-node lifecycle: create / start / stop / delete / console. Administrator password required to change anything; other logins are read-only. |
-| **caiman-ui** (React dashboard) | works | VM management, interactive xterm console, import wizard. Served without TLS. |
+| **DHCP on the node's bridge** | works | A guest that does not read cloud-init gets the address reserved for it, the one the console shows. Unknown MACs get no answer. |
+| **caiman-api** (REST + JWT + WebSocket) | works | VM lifecycle: create / start / stop / delete / console. Imports a qcow2 or raw disk as a new VM. Founds or joins a cluster (`caiman-api cluster init | join | status`). Administrator password required to change anything; other logins are read-only. |
+| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state. The import page is not connected to the API yet. Served without TLS. |
+| **caiman-cluster** | works | Three or more nodes keep one replicated record (Raft, through the `openraft` library) and carry on when a minority stops. Members are told apart as active or not responding. Tested with three nodes in a lab; virtual machines are not in the shared record yet, and members do not talk over TLS. |
 | **caiman-cni** (NAT + bridge) | works | Per-VM TAP on a bridge, NAT to the host uplink, address fixed per VM. |
 | **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |
 | **Import: disk conversion** | works | qcow2 disks, as Proxmox and libvirt store them, are converted to the raw disk the VMM takes: compressed images, snapshot and clone chains, every layout current QEMU writes. Checked byte for byte against qemu-img. An official Debian cloud image converted this way boots to a login prompt. VMDK and VHDX are not read yet. |
-| **Import: from the console** | partial | The console discovers virtual machines on Proxmox, vSphere, oVirt, Nutanix and Oracle through their APIs. It does not call the converter yet: the transfer it shows is not real. For now a disk is converted from the command line. |
+| **Import: from the console** | partial | The console discovers virtual machines on Proxmox, vSphere, oVirt, Nutanix and Oracle through their APIs, but its import page does not call the API yet: the transfer it shows is not real. The API does import a disk copied to the node (`POST /api/imports`). |
 | **caiman-drs** | scaffolding | sigma-balancer algorithm + Kubernetes extender protocol in place; needs multi-node testing |
 | **caiman-storage** | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented |
 | **caiman-livemig** | scaffolding | Pre-copy protocol designed; dirty-page tracking and full transfer not yet implemented |
@@ -58,7 +60,7 @@ works today.
 | **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
 | **caiman-bts** | scaffolding | Snapshot / backup / template REST routes defined; storage backend not implemented |
 | **caiman_net.ko** (XDP) | skeleton | Module structure in place; XDP program not finalized |
-| **HA / auto-failover** | not started | No cluster membership, shared state or fencing yet. |
+| **HA / auto-failover** | in progress | Cluster membership and a replicated record exist. Still to do: virtual machines in that record, their disks on shared storage, fencing of a failed node, and the restart itself. |
 | **Live migration < 200ms** | target | Goal — not measured yet |
 | **8us network latency** | target | Goal — not measured yet |
 
@@ -211,14 +213,15 @@ source of truth. Summary below.
 
 **Next**
 - [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
-- [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt. The converter is done; what is left is driving it from the API and the console
+- [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt. The converter and the API entry point are done; what is left is the console and fetching the disk from the source
 - [ ] **Phase 3** · Caimán Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
-- [ ] **Phase 4** · Cluster and HA / auto-failover first; then distributed storage, live migration and DRS
+- [ ] **Phase 4** · In progress. Cluster and HA / auto-failover first (nodes already form a cluster and detect a failed member); then distributed storage, live migration and DRS
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
 - [ ] **Phase 6** · Self-service deploy (PaaS)
 
-Windows guests are being evaluated: the emulated hardware they need is in
-place, a first boot test decides how far to take it.
+Windows Server 2025 boots and is usable over its serial management console.
+A graphical console, installation from an ISO and virtio drivers are open
+work, not scheduled yet.
 
 XDP networking, micro-segmentation enforcement, and MCP / AI integration are
 tracked but off the critical path.
