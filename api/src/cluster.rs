@@ -196,10 +196,30 @@ pub async fn join_token() -> Result<Json<Value>, Failure> {
 
 /// Who is in the cluster and how each is doing, as this node knows it.
 pub async fn members() -> Json<Value> {
-    match current().await {
-        Some(cluster) => Json(json!({ "clustered": true, "status": cluster.status() })),
-        None => Json(json!({ "clustered": false })),
+    let Some(cluster) = current().await else {
+        return Json(json!({ "clustered": false }));
+    };
+    let mut status = cluster.status();
+    // Only the leader knows who is answering. Asked of another member, pass
+    // the question on, so the answer does not depend on which node was asked.
+    if let Some(leader) = status.members.iter().find(|m| m.leader && m.id != status.id) {
+        let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
+        let asked = reqwest::Client::new()
+            .get(format!("{}/cluster/raft/status", leader.addr))
+            .header(SECRET_HEADER, secret.trim())
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        if let Ok(response) = asked {
+            if let Ok(from_leader) = response.json::<Status>().await {
+                for member in &mut status.members {
+                    member.responding =
+                        from_leader.members.iter().find(|m| m.id == member.id).and_then(|m| m.responding);
+                }
+            }
+        }
     }
+    Json(json!({ "clustered": true, "status": status }))
 }
 
 fn local_node() -> Value {
