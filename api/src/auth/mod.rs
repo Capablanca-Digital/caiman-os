@@ -230,7 +230,11 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     }
     // Read-only: look, do not touch. A VM's console output can hold
     // secrets, so it is not part of what a viewer sees.
-    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) && !path.contains("/console")
+    // Nor what is waiting to be imported: file names and errors there
+    // describe systems that are not this one.
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+        && !path.contains("/console")
+        && !path.starts_with("/api/imports")
 }
 
 pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
@@ -303,6 +307,9 @@ mod tests {
         }
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/vms/vm-1/console"));
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/vms/vm-1/console/ws"));
+        assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports"));
+        assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports/files"));
+        assert!(is_allowed(ROLE_ADMIN, &Method::POST, "/api/imports"));
         // Roles this build does not know, such as the old "operator", read only.
         assert!(!is_allowed("operator", &Method::POST, "/api/vms"));
         assert!(is_allowed("operator", &Method::GET, "/api/vms"));

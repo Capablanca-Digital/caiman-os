@@ -289,6 +289,8 @@ async fn main() {
 
     } else {
         let _ = std::fs::create_dir_all("/var/run/caiman");
+        // Somewhere for the administrator to put images to import.
+        let _ = std::fs::create_dir_all(import::local::IMPORTS_DIR);
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))
@@ -303,6 +305,9 @@ async fn main() {
             .route("/api/drs/recommendations",        get(drs))
             .route("/api/import/discover",                post(import::discover))
             .route("/api/import/vm",                      post(import::import_vm))
+            .route("/api/imports",                    get(import::local::list_jobs).post(import::local::start))
+            .route("/api/imports/files",              get(import::local::list_files))
+            .route("/api/imports/:id",                get(import::local::get_job))
             .layer(middleware::from_fn(auth::require_auth));
 
         let app = Router::new()

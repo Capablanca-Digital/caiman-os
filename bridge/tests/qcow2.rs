@@ -225,3 +225,41 @@ fn garbage_in_a_compressed_cluster_is_an_error() {
     let outcome = Qcow2Reader::open(&path).and_then(|mut r| r.convert_to_raw(s.path("out.raw")));
     assert!(matches!(outcome, Err(Qcow2Error::BadCompressedCluster(_))), "{outcome:?}");
 }
+
+// ── Any image, whatever its format ────────────────────────────────────────
+
+#[test]
+fn the_format_comes_from_the_file_not_from_its_name() {
+    use caiman_bridge::{import_disk, inspect, DiskFormat};
+    let s = Scratch::new("formats");
+
+    // A qcow2 image under a misleading name is still read as qcow2.
+    let lying = s.path("disk.raw");
+    std::fs::copy(fixture("zstd.qcow2"), &lying).unwrap();
+    let info = inspect(&lying).unwrap();
+    assert_eq!((info.format, info.virtual_size), (DiskFormat::Qcow2, SIZE));
+    let (format, stats) = import_disk(&lying, s.path("a.raw"), |_, _| {}).unwrap();
+    assert_eq!(format, DiskFormat::Qcow2);
+    assert_eq!(sha(&s.path("a.raw")), DISK);
+    assert!(stats.written < SIZE / 2);
+
+    // A raw disk is copied, and its zeroes become holes too.
+    let (format, stats) = import_disk(s.path("a.raw"), s.path("b.raw"), |_, _| {}).unwrap();
+    assert_eq!(format, DiskFormat::Raw);
+    assert_eq!(sha(&s.path("b.raw")), DISK);
+    assert_eq!(stats.virtual_size, SIZE);
+    assert!(stats.written <= SIZE / 2, "wrote {}", stats.written);
+}
+
+#[test]
+fn formats_we_cannot_read_are_named_not_copied_as_if_raw() {
+    let s = Scratch::new("foreign");
+    for (magic, name) in [(&b"KDMV\x01\x00\x00\x00"[..], "VMDK"), (&b"vhdxfile"[..], "VHDX"), (&b"conectix"[..], "VHD")] {
+        let path = s.path("image");
+        let mut bytes = magic.to_vec();
+        bytes.resize(4096, 0);
+        std::fs::write(&path, bytes).unwrap();
+        let err = caiman_bridge::inspect(&path).unwrap_err().to_string();
+        assert!(err.contains(name), "{name}: {err}");
+    }
+}

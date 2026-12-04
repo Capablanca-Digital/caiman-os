@@ -2,6 +2,8 @@
 //! POST /api/import/discover  -- scan source, return VM list
 //! POST /api/import/vm        -- import a single VM
 
+pub mod local;
+
 use axum::{extract::Json, http::StatusCode, response::IntoResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
