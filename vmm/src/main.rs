@@ -335,7 +335,33 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Take the disk image for this VM alone, for as long as the process lives.
+///
+/// Two VMs writing one image destroy its file system, and nothing else
+/// stops that: the image is an ordinary file. The lock is advisory (other
+/// programs can still read or copy the file) and the kernel drops it when
+/// the process ends, however it ends.
+fn lock_disk(path: &str) -> Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path).with_context(|| format!("opening disk {path}"))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            anyhow::bail!("disk {path} is in use by another virtual machine");
+        }
+        return Err(error).with_context(|| format!("locking disk {path}"));
+    }
+    Ok(file)
+}
+
 async fn run(args: Args) -> Result<VmEnd> {
+    // Before anything is built: a second VM on the same image must not get
+    // as far as touching it.
+    let _disk_lock = match &args.disk {
+        Some(path) => Some(lock_disk(path)?),
+        None => None,
+    };
+
     // -- 1. Guest memory (pre-allocate, register in Vm::new) ---------------
     let mem = kvm::memory::GuestMemory::alloc(args.mem_mib, false)?;
     let mem = Arc::new(mem);
@@ -609,6 +635,26 @@ fn write_vm_state(args: &Args, pid: u32, mac: &[u8; 6]) {
     match std::fs::write(&path, serde_json::to_string_pretty(&state).unwrap()) {
         Ok(_) => eprintln!("[DEBUG] write OK"),
         Err(e) => eprintln!("[DEBUG] write ERROR: {}", e),
+    }
+}
+
+#[cfg(test)]
+mod disk_lock_tests {
+    use super::lock_disk;
+
+    #[test]
+    fn a_disk_image_goes_to_one_vm_at_a_time() {
+        let path = std::env::temp_dir().join(format!("caiman-disk-lock-{}", std::process::id()));
+        std::fs::write(&path, b"image").unwrap();
+        let path = path.to_str().unwrap();
+
+        let first = lock_disk(path).unwrap();
+        let refused = lock_disk(path).unwrap_err().to_string();
+        assert!(refused.contains("in use by another virtual machine"), "{refused}");
+
+        drop(first); // the first VM is gone
+        lock_disk(path).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 }
 
