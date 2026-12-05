@@ -341,9 +341,14 @@ fn main() -> Result<()> {
 /// stops that: the image is an ordinary file. The lock is advisory (other
 /// programs can still read or copy the file) and the kernel drops it when
 /// the process ends, however it ends.
+///
+/// The image is opened for writing although nothing is written through this
+/// handle: on NFS an exclusive lock is only granted on a file open for
+/// writing, and a shared store is where two nodes could reach one image.
 fn lock_disk(path: &str) -> Result<std::fs::File> {
     use std::os::fd::AsRawFd;
-    let file = std::fs::File::open(path).with_context(|| format!("opening disk {path}"))?;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)
+        .with_context(|| format!("opening disk {path}"))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = std::io::Error::last_os_error();
         if error.kind() == std::io::ErrorKind::WouldBlock {

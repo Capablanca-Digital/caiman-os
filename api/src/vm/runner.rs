@@ -124,8 +124,13 @@ fn device_args(disk_bus: Option<&str>, net_model: Option<&str>) -> Vec<String> {
     a
 }
 
-fn seed_dir_for(id: &str) -> String {
-    format!("/var/lib/caiman/vms/{id}/seed")
+/// The cloud-init seed lives beside the disk, so it travels with it: on the
+/// node for a local machine, on the shared store for a shared one.
+fn seed_dir_for(id: &str, disk: Option<&str>) -> String {
+    match disk.and_then(|d| std::path::Path::new(d).parent()) {
+        Some(home) if home.ends_with(id) => home.join("seed").to_string_lossy().into_owned(),
+        _ => format!("/var/lib/caiman/vms/{id}/seed"),
+    }
 }
 
 /// Turn what a request says about firmware into a file: `"default"`,
@@ -189,6 +194,11 @@ pub struct CreateVmRequest {
     /// or the host in it. Left out, it is the node that was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node:       Option<String>,
+    /// In a cluster: "shared" puts the disk on the shared store, so any
+    /// member can run the machine; "local" keeps it on the node. Left out,
+    /// it is shared when the cluster has a store this node can use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage:    Option<String>,
     pub name:       String,
     pub cpus:       Option<u8>,
     pub mem_mib:    Option<u64>,
@@ -309,9 +319,10 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     let id = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
     // In a cluster the machine's address is claimed in the shared record
     // before anything is built, and the machine is entered once it runs.
-    let fixed_ip = crate::registry::reserve(&id).await?;
     let had_prepared_disk = prepared.is_some();
-    match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref()).await {
+    let home = crate::shared::home_for_new(req.storage.as_deref(), had_prepared_disk).await?;
+    let fixed_ip = crate::registry::reserve(&id).await?;
+    match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home).await {
         Ok(state) => {
             crate::registry::created(&state, fixed_ip.as_deref()).await;
             Ok(state)
@@ -362,6 +373,7 @@ async fn spawn_reserved(
     prepared: Option<PreparedDisk>,
     id: String,
     fixed_ip: Option<&str>,
+    home: Option<std::path::PathBuf>,
 ) -> Result<VmState> {
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
@@ -372,7 +384,23 @@ async fn spawn_reserved(
     let firmware = req.firmware.as_deref().map(resolve_firmware);
     let disk_bus = device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware.is_some())?;
     let net_model = device_choice("network model", req.net_model.as_deref(), "e1000", firmware.is_some())?;
-    let disk = match prepared.map(|p| Ok(p.path)).unwrap_or_else(|| VmState::create_disk(&id, &base)) {
+    // On the shared store when there is one to use, on this node otherwise.
+    // Copying an image takes seconds on this node and can take a minute
+    // across the network: off the threads that serve everyone else, the
+    // cluster's own heartbeats among them.
+    let cloned = match prepared {
+        Some(p) => Ok(p.path),
+        None => {
+            let (home, id, base) = (home.clone(), id.clone(), base.clone());
+            tokio::task::spawn_blocking(move || match &home {
+                Some(store) => VmState::create_disk_in(&store.join(&id), &base),
+                None => VmState::create_disk(&id, &base),
+            })
+            .await
+            .context("cloning the base image")?
+        }
+    };
+    let disk = match cloned {
         Ok(path) => Some(path),
         // A firmware guest boots from its own disk: there is no shared fallback.
         Err(e) if firmware.is_some() => {
@@ -394,7 +422,7 @@ async fn spawn_reserved(
         }
         // Only a disk of the VM's own: the shared fallback image is not ours to resize.
         match disk.as_deref() {
-            Some(path) if path.starts_with(&format!("/var/lib/caiman/vms/{id}/")) => VmState::grow_disk(path, gib)?,
+            Some(path) if path.starts_with(&format!("/var/lib/caiman/vms/{id}/")) || crate::shared::holds(path) => VmState::grow_disk(path, gib)?,
             _ => anyhow::bail!("diskGib needs a disk of the VM's own (a base image)"),
         }
     }
@@ -425,6 +453,7 @@ async fn spawn_reserved(
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
         disk_size_gib: req.disk_gib,
+        storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
         ip:            None,
         tap:           Some(tap_name.clone()),
@@ -473,7 +502,7 @@ async fn spawn_reserved(
     // credentials go on the cloud-init seed disk instead.
     let seed_dir = match firmware {
         Some(_) => {
-            let dir = seed_dir_for(&id);
+            let dir = seed_dir_for(&id, disk.as_deref());
             super::seed::write(std::path::Path::new(&dir), &super::seed::SeedSpec {
                 instance_id:   id.clone(),
                 hostname:      super::seed::hostname_from(&req.name),
@@ -589,7 +618,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // The seed written at creation is handed over again: same instance id, so
     // cloud-init does not redo its first-boot work, and the guest keeps
     // finding the datasource it was configured from.
-    let seed_dir = Some(seed_dir_for(id)).filter(|d| {
+    let seed_dir = Some(seed_dir_for(id, state.disk_path.as_deref())).filter(|d| {
         state.firmware.is_some() && std::path::Path::new(d).join("user-data").is_file()
     });
 

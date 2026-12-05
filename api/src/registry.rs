@@ -66,6 +66,38 @@ pub struct VmRecord {
     pub ip: Option<String>,
     pub uuid: String,
     pub created_at: DateTime<Utc>,
+    /// "shared" when its disk is on the cluster's shared store.
+    #[serde(default)]
+    pub storage: Option<String>,
+    /// Everything a member needs to run the machine without asking the one
+    /// that had it: its whole description, with nothing of the moment in it
+    /// (no process, no tap, no figures). Absent in records written before
+    /// this existed; their owner adds it.
+    #[serde(default)]
+    pub definition: Option<Value>,
+}
+
+/// A machine's description with what belongs to the moment taken out.
+pub fn definition_of(state: &VmState) -> Value {
+    let mut d = state.clone();
+    d.status = VmStatus::ShutOff;
+    d.power_state = "Stopped".into();
+    d.task_state = None;
+    d.pid = None;
+    d.tap = None;
+    d.pty = None;
+    d.console_log = None;
+    d.node_name = String::new();
+    d.uplink = String::new();
+    d.started_at = None;
+    d.launched_at = None;
+    d.terminated_at = None;
+    d.cpu_usage_pct = 0.0;
+    d.mem_used_mib = 0;
+    d.net_rx_mbps = 0.0;
+    d.net_tx_mbps = 0.0;
+    d.uptime_secs = 0;
+    serde_json::to_value(d).unwrap_or(Value::Null)
 }
 
 impl VmRecord {
@@ -86,6 +118,8 @@ impl VmRecord {
             ip,
             uuid: state.uuid.clone(),
             created_at: state.created_at,
+            storage: state.storage.clone(),
+            definition: Some(definition_of(state)),
         }
     }
 }
@@ -331,8 +365,9 @@ async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Val
     let mut request = reqwest::Client::new()
         .request(method, format!("{addr}{path}"))
         .header(SECRET_HEADER, crate::cluster::secret())
-        // Stopping a machine waits for its guest; creating one copies a disk.
-        .timeout(Duration::from_secs(120));
+        // Stopping a machine waits for its guest; creating one copies a disk,
+        // across the network if it goes to the shared store.
+        .timeout(Duration::from_secs(600));
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -434,7 +469,7 @@ fn placeholder(record: &VmRecord, status: &str, power: &str, node: &str) -> Valu
         "cpus": record.cpus, "memMib": record.mem_mib, "diskSizeGib": record.disk_gib,
         "ip": record.ip, "mac": record.mac, "nodeName": node,
         "firmware": record.firmware, "diskBus": record.disk_bus, "netModel": record.net_model,
-        "nestedVirt": record.nested_virt, "createdAt": record.created_at,
+        "nestedVirt": record.nested_virt, "createdAt": record.created_at, "storage": record.storage,
         "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0,
     })
 }
@@ -560,6 +595,21 @@ async fn caught_up(cluster: &Cluster) -> bool {
 /// the machines a node already had come into a cluster it founds or joins.
 async fn adopt(cluster: &Cluster) {
     for state in VmState::list_all() {
+        // A record from before records held the whole description: add it.
+        if let Some(old) = record(cluster, &state.id).await.filter(|r| r.owner == cluster.id() && r.definition.is_none()) {
+            let mut new = old.clone();
+            new.definition = Some(definition_of(&state));
+            new.storage = state.storage.clone();
+            if let (Ok(old), Ok(new)) = (serde_json::to_value(&old), serde_json::to_value(&new)) {
+                let key = format!("{VM}{}", state.id);
+                match cluster.write(Command::Swap { key, expect: Some(old), value: Some(new) }).await {
+                    Ok(reply) if reply.applied => info!("cluster: the record of {} now holds its whole description", state.id),
+                    Ok(_) => {}
+                    Err(e) => warn!("cluster: the record of {} could not be completed: {e:#}", state.id),
+                }
+            }
+            continue;
+        }
         // One being created right now is entered by whoever is creating it.
         if Utc::now().signed_duration_since(state.created_at).num_seconds() < 30 {
             continue;
@@ -648,7 +698,7 @@ mod tests {
             id: id.into(), name: format!("name-of-{id}"), owner, desired: Desired::Running,
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
-            uuid: "u".into(), created_at: Utc::now(),
+            uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None,
         }
     }
 

@@ -241,6 +241,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
 
     let create = CreateVmRequest {
         node: None,
+        storage: None,
         name: req.name.trim().to_string(),
         cpus: req.cpus,
         mem_mib: req.mem_mib.or(Some(2048)),
