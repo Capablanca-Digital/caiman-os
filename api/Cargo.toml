@@ -35,3 +35,5 @@ caiman-cluster = { path = "../cluster" }
 tower = { version = "0.5", features = ["util"] }
 # The console bundle, compiled into the binary.
 include_dir = "0.7"
+# The console of a machine on another member is a WebSocket to that member.
+tokio-tungstenite = "0.24"

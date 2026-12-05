@@ -283,6 +283,17 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
     }
 }
 
+/// What another member reads from one of this node's machines.
+async fn vm_read_for_peers(headers: axum::http::HeaderMap, Path((id, what)): Path<(String, String)>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match what.as_str() {
+        "console" => logs_here(&id),
+        _ => err(StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
 /// A machine another member was asked to create on this node.
 async fn vm_create_for_peers(headers: axum::http::HeaderMap, Json(req): Json<CreateVmRequest>) -> axum::response::Response {
     if !registry::is_from_a_member(&headers).await {
@@ -303,7 +314,15 @@ async fn on_this_node(id: &str, desired: Option<registry::Desired>) -> anyhow::R
 }
 
 /// The end of the serial console log the VMM keeps, oldest line first.
-async fn vm_logs(Path(id): Path<String>) -> impl IntoResponse {
+async fn vm_logs(Path(id): Path<String>) -> axum::response::Response {
+    // The text is on the node that runs the machine.
+    if let Some(answer) = registry::pass_on(&id, "console").await {
+        return answer;
+    }
+    logs_here(&id)
+}
+
+fn logs_here(id: &str) -> axum::response::Response {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 64 * 1024;
     if id.contains('/') || id.contains("..") {
@@ -473,7 +492,8 @@ async fn main() {
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
             .route("/cluster/node", get(cluster::node_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
-            .route("/cluster/vms/:id/:action", post(vm_action_for_peers));
+            .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
+            .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers));
 
         let app = Router::new()
             .merge(public)
@@ -508,7 +528,78 @@ async fn vm_console_ws(
     if !is_admin {
         return (StatusCode::UNAUTHORIZED, "console access needs an administrator token").into_response();
     }
+    // A machine of another member: its console is there, so this node
+    // stands between the browser and that member.
+    if let Some(addr) = registry::owner_elsewhere(&id).await {
+        return ws.on_upgrade(move |socket| console_through(socket, addr, id));
+    }
     ws.on_upgrade(move |socket| handle_console(socket, id))
+}
+
+/// The console of one of this node's machines, for another member that has
+/// a browser waiting. Shown the cluster's secret; the browser's token was
+/// checked by the member it reached.
+async fn vm_console_ws_for_peers(
+    headers: axum::http::HeaderMap,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_console(socket, id))
+}
+
+/// Carry a console between a browser and the member that runs the machine.
+async fn console_through(mut browser: axum::extract::ws::WebSocket, addr: String, id: String) {
+    use axum::extract::ws::Message;
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Far};
+
+    let url = format!("{}/cluster/vms/{id}/console/ws", addr.replacen("http", "ws", 1));
+    let connected = async {
+        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+        let secret = cluster::secret().parse().map_err(|_| "the cluster secret is not usable".to_string())?;
+        request.headers_mut().insert(caiman_cluster::node::SECRET_HEADER, secret);
+        tokio::time::timeout(std::time::Duration::from_secs(5), tokio_tungstenite::connect_async(request))
+            .await
+            .map_err(|_| "it does not answer".to_string())?
+            .map_err(|e| e.to_string())
+    };
+    let (mut owner, _) = match connected.await {
+        Ok(owner) => owner,
+        Err(why) => {
+            let _ = browser
+                .send(Message::Text(format!("[console] not available: the node at {addr} runs this machine: {why}").into()))
+                .await;
+            return;
+        }
+    };
+    loop {
+        tokio::select! {
+            from_owner = owner.next() => match from_owner {
+                Some(Ok(Far::Binary(data))) => {
+                    if browser.send(Message::Binary(data.to_vec().into())).await.is_err() { break; }
+                }
+                Some(Ok(Far::Text(text))) => {
+                    if browser.send(Message::Text(text.to_string().into())).await.is_err() { break; }
+                }
+                Some(Ok(Far::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+            from_browser = browser.recv() => match from_browser {
+                Some(Ok(Message::Binary(data))) => {
+                    if owner.send(Far::Binary(data.to_vec().into())).await.is_err() { break; }
+                }
+                Some(Ok(Message::Text(text))) => {
+                    if owner.send(Far::Text(text.to_string().into())).await.is_err() { break; }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+    let _ = owner.close(None).await;
 }
 
 async fn handle_console(mut socket: axum::extract::ws::WebSocket, id: String) {
