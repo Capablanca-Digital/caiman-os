@@ -289,8 +289,51 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
         "start" => start_here(&id).await,
         "force-stop" => force_stop_here(&id).await,
         "delete" => delete_here(&id).await,
+        // A machine that was just moved here.
+        "arrive" => match registry::arrive_now(&id).await {
+            Ok(_) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => refused(e),
+        },
         _ => err(StatusCode::NOT_FOUND, "not found").into_response(),
     }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct MoveRequest {
+    /// The member to move the machine to: its address or the host in it.
+    node: String,
+}
+
+/// `POST /api/vms/:id/move`: hand a stopped machine to another member.
+async fn move_vm_h(Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum::response::Response {
+    // Only its owner can give it away.
+    if let Some(answer) = registry::pass_on_with(&id, "move", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    move_here(&id, &req.node).await
+}
+
+async fn move_here(id: &str, to: &str) -> axum::response::Response {
+    match registry::move_away(id, to).await {
+        Ok(moved) => ok(moved).into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_move_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    move_here(&id, &req.node).await
+}
+
+/// Whether this member can use the shared store, for a member about to
+/// hand it a machine.
+async fn storage_for_peers(headers: axum::http::HeaderMap) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    shared::status().await.into_response()
 }
 
 /// What another member reads from one of this node's machines.
@@ -480,6 +523,7 @@ async fn main() {
             .route("/api/vms/:id/start",              post(start_vm_h))
             .route("/api/vms/:id/stop",               post(stop_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
+            .route("/api/vms/:id/move",               post(move_vm_h))
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
@@ -504,7 +548,9 @@ async fn main() {
             .route("/cluster/node", get(cluster::node_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
-            .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers));
+            .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
+            .route("/cluster/vms/:id/move", post(vm_move_for_peers))
+            .route("/cluster/storage", get(storage_for_peers));
 
         let app = Router::new()
             .merge(public)

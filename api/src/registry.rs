@@ -134,6 +134,8 @@ pub enum Refusal {
     NoMajority,
     /// The request itself is wrong.
     Invalid(String),
+    /// The machine is not in a state where this can be done.
+    NotNow(String),
     /// The owner of the machine, or the member named, does not answer.
     Silent { addr: String },
 }
@@ -149,7 +151,7 @@ impl std::fmt::Display for Refusal {
                 f,
                 "this node cannot reach a majority of the cluster, so it changes nothing; running machines keep running"
             ),
-            Refusal::Invalid(why) => write!(f, "{why}"),
+            Refusal::Invalid(why) | Refusal::NotNow(why) => write!(f, "{why}"),
             Refusal::Silent { addr } => write!(f, "the node at {addr} does not answer, and only it can do this"),
         }
     }
@@ -160,7 +162,7 @@ impl std::error::Error for Refusal {}
 /// The status a failed change is answered with.
 pub fn status_of(error: &anyhow::Error) -> StatusCode {
     match error.downcast_ref::<Refusal>() {
-        Some(Refusal::Elsewhere { .. }) => StatusCode::CONFLICT,
+        Some(Refusal::Elsewhere { .. }) | Some(Refusal::NotNow(_)) => StatusCode::CONFLICT,
         Some(Refusal::NoMajority) | Some(Refusal::Silent { .. }) => StatusCode::SERVICE_UNAVAILABLE,
         Some(Refusal::Invalid(_)) => StatusCode::BAD_REQUEST,
         None => StatusCode::INTERNAL_SERVER_ERROR,
@@ -389,6 +391,10 @@ async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Val
 /// A change to a machine of another member: pass it on and return what that
 /// member said. None if the machine is this node's, or there is no cluster.
 pub async fn pass_on(id: &str, action: &str) -> Option<Response> {
+    pass_on_with(id, action, None).await
+}
+
+pub async fn pass_on_with(id: &str, action: &str, body: Option<Value>) -> Option<Response> {
     let cluster = crate::cluster::current().await?;
     let record = record(&cluster, id).await?;
     if record.owner == cluster.id() {
@@ -398,7 +404,7 @@ pub async fn pass_on(id: &str, action: &str) -> Option<Response> {
     // Reading (the console's text) is a GET; everything else changes something.
     let method = if action == "console" { reqwest::Method::GET } else { reqwest::Method::POST };
     Some(match addr {
-        Some(addr) => relay(&addr, method, &format!("/cluster/vms/{id}/{action}"), None).await,
+        Some(addr) => relay(&addr, method, &format!("/cluster/vms/{id}/{action}"), body).await,
         // Its owner is no longer a member: nobody can act on it.
         None => {
             let e: anyhow::Error = Refusal::Elsewhere { id: id.to_string(), owner: record.owner, addr: None }.into();
@@ -452,6 +458,120 @@ pub async fn pass_create_on(node: Option<&str>, request: Value) -> Result<Option
 pub async fn is_from_a_member(headers: &HeaderMap) -> bool {
     let given = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
     matches!(crate::cluster::current().await, Some(cluster) if cluster.knows(given))
+}
+
+// ---- moving a machine to another member --------------------------------------------
+
+/// Move one of this node's machines to another member. Only a stopped
+/// machine whose disk is on the shared store can move: the move is a change
+/// of owner in the record, and the disk stays where it is.
+pub async fn move_away(id: &str, to: &str) -> Result<Value> {
+    let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(invalid("this node is in no cluster, so there is nowhere to move a machine to".into()));
+    };
+    may_change(id).await?;
+    let key = format!("{VM}{id}");
+    let Some(current) = cluster.get(&key).await else {
+        return Err(not_now(format!("{id} is not in the cluster's record yet; try again in a moment")));
+    };
+    let old = parse(current.clone()).context("the record of the machine cannot be read")?;
+
+    let members = cluster.status().members;
+    let named: Vec<(u64, String)> = members.iter().map(|m| (m.id, m.addr.clone())).collect();
+    let Some(addr) = member_named(to, cluster.id(), &named)? else {
+        return Err(invalid(format!("{id} is already on this node")));
+    };
+    let target = members.iter().find(|m| m.addr == addr).expect("named from this list");
+
+    let state = VmState::load(id).with_context(|| format!("{id} is not on this node"))?;
+    if state.storage.as_deref() != Some("shared") {
+        return Err(invalid(format!(
+            "the disk of {} is on this node, not on the shared store, so no other node can run it",
+            state.name
+        )));
+    }
+    if state.is_alive() {
+        return Err(not_now(format!("{} is running; stop it before moving it", state.name)));
+    }
+    // The other node must be there, and must see the same store. It is
+    // asked directly: who is responding is something only the leader
+    // knows, and this node need not be the leader.
+    let store = reqwest::Client::new()
+        .get(format!("{addr}/cluster/storage"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|_| Refusal::Silent { addr: addr.clone() })?
+        .json::<Value>()
+        .await
+        .unwrap_or_default();
+    if store["shared"]["available"] != json!(true) {
+        let why = store["shared"]["reason"].as_str().unwrap_or("it did not say why");
+        return Err(not_now(format!("the node at {addr} cannot use the shared store: {why}")));
+    }
+
+    // The change itself: one conditional write. From here on the machine is
+    // the other node's, and this node refuses to start it.
+    let mut new = old.clone();
+    new.owner = target.id;
+    new.desired = Desired::Stopped;
+    new.storage = state.storage.clone();
+    new.definition = Some(definition_of(&state));
+    let reply = cluster
+        .write(Command::Swap { key, expect: Some(current), value: Some(serde_json::to_value(&new)?) })
+        .await?;
+    if !reply.applied {
+        return Err(not_now(format!("the record of {id} changed meanwhile; try again")));
+    }
+    info!("cluster: {id} ({}) moved to {addr}", state.name);
+
+    // What this node kept of it. The disk and the seed stay on the store.
+    crate::vm::runner::cni_del(id).await;
+    for log in ["log", "vmm.log"] {
+        let _ = std::fs::remove_file(format!("{}/{id}.{log}", crate::vm::state::STATE_DIR));
+    }
+    if let Err(e) = VmState::forget_here(id) {
+        warn!("cluster: {id} moved away, and its directory here could not be removed: {e:#}");
+    }
+    // Tell the other node now; it would notice by itself within seconds.
+    let _ = relay(&addr, reqwest::Method::POST, &format!("/cluster/vms/{id}/arrive"), None).await;
+    Ok(json!({ "id": id, "name": state.name, "ownerId": target.id.to_string(), "ownerAddr": addr, "node": host_of(&addr) }))
+}
+
+/// A machine the record gives to this node and this node does not have:
+/// write down what it needs to run it, from the record alone. That is a
+/// machine that was moved here, and later one whose node was lost.
+pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
+    if record.owner != cluster.id() || VmState::load(&record.id).is_ok() {
+        return Ok(false);
+    }
+    let Some(definition) = record.definition.clone() else { return Ok(false) };
+    let mut state: VmState = serde_json::from_value(definition).context("the record's description cannot be read")?;
+    let Some(disk) = state.disk_path.clone().filter(|d| crate::shared::holds(d)) else {
+        bail!("its disk is not on the shared store");
+    };
+    crate::shared::ready(cluster).await.context("this node cannot use the shared store")?;
+    if !std::path::Path::new(&disk).is_file() {
+        bail!("its disk {disk} is not there");
+    }
+    state.node_name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    state.uplink = crate::vm::runner::detect_uplink();
+    state.ip = record.ip.clone();
+    state.save()?;
+    info!("cluster: {} ({}) is now this node's", record.id, record.name);
+    Ok(true)
+}
+
+/// `arrive` for one machine, asked by the member it came from.
+pub async fn arrive_now(id: &str) -> Result<bool> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(false) };
+    match record(&cluster, id).await {
+        Some(r) => arrive(&cluster, &r).await,
+        None => Ok(false),
+    }
 }
 
 // ---- the list every node gives ---------------------------------------------------
@@ -671,6 +791,12 @@ pub async fn run() {
             recover(&cluster).await;
             RECOVERED.store(true, Ordering::Relaxed);
         }
+        // Machines the record says are this node's and are not here yet.
+        for r in records(&cluster).await {
+            if let Err(e) = arrive(&cluster, &r).await {
+                warn!("cluster: {} is this node's by the record and cannot be set up here: {e:#}", r.id);
+            }
+        }
         adopt(&cluster).await;
     }
 }
@@ -794,6 +920,7 @@ mod tests {
         assert!(elsewhere.to_string().contains("http://10.0.0.2:8765"));
         assert_eq!(status_of(&Refusal::NoMajority.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&Refusal::Invalid("x".into()).into()), StatusCode::BAD_REQUEST);
+        assert_eq!(status_of(&Refusal::NotNow("x".into()).into()), StatusCode::CONFLICT);
         assert_eq!(status_of(&Refusal::Silent { addr: "http://n".into() }.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
     }

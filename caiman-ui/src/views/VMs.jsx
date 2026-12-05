@@ -188,11 +188,18 @@ function NewVm({ onClose, onCreated, members }) {
 }
 
 // ── One VM ────────────────────────────────────────────────────────────────
-function Detail({ vm, admin, onAction, onClose }) {
+function Detail({ vm, admin, members, onAction, onClose }) {
   const [tab, setTab] = useState('details')
   const [lines, setLines] = useState([])
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  // Moving: only a stopped machine whose disk is on the shared store, and
+  // only to a member that is responding and is not where it already is.
+  const shared = vm.storage === 'shared'
+  const elsewhere = members.filter(m => m.active && m.addr !== vm.ownerAddr)
+  const canMove = members.length > 1 && shared
+  const [moving, setMoving] = useState(false)
+  const [target, setTarget] = useState('')
   const termRef = useRef(null)
   const wsRef = useRef(null)
   const [live, setLive] = useState(false)
@@ -246,7 +253,7 @@ function Detail({ vm, admin, onAction, onClose }) {
 
   const run = async (type) => {
     setBusy(true)
-    try { await onAction(type, vm) } finally { setBusy(false); setConfirmDelete(false) }
+    try { await onAction(type, vm, target || elsewhere[0]?.addr) } finally { setBusy(false); setConfirmDelete(false); setMoving(false) }
   }
 
   const memTotal = vm.mem || 0
@@ -255,6 +262,7 @@ function Detail({ vm, admin, onAction, onClose }) {
     ['Address', vm.ip && vm.ip !== '—' ? vm.ip : 'none'],
     ['MAC', vm.mac || '—'],
     ['Node', vm.node],
+    ...(members.length > 1 ? [['Disk kept', shared ? 'On the shared store' : 'On its node only']] : []),
     ['Boot', bootOf(vm)],
     vm.firmware ? ['Disk', vm.diskBus === 'nvme' ? 'NVMe' : 'virtio'] : ['Kernel', (vm.kernel || '—').split('/').pop()],
     ['Network card', vm.netModel === 'e1000' ? 'Intel e1000' : 'virtio'],
@@ -289,6 +297,19 @@ function Detail({ vm, admin, onAction, onClose }) {
             <button className="vm-btn" onClick={() => setConfirmDelete(false)} disabled={busy}>Keep it</button>
           </div>
         </div>
+      ) : moving ? (
+        <div className="vm-confirm">
+          <label><span>Move <b>{vm.name}</b> to</span>
+            <select autoFocus value={target || elsewhere[0]?.addr || ''} onChange={e => setTarget(e.target.value)}>
+              {elsewhere.map(m => <option key={m.addr} value={m.addr}>{m.name}</option>)}
+            </select>
+          </label>
+          <p className="vm-note">Its disk stays on the shared store. It arrives stopped; start it there.</p>
+          <div>
+            <button className="vm-btn primary" onClick={() => run('move')} disabled={busy || elsewhere.length === 0}>Move</button>
+            <button className="vm-btn" onClick={() => setMoving(false)} disabled={busy}>Leave it here</button>
+          </div>
+        </div>
       ) : (
         <div className="vm-ops">
           {isOn(vm) ? (
@@ -298,6 +319,10 @@ function Detail({ vm, admin, onAction, onClose }) {
             </>
           ) : (
             <button className="vm-btn primary" onClick={() => run('start')} disabled={busy}>Start</button>
+          )}
+          {canMove && (
+            <button className="vm-btn" onClick={() => setMoving(true)} disabled={busy || isOn(vm) || elsewhere.length === 0}
+              title={isOn(vm) ? 'Stop it first: only a stopped virtual machine can be moved' : elsewhere.length === 0 ? 'No other node is responding' : 'Run it on another node of the cluster'}>Move</button>
           )}
           <button className="vm-btn danger" onClick={() => setConfirmDelete(true)} disabled={busy}>Delete</button>
         </div>
@@ -389,8 +414,14 @@ export default function VMs() {
   const selected = list.find(v => v.id === selectedId)
 
   const DONE = { start: 'started', stop: 'stopped', 'force-stop': 'stopped', delete: 'deleted' }
-  const act = async (type, vm) => {
+  const act = async (type, vm, to) => {
     try {
+      if (type === 'move') {
+        await apiCall('POST', `/api/vms/${vm.id}/move`, { node: to })
+        showToast(`${vm.name} moved to ${members.find(m => m.addr === to)?.name || hostOf(to)}`)
+        await load()
+        return
+      }
       if (type === 'delete') await apiCall('DELETE', `/api/vms/${vm.id}`)
       else await apiCall('POST', `/api/vms/${vm.id}/${type}`)
       if (type === 'delete') setSelectedId(null)
@@ -458,7 +489,7 @@ export default function VMs() {
         )}
       </div>
 
-      {selected && <Detail vm={selected} admin={admin} onAction={act} onClose={() => setSelectedId(null)} />}
+      {selected && <Detail vm={selected} admin={admin} members={members} onAction={act} onClose={() => setSelectedId(null)} />}
       {creating && <NewVm members={members} onClose={() => setCreating(false)} onCreated={(vm) => { showToast(`${vm.name} created`); load(); setSelectedId(vm.id) }} />}
     </div>
   )
@@ -520,6 +551,8 @@ const CSS = `
 .vm-ops { display: flex; gap: 8px; flex-wrap: wrap; }
 .vm-ops .danger { margin-left: auto; }
 .vm-confirm p { margin-bottom: 10px; }
+.vm-confirm label { display: grid; gap: 6px; margin-bottom: 8px; }
+.vm-confirm select { width: 100%; }
 .vm-confirm div { display: flex; gap: 8px; }
 .vm-tabs { display: flex; gap: 4px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .vm-tabs button { font: inherit; font-size: 15px; font-weight: 500; color: var(--dim); background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 11px 12px 9px; cursor: pointer; }
