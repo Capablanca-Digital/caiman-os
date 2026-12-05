@@ -671,7 +671,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
 }
 
 /// Detect default network interface
-fn detect_uplink() -> String {
+pub fn detect_uplink() -> String {
     if let Ok(out) = std::process::Command::new("ip")
         .args(["route", "show", "default"]).output()
     {
