@@ -47,7 +47,7 @@ works today.
 | **cloud-init** | works | Host name, network and credentials handed to the guest on a seed disk. |
 | **DHCP on the node's bridge** | works | A guest that does not read cloud-init gets the address reserved for it, the one the console shows. Unknown MACs get no answer. |
 | **caiman-api** (REST + JWT + WebSocket) | works | VM lifecycle: create / start / stop / delete / console. Imports a qcow2 or raw disk as a new VM. Founds or joins a cluster (`caiman-api cluster init | join | status`). Administrator password required to change anything; other logins are read-only. |
-| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state. The import page is not connected to the API yet. Served without TLS. |
+| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state. The import page is not connected to the API yet. The API serves it: open `http://<node>:8765/`. No TLS yet. |
 | **caiman-cluster** | works | Three or more nodes keep one replicated record (Raft, through the `openraft` library) and carry on when a minority stops. Members are told apart as active or not responding. Tested with three nodes in a lab; virtual machines are not in the shared record yet, and members do not talk over TLS. |
 | **caiman-cni** (NAT + bridge) | works | Per-VM TAP on a bridge, NAT to the host uplink, address fixed per VM. |
 | **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |

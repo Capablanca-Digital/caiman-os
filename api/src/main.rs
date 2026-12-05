@@ -30,6 +30,7 @@ mod node;
 mod demo;
 mod registry;
 mod vmnet;
+mod ui;
 
 use demo::state::{DemoStore, SharedDemo};
 use vm::state::{VmState, VmStatus};
@@ -350,6 +351,7 @@ async fn main() {
         let app = Router::new()
             .merge(public)
             .merge(protected)
+            .fallback(ui::serve)
             .layer(cors);
 
         info!("DEMO MODE -- listening on {addr}");
@@ -404,6 +406,8 @@ async fn main() {
             .merge(public)
             .merge(protected)
             .merge(peers)
+            // Whatever is not the API is Havana, the console.
+            .fallback(ui::serve)
             .layer(cors);
 
         info!("PRODUCTION MODE -- listening on {addr}");
