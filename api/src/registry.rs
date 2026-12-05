@@ -185,6 +185,25 @@ pub async fn record(cluster: &Cluster, id: &str) -> Option<VmRecord> {
     cluster.get(&format!("{VM}{id}")).await.and_then(parse)
 }
 
+/// Every record with the exact value the cluster holds for it.
+///
+/// A change to a record is a conditional write: "replace this value". The
+/// value named has to be the stored one as it is stored, not this
+/// program's reading of it written out again. A record written by an older
+/// version lacks the fields added since, and written out again it would
+/// have them, empty: not the same value, and the write would do nothing.
+async fn stored(cluster: &Cluster) -> Vec<(Value, VmRecord)> {
+    cluster.list(VM).await.into_iter().filter_map(|(_, v)| parse(v.clone()).map(|r| (v, r))).collect()
+}
+
+/// Replace a record, if it still is what was read. True if it was replaced.
+async fn replace(cluster: &Cluster, was: Value, new: &VmRecord) -> Result<bool> {
+    let reply = cluster
+        .write(Command::Swap { key: format!("{VM}{}", new.id), expect: Some(was), value: Some(serde_json::to_value(new)?) })
+        .await?;
+    Ok(reply.applied)
+}
+
 pub async fn records(cluster: &Cluster) -> Vec<VmRecord> {
     cluster.list(VM).await.into_iter().filter_map(|(_, v)| parse(v)).collect()
 }
@@ -728,19 +747,19 @@ async fn caught_up(cluster: &Cluster) -> bool {
 async fn adopt(cluster: &Cluster) {
     for state in VmState::list_all() {
         // A record from before records held the whole description: add it.
-        if let Some(old) = record(cluster, &state.id).await.filter(|r| r.owner == cluster.id() && r.definition.is_none()) {
-            let mut new = old.clone();
-            new.definition = Some(definition_of(&state));
-            new.storage = state.storage.clone();
-            if let (Ok(old), Ok(new)) = (serde_json::to_value(&old), serde_json::to_value(&new)) {
-                let key = format!("{VM}{}", state.id);
-                match cluster.write(Command::Swap { key, expect: Some(old), value: Some(new) }).await {
-                    Ok(reply) if reply.applied => info!("cluster: the record of {} now holds its whole description", state.id),
-                    Ok(_) => {}
+        let key = format!("{VM}{}", state.id);
+        if let Some(was) = cluster.get(&key).await {
+            if let Some(old) = parse(was.clone()).filter(|r| r.owner == cluster.id() && r.definition.is_none()) {
+                let mut new = old.clone();
+                new.definition = Some(definition_of(&state));
+                new.storage = state.storage.clone();
+                match replace(cluster, was, &new).await {
+                    Ok(true) => info!("cluster: the record of {} now holds its whole description", state.id),
+                    Ok(false) => {}
                     Err(e) => warn!("cluster: the record of {} could not be completed: {e:#}", state.id),
                 }
+                continue;
             }
-            continue;
         }
         // One being created right now is entered by whoever is creating it.
         if Utc::now().signed_duration_since(state.created_at).num_seconds() < 30 {
@@ -775,6 +794,14 @@ pub fn choose(candidates: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
     candidates.iter().copied().min_by_key(|id| (load.get(id).copied().unwrap_or(0), *id))
 }
 
+/// The record of a machine taken from its lost owner and given to `target`.
+fn given(old: &VmRecord, target: u64) -> VmRecord {
+    let mut new = old.clone();
+    new.taken_from = Some(old.owner);
+    new.owner = target;
+    new
+}
+
 /// The leader's part. A member that this node has seen write nothing to
 /// the shared store for long enough, and that did not say it was being
 /// stopped on purpose, is not running its machines from the store any
@@ -799,9 +826,9 @@ async fn take_over(cluster: &Cluster) {
     if !leading && !leader_gone {
         return;
     }
-    let all = records(cluster).await;
+    let all = stored(cluster).await;
     let mut load: HashMap<u64, usize> = HashMap::new();
-    for r in &all {
+    for (_, r) in &all {
         *load.entry(r.owner).or_default() += 1;
     }
     let mut able: Vec<u64> = Vec::new();
@@ -813,7 +840,7 @@ async fn take_over(cluster: &Cluster) {
             able.push(m.id);
         }
     }
-    for old in all {
+    for (was, old) in all {
         if old.storage.as_deref() != Some("shared") || old.desired != Desired::Running || old.definition.is_none() {
             continue;
         }
@@ -825,16 +852,13 @@ async fn take_over(cluster: &Cluster) {
             warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
             continue;
         };
-        let mut new = old.clone();
-        new.owner = target;
-        new.taken_from = Some(lost);
-        let (Ok(expect), Ok(value)) = (serde_json::to_value(&old), serde_json::to_value(&new)) else { continue };
-        match cluster.write(Command::Swap { key: format!("{VM}{}", old.id), expect: Some(expect), value: Some(value) }).await {
-            Ok(reply) if reply.applied => {
+        match replace(cluster, was, &given(&old, target)).await {
+            Ok(true) => {
                 *load.entry(target).or_default() += 1;
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
             }
-            Ok(_) => {}
+            // Someone else changed it first; the next round sees what it is now.
+            Ok(false) => info!("cluster: the record of {} changed while it was being given away", old.id),
             Err(e) => warn!("cluster: {} could not be given to another node: {e:#}", old.id),
         }
     }
@@ -872,7 +896,7 @@ async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
 /// go of the lost node's lock the start is refused, and tried again.
 async fn start_taken(cluster: &Cluster) {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
-    for old in records(cluster).await {
+    for (was, old) in stored(cluster).await {
         let Some(lost) = old.taken_from else { continue };
         if old.owner != cluster.id() {
             continue;
@@ -900,9 +924,7 @@ async fn start_taken(cluster: &Cluster) {
         if done {
             let mut new = old.clone();
             new.taken_from = None;
-            if let (Ok(expect), Ok(value)) = (serde_json::to_value(&old), serde_json::to_value(&new)) {
-                let _ = cluster.write(Command::Swap { key: format!("{VM}{}", old.id), expect: Some(expect), value: Some(value) }).await;
-            }
+            let _ = replace(cluster, was, &new).await;
         }
     }
 }
@@ -1109,6 +1131,33 @@ mod tests {
         assert_eq!(status_of(&Refusal::NotNow("x".into()).into()), StatusCode::CONFLICT);
         assert_eq!(status_of(&Refusal::Silent { addr: "http://n".into() }.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn a_record_written_by_an_older_version_can_still_be_changed() {
+        let (cluster, dir) = alone().await;
+        // As a version before `storage`, `definition` and `takenFrom` wrote it.
+        let old_shape = json!({
+            "id": "vm-old", "name": "old", "owner": 7, "desired": "RUNNING", "cpus": 1, "memMib": 512,
+            "diskGib": null, "firmware": null, "diskBus": null, "netModel": null, "nestedVirt": false,
+            "mac": "02:ca:00:00:00:09", "ip": "10.100.0.9", "uuid": "u", "createdAt": "2026-12-01T00:00:00Z"
+        });
+        cluster.write(Command::Put { key: "vm/vm-old".into(), value: old_shape.clone() }).await.unwrap();
+
+        let all = stored(&cluster).await;
+        let (was, old) = all.into_iter().find(|(_, r)| r.id == "vm-old").expect("it reads as a record");
+        assert_eq!(was, old_shape, "the stored value is kept as it is");
+        // Read and written out again it is not the same value...
+        assert_ne!(serde_json::to_value(&old).unwrap(), old_shape);
+        // ...so only the stored value can be named in the change.
+        assert!(replace(&cluster, was, &given(&old, 9)).await.unwrap());
+        let now = record(&cluster, "vm-old").await.unwrap();
+        assert_eq!((now.owner, now.taken_from), (9, Some(7)));
+        // And a change that names a value no longer there does nothing.
+        assert!(!replace(&cluster, old_shape, &given(&old, 5)).await.unwrap());
+        assert_eq!(record(&cluster, "vm-old").await.unwrap().owner, 9);
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
