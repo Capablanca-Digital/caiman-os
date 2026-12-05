@@ -584,7 +584,14 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
         bail!("its disk is not on the shared store");
     };
     crate::shared::ready(cluster).await.context("this node cannot use the shared store")?;
-    if !std::path::Path::new(&disk).is_file() {
+    // The image may still be held by the node that died; asking the store
+    // about it can wait until the store gives that node up. Not on the
+    // threads that serve requests.
+    let there = {
+        let disk = disk.clone();
+        tokio::task::spawn_blocking(move || std::path::Path::new(&disk).is_file()).await.unwrap_or(false)
+    };
+    if !there {
         bail!("its disk {disk} is not there");
     }
     state.node_name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());

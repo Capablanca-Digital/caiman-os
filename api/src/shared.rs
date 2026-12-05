@@ -105,8 +105,18 @@ pub async fn ready(cluster: &Cluster) -> Result<PathBuf> {
 }
 
 async fn ready_at(cluster: &Cluster, dir: &Path, must_be_mounted: bool) -> Result<PathBuf> {
-    checked_dir(dir, must_be_mounted)?;
-    let mark = mark_of(dir)?;
+    // Off the threads that serve requests: anything that touches the store
+    // can wait a long time when a node has just died holding something
+    // there, and a wait on those threads is the whole API not answering.
+    let mark = {
+        let dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            checked_dir(&dir, must_be_mounted)?;
+            mark_of(&dir)
+        })
+        .await
+        .context("looking at the shared store")??
+    };
     let known = match cluster.get(KEY).await {
         Some(known) => Some(known),
         // Nobody has used the store yet: this member's mark becomes the
