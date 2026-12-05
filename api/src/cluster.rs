@@ -224,6 +224,16 @@ pub async fn members() -> Json<Value> {
             }
         }
     }
+    // What this node has seen for itself of each member on the shared store.
+    let mut status = serde_json::to_value(&status).unwrap_or(Value::Null);
+    if let Some(members) = status["members"].as_array_mut() {
+        for member in members {
+            let Some(id) = member["id"].as_u64() else { continue };
+            if let (Some(fields), Value::Object(seen)) = (member.as_object_mut(), crate::guard::about(&cluster, id).await) {
+                fields.extend(seen);
+            }
+        }
+    }
     Json(json!({ "clustered": true, "status": status }))
 }
 
