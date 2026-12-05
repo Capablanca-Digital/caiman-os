@@ -214,7 +214,7 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>A che punto è</h2>
-      <p class="intro">Un nodo esegue bene le macchine virtuali, Windows Server compreso. Tre nodi formano un cluster e si accorgono quando uno di loro si ferma. Far ripartire le sue macchine virtuali su un altro nodo è ciò che si sta costruendo adesso.</p>
+      <p class="intro">Un nodo esegue bene le macchine virtuali, Windows Server compreso. Tre nodi formano un cluster e, quando uno muore, le sue macchine virtuali ripartono sugli altri. È stato provato in laboratorio, non ancora su server fisici.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Funziona oggi</h3>
@@ -227,15 +227,17 @@ footer a:hover { color: var(--text); }
             <li><b>Un’API e una console</b><span>Creare, avviare, fermare ed eliminare macchine virtuali, e lavorare nella loro console seriale dal browser. Una password di amministratore per modificare qualsiasi cosa, sola lettura per tutti gli altri.</span></li>
             <li><b>Un programma di installazione</b><span>Una ISO trasforma una macchina vuota in un nodo.</span></li>
             <li><b>Dischi da Proxmox e libvirt</b><span>Un disco qcow2 diventa una macchina virtuale in funzione con una sola chiamata all’API: immagini compresse, snapshot e cloni compresi. La conversione è verificata byte per byte con qemu-img.</span></li>
-            <li><b>Un cluster di nodi</b><span>Tre o più nodi tengono un unico registro condiviso e vanno avanti quando uno di loro si ferma. La console mostra quali sono attivi e quali non rispondono. Provato con tre nodi in laboratorio.</span></li>
+            <li><b>Un cluster di nodi</b><span>Tre o più nodi tengono un registro condiviso e vanno avanti quando uno si ferma. Ogni macchina virtuale si vede e si gestisce da qualsiasi nodo, console compresa. Provato con tre nodi in laboratorio.</span></li>
+            <li><b>Storage condiviso e spostamento</b><span>Con un export NFS montato su ogni nodo, il disco di una macchina virtuale sta dove qualsiasi nodo può raggiungerlo. Una macchina virtuale spenta si sposta su un altro nodo dalla console e riparte lì con lo stesso disco e lo stesso indirizzo.</span></li>
+            <li><b>Alta disponibilità</b><span>Quando un nodo muore, le sue macchine virtuali su storage condiviso ripartono da sole sugli altri nodi. In laboratorio ci sono voluti poco meno di due minuti, quasi tutti in attesa che il server NFS rilasciasse ciò che il nodo morto teneva. Un nodo che perde solo la rete del cluster continua a far girare le sue macchine virtuali: nessuno gliele prende finché scrive ancora sullo storage.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Non ancora</h3>
           <ul>
-            <li><b>Alta disponibilità</b><span>Il cluster sa quando un nodo si ferma, ma non fa ancora ripartire le sue macchine virtuali su un altro. Servono storage condiviso e un modo sicuro per isolare il nodo guasto. Sono i prossimi passi.</span></li>
-            <li><b>Migrazione a caldo e bilanciamento</b><span>Non iniziati.</span></li>
-            <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul nodo. Niente snapshot, niente replica.</span></li>
+            <li><b>Alta disponibilità su server fisici</b><span>Tutto questo è stato provato con nodi che sono a loro volta macchine virtuali, su un solo server NFS. Server fisici, uno storage senza un singolo punto di guasto e traffico cifrato tra i nodi devono ancora arrivare.</span></li>
+            <li><b>Migrazione a caldo e bilanciamento</b><span>Una macchina virtuale va spenta per essere spostata. Spostarla mentre è accesa e bilanciare i nodi in automatico non sono ancora iniziati.</span></li>
+            <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul suo nodo o su un export NFS. Niente snapshot e nessuno storage replicato proprio.</span></li>
             <li><b>Una console grafica</b><span>Ai sistemi ospiti si accede dalla console seriale o dalla rete. Anche a Windows, tramite la console di gestione che offre sulla porta seriale.</span></li>
             <li><b>Importazione dalla console</b><span>La pagina di importazione della console non è ancora collegata. Portare dentro una macchina virtuale è una chiamata all’API, e prima il suo disco va copiato a mano sul nodo.</span></li>
             <li><b>Misure di prestazioni</b><span>Nessuna pubblicata. Quando ci saranno, saranno misurate su questo codice e riproducibili.</span></li>
@@ -343,7 +345,7 @@ footer a:hover { color: var(--text); }
         <li><b>Fase 1</b><span>Completare il nodo singolo: più di un disco per macchina virtuale, volumi locali con snapshot, il programma di installazione su hardware fisico, TLS per la console.</span></li>
         <li><b>Fase 2</b><span>Portare dentro le macchine virtuali da Proxmox e libvirt, a macchina spenta. I loro dischi entrano già tramite l’API. Manca andarli a prendere sull’altro hypervisor.</span></li>
         <li><b>Fase 3</b><span>Lo stesso da vSphere, poi da Nutanix, OpenStack e Harvester.</span></li>
-        <li class="now"><b>Fase 4, adesso</b><span>Un cluster. I nodi ne formano già uno e si accorgono di un membro che si ferma. Poi viene l’alta disponibilità, così le macchine virtuali di un nodo guasto ripartono su un altro. Poi storage replicato, migrazione a caldo e bilanciamento.</span></li>
+        <li class="now"><b>Fase 4, adesso</b><span>Un cluster con alta disponibilità. I nodi ne formano uno, le macchine virtuali si gestiscono da qualsiasi nodo e quelle di un nodo che muore ripartono sugli altri, su storage NFS condiviso. Poi: hardware fisico e traffico cifrato tra i nodi, quindi storage replicato, migrazione a caldo e bilanciamento.</span></li>
         <li><b>Fase 5</b><span>Utenti nominativi con accesso tramite SPID, CIE ed eIDAS, e registro di audit.</span></li>
         <li><b>Fase 6</b><span>Distribuzione in autonomia.</span></li>
       </ol>

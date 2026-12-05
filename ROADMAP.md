@@ -39,7 +39,8 @@ real state, and dates are directional, not commitments.
 | Windows Server 2025 | boots from an imported disk: disk, network, serial management console (SAC). No graphical console, no installation from an ISO |
 | DHCP on the node's bridge, with the address reserved for each VM | works |
 | caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, administrator and read-only roles | works |
-| Cluster — three or more nodes with one replicated record; a stopped member is detected; the console lists the nodes | works in a lab with three nodes; VMs are not in the shared record yet |
+| Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
+| Shared store — an NFS export mounted on every node; a stopped VM moves to another node | works in a lab, NFS 4.2 |
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
@@ -47,12 +48,14 @@ real state, and dates are directional, not commitments.
 | Import — the API takes a qcow2 or raw disk copied to the node and creates the VM | works |
 | Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console's import page does not call the API yet) |
 | Distributed storage, live migration, DRS, micro-seg | scaffolding / skeleton |
-| HA / auto-failover | in progress: membership and replicated state done; shared storage, fencing and the restart are next |
+| HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
-The runtime works on a single node, and nodes can form a cluster. What a
-cluster is for (restarting the virtual machines of a failed node, moving and
-balancing them) still needs implementation. That is what the phases below
-sequence. Phase 4 was brought forward and is being worked on now.
+The runtime works on a single node, nodes form a cluster, and the virtual
+machines of a node that dies start again on the others when their disks are
+on shared NFS storage. All of that is tested in a lab of nested nodes, not on
+physical servers. Moving a running virtual machine, balancing, and storage of
+Caimán's own still need implementation. Phase 4 was brought forward and is
+being worked on now.
 
 ---
 
@@ -161,13 +164,28 @@ on live migration.
       library): found a cluster, join it, a replicated key-value record, a
       member that stops is detected, the console lists the nodes. Tested with
       three nodes in a lab, including the loss and return of the leader.
-- [ ] Virtual machines in the shared record: which node owns each one, seen
-      from every node.
-- [ ] TLS between members. Today they share a secret sent in clear.
-- [ ] **HA / auto-failover**: VMs of a failed node restart on another one.
-      Needs the VM's disk reachable from another node and fencing of the
-      failed node. First version on shared storage (NFS), without live
-      migration.
+- [x] Virtual machines in the shared record: description, owner, whether it
+      should be running, and an address unique in the cluster. Any node
+      lists every VM and passes a change or a console on to its owner. A VM
+      whose node does not answer is shown as unknown, never as running.
+- [x] A shared store: an NFS export mounted on every node, checked by a mark
+      the cluster knows. New VMs go there; a stopped VM moves to another node
+      by a change of owner in the record.
+- [x] **HA / auto-failover**: VMs of a node that dies restart on the others.
+      The proof of life is on the store itself: a beat every node writes
+      there. 45 s without it and a node's VMs are given away; a node that
+      cannot write it for 20 s kills its own; a watchdog covers a hung API.
+      A node cut off from the cluster that still writes to the store keeps
+      its VMs. Tested in the lab: power cut (back in 107 s), storage loss,
+      hung API, partition.
+- [ ] The same on physical servers, with a hardware watchdog.
+- [ ] TLS between members. Today they share a secret sent in clear, and a
+      console crosses between nodes in clear.
+- [ ] Recovery in well under a minute: today it waits for the NFS server to
+      give up the dead node, 90 s by default on Linux.
+- [ ] Restart a VM whose monitor crashed; a visible record of what HA did;
+      start order; a node in maintenance that dies.
+- [ ] Put an existing local VM on the shared store.
 - [ ] Caimán Storage — distributed block storage (vSAN-style).
 - [ ] Live migration end-to-end (pre-copy; dirty-page tracking; sub-second
       blackout target, to be *measured*).

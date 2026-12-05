@@ -214,7 +214,7 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>En qué punto está</h2>
-      <p class="intro">Un nodo ejecuta bien máquinas virtuales, Windows Server incluido. Tres nodos forman un clúster y se dan cuenta cuando uno de ellos se para. Volver a arrancar sus máquinas virtuales en otro nodo es lo que se está construyendo ahora.</p>
+      <p class="intro">Un nodo ejecuta bien las máquinas virtuales, Windows Server incluido. Tres nodos forman un clúster y, cuando uno muere, sus máquinas virtuales vuelven en los otros. Está probado en laboratorio, todavía no en servidores físicos.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Funciona hoy</h3>
@@ -227,15 +227,17 @@ footer a:hover { color: var(--text); }
             <li><b>Una API y una consola</b><span>Crear, arrancar, parar y borrar máquinas virtuales, y trabajar en su consola serie desde el navegador. Contraseña de administrador para cambiar cualquier cosa, solo lectura para los demás.</span></li>
             <li><b>Un instalador</b><span>Una ISO convierte una máquina vacía en un nodo.</span></li>
             <li><b>Discos de Proxmox y libvirt</b><span>Un disco qcow2 se convierte en una máquina virtual en marcha con una sola llamada a la API: imágenes comprimidas, instantáneas y clones incluidos. La conversión está comprobada byte a byte contra qemu-img.</span></li>
-            <li><b>Un clúster de nodos</b><span>Tres o más nodos mantienen un único registro compartido y siguen adelante cuando uno de ellos se para. La consola muestra cuáles están activos y cuáles no responden. Probado con tres nodos en laboratorio.</span></li>
+            <li><b>Un clúster de nodos</b><span>Tres o más nodos mantienen un registro compartido y siguen adelante cuando uno se para. Cada máquina virtual se ve y se gestiona desde cualquier nodo, consola incluida. Probado con tres nodos en laboratorio.</span></li>
+            <li><b>Almacenamiento compartido y traslado</b><span>Con un export NFS montado en cada nodo, el disco de una máquina virtual está donde cualquier nodo puede alcanzarlo. Una máquina virtual apagada se mueve a otro nodo desde la consola y arranca allí con el mismo disco y la misma dirección.</span></li>
+            <li><b>Alta disponibilidad</b><span>Cuando un nodo muere, sus máquinas virtuales en almacenamiento compartido arrancan solas en los otros nodos. En el laboratorio tardó algo menos de dos minutos, casi todo esperando a que el servidor NFS soltara lo que retenía el nodo muerto. Un nodo que solo pierde la red del clúster mantiene sus máquinas virtuales en marcha: nadie se las quita mientras siga escribiendo en el almacenamiento.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Todavía no</h3>
           <ul>
-            <li><b>Alta disponibilidad</b><span>El clúster sabe cuándo un nodo se para, pero todavía no vuelve a arrancar sus máquinas virtuales en otro. Hacen falta almacenamiento compartido y una forma segura de aislar el nodo caído. Es lo siguiente.</span></li>
-            <li><b>Migración en vivo y equilibrado</b><span>Sin empezar.</span></li>
-            <li><b>Almacenamiento más allá de un fichero</b><span>Cada máquina virtual tiene un solo disco, un fichero en el nodo. Sin instantáneas y sin réplica.</span></li>
+            <li><b>Alta disponibilidad en servidores físicos</b><span>Todo lo anterior se probó con nodos que son a su vez máquinas virtuales, sobre un solo servidor NFS. Faltan servidores físicos, un almacenamiento sin punto único de fallo y tráfico cifrado entre nodos.</span></li>
+            <li><b>Migración en vivo y equilibrado</b><span>Una máquina virtual hay que apagarla para moverla. Moverla encendida y equilibrar los nodos automáticamente no están empezados.</span></li>
+            <li><b>Almacenamiento más allá de un fichero</b><span>Cada máquina virtual tiene un solo disco, un fichero en su nodo o en un export NFS. Sin snapshots y sin almacenamiento replicado propio.</span></li>
             <li><b>Una consola gráfica</b><span>A los sistemas invitados se llega por la consola serie o por la red. También a Windows, mediante la consola de gestión que ofrece por el puerto serie.</span></li>
             <li><b>Importación desde la consola</b><span>La página de importación de la consola todavía no está conectada. Traer una máquina virtual es una llamada a la API, y antes hay que copiar su disco al nodo a mano.</span></li>
             <li><b>Mediciones de rendimiento</b><span>Ninguna publicada. Cuando las haya, estarán medidas sobre este código y se podrán reproducir.</span></li>
@@ -343,7 +345,7 @@ footer a:hover { color: var(--text); }
         <li><b>Fase 1</b><span>Terminar el nodo único: más de un disco por máquina virtual, volúmenes locales con instantáneas, el instalador sobre hardware físico, TLS para la consola.</span></li>
         <li><b>Fase 2</b><span>Traer máquinas virtuales desde Proxmox y libvirt, apagadas. Sus discos ya entran por la API. Falta ir a buscarlos al otro hipervisor.</span></li>
         <li><b>Fase 3</b><span>Lo mismo desde vSphere, y después desde Nutanix, OpenStack y Harvester.</span></li>
-        <li class="now"><b>Fase 4, ahora</b><span>Un clúster. Los nodos ya forman uno y se dan cuenta de un miembro que se para. Lo siguiente es la alta disponibilidad, para que las máquinas virtuales de un nodo caído vuelvan a arrancar en otro. Después almacenamiento replicado, migración en vivo y equilibrado.</span></li>
+        <li class="now"><b>Fase 4, ahora</b><span>Un clúster con alta disponibilidad. Los nodos forman uno, las máquinas virtuales se gestionan desde cualquiera y las de un nodo que muere vuelven en los otros, sobre almacenamiento NFS compartido. Después: hardware físico y tráfico cifrado entre nodos, y luego almacenamiento replicado, migración en vivo y equilibrado.</span></li>
         <li><b>Fase 5</b><span>Usuarios nominales con acceso mediante SPID, CIE y eIDAS, y registro de auditoría.</span></li>
         <li><b>Fase 6</b><span>Despliegue en autoservicio.</span></li>
       </ol>
