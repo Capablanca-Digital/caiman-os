@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use crate::vm::state::VmState;
 
 const BRIDGE: &str = "caiman0";
-const SERVER: Ipv4Addr = Ipv4Addr::new(10, 100, 0, 1);
+static SERVER: std::sync::LazyLock<Ipv4Addr> = std::sync::LazyLock::new(crate::vmnet::gateway);
 const NETMASK: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
 /// The same resolvers the cloud-init seed hands out.
 const NAMESERVERS: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(9, 9, 9, 9)];
@@ -135,7 +135,7 @@ fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
     let (kind, yiaddr) = match request.kind {
         DISCOVER => (OFFER, reserved),
         REQUEST => {
-            if request.server_id.is_some_and(|id| id != SERVER) {
+            if request.server_id.is_some_and(|id| id != *SERVER) {
                 return None; // the client chose another server's offer
             }
             // The address the client is asking to use, or to keep.

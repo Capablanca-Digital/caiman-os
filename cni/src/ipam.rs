@@ -6,10 +6,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 const IPAM_DIR:  &str = "/var/lib/caiman/ipam";
-const SUBNET:    &str = "10.100.0.0/24";
-const GATEWAY:   Ipv4Addr = Ipv4Addr::new(10, 100, 0, 1);
-const IP_START:  u32 = 0x0A640002; // 10.100.0.2
-const IP_END:    u32 = 0x0A6400FE; // 10.100.0.254
+use crate::vmnet;
 
 pub struct AllocatedIp {
     pub ip:      String,
@@ -41,8 +38,8 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
     if let Some(ip) = allocs.get(vm_id) {
         return Ok(AllocatedIp {
             ip:      ip.clone(),
-            gateway: GATEWAY.to_string(),
-            subnet:  SUBNET.to_string(),
+            gateway: vmnet::gateway().to_string(),
+            subnet:  vmnet::cidr(),
             prefix:  24,
         });
     }
@@ -53,9 +50,10 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
         .map(|ip| u32::from(ip))
         .collect();
 
-    let next = (IP_START..=IP_END)
+    let (first, last) = vmnet::pool();
+    let next = (first..=last)
         .find(|ip| !used.contains(ip))
-        .context("IPAM pool exhausted -- no free IPs in 10.100.0.0/24")?;
+        .with_context(|| format!("IPAM pool exhausted -- no free IPs in {}", vmnet::cidr()))?;
 
     let ip = Ipv4Addr::from(next).to_string();
     allocs.insert(vm_id.to_string(), ip.clone());
@@ -63,10 +61,29 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
 
     Ok(AllocatedIp {
         ip,
-        gateway: GATEWAY.to_string(),
-        subnet:  SUBNET.to_string(),
+        gateway: vmnet::gateway().to_string(),
+        subnet:  vmnet::cidr(),
         prefix:  24,
     })
+}
+
+/// Give `vm_id` the address the caller chose. In a cluster the address comes
+/// from the cluster's record, which is the authority: whatever this node had
+/// noted for that address or for that machine gives way to it.
+pub fn allocate_at(vm_id: &str, ip: &str) -> Result<AllocatedIp> {
+    let wanted: Ipv4Addr = ip.parse().with_context(|| format!("{ip} is not an address"))?;
+    let n = u32::from(wanted);
+    let (first, last) = vmnet::pool();
+    anyhow::ensure!((first..=last).contains(&n), "{ip} is outside {}", vmnet::cidr());
+    let mut allocs = load_allocations();
+    assign(&mut allocs, vm_id, &wanted.to_string());
+    save_allocations(&allocs);
+    Ok(AllocatedIp { ip: wanted.to_string(), gateway: vmnet::gateway().to_string(), subnet: vmnet::cidr(), prefix: 24 })
+}
+
+fn assign(allocs: &mut HashMap<String, String>, vm_id: &str, ip: &str) {
+    allocs.retain(|holder, held| holder == vm_id || held != ip);
+    allocs.insert(vm_id.to_string(), ip.to_string());
 }
 
 pub fn release(vm_id: &str) {
@@ -77,4 +94,30 @@ pub fn release(vm_id: &str) {
 
 pub fn list() -> HashMap<String, String> {
     load_allocations()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_address_displaces_whoever_held_it_here() {
+        let mut allocs = HashMap::new();
+        allocs.insert("vm-old".to_string(), "10.100.0.7".to_string());
+        allocs.insert("vm-other".to_string(), "10.100.0.8".to_string());
+        assign(&mut allocs, "vm-new", "10.100.0.7");
+        assert_eq!(allocs.get("vm-new").map(String::as_str), Some("10.100.0.7"));
+        assert!(!allocs.contains_key("vm-old"));
+        assert_eq!(allocs.get("vm-other").map(String::as_str), Some("10.100.0.8"));
+        // Moving a machine to another address leaves one entry for it.
+        assign(&mut allocs, "vm-new", "10.100.0.9");
+        assert_eq!(allocs.len(), 2);
+    }
+
+    #[test]
+    fn a_chosen_address_must_be_in_the_pool() {
+        for bad in ["10.100.0.1", "10.100.0.255", "192.168.1.5", "not-an-address"] {
+            assert!(allocate_at("vm-x", bad).is_err(), "{bad}");
+        }
+    }
 }

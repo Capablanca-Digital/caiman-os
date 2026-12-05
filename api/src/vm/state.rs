@@ -115,6 +115,11 @@ pub struct VmState {
     pub uptime_secs:     u64,
 }
 
+/// `comm` is what `/proc/<pid>/comm` holds, if the process exists.
+fn is_monitor(comm: Option<&str>) -> bool {
+    comm.is_some_and(|name| name.trim() == "caiman-vmm")
+}
+
 impl VmState {
     pub fn dir(id: &str) -> PathBuf {
         PathBuf::from(STATE_DIR).join(id)
@@ -165,10 +170,13 @@ impl VmState {
             .collect()
     }
 
+    /// Whether the machine's monitor is running. A process with the noted
+    /// number is not enough: after a reboot of the node that number belongs
+    /// to something else, and the machine would be taken for running.
     pub fn is_alive(&self) -> bool {
         match self.pid {
             None => false,
-            Some(pid) => Path::new(&format!("/proc/{pid}")).exists()
+            Some(pid) => is_monitor(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().as_deref()),
         }
     }
 
@@ -235,5 +243,17 @@ mod disk_tests {
         VmState::grow_disk(p, 1).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 2 << 30, "asking for less changes nothing");
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod alive_tests {
+    use super::is_monitor;
+
+    #[test]
+    fn only_a_monitor_counts_as_a_running_machine() {
+        assert!(is_monitor(Some("caiman-vmm\n")));
+        assert!(!is_monitor(Some("systemd-journal\n")), "the number was reused after a reboot");
+        assert!(!is_monitor(None), "no such process");
     }
 }

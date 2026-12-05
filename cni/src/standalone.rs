@@ -42,7 +42,12 @@ pub async fn add(vm_id: &str, _ifname: &str, _netns: &str) -> Result<String> {
     }
 
     // 3. Allocate IP
-    let alloc = ipam::allocate(vm_id)?;
+    // In a cluster the API has already claimed an address for this machine
+    // in the cluster's record and says which; alone, this node picks.
+    let alloc = match std::env::var("CAIMAN_IP").ok().filter(|ip| !ip.is_empty()) {
+        Some(ip) => ipam::allocate_at(vm_id, &ip)?,
+        None => ipam::allocate(vm_id)?,
+    };
     tracing::info!("IPAM: vm={vm_id} ip={} gw={}", alloc.ip, alloc.gateway);
 
     // 4. Create TAP interface
