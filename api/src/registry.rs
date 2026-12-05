@@ -365,8 +365,9 @@ async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Val
     let mut request = reqwest::Client::new()
         .request(method, format!("{addr}{path}"))
         .header(SECRET_HEADER, crate::cluster::secret())
-        // Stopping a machine waits for its guest; creating one copies a disk.
-        .timeout(Duration::from_secs(120));
+        // Stopping a machine waits for its guest; creating one copies a disk,
+        // across the network if it goes to the shared store.
+        .timeout(Duration::from_secs(600));
     if let Some(body) = body {
         request = request.json(&body);
     }

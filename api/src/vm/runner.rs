@@ -385,11 +385,22 @@ async fn spawn_reserved(
     let disk_bus = device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware.is_some())?;
     let net_model = device_choice("network model", req.net_model.as_deref(), "e1000", firmware.is_some())?;
     // On the shared store when there is one to use, on this node otherwise.
-    let clone = || match &home {
-        Some(store) => VmState::create_disk_in(&store.join(&id), &base),
-        None => VmState::create_disk(&id, &base),
+    // Copying an image takes seconds on this node and can take a minute
+    // across the network: off the threads that serve everyone else, the
+    // cluster's own heartbeats among them.
+    let cloned = match prepared {
+        Some(p) => Ok(p.path),
+        None => {
+            let (home, id, base) = (home.clone(), id.clone(), base.clone());
+            tokio::task::spawn_blocking(move || match &home {
+                Some(store) => VmState::create_disk_in(&store.join(&id), &base),
+                None => VmState::create_disk(&id, &base),
+            })
+            .await
+            .context("cloning the base image")?
+        }
     };
-    let disk = match prepared.map(|p| Ok(p.path)).unwrap_or_else(clone) {
+    let disk = match cloned {
         Ok(path) => Some(path),
         // A firmware guest boots from its own disk: there is no shared fallback.
         Err(e) if firmware.is_some() => {

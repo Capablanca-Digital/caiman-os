@@ -233,7 +233,9 @@ impl VmState {
 
         // Try reflink (CoW) first, fall back to copy
         let status = std::process::Command::new("cp")
-            .args(["--reflink=auto", base.to_str().unwrap(), disk_path.to_str().unwrap()])
+            // Holes instead of zeros: a base image is mostly empty, and on a
+            // shared store every block written crosses the network.
+            .args(["--reflink=auto", "--sparse=always", base.to_str().unwrap(), disk_path.to_str().unwrap()])
             .status();
 
         match status {

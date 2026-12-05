@@ -141,6 +141,15 @@ async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response
 }
 
 async fn create_here(req: CreateVmRequest) -> axum::response::Response {
+    // On a task of its own: a caller that gives up waiting must not leave a
+    // machine half made, with a disk copied and an address claimed.
+    match tokio::spawn(create_to_the_end(req)).await {
+        Ok(answer) => answer,
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("creating the machine: {e}")).into_response(),
+    }
+}
+
+async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match spawn_vm(req, &hostname).await {
         Ok(s)  => (StatusCode::CREATED, ok(s)).into_response(),
