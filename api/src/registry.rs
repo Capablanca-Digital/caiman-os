@@ -458,6 +458,10 @@ async fn caught_up(cluster: &Cluster) -> bool {
 /// the machines a node already had come into a cluster it founds or joins.
 async fn adopt(cluster: &Cluster) {
     for state in VmState::list_all() {
+        // One being created right now is entered by whoever is creating it.
+        if Utc::now().signed_duration_since(state.created_at).num_seconds() < 30 {
+            continue;
+        }
         if record(cluster, &state.id).await.is_some() {
             continue;
         }

@@ -270,7 +270,8 @@ async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&st
 }
 
 /// Call caiman-cni DEL to cleanup network
-async fn cni_del(vm_id: &str) {
+/// Take a machine's tap and address away on this node.
+pub async fn cni_del(vm_id: &str) {
     let _ = Command::new(CNI_BINARY)
         .env("CNI_COMMAND",     "DEL")
         .env("CNI_CONTAINERID", vm_id)
@@ -304,12 +305,23 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     // In a cluster the machine's address is claimed in the shared record
     // before anything is built, and the machine is entered once it runs.
     let fixed_ip = crate::registry::reserve(&id).await?;
+    let had_prepared_disk = prepared.is_some();
     match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref()).await {
         Ok(state) => {
             crate::registry::created(&state, fixed_ip.as_deref()).await;
             Ok(state)
         }
         Err(e) => {
+            // Nothing of a machine that never ran is left behind: no entry
+            // in the list stuck at "booting", no tap, no claimed address.
+            // A disk that was prepared beforehand (an import) is its
+            // caller's to keep or discard.
+            if had_prepared_disk {
+                let _ = std::fs::remove_file(format!("{STATE_DIR}/{id}/state.json"));
+            } else {
+                let _ = delete_vm(&id);
+            }
+            cni_del(&id).await;
             crate::registry::abandoned(&id, fixed_ip.as_deref()).await;
             Err(e)
         }
@@ -665,9 +677,10 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
 /// Delete a VM and cleanup network
 pub fn delete_vm(id: &str) -> Result<()> {
     VmState::delete(id)?;
-    let log = format!("{STATE_DIR}/{id}.log");
-    if std::path::Path::new(&log).exists() {
-        std::fs::remove_file(&log)?;
+    for log in [format!("{STATE_DIR}/{id}.log"), format!("{STATE_DIR}/{id}.vmm.log")] {
+        if std::path::Path::new(&log).exists() {
+            std::fs::remove_file(&log)?;
+        }
     }
     info!("VM {id} deleted");
     Ok(())

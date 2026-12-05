@@ -209,6 +209,8 @@ async fn delete_vm_h(Path(id): Path<String>) -> impl IntoResponse {
     if let Err(e) = delete_vm(&id) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
+    // Its tap and its address on this node. They used to stay behind.
+    vm::runner::cni_del(&id).await;
     // Gone from this node; now from the cluster's record, with its address.
     match registry::deleted(&id).await {
         Ok(_)  => (StatusCode::NO_CONTENT, "").into_response(),
