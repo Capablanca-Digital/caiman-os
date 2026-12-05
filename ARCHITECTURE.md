@@ -838,35 +838,11 @@ available on at least one remaining node.
 
 ## 12. Roadmap reference
 
-See ROADMAP.md for the detailed release plan. At a high level:
-
-- v0.9 (current): single-node alpha. VMM, API, UI, console, create
-  start stop delete, import discovery.
-
-- v1.0 (3-4 weeks): LVM thin pool storage, PAM auth, ISO rebuild, base
-  image library.
-
-- v1.1 (4 weeks): Caiman Bridge cold migration for Proxmox and
-  libvirt.
-
-- v1.2 (4-6 weeks): Federation (3+ nodes, gossip + Raft).
-- v1.3 (4 weeks): Caiman Bridge cold migration for vSphere, Nutanix,
-  OpenStack, Harvester.
-
-- v1.4 (4 weeks): MCP server + embedded chat in UI.
-- v1.5 (6-8 weeks): caiman-storage vSAN-style replication.
-- v1.6 (4-6 weeks): Intra-cluster live migration; Caiman Bridge warm
-  mode for vSphere.
-
-- v1.7 (3-4 weeks): HA failover first, then DRS active across nodes.
-  HA does not need live migration; DRS does.
-- v1.8 (4-6 weeks): XDP networking finalized; micro-segmentation
-  enforcing.
-
-- v2.0: Stable release with measured benchmarks; Continuous Sync mode
-  for Bridge.
-
----
+See ROADMAP.md. It is the one place that says what works, how it was
+tested and what comes next. The list of versions and weeks that used to be
+here had fallen behind it: it called the project single-node and put the
+cluster three releases away, when nodes already form a cluster with high
+availability in the lab.
 
 ## 13. Contributing
 
