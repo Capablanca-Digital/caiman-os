@@ -6,10 +6,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 const IPAM_DIR:  &str = "/var/lib/caiman/ipam";
-const SUBNET:    &str = "10.100.0.0/24";
-const GATEWAY:   Ipv4Addr = Ipv4Addr::new(10, 100, 0, 1);
-const IP_START:  u32 = 0x0A640002; // 10.100.0.2
-const IP_END:    u32 = 0x0A6400FE; // 10.100.0.254
+use crate::vmnet;
 
 pub struct AllocatedIp {
     pub ip:      String,
@@ -41,8 +38,8 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
     if let Some(ip) = allocs.get(vm_id) {
         return Ok(AllocatedIp {
             ip:      ip.clone(),
-            gateway: GATEWAY.to_string(),
-            subnet:  SUBNET.to_string(),
+            gateway: vmnet::gateway().to_string(),
+            subnet:  vmnet::cidr(),
             prefix:  24,
         });
     }
@@ -53,9 +50,10 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
         .map(|ip| u32::from(ip))
         .collect();
 
-    let next = (IP_START..=IP_END)
+    let (first, last) = vmnet::pool();
+    let next = (first..=last)
         .find(|ip| !used.contains(ip))
-        .context("IPAM pool exhausted -- no free IPs in 10.100.0.0/24")?;
+        .with_context(|| format!("IPAM pool exhausted -- no free IPs in {}", vmnet::cidr()))?;
 
     let ip = Ipv4Addr::from(next).to_string();
     allocs.insert(vm_id.to_string(), ip.clone());
@@ -63,8 +61,8 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
 
     Ok(AllocatedIp {
         ip,
-        gateway: GATEWAY.to_string(),
-        subnet:  SUBNET.to_string(),
+        gateway: vmnet::gateway().to_string(),
+        subnet:  vmnet::cidr(),
         prefix:  24,
     })
 }
@@ -75,11 +73,12 @@ pub fn allocate(vm_id: &str) -> Result<AllocatedIp> {
 pub fn allocate_at(vm_id: &str, ip: &str) -> Result<AllocatedIp> {
     let wanted: Ipv4Addr = ip.parse().with_context(|| format!("{ip} is not an address"))?;
     let n = u32::from(wanted);
-    anyhow::ensure!((IP_START..=IP_END).contains(&n), "{ip} is outside {SUBNET}");
+    let (first, last) = vmnet::pool();
+    anyhow::ensure!((first..=last).contains(&n), "{ip} is outside {}", vmnet::cidr());
     let mut allocs = load_allocations();
     assign(&mut allocs, vm_id, &wanted.to_string());
     save_allocations(&allocs);
-    Ok(AllocatedIp { ip: wanted.to_string(), gateway: GATEWAY.to_string(), subnet: SUBNET.to_string(), prefix: 24 })
+    Ok(AllocatedIp { ip: wanted.to_string(), gateway: vmnet::gateway().to_string(), subnet: vmnet::cidr(), prefix: 24 })
 }
 
 fn assign(allocs: &mut HashMap<String, String>, vm_id: &str, ip: &str) {

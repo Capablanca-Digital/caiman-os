@@ -5,7 +5,11 @@ use anyhow::{Context, Result};
 use std::process::Command;
 
 const BRIDGE:   &str = "caiman0";
-const BRIDGE_IP: &str = "10.100.0.1/24";
+
+/// The bridge's own address on the machines' network.
+fn bridge_ip() -> String {
+    format!("{}/24", crate::vmnet::gateway())
+}
 
 fn run(args: &[&str]) -> Result<()> {
     let status = Command::new(args[0]).args(&args[1..]).status()
@@ -52,7 +56,7 @@ pub fn ensure_bridge() -> Result<()> {
         tracing::info!("Creating bridge {BRIDGE}");
         run(&["ip", "link", "add", BRIDGE, "type", "bridge"])?;
         run(&["ip", "link", "set", BRIDGE, "up"])?;
-        run(&["ip", "addr", "add", BRIDGE_IP, "dev", BRIDGE])?;
+        run(&["ip", "addr", "add", &bridge_ip(), "dev", BRIDGE])?;
     }
 
     Ok(())
@@ -70,12 +74,12 @@ pub fn ensure_nat(uplink: &str) -> Result<()> {
     // Add masquerade rule (idempotent -- -C checks, -A adds if not present)
     let check = Command::new("iptables")
         .args(["-t", "nat", "-C", "POSTROUTING",
-               "-s", "10.100.0.0/24", "-o", uplink, "-j", "MASQUERADE"])
+               "-s", &crate::vmnet::cidr(), "-o", uplink, "-j", "MASQUERADE"])
         .status();
 
     if check.map(|s| !s.success()).unwrap_or(true) {
         run(&["iptables", "-t", "nat", "-A", "POSTROUTING",
-              "-s", "10.100.0.0/24", "-o", uplink, "-j", "MASQUERADE"])?;
+              "-s", &crate::vmnet::cidr(), "-o", uplink, "-j", "MASQUERADE"])?;
         tracing::info!("NAT masquerade enabled on {uplink}");
     }
 

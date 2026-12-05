@@ -14,6 +14,7 @@ mod bpf_maps;
 mod ipam;
 mod standalone;
 mod tap;
+mod vmnet;
 mod xdp;
 
 #[allow(non_snake_case)]
@@ -59,7 +60,7 @@ async fn main() -> Result<()> {
                 });
 
             let alloc = ipam::list();
-            let ip = alloc.get(&vm_id).cloned().unwrap_or_else(|| "10.100.0.2".into());
+            let ip = alloc.get(&vm_id).cloned().unwrap_or_else(|| std::net::Ipv4Addr::from(vmnet::pool().0).to_string());
 
             let result = CniResult {
                 cniVersion: "1.0.0".into(),
@@ -70,7 +71,7 @@ async fn main() -> Result<()> {
                 })],
                 ips: vec![serde_json::json!({
                     "address": format!("{ip}/24"),
-                    "gateway": "10.100.0.1",
+                    "gateway": vmnet::gateway().to_string(),
                     "interface": 0
                 })],
                 dns: serde_json::json!({

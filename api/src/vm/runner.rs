@@ -246,6 +246,12 @@ async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&st
                 .find(|l| l.starts_with("CAIMAN_IP_CONFIG="))
                 .map(|l| l.trim_start_matches("CAIMAN_IP_CONFIG=").to_string())
                 .unwrap_or_default();
+            if ip_config.is_empty() && net_mode != "none" {
+                // caiman-cni answers even when it failed; without this the
+                // machine starts with no network and nothing says why.
+                let why = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it said nothing");
+                warn!("caiman-cni set up no network for {vm_id}: {}", why.trim());
+            }
             info!("CNI ADD: tap={tap_name} ip_config={ip_config}");
             Ok((tap_name, ip_config))
         }

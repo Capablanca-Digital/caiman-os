@@ -29,6 +29,7 @@ mod vm;
 mod node;
 mod demo;
 mod registry;
+mod vmnet;
 
 use demo::state::{DemoStore, SharedDemo};
 use vm::state::{VmState, VmStatus};

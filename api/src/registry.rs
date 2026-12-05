@@ -36,9 +36,6 @@ use crate::vm::state::{VmState, VmStatus};
 
 const VM: &str = "vm/";
 const IP: &str = "ip/";
-/// The addresses machines get, the same pool caiman-cni hands out alone.
-const FIRST_IP: u32 = 0x0A64_0002; // 10.100.0.2
-const LAST_IP: u32 = 0x0A64_00FE; // 10.100.0.254
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -158,7 +155,8 @@ pub async fn claim_ip(cluster: &Cluster, id: &str, prefer: Option<&str>) -> Resu
     };
     if let Some(ip) = prefer {
         let n = u32::from(ip.parse::<Ipv4Addr>().with_context(|| format!("{ip} is not an address"))?);
-        if !(FIRST_IP..=LAST_IP).contains(&n) {
+        let (first, last) = crate::vmnet::pool();
+        if !(first..=last).contains(&n) {
             bail!("{ip} is outside the machines' network");
         }
         if take(ip.to_string()).await? {
@@ -175,7 +173,9 @@ pub async fn claim_ip(cluster: &Cluster, id: &str, prefer: Option<&str>) -> Resu
         .filter_map(|(key, _)| key.trim_start_matches(IP).parse::<Ipv4Addr>().ok())
         .map(u32::from)
         .collect();
-    for n in (FIRST_IP..=LAST_IP).filter(|n| !used.contains(n)) {
+    // The same pool caiman-cni hands out from when the node is alone.
+    let (first, last) = crate::vmnet::pool();
+    for n in (first..=last).filter(|n| !used.contains(n)) {
         let ip = Ipv4Addr::from(n).to_string();
         // Lost to another node between the look and the claim: next one.
         if take(ip.clone()).await? {
