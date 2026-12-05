@@ -579,7 +579,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
 
     // Check not already running
     if state.is_alive() {
-        anyhow::bail!("VM {id} is already running (pid={})", state.pid.unwrap_or(0));
+        return Err(crate::registry::Refusal::NotNow(format!("{} is already running", state.name)).into());
     }
 
     let kernel   = state.kernel.clone();
@@ -618,9 +618,15 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // The seed written at creation is handed over again: same instance id, so
     // cloud-init does not redo its first-boot work, and the guest keeps
     // finding the datasource it was configured from.
-    let seed_dir = Some(seed_dir_for(id, state.disk_path.as_deref())).filter(|d| {
-        state.firmware.is_some() && std::path::Path::new(d).join("user-data").is_file()
-    });
+    let seed_dir = {
+        let dir = seed_dir_for(id, state.disk_path.as_deref());
+        let has_seed = state.firmware.is_some() && {
+            // On the shared store for a shared machine: not on a serving thread.
+            let file = std::path::Path::new(&dir).join("user-data");
+            tokio::task::spawn_blocking(move || file.is_file()).await.unwrap_or(false)
+        };
+        Some(dir).filter(|_| has_seed)
+    };
 
     let mut cmd = Command::new(VMM_BINARY);
     cmd.arg("--mem-mib").arg(mem_mib.to_string())
@@ -712,7 +718,13 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
 /// Send SIGKILL to a VM process (force stop)
 pub fn kill_vm(state: &mut VmState) -> Result<()> {
     if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
-        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        // The monitor leads a process group of its own: the whole group,
+        // so that nothing it started outlives it, and then the monitor
+        // itself in case it is not the leader.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
     }
     state.status = VmStatus::ShutOff;

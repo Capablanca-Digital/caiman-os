@@ -28,6 +28,7 @@ mod import;
 mod vm;
 mod node;
 mod demo;
+mod guard;
 mod registry;
 mod shared;
 mod vmnet;
@@ -224,7 +225,7 @@ async fn start_here(id: &str) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match restart_vm(&id, &hostname).await {
         Ok(s)  => ok(s).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => refused(e),
     }
 }
 
@@ -266,8 +267,15 @@ async fn delete_here(id: &str) -> axum::response::Response {
     if let Ok(mut s) = VmState::load(&id) {
         if s.status == VmStatus::Active { let _ = kill_vm(&mut s); }
     }
-    if let Err(e) = delete_vm(&id) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    // Removing a disk from the shared store crosses the network.
+    let removed = {
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || delete_vm(&id)).await
+    };
+    match removed {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("deleting the machine: {e}")).into_response(),
     }
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
@@ -516,6 +524,17 @@ async fn main() {
         // In a cluster: start what should be running, enter what is not
         // in the record yet.
         tokio::spawn(registry::run());
+        // What keeps two nodes from running one machine: see guard.rs.
+        tokio::spawn(guard::run());
+        // Stopped on purpose (systemctl stop, an update): say so before going.
+        tokio::spawn(async {
+            use tokio::signal::unix::{signal, SignalKind};
+            if let Ok(mut term) = signal(SignalKind::terminate()) {
+                term.recv().await;
+                guard::going_down().await;
+                std::process::exit(0);
+            }
+        });
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))
