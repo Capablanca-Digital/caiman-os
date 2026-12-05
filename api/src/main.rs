@@ -126,7 +126,20 @@ async fn demo_cluster(State(store): State<SharedDemo>) -> Json<Value> {
 
 // - Real mode handlers -
 
-async fn create_vm(Json(req): Json<CreateVmRequest>) -> impl IntoResponse {
+async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response {
+    // A request that names another member of the cluster is that member's.
+    let mut passed = req.clone();
+    passed.node = None;
+    let passed = serde_json::to_value(&passed).unwrap_or_default();
+    match registry::pass_create_on(req.node.as_deref(), passed).await {
+        Ok(Some(answer)) => return answer,
+        Ok(None) => {}
+        Err(e) => return refused(e),
+    }
+    create_here(req).await
+}
+
+async fn create_here(req: CreateVmRequest) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match spawn_vm(req, &hostname).await {
         Ok(s)  => (StatusCode::CREATED, ok(s)).into_response(),
@@ -163,7 +176,16 @@ async fn get_vm(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
-async fn stop_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+async fn stop_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    // A machine of another member of the cluster: that member does it.
+    if let Some(answer) = registry::pass_on(&id, "stop").await {
+        return answer;
+    }
+    stop_here(&id).await
+}
+
+async fn stop_here(id: &str) -> axum::response::Response {
+    let id = id.to_string();
     if let Err(e) = on_this_node(&id, Some(registry::Desired::Stopped)).await {
         return refused(e);
     }
@@ -176,7 +198,16 @@ async fn stop_vm_h(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
-async fn start_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+async fn start_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    // A machine of another member of the cluster: that member does it.
+    if let Some(answer) = registry::pass_on(&id, "start").await {
+        return answer;
+    }
+    start_here(&id).await
+}
+
+async fn start_here(id: &str) -> axum::response::Response {
+    let id = id.to_string();
     if let Err(e) = on_this_node(&id, Some(registry::Desired::Running)).await {
         return refused(e);
     }
@@ -187,7 +218,16 @@ async fn start_vm_h(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
-async fn force_stop_h(Path(id): Path<String>) -> impl IntoResponse {
+async fn force_stop_h(Path(id): Path<String>) -> axum::response::Response {
+    // A machine of another member of the cluster: that member does it.
+    if let Some(answer) = registry::pass_on(&id, "force-stop").await {
+        return answer;
+    }
+    force_stop_here(&id).await
+}
+
+async fn force_stop_here(id: &str) -> axum::response::Response {
+    let id = id.to_string();
     if let Err(e) = on_this_node(&id, Some(registry::Desired::Stopped)).await {
         return refused(e);
     }
@@ -200,7 +240,16 @@ async fn force_stop_h(Path(id): Path<String>) -> impl IntoResponse {
     }
 }
 
-async fn delete_vm_h(Path(id): Path<String>) -> impl IntoResponse {
+async fn delete_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    // A machine of another member of the cluster: that member does it.
+    if let Some(answer) = registry::pass_on(&id, "delete").await {
+        return answer;
+    }
+    delete_here(&id).await
+}
+
+async fn delete_here(id: &str) -> axum::response::Response {
+    let id = id.to_string();
     if let Err(e) = on_this_node(&id, None).await {
         return refused(e);
     }
@@ -217,6 +266,29 @@ async fn delete_vm_h(Path(id): Path<String>) -> impl IntoResponse {
         Ok(_)  => (StatusCode::NO_CONTENT, "").into_response(),
         Err(e) => refused(e.context(format!("{id} was deleted here, but the cluster's record still lists it"))),
     }
+}
+
+/// What another member passes on to this one: a change to one of this
+/// node's machines. Shown the cluster's secret, not a user's token.
+async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)): Path<(String, String)>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match action.as_str() {
+        "stop" => stop_here(&id).await,
+        "start" => start_here(&id).await,
+        "force-stop" => force_stop_here(&id).await,
+        "delete" => delete_here(&id).await,
+        _ => err(StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
+/// A machine another member was asked to create on this node.
+async fn vm_create_for_peers(headers: axum::http::HeaderMap, Json(req): Json<CreateVmRequest>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    create_here(req).await
 }
 
 /// Before changing a machine: in a cluster it must be this node's and this
@@ -400,7 +472,8 @@ async fn main() {
         let peers = Router::new()
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
             .route("/cluster/node", get(cluster::node_for_peers))
-            .route("/cluster/vms", get(registry::vms_for_peers));
+            .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
+            .route("/cluster/vms/:id/:action", post(vm_action_for_peers));
 
         let app = Router::new()
             .merge(public)

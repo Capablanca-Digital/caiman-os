@@ -182,9 +182,13 @@ fn boot_args(
     Ok(a)
 }
 
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateVmRequest {
+    /// In a cluster: the member to create the machine on, by its address
+    /// or the host in it. Left out, it is the node that was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node:       Option<String>,
     pub name:       String,
     pub cpus:       Option<u8>,
     pub mem_mib:    Option<u64>,
@@ -301,6 +305,7 @@ pub fn new_vm_id() -> String {
 }
 
 pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
+    check_request(&req).map_err(|e| crate::registry::Refusal::Invalid(format!("{e:#}")))?;
     let id = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
     // In a cluster the machine's address is claimed in the shared record
     // before anything is built, and the machine is entered once it runs.
@@ -328,13 +333,9 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     }
 }
 
-async fn spawn_reserved(
-    req: CreateVmRequest,
-    node_name: &str,
-    prepared: Option<PreparedDisk>,
-    id: String,
-    fixed_ip: Option<&str>,
-) -> Result<VmState> {
+/// What can be told is wrong with a request from the request alone. Checked
+/// before anything is claimed or built, and answered as the caller's mistake.
+fn check_request(req: &CreateVmRequest) -> Result<()> {
     for (what, path) in [("kernel", &req.kernel), ("initrd", &req.initrd), ("disk", &req.disk)] {
         if let Some(path) = path {
             checked_path(what, path)?;
@@ -346,6 +347,22 @@ async fn spawn_reserved(
     if let Some(image) = &req.base_image {
         checked_image_name(image)?;
     }
+    let firmware = req.firmware.is_some();
+    device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware)?;
+    device_choice("network model", req.net_model.as_deref(), "e1000", firmware)?;
+    if req.disk_gib.is_some_and(|gib| gib == 0 || gib > 4096) {
+        anyhow::bail!("diskGib must be between 1 and 4096");
+    }
+    Ok(())
+}
+
+async fn spawn_reserved(
+    req: CreateVmRequest,
+    node_name: &str,
+    prepared: Option<PreparedDisk>,
+    id: String,
+    fixed_ip: Option<&str>,
+) -> Result<VmState> {
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
     let kernel  = req.kernel.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/vmlinuz-alpine".into());

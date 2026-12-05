@@ -98,6 +98,10 @@ pub enum Refusal {
     /// This node cannot reach a majority, so it must not change anything:
     /// the rest of the cluster may be deciding otherwise right now.
     NoMajority,
+    /// The request itself is wrong.
+    Invalid(String),
+    /// The owner of the machine, or the member named, does not answer.
+    Silent { addr: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -111,6 +115,8 @@ impl std::fmt::Display for Refusal {
                 f,
                 "this node cannot reach a majority of the cluster, so it changes nothing; running machines keep running"
             ),
+            Refusal::Invalid(why) => write!(f, "{why}"),
+            Refusal::Silent { addr } => write!(f, "the node at {addr} does not answer, and only it can do this"),
         }
     }
 }
@@ -121,7 +127,8 @@ impl std::error::Error for Refusal {}
 pub fn status_of(error: &anyhow::Error) -> StatusCode {
     match error.downcast_ref::<Refusal>() {
         Some(Refusal::Elsewhere { .. }) => StatusCode::CONFLICT,
-        Some(Refusal::NoMajority) => StatusCode::SERVICE_UNAVAILABLE,
+        Some(Refusal::NoMajority) | Some(Refusal::Silent { .. }) => StatusCode::SERVICE_UNAVAILABLE,
+        Some(Refusal::Invalid(_)) => StatusCode::BAD_REQUEST,
         None => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -315,6 +322,89 @@ pub async fn exited(id: &str) {
     if let Err(e) = want(&cluster, id, Desired::Stopped).await {
         warn!("cluster: {id} stopped by itself and the record could not be told: {e:#}");
     }
+}
+
+// ---- passing a request on to the member it is for --------------------------------
+
+/// Send a request to another member and hand back its answer as it came.
+async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Response {
+    let mut request = reqwest::Client::new()
+        .request(method, format!("{addr}{path}"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        // Stopping a machine waits for its guest; creating one copies a disk.
+        .timeout(Duration::from_secs(120));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let answer = match request.send().await {
+        Ok(answer) => answer,
+        Err(_) => {
+            let e: anyhow::Error = Refusal::Silent { addr: addr.to_string() }.into();
+            return (status_of(&e), Json(json!({ "error": e.to_string() }))).into_response();
+        }
+    };
+    let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let bytes = answer.bytes().await.unwrap_or_default();
+    if bytes.is_empty() {
+        return status.into_response();
+    }
+    (status, [(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response()
+}
+
+/// A change to a machine of another member: pass it on and return what that
+/// member said. None if the machine is this node's, or there is no cluster.
+pub async fn pass_on(id: &str, action: &str) -> Option<Response> {
+    let cluster = crate::cluster::current().await?;
+    let record = record(&cluster, id).await?;
+    if record.owner == cluster.id() {
+        return None;
+    }
+    let addr = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr);
+    Some(match addr {
+        Some(addr) => relay(&addr, reqwest::Method::POST, &format!("/cluster/vms/{id}/{action}"), None).await,
+        // Its owner is no longer a member: nobody can act on it.
+        None => {
+            let e: anyhow::Error = Refusal::Elsewhere { id: id.to_string(), owner: record.owner, addr: None }.into();
+            (status_of(&e), Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    })
+}
+
+/// Which member `name` means: its address, the host in its address, or its
+/// number. Ok(None) is this node.
+pub fn member_named(name: &str, me: u64, members: &[(u64, String)]) -> Result<Option<String>> {
+    let without_scheme = |addr: &str| addr.split_once("://").map(|(_, rest)| rest.to_string()).unwrap_or_else(|| addr.to_string());
+    let found = members
+        .iter()
+        .find(|(id, addr)| addr == name || without_scheme(addr) == name || host_of(addr) == name || id.to_string() == name);
+    match found {
+        Some((id, _)) if *id == me => Ok(None),
+        Some((_, addr)) => Ok(Some(addr.clone())),
+        None => {
+            let known: Vec<String> = members.iter().map(|(_, addr)| host_of(addr)).collect();
+            Err(Refusal::Invalid(format!("no node called {name} in this cluster; there are {}", known.join(", "))).into())
+        }
+    }
+}
+
+/// A create that names a node: pass it on if the node is another member.
+/// None means create it here.
+pub async fn pass_create_on(node: Option<&str>, request: Value) -> Result<Option<Response>> {
+    let Some(name) = node else { return Ok(None) };
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(Refusal::Invalid("this node is in no cluster, so a machine cannot be placed on another one".into()).into());
+    };
+    let members: Vec<(u64, String)> = cluster.status().members.into_iter().map(|m| (m.id, m.addr)).collect();
+    match member_named(name, cluster.id(), &members)? {
+        None => Ok(None),
+        Some(addr) => Ok(Some(relay(&addr, reqwest::Method::POST, "/cluster/vms", Some(request)).await)),
+    }
+}
+
+/// Whether a request between members shows the cluster's secret.
+pub async fn is_from_a_member(headers: &HeaderMap) -> bool {
+    let given = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
+    matches!(crate::cluster::current().await, Some(cluster) if cluster.knows(given))
 }
 
 // ---- the list every node gives ---------------------------------------------------
@@ -641,7 +731,22 @@ mod tests {
         assert_eq!(status_of(&elsewhere), StatusCode::CONFLICT);
         assert!(elsewhere.to_string().contains("http://10.0.0.2:8765"));
         assert_eq!(status_of(&Refusal::NoMajority.into()), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(status_of(&Refusal::Invalid("x".into()).into()), StatusCode::BAD_REQUEST);
+        assert_eq!(status_of(&Refusal::Silent { addr: "http://n".into() }.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn a_node_is_named_by_address_host_or_number() {
+        let members = vec![(1, "http://10.0.0.1:8765".to_string()), (2, "http://10.0.0.2:8765".to_string())];
+        assert_eq!(member_named("10.0.0.1", 1, &members).unwrap(), None, "this node");
+        assert_eq!(member_named("10.0.0.2", 1, &members).unwrap().as_deref(), Some("http://10.0.0.2:8765"));
+        assert_eq!(member_named("http://10.0.0.2:8765", 1, &members).unwrap().as_deref(), Some("http://10.0.0.2:8765"));
+        assert_eq!(member_named("2", 1, &members).unwrap().as_deref(), Some("http://10.0.0.2:8765"));
+        assert_eq!(member_named("10.0.0.2:8765", 1, &members).unwrap().as_deref(), Some("http://10.0.0.2:8765"));
+        let e = member_named("10.0.0.9", 1, &members).unwrap_err();
+        assert_eq!(status_of(&e), StatusCode::BAD_REQUEST);
+        assert!(e.to_string().contains("10.0.0.1, 10.0.0.2"));
     }
 
     #[test]
