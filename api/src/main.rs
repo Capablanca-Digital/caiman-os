@@ -29,6 +29,7 @@ mod vm;
 mod node;
 mod demo;
 mod registry;
+mod shared;
 mod vmnet;
 mod ui;
 
@@ -475,6 +476,7 @@ async fn main() {
             .route("/api/nodes",                      get(cluster::nodes))
             .route("/api/cluster",                    get(get_cluster_real))
             .route("/api/cluster/members",            get(cluster::members))
+            .route("/api/cluster/storage",            get(shared::status))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
             .route("/api/cluster/token",              get(cluster::join_token))

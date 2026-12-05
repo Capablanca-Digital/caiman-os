@@ -55,6 +55,10 @@ pub struct VmState {
     pub base_image:      Option<String>,
     pub disk_path:       Option<String>,
     pub disk_size_gib:   Option<u64>,
+    /// "shared" when the disk is on the cluster's shared store; otherwise
+    /// it is on this node.
+    #[serde(default)]
+    pub storage:         Option<String>,
     pub volumes:         Vec<String>,
 
     // Network
@@ -144,7 +148,20 @@ impl VmState {
             .with_context(|| format!("parsing state for {id}"))
     }
 
+    /// Remove a machine for good: what this node keeps of it, and its disk
+    /// on the shared store if it has one.
     pub fn delete(id: &str) -> Result<()> {
+        Self::forget_here(id)?;
+        let shared = crate::shared::dir().join(id);
+        if shared.exists() {
+            std::fs::remove_dir_all(&shared).with_context(|| format!("removing {}", shared.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Remove what this node keeps of a machine and leave its disk on the
+    /// shared store alone: the machine goes on living on another node.
+    pub fn forget_here(id: &str) -> Result<()> {
         let dir = Self::dir(id);
         if dir.exists() {
             std::fs::remove_dir_all(dir)?;
@@ -204,8 +221,13 @@ impl VmState {
 
     /// Create VM directory and clone base image
     pub fn create_disk(id: &str, base_image: &str) -> Result<String> {
-        let dir = Self::dir(id);
-        std::fs::create_dir_all(&dir)?;
+        Self::create_disk_in(&Self::dir(id), base_image)
+    }
+
+    /// Clone a base image into `dir`: the machine's own directory on this
+    /// node, or its directory on the shared store.
+    pub fn create_disk_in(dir: &Path, base_image: &str) -> Result<String> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let disk_path = dir.join("disk.img");
         let base = PathBuf::from(BASE_IMAGES_DIR).join(base_image);
 
