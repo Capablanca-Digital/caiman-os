@@ -360,14 +360,26 @@ pub async fn pass_on(id: &str, action: &str) -> Option<Response> {
         return None;
     }
     let addr = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr);
+    // Reading (the console's text) is a GET; everything else changes something.
+    let method = if action == "console" { reqwest::Method::GET } else { reqwest::Method::POST };
     Some(match addr {
-        Some(addr) => relay(&addr, reqwest::Method::POST, &format!("/cluster/vms/{id}/{action}"), None).await,
+        Some(addr) => relay(&addr, method, &format!("/cluster/vms/{id}/{action}"), None).await,
         // Its owner is no longer a member: nobody can act on it.
         None => {
             let e: anyhow::Error = Refusal::Elsewhere { id: id.to_string(), owner: record.owner, addr: None }.into();
             (status_of(&e), Json(json!({ "error": e.to_string() }))).into_response()
         }
     })
+}
+
+/// Where the member that owns `id` is, if that is not this node.
+pub async fn owner_elsewhere(id: &str) -> Option<String> {
+    let cluster = crate::cluster::current().await?;
+    let record = record(&cluster, id).await?;
+    if record.owner == cluster.id() {
+        return None;
+    }
+    cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr)
 }
 
 /// Which member `name` means: its address, the host in its address, or its

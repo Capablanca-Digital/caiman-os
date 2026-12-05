@@ -30,9 +30,13 @@ const STATE = {
   BOOTING: { label: 'Starting', color: 'var(--amber)' },
   STOPPED: { label: 'Stopped', color: 'var(--dim)' },
   ERROR:   { label: 'Error', color: 'var(--red)' },
+  // In a cluster: the node that runs it does not answer, so nobody knows.
+  UNKNOWN: { label: 'Unknown', color: 'var(--amber)' },
 }
 const stateOf = (vm) => STATE[vm.status] || { label: vm.status || 'Unknown', color: 'var(--dim)' }
 const isOn = (vm) => vm.status === 'RUNNING' || vm.status === 'BOOTING'
+const isUnknown = (vm) => vm.status === 'UNKNOWN'
+const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '')
 
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
 const fmtDate = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
@@ -50,9 +54,9 @@ const SIZES = [
   ['Large', 4, 4096],
 ]
 
-function NewVm({ onClose, onCreated }) {
+function NewVm({ onClose, onCreated, members }) {
   const [form, setForm] = useState({
-    name: '', cpus: 2, mem: 2048, boot: 'firmware', image: 'debian-12.img',
+    node: '', name: '', cpus: 2, mem: 2048, boot: 'firmware', image: 'debian-12.img',
     kernel: '/var/lib/caiman/kernels/vmlinuz', disk_bus: 'virtio', net_model: 'virtio',
     net_mode: 'nat', ssh_key: '', password: '',
   })
@@ -72,6 +76,7 @@ function NewVm({ onClose, onCreated }) {
     setBusy(true); setError('')
     try {
       const body = { name: form.name.trim(), cpus: Number(form.cpus), memMib: Number(form.mem), netMode: form.net_mode }
+      if (form.node) body.node = form.node
       if (form.boot === 'firmware') {
         // The VM boots from its own disk: no kernel of ours, and its name,
         // address and credentials reach it through cloud-init.
@@ -107,6 +112,15 @@ function NewVm({ onClose, onCreated }) {
         <label>Name
           <input autoFocus value={form.name} onChange={set('name')} placeholder="web-01" />
         </label>
+
+        {members.length > 1 && (
+          <label>Node
+            <select value={form.node} onChange={set('node')}>
+              <option value="">The node you are signed in to</option>
+              {members.map(m => <option key={m.addr} value={m.addr} disabled={!m.active}>{m.name}{m.active ? '' : ' (not responding)'}</option>)}
+            </select>
+          </label>
+        )}
 
         <div className="vm-field">
           <span>Size</span>
@@ -263,7 +277,9 @@ function Detail({ vm, admin, onAction, onClose }) {
         </button>
       </header>
 
-      {!admin ? (
+      {isUnknown(vm) ? (
+        <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
+      ) : !admin ? (
         <p className="vm-note pad">You have read-only access. Sign in as administrator to start, stop or delete this virtual machine.</p>
       ) : confirmDelete ? (
         <div className="vm-confirm" role="alert">
@@ -289,7 +305,7 @@ function Detail({ vm, admin, onAction, onClose }) {
 
       <div className="vm-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'on' : ''} onClick={() => setTab('details')}>Details</button>
-        {admin && <button role="tab" aria-selected={tab === 'console'} className={tab === 'console' ? 'on' : ''} onClick={() => setTab('console')}>Console</button>}
+        {admin && !isUnknown(vm) && <button role="tab" aria-selected={tab === 'console'} className={tab === 'console' ? 'on' : ''} onClick={() => setTab('console')}>Console</button>}
       </div>
 
       {tab === 'details' ? (
@@ -329,7 +345,14 @@ function Detail({ vm, admin, onAction, onClose }) {
 
 // ── The list ──────────────────────────────────────────────────────────────
 export default function VMs() {
-  const { showToast } = useApp()
+  const { showToast, membership, nodes } = useApp()
+  // The members of the cluster, named as the Nodes page names them.
+  const members = (membership?.members || []).map(m => ({
+    addr: m.addr,
+    name: nodes.find(n => String(n.clusterId) === String(m.id))?.name || hostOf(m.addr),
+    active: m.responding !== false,
+  }))
+  const clustered = members.length > 1
   const [vms, setVms] = useState(null)   // null until the node answers
   const [failed, setFailed] = useState('')
   const [selectedId, setSelectedId] = useState(null)
@@ -358,8 +381,10 @@ export default function VMs() {
 
   const list = vms || []
   const running = list.filter(isOn).length
+  const unknown = list.filter(isUnknown).length
+  const stopped = list.length - running - unknown
   const shown = list.filter(v =>
-    (filter === 'all' || (filter === 'on' ? isOn(v) : !isOn(v))) &&
+    (filter === 'all' || (filter === 'on' ? isOn(v) : !isOn(v) && !isUnknown(v))) &&
     (v.name || '').toLowerCase().includes(search.trim().toLowerCase()))
   const selected = list.find(v => v.id === selectedId)
 
@@ -384,7 +409,7 @@ export default function VMs() {
         <header className="vm-head">
           <div>
             <h1>Virtual machines</h1>
-            <p>{vms === null ? 'Asking the node' : `${list.length} in all, ${running} running`}</p>
+            <p>{vms === null ? 'Asking the node' : `${list.length} in all, ${running} running${unknown ? `, ${unknown} unknown` : ''}`}</p>
           </div>
           {admin && <button className="vm-btn primary" onClick={() => setCreating(true)}>New VM</button>}
         </header>
@@ -392,7 +417,7 @@ export default function VMs() {
         <div className="vm-tools">
           <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name" aria-label="Search by name" />
           <div className="vm-seg">
-            {[['all', `All ${list.length}`], ['on', `Running ${running}`], ['off', `Stopped ${list.length - running}`]].map(([k, label]) => (
+            {[['all', `All ${list.length}`], ['on', `Running ${running}`], ['off', `Stopped ${stopped}`]].map(([k, label]) => (
               <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{label}</button>
             ))}
           </div>
@@ -403,14 +428,14 @@ export default function VMs() {
         {vms === null && !failed ? null : shown.length === 0 ? (
           <p className="vm-empty">
             {list.length === 0
-              ? (admin ? 'No virtual machines yet. Create the first one with New VM.' : 'No virtual machines on this node.')
+              ? (admin ? 'No virtual machines yet. Create the first one with New VM.' : clustered ? 'No virtual machines in this cluster.' : 'No virtual machines on this node.')
               : 'No virtual machine matches.'}
           </p>
         ) : (
           <div className="vm-scroll">
             <table className="vm-table">
               <thead>
-                <tr><th>Name</th><th>State</th><th className="n">vCPU</th><th className="n">Memory</th><th>Address</th><th>Boot</th><th>Up</th></tr>
+                <tr><th>Name</th><th>State</th>{clustered && <th>Node</th>}<th className="n">vCPU</th><th className="n">Memory</th><th>Address</th><th>Boot</th><th>Up</th></tr>
               </thead>
               <tbody>
                 {shown.map(vm => (
@@ -419,6 +444,7 @@ export default function VMs() {
                     onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedId(vm.id) } }}>
                     <td>{vm.name}</td>
                     <td><Pill vm={vm} /></td>
+                    {clustered && <td>{vm.node}</td>}
                     <td className="n">{vm.cpus}</td>
                     <td className="n">{fmtMem(vm.mem)}</td>
                     <td className="m">{vm.ip}</td>
@@ -433,7 +459,7 @@ export default function VMs() {
       </div>
 
       {selected && <Detail vm={selected} admin={admin} onAction={act} onClose={() => setSelectedId(null)} />}
-      {creating && <NewVm onClose={() => setCreating(false)} onCreated={(vm) => { showToast(`${vm.name} created`); load(); setSelectedId(vm.id) }} />}
+      {creating && <NewVm members={members} onClose={() => setCreating(false)} onCreated={(vm) => { showToast(`${vm.name} created`); load(); setSelectedId(vm.id) }} />}
     </div>
   )
 }
@@ -457,11 +483,11 @@ const CSS = `
 .vm-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 .vm-btn.danger:hover:not(:disabled) { border-color: var(--red); }
 .vm-btn.danger.solid { background: var(--red); border-color: var(--red); color: var(--bg); font-weight: 700; }
-.vm button:focus-visible, .vm input:focus-visible, .vm-table tr:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.vm button:focus-visible, .vm input:focus-visible, .vm select:focus-visible, .vm-table tr:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 
 .vm-tools { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .vm-tools input { flex: 1 1 220px; max-width: 360px; }
-.vm input { font: inherit; font-size: 15px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 12px; min-width: 0; }
+.vm input, .vm select { font: inherit; font-size: 15px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 12px; min-width: 0; }
 .vm input::placeholder { color: var(--faint); }
 .vm-seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
 .vm-seg button { font: inherit; font-size: 14.5px; font-weight: 500; color: var(--dim); background: transparent; border: 0; padding: 8px 14px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -526,7 +552,7 @@ const CSS = `
 .vm-dialog label, .vm-field { display: grid; gap: 6px; font-size: 14.5px; font-weight: 500; }
 .vm-dialog label em { font-style: normal; font-weight: 400; color: var(--dim); }
 .vm-dialog label small { font-size: 13.5px; font-weight: 400; color: var(--dim); }
-.vm-dialog input { background: var(--bg); width: 100%; }
+.vm-dialog input, .vm-dialog select { background: var(--bg); width: 100%; }
 .vm-dialog .vm-seg { display: flex; } .vm-dialog .vm-seg button { flex: 1; }
 .vm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .vm-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
