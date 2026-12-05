@@ -350,6 +350,11 @@ pub async fn deleted(id: &str) -> Result<()> {
 /// monitor died. Either way it is no longer wanted running, or the next
 /// start of this API would bring back a machine its user switched off.
 pub async fn exited(id: &str) {
+    // Killed because this node lost the store: still wanted running, and
+    // another node will take it.
+    if crate::guard::killed_by_the_guard(id) {
+        return;
+    }
     let Some(cluster) = crate::cluster::current().await else { return };
     match record(&cluster, id).await {
         Some(r) if r.owner == cluster.id() && r.desired == Desired::Running => {}
@@ -755,6 +760,35 @@ async fn adopt(cluster: &Cluster) {
     }
 }
 
+/// Machines from the shared store that this node still holds and the record
+/// gives to another member: they were moved, or taken over while this node
+/// was away. The record is the authority. If one is somehow still running
+/// here it is killed at once: two nodes on one disk is the thing that must
+/// never be.
+async fn let_go(cluster: &Cluster) {
+    for mut state in VmState::list_all() {
+        if state.storage.as_deref() != Some("shared") {
+            continue;
+        }
+        let Some(record) = record(cluster, &state.id).await else { continue };
+        if record.owner == cluster.id() {
+            continue;
+        }
+        if state.is_alive() {
+            tracing::error!("cluster: {} ({}) runs here and belongs to another node now; killing it", state.id, state.name);
+            let _ = crate::vm::runner::kill_vm(&mut state);
+        }
+        crate::vm::runner::cni_del(&state.id).await;
+        for log in ["log", "vmm.log"] {
+            let _ = std::fs::remove_file(format!("{}/{}.{log}", crate::vm::state::STATE_DIR, state.id));
+        }
+        match VmState::forget_here(&state.id) {
+            Ok(()) => info!("cluster: {} ({}) is another node's now; this node let go of it", state.id, state.name),
+            Err(e) => warn!("cluster: {} is another node's now and could not be let go of: {e:#}", state.id),
+        }
+    }
+}
+
 /// Once, when this API starts: machines of this node that should be running
 /// and are not. That is a node coming back from a power cut or a reboot.
 async fn recover(cluster: &Cluster) {
@@ -791,6 +825,7 @@ pub async fn run() {
             recover(&cluster).await;
             RECOVERED.store(true, Ordering::Relaxed);
         }
+        let_go(&cluster).await;
         // Machines the record says are this node's and are not here yet.
         for r in records(&cluster).await {
             if let Err(e) = arrive(&cluster, &r).await {

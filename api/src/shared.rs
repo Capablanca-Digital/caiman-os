@@ -48,6 +48,11 @@ fn read_mark(dir: &Path) -> Option<String> {
     Some(text.trim().to_string()).filter(|mark| !mark.is_empty())
 }
 
+/// The mark `dir` holds, if any. Reads one small file and nothing else.
+pub fn mark_at(dir: &Path) -> Option<String> {
+    read_mark(dir)
+}
+
 /// The mark of the store at `dir`, leaving one if it has none. Creating it
 /// is exclusive, so of two members that arrive together one writes and the
 /// other reads what was written.

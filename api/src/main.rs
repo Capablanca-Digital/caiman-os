@@ -28,6 +28,7 @@ mod import;
 mod vm;
 mod node;
 mod demo;
+mod guard;
 mod registry;
 mod shared;
 mod vmnet;
@@ -516,6 +517,17 @@ async fn main() {
         // In a cluster: start what should be running, enter what is not
         // in the record yet.
         tokio::spawn(registry::run());
+        // What keeps two nodes from running one machine: see guard.rs.
+        tokio::spawn(guard::run());
+        // Stopped on purpose (systemctl stop, an update): say so before going.
+        tokio::spawn(async {
+            use tokio::signal::unix::{signal, SignalKind};
+            if let Ok(mut term) = signal(SignalKind::terminate()) {
+                term.recv().await;
+                guard::going_down().await;
+                std::process::exit(0);
+            }
+        });
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))

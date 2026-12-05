@@ -712,7 +712,13 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
 /// Send SIGKILL to a VM process (force stop)
 pub fn kill_vm(state: &mut VmState) -> Result<()> {
     if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
-        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        // The monitor leads a process group of its own: the whole group,
+        // so that nothing it started outlives it, and then the monitor
+        // itself in case it is not the leader.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
     }
     state.status = VmStatus::ShutOff;
