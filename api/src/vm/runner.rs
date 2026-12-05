@@ -579,7 +579,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
 
     // Check not already running
     if state.is_alive() {
-        anyhow::bail!("VM {id} is already running (pid={})", state.pid.unwrap_or(0));
+        return Err(crate::registry::Refusal::NotNow(format!("{} is already running", state.name)).into());
     }
 
     let kernel   = state.kernel.clone();

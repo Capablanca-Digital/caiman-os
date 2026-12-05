@@ -225,7 +225,7 @@ async fn start_here(id: &str) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match restart_vm(&id, &hostname).await {
         Ok(s)  => ok(s).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => refused(e),
     }
 }
 

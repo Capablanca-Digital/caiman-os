@@ -73,18 +73,54 @@ fn write_beat(store: &Path, id: u64, addr: &str, beat: u64) -> std::io::Result<(
     std::fs::rename(tmp, dir.join(id.to_string()))
 }
 
-/// Every node's beat as it stands on the store.
-fn read_beats(store: &Path) -> HashMap<u64, u64> {
-    let mut beats = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(store.join(NODES)) else { return beats };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) else { continue };
-        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
-        if let Some(beat) = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["beat"].as_u64()) {
-            beats.insert(id, beat);
-        }
+/// What a node's beat looks like from outside, without opening it: which
+/// file it is and when it was written. A new beat is a new file, so this
+/// changes with every beat.
+///
+/// Not opening it is the point. On NFS a server may hand a client that
+/// opens a file a delegation on it, and has to take it back before another
+/// client may replace the file. If the client holding it is the node that
+/// just died, taking it back waits for a timeout of a minute and more, and
+/// for that long the *healthy* node cannot write its own beat: one node's
+/// death would make the others kill their machines. Seen in the lab. So a
+/// beat is only ever looked at, and the look asks the server each time
+/// instead of trusting what this node remembers of the file.
+fn look_at_beat(store: &Path, id: u64) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    // The part of the kernel's `struct statx` that is read here.
+    #[repr(C)]
+    struct Statx {
+        mask: u32,
+        blksize: u32,
+        attributes: u64,
+        nlink: u32,
+        uid: u32,
+        gid: u32,
+        mode: u16,
+        _pad: u16,
+        ino: u64,
+        size: u64,
+        blocks: u64,
+        attributes_mask: u64,
+        atime: [u64; 2],
+        btime: [u64; 2],
+        ctime: [u64; 2],
+        mtime_sec: i64,
+        mtime_nsec: u32,
+        _rest: [u8; 256 - 124],
     }
-    beats
+    const AT_STATX_FORCE_SYNC: libc::c_int = 0x2000;
+    const STATX_BASIC_STATS: libc::c_uint = 0x7ff;
+    let path = std::ffi::CString::new(store.join(NODES).join(id.to_string()).as_os_str().as_bytes()).ok()?;
+    let mut st: Statx = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::syscall(libc::SYS_statx, libc::AT_FDCWD, path.as_ptr(), AT_STATX_FORCE_SYNC, STATX_BASIC_STATS, &mut st as *mut Statx)
+    };
+    if rc != 0 {
+        return None;
+    }
+    // One number that differs whenever the file or its time of writing does.
+    Some(st.ino.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (st.mtime_sec as u64).wrapping_mul(1_000_000_007) ^ st.mtime_nsec as u64 ^ st.size.rotate_left(48))
 }
 
 /// What this node has seen of the others' beats: the last value of each
@@ -98,6 +134,11 @@ struct Watch {
 }
 
 impl Watch {
+    /// This node began watching, if it had not yet.
+    fn begin(&mut self, now: Instant) {
+        self.began.get_or_insert(now);
+    }
+
     fn note(&mut self, beats: &HashMap<u64, u64>, now: Instant) {
         self.began.get_or_insert(now);
         for (id, beat) in beats {
@@ -127,9 +168,12 @@ fn watch() -> &'static Mutex<Watch> {
 
 /// When this node last wrote its own beat.
 static LAST_WRITTEN: Mutex<Option<Instant>> = Mutex::new(None);
-/// One round of store reads and writes at a time: on a store that stopped
-/// answering they do not return, and must not pile up.
+/// One write of this node's beat at a time, and one look at each other
+/// node's: on a store that stopped answering they do not return, and must
+/// not pile up. Each is on its own, so that a look that waits on a dead
+/// node holds up neither this node's beat nor the look at the others.
 static AT_THE_STORE: AtomicBool = AtomicBool::new(false);
+static LOOKING_AT: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
 
 /// For how long this node has seen `id` write nothing to the store.
 pub fn silent_on_the_store(id: u64) -> Option<Duration> {
@@ -158,14 +202,35 @@ fn round_at_the_store(store: PathBuf, id: u64, addr: String, mark: Option<String
             let beat = BEAT.fetch_add(1, Ordering::SeqCst)
                 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) * 1000;
             match write_beat(&store, id, &addr, beat) {
-                Ok(()) => *LAST_WRITTEN.lock().unwrap() = Some(Instant::now()),
+                Ok(()) => {
+                    let now = Instant::now();
+                    *LAST_WRITTEN.lock().unwrap() = Some(now);
+                    watch().lock().unwrap().note(&HashMap::from([(id, beat)]), now);
+                }
                 Err(e) => warn!("guard: this node's beat could not be written to the store: {e}"),
             }
         }
-        let beats = read_beats(&store);
-        watch().lock().unwrap().note(&beats, Instant::now());
         AT_THE_STORE.store(false, Ordering::SeqCst);
     });
+}
+
+/// Look at the beats of the other members, each on its own.
+fn look_at_the_others(store: &Path, others: Vec<u64>) {
+    watch().lock().unwrap().begin(Instant::now());
+    for id in others {
+        if !LOOKING_AT.lock().unwrap().get_or_insert_with(Default::default).insert(id) {
+            continue; // the last look at this one has not come back
+        }
+        let store = store.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            if let Some(beat) = look_at_beat(&store, id) {
+                watch().lock().unwrap().note(&HashMap::from([(id, beat)]), Instant::now());
+            }
+            if let Some(looking) = LOOKING_AT.lock().unwrap().as_mut() {
+                looking.remove(&id);
+            }
+        });
+    }
 }
 
 // ---- the node's own limit ----------------------------------------------------------
@@ -326,7 +391,10 @@ pub async fn run() {
         // Only a cluster that has a store has anything to guard.
         let mark = cluster.get("store/shared").await.and_then(|m| m.as_str().map(str::to_string));
         if mark.is_some() || !running.is_empty() {
-            round_at_the_store(crate::shared::dir(), cluster.id(), cluster.addr().to_string(), mark);
+            let store = crate::shared::dir();
+            let me = cluster.id();
+            look_at_the_others(&store, cluster.status().members.iter().map(|m| m.id).filter(|id| *id != me).collect());
+            round_at_the_store(store, me, cluster.addr().to_string(), mark);
         }
 
         let since_beat = LAST_WRITTEN.lock().unwrap().unwrap_or(started).elapsed();
@@ -368,17 +436,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_beat_is_read_back_as_written() {
+    fn a_beat_looks_different_each_time_it_is_written_and_only_then() {
         let store = std::env::temp_dir().join(format!("caiman-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&store).unwrap();
-        assert!(read_beats(&store).is_empty());
+        assert_eq!(look_at_beat(&store, 7), None, "no beat yet");
         write_beat(&store, 7, "http://n7", 41).unwrap();
-        write_beat(&store, 9, "http://n9", 3).unwrap();
+        let first = look_at_beat(&store, 7).expect("a beat is there");
+        assert_eq!(look_at_beat(&store, 7), Some(first), "looking does not change it");
+        std::thread::sleep(Duration::from_millis(20));
         write_beat(&store, 7, "http://n7", 42).unwrap();
-        let beats = read_beats(&store);
-        assert_eq!(beats.get(&7), Some(&42));
-        assert_eq!(beats.get(&9), Some(&3));
-        assert_eq!(beats.len(), 2, "the file being written is not taken for a node");
+        let second = look_at_beat(&store, 7).unwrap();
+        assert_ne!(first, second);
+        // What is written is still there to be read by a person.
+        let text = std::fs::read_to_string(store.join(NODES).join("7")).unwrap();
+        assert!(text.contains("\"beat\":42"), "{text}");
+        assert_eq!(look_at_beat(&store, 9), None);
         let _ = std::fs::remove_dir_all(store);
     }
 
