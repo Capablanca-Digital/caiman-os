@@ -61,16 +61,29 @@ const NODES: &str = ".nodes";
 
 // ---- the beat ----------------------------------------------------------------------
 
-/// Write this node's beat: a new file put in place of the old one in one
-/// step, so a reader never sees half of it.
+/// Write this node's beat: set the time on its file. The file is made once
+/// and then only its time changes, which takes no room on the store. A
+/// beat that needed room would stop on a full store, on every node at
+/// once, and every node would then kill its machines.
 fn write_beat(store: &Path, id: u64, addr: &str, beat: u64) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
     let dir = store.join(NODES);
-    std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!(".{id}.new"));
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(json!({ "id": id.to_string(), "addr": addr, "beat": beat }).to_string().as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(tmp, dir.join(id.to_string()))
+    let file = dir.join(id.to_string());
+    if !file.is_file() {
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(".{id}.new"));
+        let mut new = std::fs::File::create(&tmp)?;
+        new.write_all(json!({ "id": id.to_string(), "addr": addr }).to_string().as_bytes())?;
+        new.sync_all()?;
+        std::fs::rename(tmp, &file)?;
+    }
+    // The beat itself is the time written: it only has to differ each time.
+    let stamp = libc::timespec { tv_sec: (beat / 1_000_000_000) as libc::time_t, tv_nsec: (beat % 1_000_000_000) as _ };
+    let path = std::ffi::CString::new(file.as_os_str().as_bytes()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), [stamp, stamp].as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// What a node's beat looks like from outside, without opening it: which
@@ -180,10 +193,22 @@ pub fn silent_on_the_store(id: u64) -> Option<Duration> {
     watch().lock().unwrap().still_for(id, Instant::now())
 }
 
+/// Whether this node is itself reaching the store right now. What it sees
+/// of the others means something only then: a node that cannot reach the
+/// store sees every beat stand still.
+pub fn i_reach_the_store() -> bool {
+    LAST_WRITTEN.lock().unwrap().is_some_and(|at| at.elapsed() < BEAT_EVERY * 2 + Duration::from_secs(2))
+}
+
+/// Whether `id` was seen writing to the store just now.
+pub fn writing_to_the_store(id: u64) -> bool {
+    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still < BEAT_EVERY * 3)
+}
+
 /// Whether this node has seen for itself that `id` is no longer writing to
 /// the store, for long enough that its machines can be taken.
 pub fn gone_from_the_store(id: u64) -> bool {
-    silent_on_the_store(id).is_some_and(|still| still >= TAKE_AFTER)
+    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still >= TAKE_AFTER)
 }
 
 /// `mark` is the store's mark as the cluster knows it. This node writes its
@@ -198,9 +223,10 @@ fn round_at_the_store(store: PathBuf, id: u64, addr: String, mark: Option<String
     tokio::task::spawn_blocking(move || {
         let writes = mark.is_some() && crate::shared::mark_at(&store) == mark;
         if writes {
-            // Starts from the clock so a restart never repeats a value.
-            let beat = BEAT.fetch_add(1, Ordering::SeqCst)
-                + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) * 1000;
+            // This node's clock in nanoseconds, plus a count so that two
+            // beats never carry the same value even if the clock stands.
+            let beat = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+                + BEAT.fetch_add(1, Ordering::SeqCst);
             match write_beat(&store, id, &addr, beat) {
                 Ok(()) => {
                     let now = Instant::now();
@@ -440,16 +466,17 @@ mod tests {
         let store = std::env::temp_dir().join(format!("caiman-guard-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&store).unwrap();
         assert_eq!(look_at_beat(&store, 7), None, "no beat yet");
-        write_beat(&store, 7, "http://n7", 41).unwrap();
+        write_beat(&store, 7, "http://n7", 1_796_000_000_000_000_041).unwrap();
         let first = look_at_beat(&store, 7).expect("a beat is there");
         assert_eq!(look_at_beat(&store, 7), Some(first), "looking does not change it");
-        std::thread::sleep(Duration::from_millis(20));
-        write_beat(&store, 7, "http://n7", 42).unwrap();
+        write_beat(&store, 7, "http://n7", 1_796_000_000_000_000_042).unwrap();
         let second = look_at_beat(&store, 7).unwrap();
-        assert_ne!(first, second);
-        // What is written is still there to be read by a person.
+        assert_ne!(first, second, "a beat one step later looks different");
+        // The file says whose it is, for a person who looks, and a beat
+        // does not rewrite it.
         let text = std::fs::read_to_string(store.join(NODES).join("7")).unwrap();
-        assert!(text.contains("\"beat\":42"), "{text}");
+        assert!(text.contains("http://n7"), "{text}");
+        assert!(!store.join(NODES).join(".7.new").exists());
         assert_eq!(look_at_beat(&store, 9), None);
         let _ = std::fs::remove_dir_all(store);
     }

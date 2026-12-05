@@ -8,9 +8,22 @@ const bare = (text) => String(text || '').replace(/^https?:\/\//, '')
 function standing(node, member) {
   // Whether it is the leader that has lost it or this node that cannot
   // reach it, the administrator's question is the same: is it working.
+  // Stopped on purpose by its administrator: nobody takes its machines.
+  if (member?.maintenance && (node.status === 'UNREACHABLE' || member?.responding === false)) return ['In maintenance', 'wait']
   if (node.status === 'UNREACHABLE' || member?.responding === false) return ['Not responding', 'bad']
   if (member && !member.voter) return ['Joining', 'wait']
   return ['Active', 'good']
+}
+
+// What this node has seen of a member on the shared store. A member that
+// keeps writing there is alive with its storage even if it stopped
+// answering; one that has written nothing for long enough is gone, and its
+// machines are started on other nodes.
+function onStore(member) {
+  if (!member || member.storeSilentSecs == null) return <i>not seen</i>
+  if (member.goneFromStore) return member.maintenance ? 'Silent, in maintenance' : `Gone, silent for ${member.storeSilentSecs} s`
+  if (member.storeSilentSecs >= 15) return `Silent for ${member.storeSilentSecs} s`
+  return 'Writing'
 }
 
 export default function Nodes() {
@@ -22,6 +35,8 @@ export default function Nodes() {
   const voters = membership ? membership.members.filter(m => m.voter).length : 0
   const down = rows.filter(r => standing(r.node, r.member)[1] === 'bad').length
   const needed = Math.floor(voters / 2) + 1
+  // Whether this cluster has a shared store that anyone writes to.
+  const hasStore = !!membership?.members.some(m => m.storeSilentSecs != null && m.storeSilentSecs < 45)
 
   let summary
   if (!isLive) summary = 'No node connected.'
@@ -56,7 +71,7 @@ export default function Nodes() {
       <div className="nd-scroll">
         <table className="nd-table">
           <thead>
-            <tr><th>Node</th><th>State</th><th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th></tr>
+            <tr><th>Node</th><th>State</th>{hasStore && <th>Shared store</th>}<th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th></tr>
           </thead>
           <tbody>
             {rows.map(({ node, member }) => {
@@ -69,6 +84,7 @@ export default function Nodes() {
                     {node.addr && bare(node.addr) !== bare(node.name) && <span>{bare(node.addr)}</span>}
                   </td>
                   <td><span className={`nd-pill ${tone}`}>{label}</span></td>
+                  {hasStore && <td>{onStore(member)}</td>}
                   <td>{!membership ? 'Single node' : member?.leader ? 'Leader' : 'Member'}</td>
                   <td>{gone ? <i>no data</i> : <Meter pct={node.cpu} note={`${node.cores} threads`} />}</td>
                   <td>{gone ? <i>no data</i> : <Meter pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
@@ -77,7 +93,7 @@ export default function Nodes() {
                 </tr>
               )
             })}
-            {rows.length === 0 && <tr><td colSpan={7} className="nd-empty">No node is reporting.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={hasStore ? 8 : 7} className="nd-empty">No node is reporting.</td></tr>}
           </tbody>
         </table>
       </div>

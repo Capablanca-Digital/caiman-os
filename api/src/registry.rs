@@ -75,6 +75,11 @@ pub struct VmRecord {
     /// this existed; their owner adds it.
     #[serde(default)]
     pub definition: Option<Value>,
+    /// Set when the machine was taken from a node that was lost: the node
+    /// it was on. Its new owner starts it once it knows that node is not
+    /// running it, and then clears this.
+    #[serde(default)]
+    pub taken_from: Option<u64>,
 }
 
 /// A machine's description with what belongs to the moment taken out.
@@ -120,6 +125,7 @@ impl VmRecord {
             created_at: state.created_at,
             storage: state.storage.clone(),
             definition: Some(definition_of(state)),
+            taken_from: None,
         }
     }
 }
@@ -177,6 +183,25 @@ fn parse(value: Value) -> Option<VmRecord> {
 
 pub async fn record(cluster: &Cluster, id: &str) -> Option<VmRecord> {
     cluster.get(&format!("{VM}{id}")).await.and_then(parse)
+}
+
+/// Every record with the exact value the cluster holds for it.
+///
+/// A change to a record is a conditional write: "replace this value". The
+/// value named has to be the stored one as it is stored, not this
+/// program's reading of it written out again. A record written by an older
+/// version lacks the fields added since, and written out again it would
+/// have them, empty: not the same value, and the write would do nothing.
+async fn stored(cluster: &Cluster) -> Vec<(Value, VmRecord)> {
+    cluster.list(VM).await.into_iter().filter_map(|(_, v)| parse(v.clone()).map(|r| (v, r))).collect()
+}
+
+/// Replace a record, if it still is what was read. True if it was replaced.
+async fn replace(cluster: &Cluster, was: Value, new: &VmRecord) -> Result<bool> {
+    let reply = cluster
+        .write(Command::Swap { key: format!("{VM}{}", new.id), expect: Some(was), value: Some(serde_json::to_value(new)?) })
+        .await?;
+    Ok(reply.applied)
 }
 
 pub async fn records(cluster: &Cluster) -> Vec<VmRecord> {
@@ -559,7 +584,14 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
         bail!("its disk is not on the shared store");
     };
     crate::shared::ready(cluster).await.context("this node cannot use the shared store")?;
-    if !std::path::Path::new(&disk).is_file() {
+    // The image may still be held by the node that died; asking the store
+    // about it can wait until the store gives that node up. Not on the
+    // threads that serve requests.
+    let there = {
+        let disk = disk.clone();
+        tokio::task::spawn_blocking(move || std::path::Path::new(&disk).is_file()).await.unwrap_or(false)
+    };
+    if !there {
         bail!("its disk {disk} is not there");
     }
     state.node_name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
@@ -633,6 +665,7 @@ pub fn merge(
             fields.insert("ownerAddr".into(), json!(addrs.get(&record.owner)));
             fields.insert("desired".into(), json!(record.desired));
             fields.insert("registered".into(), json!(true));
+            fields.insert("takenFrom".into(), json!(record.taken_from.map(|id| id.to_string())));
         }
         out.push(vm);
     }
@@ -721,19 +754,19 @@ async fn caught_up(cluster: &Cluster) -> bool {
 async fn adopt(cluster: &Cluster) {
     for state in VmState::list_all() {
         // A record from before records held the whole description: add it.
-        if let Some(old) = record(cluster, &state.id).await.filter(|r| r.owner == cluster.id() && r.definition.is_none()) {
-            let mut new = old.clone();
-            new.definition = Some(definition_of(&state));
-            new.storage = state.storage.clone();
-            if let (Ok(old), Ok(new)) = (serde_json::to_value(&old), serde_json::to_value(&new)) {
-                let key = format!("{VM}{}", state.id);
-                match cluster.write(Command::Swap { key, expect: Some(old), value: Some(new) }).await {
-                    Ok(reply) if reply.applied => info!("cluster: the record of {} now holds its whole description", state.id),
-                    Ok(_) => {}
+        let key = format!("{VM}{}", state.id);
+        if let Some(was) = cluster.get(&key).await {
+            if let Some(old) = parse(was.clone()).filter(|r| r.owner == cluster.id() && r.definition.is_none()) {
+                let mut new = old.clone();
+                new.definition = Some(definition_of(&state));
+                new.storage = state.storage.clone();
+                match replace(cluster, was, &new).await {
+                    Ok(true) => info!("cluster: the record of {} now holds its whole description", state.id),
+                    Ok(false) => {}
                     Err(e) => warn!("cluster: the record of {} could not be completed: {e:#}", state.id),
                 }
+                continue;
             }
-            continue;
         }
         // One being created right now is entered by whoever is creating it.
         if Utc::now().signed_duration_since(state.created_at).num_seconds() < 30 {
@@ -756,6 +789,149 @@ async fn adopt(cluster: &Cluster) {
         match enter(cluster, &VmRecord::of(&state, cluster.id(), desired, ip)).await {
             Ok(()) => info!("cluster: {} ({}) entered in the record", state.id, state.name),
             Err(e) => warn!("cluster: {} could not be entered in the record: {e:#}", state.id),
+        }
+    }
+}
+
+// ---- taking over the machines of a lost node ------------------------------------------
+
+/// Among the members that can take a machine, the one with the fewest.
+/// `load` is how many machines each already has by the record.
+pub fn choose(candidates: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
+    candidates.iter().copied().min_by_key(|id| (load.get(id).copied().unwrap_or(0), *id))
+}
+
+/// The record of a machine taken from its lost owner and given to `target`.
+fn given(old: &VmRecord, target: u64) -> VmRecord {
+    let mut new = old.clone();
+    new.taken_from = Some(old.owner);
+    new.owner = target;
+    new
+}
+
+/// The leader's part. A member that this node has seen write nothing to
+/// the shared store for long enough, and that did not say it was being
+/// stopped on purpose, is not running its machines from the store any
+/// more: it killed them itself, or it is dead. Those that should be
+/// running are given to members that are there.
+///
+/// A node that only stopped answering is not touched. If it still writes
+/// to the store it is alive and its machines are running; the cluster's
+/// network is what broke.
+async fn take_over(cluster: &Cluster) {
+    let status = cluster.status();
+    if !crate::guard::i_reach_the_store() {
+        return;
+    }
+    // The leader shares the machines out. If the leader is itself the node
+    // that is gone from the store, it cannot: any member that sees that
+    // takes the machines for itself. Two that do it at once are no harm,
+    // each machine goes to whoever writes first.
+    let me = cluster.id();
+    let leading = status.leader == Some(me);
+    let leader_gone = status.leader.is_some_and(|l| l != me && crate::guard::gone_from_the_store(l));
+    if !leading && !leader_gone {
+        return;
+    }
+    let all = stored(cluster).await;
+    let mut load: HashMap<u64, usize> = HashMap::new();
+    for (_, r) in &all {
+        *load.entry(r.owner).or_default() += 1;
+    }
+    let mut able: Vec<u64> = Vec::new();
+    for m in &status.members {
+        // Who is responding is the leader's to know; another member can
+        // only vouch for itself.
+        let here = m.id == me || (leading && m.responding == Some(true));
+        if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await {
+            able.push(m.id);
+        }
+    }
+    for (was, old) in all {
+        if old.storage.as_deref() != Some("shared") || old.desired != Desired::Running || old.definition.is_none() {
+            continue;
+        }
+        let lost = old.owner;
+        if able.contains(&lost) || !crate::guard::gone_from_the_store(lost) || crate::guard::in_maintenance(cluster, lost).await {
+            continue;
+        }
+        let Some(target) = choose(&able, &load) else {
+            warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
+            continue;
+        };
+        match replace(cluster, was, &given(&old, target)).await {
+            Ok(true) => {
+                *load.entry(target).or_default() += 1;
+                warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
+            }
+            // Someone else changed it first; the next round sees what it is now.
+            Ok(false) => info!("cluster: the record of {} changed while it was being given away", old.id),
+            Err(e) => warn!("cluster: {} could not be given to another node: {e:#}", old.id),
+        }
+    }
+}
+
+/// Whether the node a machine was taken from is known, by this node, not
+/// to be running it: this node has itself seen it gone from the store, or
+/// it answers and says so.
+async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
+    if crate::guard::gone_from_the_store(lost) {
+        return true;
+    }
+    let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
+        // No longer a member, and its beat is not known to be still: wait.
+        return false;
+    };
+    let answer = reqwest::Client::new()
+        .get(format!("{addr}/cluster/vms"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await;
+    match answer {
+        Ok(r) if r.status().is_success() => match r.json::<Vec<Value>>().await {
+            Ok(vms) => !vms.iter().any(|vm| vm["id"] == json!(id) && vm["status"] != json!("SHUT_OFF")),
+            Err(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// The new owner's part: start the machines that were given to this node
+/// from a lost one, once it is sure that node is not running them. The
+/// lock on the image is still there underneath: until the store has let
+/// go of the lost node's lock the start is refused, and tried again.
+async fn start_taken(cluster: &Cluster) {
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    for (was, old) in stored(cluster).await {
+        let Some(lost) = old.taken_from else { continue };
+        if old.owner != cluster.id() {
+            continue;
+        }
+        let done = match VmState::load(&old.id) {
+            Ok(state) if state.is_alive() => true,
+            Ok(_) if old.desired != Desired::Running => true,
+            Ok(_) => {
+                if !given_up_by(cluster, lost, &old.id).await {
+                    continue;
+                }
+                match crate::vm::runner::restart_vm(&old.id, &hostname).await {
+                    Ok(_) => {
+                        warn!("cluster: {} ({}) is running again, on this node, after node {lost} was lost", old.id, old.name);
+                        true
+                    }
+                    Err(e) => {
+                        info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
+                        false
+                    }
+                }
+            }
+            Err(_) => false, // not set up here yet
+        };
+        if done {
+            let mut new = old.clone();
+            new.taken_from = None;
+            let _ = replace(cluster, was, &new).await;
         }
     }
 }
@@ -794,7 +970,9 @@ async fn let_go(cluster: &Cluster) {
 async fn recover(cluster: &Cluster) {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for record in records(cluster).await {
-        if record.owner != cluster.id() || record.desired != Desired::Running {
+        // One taken from a lost node is started by `start_taken`, which
+        // first makes sure that node is not running it.
+        if record.owner != cluster.id() || record.desired != Desired::Running || record.taken_from.is_some() {
             continue;
         }
         match VmState::load(&record.id) {
@@ -832,6 +1010,8 @@ pub async fn run() {
                 warn!("cluster: {} is this node's by the record and cannot be set up here: {e:#}", r.id);
             }
         }
+        take_over(&cluster).await;
+        start_taken(&cluster).await;
         adopt(&cluster).await;
     }
 }
@@ -859,7 +1039,7 @@ mod tests {
             id: id.into(), name: format!("name-of-{id}"), owner, desired: Desired::Running,
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
-            uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None,
+            uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None,
         }
     }
 
@@ -958,6 +1138,42 @@ mod tests {
         assert_eq!(status_of(&Refusal::NotNow("x".into()).into()), StatusCode::CONFLICT);
         assert_eq!(status_of(&Refusal::Silent { addr: "http://n".into() }.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn a_record_written_by_an_older_version_can_still_be_changed() {
+        let (cluster, dir) = alone().await;
+        // As a version before `storage`, `definition` and `takenFrom` wrote it.
+        let old_shape = json!({
+            "id": "vm-old", "name": "old", "owner": 7, "desired": "RUNNING", "cpus": 1, "memMib": 512,
+            "diskGib": null, "firmware": null, "diskBus": null, "netModel": null, "nestedVirt": false,
+            "mac": "02:ca:00:00:00:09", "ip": "10.100.0.9", "uuid": "u", "createdAt": "2026-12-01T00:00:00Z"
+        });
+        cluster.write(Command::Put { key: "vm/vm-old".into(), value: old_shape.clone() }).await.unwrap();
+
+        let all = stored(&cluster).await;
+        let (was, old) = all.into_iter().find(|(_, r)| r.id == "vm-old").expect("it reads as a record");
+        assert_eq!(was, old_shape, "the stored value is kept as it is");
+        // Read and written out again it is not the same value...
+        assert_ne!(serde_json::to_value(&old).unwrap(), old_shape);
+        // ...so only the stored value can be named in the change.
+        assert!(replace(&cluster, was, &given(&old, 9)).await.unwrap());
+        let now = record(&cluster, "vm-old").await.unwrap();
+        assert_eq!((now.owner, now.taken_from), (9, Some(7)));
+        // And a change that names a value no longer there does nothing.
+        assert!(!replace(&cluster, old_shape, &given(&old, 5)).await.unwrap());
+        assert_eq!(record(&cluster, "vm-old").await.unwrap().owner, 9);
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_taken_machine_goes_to_the_member_with_the_fewest() {
+        let load = HashMap::from([(1u64, 4usize), (2, 1), (3, 1)]);
+        assert_eq!(choose(&[1, 2, 3], &load), Some(2), "fewest, and the lower number on a tie");
+        assert_eq!(choose(&[1, 3], &load), Some(3));
+        assert_eq!(choose(&[1, 9], &load), Some(9), "a member with none yet");
+        assert_eq!(choose(&[], &load), None);
     }
 
     #[test]
