@@ -285,6 +285,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         </button>
       </header>
 
+      {vm.takenFrom && (
+        <p className="vm-note pad" role="status">The node this virtual machine was on is gone. It is being started on {vm.node}; that can take a minute or two, until the shared store lets go of the lost node.</p>
+      )}
       {isUnknown(vm) ? (
         <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
       ) : !admin ? (

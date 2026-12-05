@@ -75,6 +75,11 @@ pub struct VmRecord {
     /// this existed; their owner adds it.
     #[serde(default)]
     pub definition: Option<Value>,
+    /// Set when the machine was taken from a node that was lost: the node
+    /// it was on. Its new owner starts it once it knows that node is not
+    /// running it, and then clears this.
+    #[serde(default)]
+    pub taken_from: Option<u64>,
 }
 
 /// A machine's description with what belongs to the moment taken out.
@@ -120,6 +125,7 @@ impl VmRecord {
             created_at: state.created_at,
             storage: state.storage.clone(),
             definition: Some(definition_of(state)),
+            taken_from: None,
         }
     }
 }
@@ -633,6 +639,7 @@ pub fn merge(
             fields.insert("ownerAddr".into(), json!(addrs.get(&record.owner)));
             fields.insert("desired".into(), json!(record.desired));
             fields.insert("registered".into(), json!(true));
+            fields.insert("takenFrom".into(), json!(record.taken_from.map(|id| id.to_string())));
         }
         out.push(vm);
     }
@@ -760,6 +767,146 @@ async fn adopt(cluster: &Cluster) {
     }
 }
 
+// ---- taking over the machines of a lost node ------------------------------------------
+
+/// Among the members that can take a machine, the one with the fewest.
+/// `load` is how many machines each already has by the record.
+pub fn choose(candidates: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
+    candidates.iter().copied().min_by_key(|id| (load.get(id).copied().unwrap_or(0), *id))
+}
+
+/// The leader's part. A member that this node has seen write nothing to
+/// the shared store for long enough, and that did not say it was being
+/// stopped on purpose, is not running its machines from the store any
+/// more: it killed them itself, or it is dead. Those that should be
+/// running are given to members that are there.
+///
+/// A node that only stopped answering is not touched. If it still writes
+/// to the store it is alive and its machines are running; the cluster's
+/// network is what broke.
+async fn take_over(cluster: &Cluster) {
+    let status = cluster.status();
+    if !crate::guard::i_reach_the_store() {
+        return;
+    }
+    // The leader shares the machines out. If the leader is itself the node
+    // that is gone from the store, it cannot: any member that sees that
+    // takes the machines for itself. Two that do it at once are no harm,
+    // each machine goes to whoever writes first.
+    let me = cluster.id();
+    let leading = status.leader == Some(me);
+    let leader_gone = status.leader.is_some_and(|l| l != me && crate::guard::gone_from_the_store(l));
+    if !leading && !leader_gone {
+        return;
+    }
+    let all = records(cluster).await;
+    let mut load: HashMap<u64, usize> = HashMap::new();
+    for r in &all {
+        *load.entry(r.owner).or_default() += 1;
+    }
+    let mut able: Vec<u64> = Vec::new();
+    for m in &status.members {
+        // Who is responding is the leader's to know; another member can
+        // only vouch for itself.
+        let here = m.id == me || (leading && m.responding == Some(true));
+        if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await {
+            able.push(m.id);
+        }
+    }
+    for old in all {
+        if old.storage.as_deref() != Some("shared") || old.desired != Desired::Running || old.definition.is_none() {
+            continue;
+        }
+        let lost = old.owner;
+        if able.contains(&lost) || !crate::guard::gone_from_the_store(lost) || crate::guard::in_maintenance(cluster, lost).await {
+            continue;
+        }
+        let Some(target) = choose(&able, &load) else {
+            warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
+            continue;
+        };
+        let mut new = old.clone();
+        new.owner = target;
+        new.taken_from = Some(lost);
+        let (Ok(expect), Ok(value)) = (serde_json::to_value(&old), serde_json::to_value(&new)) else { continue };
+        match cluster.write(Command::Swap { key: format!("{VM}{}", old.id), expect: Some(expect), value: Some(value) }).await {
+            Ok(reply) if reply.applied => {
+                *load.entry(target).or_default() += 1;
+                warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
+            }
+            Ok(_) => {}
+            Err(e) => warn!("cluster: {} could not be given to another node: {e:#}", old.id),
+        }
+    }
+}
+
+/// Whether the node a machine was taken from is known, by this node, not
+/// to be running it: this node has itself seen it gone from the store, or
+/// it answers and says so.
+async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
+    if crate::guard::gone_from_the_store(lost) {
+        return true;
+    }
+    let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
+        // No longer a member, and its beat is not known to be still: wait.
+        return false;
+    };
+    let answer = reqwest::Client::new()
+        .get(format!("{addr}/cluster/vms"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await;
+    match answer {
+        Ok(r) if r.status().is_success() => match r.json::<Vec<Value>>().await {
+            Ok(vms) => !vms.iter().any(|vm| vm["id"] == json!(id) && vm["status"] != json!("SHUT_OFF")),
+            Err(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// The new owner's part: start the machines that were given to this node
+/// from a lost one, once it is sure that node is not running them. The
+/// lock on the image is still there underneath: until the store has let
+/// go of the lost node's lock the start is refused, and tried again.
+async fn start_taken(cluster: &Cluster) {
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    for old in records(cluster).await {
+        let Some(lost) = old.taken_from else { continue };
+        if old.owner != cluster.id() {
+            continue;
+        }
+        let done = match VmState::load(&old.id) {
+            Ok(state) if state.is_alive() => true,
+            Ok(_) if old.desired != Desired::Running => true,
+            Ok(_) => {
+                if !given_up_by(cluster, lost, &old.id).await {
+                    continue;
+                }
+                match crate::vm::runner::restart_vm(&old.id, &hostname).await {
+                    Ok(_) => {
+                        warn!("cluster: {} ({}) is running again, on this node, after node {lost} was lost", old.id, old.name);
+                        true
+                    }
+                    Err(e) => {
+                        info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
+                        false
+                    }
+                }
+            }
+            Err(_) => false, // not set up here yet
+        };
+        if done {
+            let mut new = old.clone();
+            new.taken_from = None;
+            if let (Ok(expect), Ok(value)) = (serde_json::to_value(&old), serde_json::to_value(&new)) {
+                let _ = cluster.write(Command::Swap { key: format!("{VM}{}", old.id), expect: Some(expect), value: Some(value) }).await;
+            }
+        }
+    }
+}
+
 /// Machines from the shared store that this node still holds and the record
 /// gives to another member: they were moved, or taken over while this node
 /// was away. The record is the authority. If one is somehow still running
@@ -794,7 +941,9 @@ async fn let_go(cluster: &Cluster) {
 async fn recover(cluster: &Cluster) {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for record in records(cluster).await {
-        if record.owner != cluster.id() || record.desired != Desired::Running {
+        // One taken from a lost node is started by `start_taken`, which
+        // first makes sure that node is not running it.
+        if record.owner != cluster.id() || record.desired != Desired::Running || record.taken_from.is_some() {
             continue;
         }
         match VmState::load(&record.id) {
@@ -832,6 +981,8 @@ pub async fn run() {
                 warn!("cluster: {} is this node's by the record and cannot be set up here: {e:#}", r.id);
             }
         }
+        take_over(&cluster).await;
+        start_taken(&cluster).await;
         adopt(&cluster).await;
     }
 }
@@ -859,7 +1010,7 @@ mod tests {
             id: id.into(), name: format!("name-of-{id}"), owner, desired: Desired::Running,
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
-            uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None,
+            uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None,
         }
     }
 
@@ -958,6 +1109,15 @@ mod tests {
         assert_eq!(status_of(&Refusal::NotNow("x".into()).into()), StatusCode::CONFLICT);
         assert_eq!(status_of(&Refusal::Silent { addr: "http://n".into() }.into()), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(status_of(&anyhow::anyhow!("anything else")), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn a_taken_machine_goes_to_the_member_with_the_fewest() {
+        let load = HashMap::from([(1u64, 4usize), (2, 1), (3, 1)]);
+        assert_eq!(choose(&[1, 2, 3], &load), Some(2), "fewest, and the lower number on a tie");
+        assert_eq!(choose(&[1, 3], &load), Some(3));
+        assert_eq!(choose(&[1, 9], &load), Some(9), "a member with none yet");
+        assert_eq!(choose(&[], &load), None);
     }
 
     #[test]
