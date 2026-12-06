@@ -176,7 +176,7 @@ on live migration.
       there. 45 s without it and a node's VMs are given away; a node that
       cannot write it for 20 s kills its own; a watchdog covers a hung API.
       A node cut off from the cluster that still writes to the store keeps
-      its VMs. Tested in the lab: power cut (back in 107 s), storage loss,
+      its VMs. Tested in the lab: power cut (back in 107 s, twice), storage loss,
       hung API, partition.
 - [ ] The same on physical servers, with a hardware watchdog.
 - [ ] TLS between members. Today they share a secret sent in clear, and a
