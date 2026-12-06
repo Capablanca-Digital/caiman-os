@@ -229,7 +229,7 @@ footer a:hover { color: var(--text); }
             <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk becomes a running virtual machine with one call to the API: compressed images, snapshots and clones included. The conversion is checked byte for byte against qemu-img.</span></li>
             <li><b>A cluster of nodes</b><span>Three or more nodes keep one shared record and carry on when one of them stops. Every virtual machine can be seen and managed from any node, its console included. Tested with three nodes in a lab.</span></li>
             <li><b>Shared storage, and moving a machine</b><span>With an NFS export mounted on every node, a virtual machine's disk lives where any node can reach it. A stopped virtual machine moves to another node from the console and starts there with the same disk and the same address.</span></li>
-            <li><b>High availability</b><span>When a node dies, its virtual machines on shared storage start again on the other nodes by themselves. In the lab that took a little under two minutes, most of it waiting for the NFS server to release what the dead node held. A node that only loses the cluster's network keeps its virtual machines running: nobody takes them while it still writes to the storage.</span></li>
+            <li><b>High availability</b><span>When a node dies, its virtual machines on shared storage start again on the other nodes by themselves. In the lab they were running again 55 seconds after the power was cut, with the NFS server set to give up a dead node after 30 seconds. A node that only loses the cluster's network keeps its virtual machines running: nobody takes them while it still writes to the storage.</span></li>
           </ul>
         </div>
         <div>
