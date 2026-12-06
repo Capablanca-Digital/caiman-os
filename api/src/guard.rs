@@ -382,7 +382,14 @@ pub async fn going_down() {
             value: json!(chrono::Utc::now().to_rfc3339()),
         });
         match tokio::time::timeout(Duration::from_secs(3), said).await {
-            Ok(Ok(_)) => info!("guard: stopping on purpose; the cluster knows"),
+            Ok(Ok(_)) => {
+                info!("guard: stopping on purpose; the cluster knows");
+                // Written directly: this process is about to end.
+                let event = json!({ "at": chrono::Utc::now(), "node": sysinfo::System::host_name().unwrap_or_default(), "level": "info",
+                    "text": "Its API was stopped on purpose. The node is in maintenance: its machines go on running and nobody takes them." });
+                let key = format!("event/{:013}-{:x}-stop", chrono::Utc::now().timestamp_millis(), cluster.id());
+                let _ = tokio::time::timeout(Duration::from_secs(2), cluster.write(Command::Put { key, value: event })).await;
+            }
             _ => warn!("guard: stopping on purpose, and the cluster could not be told"),
         }
     }
@@ -415,6 +422,7 @@ pub async fn run() {
         if !back && cluster.status().has_quorum {
             if in_maintenance(&cluster, cluster.id()).await {
                 let _ = cluster.write(Command::Delete { key: maintenance_key(cluster.id()) }).await;
+                crate::events::note(crate::events::Level::Info, None, "Its API is running again. The node is out of maintenance.");
             }
             back = true;
         }
@@ -450,7 +458,16 @@ pub async fn run() {
                     said_kill = true;
                 }
                 for mut vm in running {
-                    killed().lock().unwrap().insert(vm.id.clone());
+                    if killed().lock().unwrap().insert(vm.id.clone()) {
+                        crate::events::note(
+                            crate::events::Level::Error,
+                            Some((&vm.id, &vm.name)),
+                            format!(
+                                "The node could not reach the shared store for {} s and killed this machine, so that another node can run it safely.",
+                                since_beat.as_secs()
+                            ),
+                        );
+                    }
                     let _ = crate::vm::runner::kill_vm(&mut vm);
                 }
                 // The watchdog is fed only once they are really gone; if
