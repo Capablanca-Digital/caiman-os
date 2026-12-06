@@ -214,7 +214,7 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>A che punto è</h2>
-      <p class="intro">Un nodo esegue bene le macchine virtuali, Windows Server compreso. Tre nodi formano un cluster e, quando uno muore, le sue macchine virtuali ripartono sugli altri. È stato provato in laboratorio, non ancora su server fisici.</p>
+      <p class="intro">Un nodo esegue bene le macchine virtuali, Windows Server compreso. Tre nodi formano un cluster e, quando uno muore, le sue macchine virtuali ripartono sugli altri e la console resta raggiungibile. È stato provato in laboratorio, non ancora su server fisici.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Funziona oggi</h3>
@@ -229,13 +229,17 @@ footer a:hover { color: var(--text); }
             <li><b>Dischi da Proxmox e libvirt</b><span>Un disco qcow2 diventa una macchina virtuale in funzione con una sola chiamata all’API: immagini compresse, snapshot e cloni compresi. La conversione è verificata byte per byte con qemu-img.</span></li>
             <li><b>Un cluster di nodi</b><span>Tre o più nodi tengono un registro condiviso e vanno avanti quando uno si ferma. Ogni macchina virtuale si vede e si gestisce da qualsiasi nodo, console compresa. Provato con tre nodi in laboratorio.</span></li>
             <li><b>Storage condiviso e spostamento</b><span>Con un export NFS montato su ogni nodo, il disco di una macchina virtuale sta dove qualsiasi nodo può raggiungerlo. Una macchina virtuale spenta si sposta su un altro nodo dalla console e riparte lì con lo stesso disco e lo stesso indirizzo.</span></li>
-            <li><b>Alta disponibilità</b><span>Quando un nodo muore, le sue macchine virtuali su storage condiviso ripartono da sole sugli altri nodi. In laboratorio erano di nuovo in funzione 55 secondi dopo il taglio della corrente, con il server NFS impostato per rilasciare un nodo morto dopo 30 secondi. Un nodo che perde solo la rete del cluster continua a far girare le sue macchine virtuali: nessuno gliele prende finché scrive ancora sullo storage.</span></li>
+            <li><b>Alta disponibilità</b><span>Quando un nodo muore, le sue macchine virtuali su storage condiviso ripartono da sole sugli altri nodi. In laboratorio erano di nuovo in funzione 55 secondi dopo il taglio della corrente, con il server NFS impostato per rilasciare un nodo morto dopo 30 secondi, e circa 35 secondi con il più rapido dei tre profili di tempi che si possono scegliere per il cluster. Un nodo che perde solo la rete del cluster continua a far girare le sue macchine virtuali: nessuno gliele prende finché scrive ancora sullo storage. Una macchina virtuale il cui monitor si blocca viene riavviata sul suo stesso nodo.</span></li>
+            <li><b>Una console che non cade insieme a un nodo</b><span>Non c’è un server di gestione da proteggere. Ogni nodo porta con sé la console, e il cluster ha un indirizzo proprio che segue il nodo che lo guida. In laboratorio, tolta la corrente a quel nodo, la console è tornata allo stesso indirizzo cinque secondi dopo, con la stessa sessione.</span></li>
+            <li><b>Un registro di ciò che è successo</b><span>Il cluster annota quello che fa alle macchine virtuali e perché: uno spostamento, un nodo che smette di rispondere, una macchina riavviata altrove. Ogni nodo racconta la stessa storia, anche quello che era spento mentre accadeva.</span></li>
+            <li><b>Traffico cifrato tra i nodi</b><span>I nodi si parlano su TLS, ciascuno con una chiave propria che non lascia mai il nodo. Il cluster conserva le loro impronte, quindi non c’è un’autorità di certificazione da custodire. Un nodo entra con un token che vale una volta sola, e un nodo rimosso viene rifiutato da quel momento.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Non ancora</h3>
           <ul>
-            <li><b>Alta disponibilità su server fisici</b><span>Tutto questo è stato provato con nodi che sono a loro volta macchine virtuali, su un solo server NFS. Server fisici, uno storage senza un singolo punto di guasto e traffico cifrato tra i nodi devono ancora arrivare.</span></li>
+            <li><b>Alta disponibilità su server fisici</b><span>Tutto questo è stato provato con nodi che sono a loro volta macchine virtuali, su un solo server NFS. Server fisici e uno storage senza un singolo punto di guasto devono ancora arrivare.</span></li>
+            <li><b>HTTPS sulla console</b><span>La console e l’API rispondono in HTTP semplice. Finché un nodo non potrà servirle con un certificato, mettete davanti un proxy che ne abbia uno, oppure tenetele su una rete di gestione.</span></li>
             <li><b>Migrazione a caldo e bilanciamento</b><span>Una macchina virtuale va spenta per essere spostata. Spostarla mentre è accesa e bilanciare i nodi in automatico non sono ancora iniziati.</span></li>
             <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul suo nodo o su un export NFS. Niente snapshot e nessuno storage replicato proprio.</span></li>
             <li><b>Una console grafica</b><span>Ai sistemi ospiti si accede dalla console seriale o dalla rete. Anche a Windows, tramite la console di gestione che offre sulla porta seriale.</span></li>

@@ -214,7 +214,7 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>Where it stands</h2>
-      <p class="intro">One node runs virtual machines well, Windows Server included. Three nodes form a cluster, and when one of them dies its virtual machines come back on the others. That has been tested in a lab, not yet on physical servers.</p>
+      <p class="intro">One node runs virtual machines well, Windows Server included. Three nodes form a cluster, and when one of them dies its virtual machines come back on the others and the console stays reachable. That has been tested in a lab, not yet on physical servers.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Works today</h3>
@@ -229,13 +229,17 @@ footer a:hover { color: var(--text); }
             <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk becomes a running virtual machine with one call to the API: compressed images, snapshots and clones included. The conversion is checked byte for byte against qemu-img.</span></li>
             <li><b>A cluster of nodes</b><span>Three or more nodes keep one shared record and carry on when one of them stops. Every virtual machine can be seen and managed from any node, its console included. Tested with three nodes in a lab.</span></li>
             <li><b>Shared storage, and moving a machine</b><span>With an NFS export mounted on every node, a virtual machine's disk lives where any node can reach it. A stopped virtual machine moves to another node from the console and starts there with the same disk and the same address.</span></li>
-            <li><b>High availability</b><span>When a node dies, its virtual machines on shared storage start again on the other nodes by themselves. In the lab they were running again 55 seconds after the power was cut, with the NFS server set to give up a dead node after 30 seconds. A node that only loses the cluster's network keeps its virtual machines running: nobody takes them while it still writes to the storage.</span></li>
+            <li><b>High availability</b><span>When a node dies, its virtual machines on shared storage start again on the other nodes by themselves. In the lab they were running again 55 seconds after the power was cut, with the NFS server set to give up a dead node after 30 seconds, and about 35 seconds with the fastest of the three timings a cluster can be set to. A node that only loses the cluster's network keeps its virtual machines running: nobody takes them while it still writes to the storage. A virtual machine whose monitor crashes is started again on its own node.</span></li>
+            <li><b>A console that does not go down with a node</b><span>There is no management server to protect. Every node carries the console, and the cluster has an address of its own that follows the node leading it. In the lab, cutting the power of that node brought the console back at the same address five seconds later, with the same session.</span></li>
+            <li><b>A record of what happened</b><span>The cluster writes down what it does to virtual machines and why: a move, a node that went silent, a machine started again somewhere else. Every node tells the same story, including one that was dead while it happened.</span></li>
+            <li><b>Encrypted traffic between nodes</b><span>Nodes talk to each other over TLS, each with a key of its own that never leaves it. The cluster keeps their fingerprints, so there is no certificate authority to guard. A node joins with a token that works once, and a node that is removed is refused from that moment.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Not yet</h3>
           <ul>
-            <li><b>High availability on physical servers</b><span>All of the above was tested with nodes that are themselves virtual machines, on a single NFS server. Physical servers, storage without a single point of failure and encrypted traffic between nodes are still to come.</span></li>
+            <li><b>High availability on physical servers</b><span>All of the above was tested with nodes that are themselves virtual machines, on a single NFS server. Physical servers and storage without a single point of failure are still to come.</span></li>
+            <li><b>HTTPS on the console</b><span>The console and the API answer over plain HTTP. Until a node can serve them with a certificate, put a proxy that has one in front, or keep them on a management network.</span></li>
             <li><b>Live migration and balancing</b><span>A virtual machine has to be stopped to move. Moving it while it runs, and balancing nodes automatically, are not started.</span></li>
             <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on its node or on an NFS export. No snapshots, and no replicated storage of its own.</span></li>
             <li><b>A graphical console</b><span>Guests are reached over the serial console or the network. Windows too, through the management console it offers on the serial port.</span></li>

@@ -156,10 +156,36 @@ When it says every member has a secure port, move the cluster to it:
 caiman-api cluster secure now
 ```
 
-From then on members call each other on 8766 and the API port refuses what
-members say to each other. Open 8766 between the nodes and close it to
-everything else. The API port still answers a node that asks to join, which
-shows the join token; that goes away with single-use tokens.
+From then on members call each other on 8766 and the API port refuses
+everything members say to each other. Open 8766 between the nodes, and to
+a node you are about to add, and close it to everything else.
+
+A cluster founded with this version talks over TLS from the start.
+
+### Adding a node
+
+On any member:
+
+```
+caiman-api cluster token
+```
+
+The token is good for one node, within the hour. It carries a code, the
+address of the member's secure port and the fingerprint of that member's
+key. On the new node:
+
+```
+caiman-api cluster join --addr http://THAT-NODE:8765 --token TOKEN
+```
+
+The new node connects to the member's secure port and goes on only if what
+answers there shows the key the token names, so it cannot be led to join
+something else. The cluster knows the new node by the key it proved it
+holds in that same connection. Nothing of this travels in clear. A token
+used once, or left for over an hour, is refused; ask for another.
+
+Tokens of the older kind, which carried the cluster's secret, work only
+with a cluster that still talks in clear.
 
 The step is one way. If the secure port ever fails on every node at once,
 start the API of each with `CAIMAN_CLUSTER_PLAIN=1` and they talk in clear

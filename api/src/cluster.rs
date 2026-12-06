@@ -183,12 +183,11 @@ pub(crate) async fn to(addr: &str) -> (reqwest::Client, String) {
 }
 
 /// Requests between members that came in at the API's own port. Once the
-/// cluster has moved to the secure port they are refused there, but for
-/// what a node needs in order to ask to join.
+/// cluster has moved to the secure port they are refused there, all of
+/// them: a node that asks to join does so at the secure port too.
 pub async fn members_only_at_their_port(request: Request, next: axum::middleware::Next) -> Response {
     let path = request.uri().path();
-    let for_joining = matches!(path, "/cluster/raft/status" | "/cluster/raft/trust" | "/cluster/raft/add-member");
-    if path.starts_with("/cluster/") && !for_joining && request.extensions().get::<caiman_cluster::node::FromMember>().is_none() {
+    if path.starts_with("/cluster/") && request.extensions().get::<caiman_cluster::node::FromMember>().is_none() {
         if let Some(cluster) = current().await {
             if cluster.is_secure() {
                 return (StatusCode::FORBIDDEN, "members of this cluster talk over their secure port").into_response();
@@ -273,7 +272,21 @@ pub async fn init(Json(req): Json<InitRequest>) -> Result<Json<Value>, Failure> 
         let cluster = start(&addr, &secret).await?;
         cluster.found().await?;
         info!("cluster: founded by node {} at {addr}", cluster.id());
-        Ok(json!({ "id": cluster.id(), "addr": addr, "joinToken": token_for(&secret, &addr) }))
+        // A new cluster talks over its secure port from the start. It can
+        // as soon as its one member has said where that is, which takes a
+        // moment; a node that cannot open the port founds a cluster that
+        // talks in clear, and says so.
+        let mut token = None;
+        for _ in 0..40 {
+            if cluster.not_ready_for_secure().await.is_empty() && cluster.make_secure().await.is_ok() {
+                token = cluster.new_join_token().await.ok();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let secure = token.is_some();
+        let token = token.map(|t| t.to_string()).unwrap_or_else(|| token_for(&secret, &addr));
+        Ok(json!({ "id": cluster.id(), "addr": addr, "joinToken": token, "secure": secure }))
     };
     run.await.map(Json).map_err(refused)
 }
@@ -292,6 +305,9 @@ pub async fn join(Json(req): Json<JoinRequest>) -> Result<Json<Value>, Failure> 
             bail!("this node is already in a cluster");
         }
         let addr = checked_addr(&req.addr)?;
+        if caiman_cluster::node::JoinToken::looks_like(&req.join_token) {
+            return join_with_a_token(&addr, &req.join_token).await;
+        }
         let (secret, member) = parse_token(&req.join_token)?;
         // In memory first: the files are written only once the cluster has
         // taken the node, so a failed attempt can simply be repeated.
@@ -305,6 +321,10 @@ pub async fn join(Json(req): Json<JoinRequest>) -> Result<Json<Value>, Failure> 
         if let Err(e) = cluster.join(&member).await {
             *slot().write().await = None;
             cluster.stop().await;
+            // The likeliest reason by far, and the error alone does not say it.
+            if format!("{e:#}").contains("403") {
+                return Err(e.context("this token is of the older kind, which a cluster whose members talk over TLS no longer takes; get a new one on any member with: caiman-api cluster token"));
+            }
             return Err(e);
         }
         write_private(&secret_file(), &secret)?;
@@ -315,11 +335,46 @@ pub async fn join(Json(req): Json<JoinRequest>) -> Result<Json<Value>, Failure> 
     run.await.map(Json).map_err(refused)
 }
 
-/// The token another node needs to join. Administrators only: it holds the secret.
+/// Join a cluster that talks over its secure port, with a token good once.
+/// Nothing is sent before the member the token names has shown its key.
+async fn join_with_a_token(addr: &str, token: &str) -> Result<Value> {
+    use caiman_cluster::node::{greet, JoinToken};
+    let token = JoinToken::parse(token)?;
+    let greeting = greet(Path::new(&state_dir()), &token).await?;
+    let cluster = Cluster::start(Path::new(&state_dir()), addr, &greeting.secret).await?;
+    *slot().write().await = Some(cluster.clone());
+    listen_for_members(&cluster);
+    // The members come to this node at its secure port; it has to be open.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    if let Err(e) = cluster.join_with(&token, &greeting).await {
+        *slot().write().await = None;
+        cluster.stop().await;
+        return Err(e);
+    }
+    write_private(&secret_file(), &greeting.secret)?;
+    write_private(&addr_file(), addr)?;
+    // Joined when this node has the cluster's record and goes by it: asked
+    // for a token a moment later, it must know to give the new kind.
+    for _ in 0..40 {
+        if cluster.is_secure() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    info!("cluster: node {} at {addr} joined through {}", cluster.id(), token.at);
+    Ok(json!({ "id": cluster.id(), "addr": addr }))
+}
+
+/// The token another node needs to join. Administrators only.
 pub async fn join_token() -> Result<Json<Value>, Failure> {
     let Some(cluster) = current().await else {
         return Err(refused(anyhow::anyhow!("this node is in no cluster")));
     };
+    // A cluster on its secure port gives a token good once, for an hour.
+    if cluster.is_secure() {
+        let token = cluster.new_join_token().await.map_err(refused)?;
+        return Ok(Json(json!({ "joinToken": token.to_string(), "goodFor": "one node, within the hour" })));
+    }
     let secret = std::fs::read_to_string(secret_file()).context("reading the cluster secret").map_err(refused)?;
     Ok(Json(json!({ "joinToken": token_for(secret.trim(), cluster.addr()) })))
 }
@@ -466,7 +521,13 @@ pub async fn command(args: &[String]) -> Result<()> {
             let addr = option("--addr").context("usage: caiman-api cluster init --addr http://THIS-NODE:8765")?;
             let made = call(http.post(format!("{api}/api/cluster/init")).json(&json!({ "addr": addr }))).await?;
             println!("Cluster founded. This node is member {}.", made["id"]);
-            println!("To add a node, run on it:\n");
+            if made["secure"] == json!(true) {
+                println!("Its members talk only over TLS, each known by its own key.");
+                println!("To add a node, run on it, within the hour (the token is good once;\n`caiman-api cluster token` gives another):\n");
+            } else {
+                println!("This node could not open its secure port, so the cluster talks in clear.");
+                println!("To add a node, run on it:\n");
+            }
             println!("  caiman-api cluster join --addr http://THAT-NODE:8765 --token {}", made["joinToken"].as_str().unwrap_or(""));
         }
         Some("join") => {
