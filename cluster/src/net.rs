@@ -32,25 +32,24 @@ struct SnapshotMessage {
     state: Vec<u8>,
 }
 
-/// Makes the connection to each peer. One HTTP client, shared.
+/// Makes the connection to each peer.
 #[derive(Clone)]
 pub struct Network {
-    http: reqwest::Client,
-    secret: String,
+    way: Arc<crate::node::Way>,
 }
 
 impl Network {
-    /// `secret` goes with every call; the receiving side refuses any other.
-    pub fn new(secret: &str) -> Self {
-        Network { http: reqwest::Client::new(), secret: secret.to_string() }
+    pub fn new(way: Arc<crate::node::Way>) -> Self {
+        Network { way }
     }
 }
 
 /// The line to one peer.
 pub struct Peer {
-    http: reqwest::Client,
-    secret: String,
-    /// The peer's API, as `http://host:port`.
+    way: Arc<crate::node::Way>,
+    /// The peer's API as the cluster's membership has it, `http://host:port`.
+    /// Where to call it is decided at each call: the cluster may have moved
+    /// to its secure port since this line was opened.
     base: String,
 }
 
@@ -70,9 +69,10 @@ impl Peer {
         option: &RPCOption,
     ) -> Result<R, CallError> {
         let response = self
+            .way
             .http
-            .post(format!("{}/cluster/raft/{path}", self.base))
-            .header(crate::node::SECRET_HEADER, &self.secret)
+            .post(format!("{}/cluster/raft/{path}", self.way.to(&self.base)))
+            .header(crate::node::SECRET_HEADER, &self.way.secret)
             .timeout(option.hard_ttl())
             .json(body)
             .send()
@@ -109,7 +109,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
     type Network = Peer;
 
     async fn new_client(&mut self, _target: NodeId, node: &BasicNode) -> Peer {
-        Peer { http: self.http.clone(), secret: self.secret.clone(), base: node.addr.trim_end_matches('/').to_string() }
+        Peer { way: self.way.clone(), base: node.addr.trim_end_matches('/').to_string() }
     }
 }
 

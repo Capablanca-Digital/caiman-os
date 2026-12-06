@@ -70,6 +70,72 @@ pub struct Status {
 struct AddMember {
     id: NodeId,
     addr: String,
+    /// How to reach it securely. Absent from a node of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<SecureEnd>,
+}
+
+/// What a member publishes about how to reach it securely.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SecureEnd {
+    /// Of its certificate; see [`crate::tls`].
+    pub fingerprint: String,
+    pub port: u16,
+    /// Its address in the membership, which this goes with.
+    pub addr: String,
+}
+
+/// What a node needs to be let in over the secure port, and gets back.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Trust {
+    /// Whether the members talk only over their secure port.
+    pub secure: bool,
+    pub fingerprints: BTreeSet<String>,
+}
+
+/// How this node calls the others: where, and with what.
+pub struct Way {
+    pub(crate) http: reqwest::Client,
+    pub(crate) secret: String,
+    /// Members' secure ends, by their address in the membership.
+    ends: std::sync::RwLock<BTreeMap<String, SecureEnd>>,
+    /// Whether the cluster has moved to the secure port.
+    secure: std::sync::atomic::AtomicBool,
+    /// `CAIMAN_CLUSTER_PLAIN`: the way back in if the secure port fails.
+    forced_plain: bool,
+}
+
+impl Way {
+    /// Where to call the member whose address in the membership is `addr`.
+    pub fn to(&self, addr: &str) -> String {
+        let addr = addr.trim_end_matches('/');
+        if self.forced_plain || !self.secure.load(std::sync::atomic::Ordering::Relaxed) {
+            return addr.to_string();
+        }
+        match self.ends.read().unwrap().get(addr) {
+            Some(end) => secure_url(addr, end.port),
+            None => addr.to_string(),
+        }
+    }
+}
+
+/// `http://host:8765` and a port make `https://host:port`.
+fn secure_url(addr: &str, port: u16) -> String {
+    let rest = addr.split_once("://").map(|(_, r)| r).unwrap_or(addr);
+    let host = rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest);
+    format!("https://{host}:{port}")
+}
+
+/// A request that came in over the secure port, from a member whose
+/// certificate the cluster knows. Put on the request by [`Cluster::serve_secure`];
+/// nothing on the network can put it there.
+#[derive(Clone, Copy, Debug)]
+pub struct FromMember;
+
+const TRANSPORT_KEY: &str = "cluster/transport";
+
+fn end_key(id: NodeId) -> String {
+    format!("node/{id}/tls")
 }
 
 struct Inner {
@@ -78,7 +144,14 @@ struct Inner {
     secret: String,
     raft: Arc<Raft>,
     machine: StateMachine,
-    http: reqwest::Client,
+    way: Arc<Way>,
+    identity: crate::tls::Identity,
+    trusted: crate::tls::Trusted,
+    /// Fingerprints trusted before the record says so: the members a node
+    /// was told of when it asked to join, and a node this one is adding.
+    told: std::sync::RwLock<BTreeSet<String>>,
+    /// The port this node's secure listener is on, once it has one.
+    secure_port: std::sync::atomic::AtomicU32,
 }
 
 #[derive(Clone)]
@@ -117,19 +190,208 @@ impl Cluster {
         let config = Arc::new(config.validate().context("cluster timing configuration")?);
         let log = LogStore::open(dir).context("opening the cluster log")?;
         let machine = StateMachine::open(dir).context("opening the cluster state")?;
-        let raft = Raft::new(id, config, Network::new(secret), log, machine.clone())
+        let identity = crate::tls::Identity::open(&dir.join("tls")).context("this node's key")?;
+        let trusted = crate::tls::Trusted::default();
+        trusted.set([identity.fingerprint()].into());
+        // One client for both: it shows this node's certificate to a secure
+        // port and is an ordinary client to a plain one.
+        let http = reqwest::Client::builder()
+            .use_preconfigured_tls(identity.client(&trusted)?)
+            .build()
+            .context("the client for calling members")?;
+        let way = Arc::new(Way {
+            http,
+            secret: secret.to_string(),
+            ends: Default::default(),
+            secure: Default::default(),
+            forced_plain: std::env::var("CAIMAN_CLUSTER_PLAIN").is_ok_and(|v| !v.is_empty() && v != "0"),
+        });
+        let raft = Raft::new(id, config, Network::new(way.clone()), log, machine.clone())
             .await
             .map_err(|e| anyhow::anyhow!("starting the cluster member: {e}"))?;
-        Ok(Cluster {
+        let cluster = Cluster {
             inner: Arc::new(Inner {
                 id,
                 addr: addr.trim_end_matches('/').to_string(),
                 secret: secret.to_string(),
                 raft: Arc::new(raft),
                 machine,
-                http: reqwest::Client::new(),
+                way,
+                identity,
+                trusted,
+                told: Default::default(),
+                secure_port: Default::default(),
             }),
-        })
+        };
+        cluster.look_at_the_record().await;
+        let keeper = cluster.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if Arc::strong_count(&keeper.inner) == 1 {
+                    return; // nobody else holds this member any more
+                }
+                keeper.look_at_the_record().await;
+                keeper.publish_own_end().await;
+            }
+        });
+        Ok(cluster)
+    }
+
+    /// Take from the record who the members are by their keys, where their
+    /// secure ports are and whether the cluster has moved to them.
+    async fn look_at_the_record(&self) {
+        let members: BTreeSet<NodeId> = self.status().members.iter().map(|m| m.id).collect();
+        let (ends, secure) = self
+            .inner
+            .machine
+            .read(|data| {
+                let ends: Vec<(NodeId, SecureEnd)> = data
+                    .range("node/".to_string()..)
+                    .take_while(|(k, _)| k.starts_with("node/"))
+                    .filter(|(k, _)| k.ends_with("/tls"))
+                    .filter_map(|(k, v)| {
+                        let id = k.trim_start_matches("node/").trim_end_matches("/tls").parse().ok()?;
+                        Some((id, serde_json::from_value(v.clone()).ok()?))
+                    })
+                    .collect();
+                (ends, data.get(TRANSPORT_KEY).and_then(|v| v.as_str()) == Some("tls"))
+            })
+            .await;
+        // A key the record still holds for a node that is no longer a
+        // member opens nothing.
+        let mut trusted: BTreeSet<String> =
+            ends.iter().filter(|(id, _)| members.contains(id)).map(|(_, end)| end.fingerprint.clone()).collect();
+        // What this node was told before the record said it is dropped once
+        // the record says who the members are: the record is the truth.
+        if members.contains(&self.inner.id) && members.iter().all(|id| ends.iter().any(|(end_id, _)| end_id == id)) {
+            self.inner.told.write().unwrap().clear();
+        }
+        trusted.insert(self.inner.identity.fingerprint());
+        trusted.extend(self.inner.told.read().unwrap().iter().cloned());
+        self.inner.trusted.set(trusted);
+        *self.inner.way.ends.write().unwrap() = ends.into_iter().map(|(_, end)| (end.addr.clone(), end)).collect();
+        self.inner.way.secure.store(secure, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Say in the record how to reach this node securely, once it listens
+    /// there and is in a cluster.
+    async fn publish_own_end(&self) {
+        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        let status = self.status();
+        if port == 0 || status.role == "alone" || !status.has_quorum {
+            return;
+        }
+        let mine = SecureEnd { fingerprint: self.inner.identity.fingerprint(), port, addr: self.inner.addr.clone() };
+        let stored: Option<SecureEnd> = self.get(&end_key(self.inner.id)).await.and_then(|v| serde_json::from_value(v).ok());
+        if stored.as_ref() != Some(&mine) {
+            if let Ok(value) = serde_json::to_value(&mine) {
+                let _ = self.write(Command::Put { key: end_key(self.inner.id), value }).await;
+            }
+        }
+    }
+
+    /// The fingerprint of this node's certificate.
+    pub fn fingerprint(&self) -> String {
+        self.inner.identity.fingerprint()
+    }
+
+    /// Whether the members talk only over their secure port.
+    pub fn is_secure(&self) -> bool {
+        !self.inner.way.forced_plain && self.inner.way.secure.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The members that have not said yet how to reach them securely. The
+    /// cluster can move to the secure port when there are none.
+    pub async fn not_ready_for_secure(&self) -> Vec<Member> {
+        let mut waiting = Vec::new();
+        for member in self.status().members {
+            let end: Option<SecureEnd> = self.get(&end_key(member.id)).await.and_then(|v| serde_json::from_value(v).ok());
+            if !end.is_some_and(|end| end.addr == member.addr) {
+                waiting.push(member);
+            }
+        }
+        waiting
+    }
+
+    /// Move the cluster to the secure port. From then on a member calls
+    /// the others there and nowhere else.
+    pub async fn make_secure(&self) -> Result<()> {
+        let waiting = self.not_ready_for_secure().await;
+        if !waiting.is_empty() {
+            let who: Vec<String> = waiting.into_iter().map(|m| m.addr).collect();
+            bail!("not every member has a secure port yet: waiting for {}", who.join(", "));
+        }
+        self.write(Command::Put { key: TRANSPORT_KEY.into(), value: serde_json::json!("tls") }).await?;
+        self.look_at_the_record().await;
+        Ok(())
+    }
+
+    /// Where to call the member whose address in the membership is `addr`:
+    /// its secure port once the cluster has moved there.
+    pub fn reach(&self, addr: &str) -> String {
+        self.inner.way.to(addr)
+    }
+
+    /// The client to call members with. It carries this node's certificate.
+    pub fn http(&self) -> reqwest::Client {
+        self.inner.way.http.clone()
+    }
+
+    /// For a connection to a member made by hand, such as a WebSocket.
+    pub fn tls_client(&self) -> Result<rustls::ClientConfig> {
+        self.inner.identity.client(&self.inner.trusted)
+    }
+
+    /// Serve `app` to the other members on `listener`, over TLS, to those
+    /// whose certificate the cluster knows and to nobody else. Every
+    /// request is marked [`FromMember`] and given the cluster's secret, so
+    /// that what `app` asks of a member's call is already there.
+    pub async fn serve_secure(&self, listener: tokio::net::TcpListener, app: Router) -> Result<()> {
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+        use tower::ServiceExt;
+        let port = listener.local_addr()?.port();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(self.inner.identity.server(&self.inner.trusted)?));
+        let secret = axum::http::HeaderValue::from_str(&self.inner.secret).context("the cluster secret as a header")?;
+        self.inner.secure_port.store(port as u32, std::sync::atomic::Ordering::Relaxed);
+        loop {
+            let (tcp, remote) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    tracing::warn!("cluster: accepting a member's connection: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            };
+            let (acceptor, app, secret, trusted) = (acceptor.clone(), app.clone(), secret.clone(), self.inner.trusted.clone());
+            tokio::spawn(async move {
+                // A stranger is turned away here, before a byte of HTTP.
+                let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else { return };
+                let Some(who) = tls.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| crate::tls::fingerprint(c.as_ref())) else {
+                    return;
+                };
+                let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+                    // Looked at again at every request: a member put out
+                    // while its connection was open is not served on it.
+                    let still_a_member = trusted.has(&who);
+                    request.headers_mut().insert(SECRET_HEADER, secret.clone());
+                    request.extensions_mut().insert(FromMember);
+                    request.extensions_mut().insert(axum::extract::ConnectInfo(remote));
+                    let app = app.clone();
+                    async move {
+                        if !still_a_member {
+                            let mut refused = axum::response::Response::new(axum::body::Body::empty());
+                            *refused.status_mut() = StatusCode::FORBIDDEN;
+                            return Ok(refused);
+                        }
+                        app.oneshot(request.map(axum::body::Body::new)).await
+                    }
+                });
+                let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                    .serve_connection_with_upgrades(TokioIo::new(tls), service)
+                    .await;
+            });
+        }
     }
 
     pub fn id(&self) -> NodeId {
@@ -153,7 +415,8 @@ impl Cluster {
         let ask = |request: reqwest::RequestBuilder| {
             request.header(SECRET_HEADER, &self.inner.secret).timeout(Duration::from_secs(60)).send()
         };
-        let status: Status = ask(self.inner.http.get(format!("{member}/cluster/raft/status")))
+        let http = &self.inner.way.http;
+        let status: Status = ask(http.get(format!("{member}/cluster/raft/status")))
             .await
             .with_context(|| format!("reaching the member at {member}"))?
             .error_for_status()
@@ -166,8 +429,19 @@ impl Cluster {
             .iter()
             .find(|m| m.leader)
             .context("that cluster has no leader right now; a majority of its members must be running")?;
-        let add = AddMember { id: self.inner.id, addr: self.inner.addr.clone() };
-        let response = ask(self.inner.http.post(format!("{}/cluster/raft/add-member", leader.addr)).json(&add))
+        // Who the members are by their keys, so that this node lets the
+        // leader in when it comes with the cluster's record. A cluster of
+        // an older version does not answer this, and does not need it.
+        if let Ok(answer) = ask(http.get(format!("{member}/cluster/raft/trust"))).await {
+            if let Ok(trust) = answer.json::<Trust>().await {
+                self.inner.told.write().unwrap().extend(trust.fingerprints);
+                self.look_at_the_record().await;
+            }
+        }
+        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        let end = (port != 0).then(|| SecureEnd { fingerprint: self.fingerprint(), port, addr: self.inner.addr.clone() });
+        let add = AddMember { id: self.inner.id, addr: self.inner.addr.clone(), end };
+        let response = ask(http.post(format!("{}/cluster/raft/add-member", leader.addr)).json(&add))
             .await
             .with_context(|| format!("asking the leader at {}", leader.addr))?;
         if !response.status().is_success() {
@@ -186,13 +460,29 @@ impl Cluster {
     /// Add the node `id` at `addr` to the cluster. It must be running and in
     /// no cluster. Returns once it has caught up and counts as a member.
     pub async fn add_member(&self, id: NodeId, addr: &str) -> Result<()> {
+        self.add_member_with(id, addr, None).await
+    }
+
+    /// As [`Cluster::add_member`], with how to reach the node securely. A
+    /// cluster that has moved to the secure port takes in no node without.
+    pub async fn add_member_with(&self, id: NodeId, addr: &str, end: Option<SecureEnd>) -> Result<()> {
         let addr = addr.trim_end_matches('/');
+        if self.is_secure() && end.is_none() {
+            bail!("this cluster's members talk over a secure port, and the node at {addr} did not say how to reach its own; it needs a newer version");
+        }
+        if let Some(end) = &end {
+            // In the record before the node is a member, so that whoever
+            // leads can reach it; trusted here at once, for the same reason.
+            self.inner.told.write().unwrap().insert(end.fingerprint.clone());
+            self.write(Command::Put { key: end_key(id), value: serde_json::to_value(end)? }).await?;
+            self.look_at_the_record().await;
+        }
         // First as a learner that only receives, until it has the whole log:
         // a member that counted from the start would hold up every decision
         // while it caught up.
         match self.inner.raft.add_learner(id, BasicNode::new(addr), true).await {
             Ok(_) => {}
-            Err(e) => return self.or_forward("add-member", &AddMember { id, addr: addr.to_string() }, e).await,
+            Err(e) => return self.or_forward("add-member", &AddMember { id, addr: addr.to_string(), end }, e).await,
         }
         let mut voters: BTreeSet<NodeId> = self.inner.raft.voter_ids().collect();
         voters.insert(id);
@@ -211,7 +501,11 @@ impl Cluster {
             bail!("the last member cannot be removed");
         }
         match self.inner.raft.change_membership(voters, false).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                // Its key opens nothing from now on.
+                let _ = self.write(Command::Delete { key: end_key(id) }).await;
+                Ok(())
+            }
             Err(e) => self.or_forward("remove-member", &id, e).await,
         }
     }
@@ -243,8 +537,9 @@ impl Cluster {
         };
         let response = self
             .inner
+            .way
             .http
-            .post(format!("{}/cluster/raft/{path}", leader.addr))
+            .post(format!("{}/cluster/raft/{path}", self.reach(&leader.addr)))
             .header(SECRET_HEADER, &self.inner.secret)
             .timeout(Duration::from_secs(30))
             .json(body)
@@ -338,6 +633,7 @@ impl Cluster {
             .route("/cluster/raft/add-member", post(forwarded_add))
             .route("/cluster/raft/remove-member", post(forwarded_remove))
             .route("/cluster/raft/status", get(peer_status))
+            .route("/cluster/raft/trust", get(peer_trust))
             .with_state(self.clone());
         let secret = self.inner.secret.clone();
         peer_routes(self.inner.raft.clone()).merge(forwarded).layer(axum::middleware::from_fn(
@@ -372,6 +668,10 @@ fn failure(e: anyhow::Error) -> Failure {
     (StatusCode::CONFLICT, format!("{e:#}"))
 }
 
+async fn peer_trust(State(cluster): State<Cluster>) -> Json<Trust> {
+    Json(Trust { secure: cluster.is_secure(), fingerprints: cluster.inner.trusted.all() })
+}
+
 async fn peer_status(State(cluster): State<Cluster>) -> Json<Status> {
     Json(cluster.status())
 }
@@ -391,7 +691,7 @@ async fn forwarded_add(State(cluster): State<Cluster>, Json(add): Json<AddMember
     if !cluster.inner.raft.is_leader() {
         return Err(failure(anyhow::anyhow!("this node is not the leader")));
     }
-    cluster.add_member(add.id, &add.addr).await.map(Json).map_err(failure)
+    cluster.add_member_with(add.id, &add.addr, add.end).await.map(Json).map_err(failure)
 }
 
 async fn forwarded_remove(State(cluster): State<Cluster>, Json(id): Json<NodeId>) -> Result<Json<()>, Failure> {

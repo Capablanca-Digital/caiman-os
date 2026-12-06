@@ -119,7 +119,122 @@ fn parse_token(token: &str) -> Result<(String, String)> {
 async fn start(addr: &str, secret: &str) -> Result<Cluster> {
     let cluster = Cluster::start(Path::new(&state_dir()), addr, secret).await?;
     *slot().write().await = Some(cluster.clone());
+    listen_for_members(&cluster);
     Ok(cluster)
+}
+
+/// What this API serves, kept for the members' own port.
+static APP: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+
+/// Called once the API's routes exist: they are what members are served.
+pub fn serve_members(app: axum::Router) {
+    let _ = APP.set(app);
+}
+
+/// Where this node listens for members: `CAIMAN_CLUSTER_LISTEN`, or the
+/// port after the API's own.
+fn members_listen_addr() -> std::net::SocketAddr {
+    if let Some(addr) = std::env::var("CAIMAN_CLUSTER_LISTEN").ok().and_then(|a| a.parse().ok()) {
+        return addr;
+    }
+    let api: std::net::SocketAddr =
+        std::env::var("CAIMAN_API_LISTEN").ok().and_then(|a| a.parse().ok()).unwrap_or_else(|| ([0, 0, 0, 0], 8765).into());
+    std::net::SocketAddr::new(api.ip(), api.port().wrapping_add(1))
+}
+
+/// Open the port only members are let in at, over TLS, each known by its
+/// key. The cluster moves to it when every member has one.
+fn listen_for_members(cluster: &Cluster) {
+    let cluster = cluster.clone();
+    tokio::spawn(async move {
+        let app = loop {
+            match APP.get() {
+                Some(app) => break app.clone(),
+                None => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        };
+        let addr = members_listen_addr();
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                info!("cluster: listening for members on {addr}, over TLS");
+                if let Err(e) = cluster.serve_secure(listener, app).await {
+                    warn!("cluster: the members' port stopped: {e:#}");
+                }
+            }
+            Err(e) => {
+                warn!("cluster: cannot listen for members on {addr}: {e}");
+                crate::events::note(
+                    crate::events::Level::Error,
+                    None,
+                    format!("This node cannot open its secure port for members ({addr}): {e}. The cluster cannot move to secure connections until it can."),
+                );
+            }
+        }
+    });
+}
+
+/// The client and the address to call the member at `addr` with: its
+/// secure port once the cluster has moved there.
+pub(crate) async fn to(addr: &str) -> (reqwest::Client, String) {
+    match current().await {
+        Some(cluster) => (cluster.http(), cluster.reach(addr)),
+        None => (reqwest::Client::new(), addr.trim_end_matches('/').to_string()),
+    }
+}
+
+/// Requests between members that came in at the API's own port. Once the
+/// cluster has moved to the secure port they are refused there, but for
+/// what a node needs in order to ask to join.
+pub async fn members_only_at_their_port(request: Request, next: axum::middleware::Next) -> Response {
+    let path = request.uri().path();
+    let for_joining = matches!(path, "/cluster/raft/status" | "/cluster/raft/trust" | "/cluster/raft/add-member");
+    if path.starts_with("/cluster/") && !for_joining && request.extensions().get::<caiman_cluster::node::FromMember>().is_none() {
+        if let Some(cluster) = current().await {
+            if cluster.is_secure() {
+                return (StatusCode::FORBIDDEN, "members of this cluster talk over their secure port").into_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
+/// `GET /api/cluster/security`
+pub async fn security() -> Json<Value> {
+    let Some(cluster) = current().await else {
+        return Json(json!({ "clustered": false }));
+    };
+    let mut waiting = Vec::new();
+    for member in cluster.not_ready_for_secure().await {
+        waiting.push(crate::timing::name_of(&cluster, member.id).await);
+    }
+    Json(json!({
+        "clustered": true,
+        "secure": cluster.is_secure(),
+        "waitingFor": waiting,
+        "fingerprint": cluster.fingerprint(),
+        "forcedPlain": std::env::var("CAIMAN_CLUSTER_PLAIN").is_ok_and(|v| !v.is_empty() && v != "0"),
+    }))
+}
+
+/// `PUT /api/cluster/security`: move the cluster to its secure port.
+pub async fn make_secure() -> Result<Json<Value>, Failure> {
+    let Some(cluster) = current().await else {
+        return Err(refused(anyhow::anyhow!("this node is in no cluster")));
+    };
+    if !cluster.is_secure() {
+        cluster.make_secure().await.map_err(refused)?;
+        crate::events::note(
+            crate::events::Level::Info,
+            None,
+            "An administrator moved the cluster to secure connections. Members now talk only over TLS, each known by its own key.",
+        );
+    }
+    // This node's copy of the record may not show the move for a moment
+    // yet; it was made, so say so.
+    let Json(mut answer) = security().await;
+    answer["secure"] = json!(true);
+    answer["waitingFor"] = json!([]);
+    Ok(Json(answer))
 }
 
 /// At start-up: take this node's place again if it has one.
@@ -183,6 +298,10 @@ pub async fn join(Json(req): Json<JoinRequest>) -> Result<Json<Value>, Failure> 
         let cluster = Cluster::start(Path::new(&state_dir()), &addr, &secret).await?;
         // Members must be able to call this node back while it joins.
         *slot().write().await = Some(cluster.clone());
+        // On its secure port too, and that takes a moment to open: a
+        // cluster that has moved there reaches a new node nowhere else.
+        listen_for_members(&cluster);
+        tokio::time::sleep(Duration::from_millis(500)).await;
         if let Err(e) = cluster.join(&member).await {
             *slot().write().await = None;
             cluster.stop().await;
@@ -215,8 +334,9 @@ pub async fn members() -> Json<Value> {
     // the question on, so the answer does not depend on which node was asked.
     if let Some(leader) = status.members.iter().find(|m| m.leader && m.id != status.id) {
         let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
-        let asked = reqwest::Client::new()
-            .get(format!("{}/cluster/raft/status", leader.addr))
+        let asked = cluster
+            .http()
+            .get(format!("{}/cluster/raft/status", cluster.reach(&leader.addr)))
             .header(SECRET_HEADER, secret.trim())
             .timeout(Duration::from_secs(2))
             .send()
@@ -254,9 +374,10 @@ pub async fn nodes() -> Json<Value> {
     };
     let status: Status = cluster.status();
     let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
-    let http = reqwest::Client::new();
+    let http = cluster.http();
     let asked = status.members.iter().map(|member| {
         let (http, secret, me) = (http.clone(), secret.trim().to_string(), cluster.id());
+        let at = cluster.reach(&member.addr);
         async move {
             let mut node = if member.id == me {
                 Some(local_node())
@@ -264,7 +385,7 @@ pub async fn nodes() -> Json<Value> {
                 // Each member reports its own figures; a member that does
                 // not answer is listed all the same, as unreachable.
                 let answer = http
-                    .get(format!("{}/cluster/node", member.addr))
+                    .get(format!("{at}/cluster/node"))
                     .header(SECRET_HEADER, &secret)
                     .timeout(Duration::from_secs(2))
                     .send()
@@ -390,7 +511,24 @@ pub async fn command(args: &[String]) -> Result<()> {
                 _ => println!("The cluster has no address of its own. Give it one with: caiman-api cluster address 10.0.0.50"),
             }
         }
-        _ => bail!("usage: caiman-api cluster <init|join|token|status|address [IP|none]>"),
+        Some("secure") => {
+            let got = match args.get(1).map(String::as_str) {
+                Some("now") => call(http.put(format!("{api}/api/cluster/security"))).await?,
+                _ => call(http.get(format!("{api}/api/cluster/security"))).await?,
+            };
+            let waiting: Vec<&str> = got["waitingFor"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).collect();
+            if got["secure"] == json!(true) {
+                println!("Members talk only over TLS, each known by its own key.");
+            } else if got["forcedPlain"] == json!(true) {
+                println!("CAIMAN_CLUSTER_PLAIN is set on this node: it talks to members in clear whatever the cluster says.");
+            } else if waiting.is_empty() {
+                println!("Members talk in clear. Every member has a secure port; move the cluster to it with: caiman-api cluster secure now");
+            } else {
+                println!("Members talk in clear. Not every member has a secure port yet: waiting for {}.", waiting.join(", "));
+            }
+            println!("This node's key: {}", got["fingerprint"].as_str().unwrap_or("?"));
+        }
+        _ => bail!("usage: caiman-api cluster <init|join|token|status|address [IP|none]|secure [now]>"),
     }
     Ok(())
 }
