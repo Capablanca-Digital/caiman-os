@@ -672,6 +672,14 @@ pub fn merge(
             fields.insert("desired".into(), json!(record.desired));
             fields.insert("registered".into(), json!(true));
             fields.insert("takenFrom".into(), json!(record.taken_from.map(|id| id.to_string())));
+            // Taken from a lost node and not up yet: its new owner may not
+            // even have set it up, because the store answers about the image
+            // only once it has given the lost node up. That is a machine
+            // being brought back, not one that is missing or switched off.
+            if record.taken_from.is_some() && fields.get("status") != Some(&json!("ACTIVE")) && fields.get("status") != Some(&json!("UNKNOWN")) {
+                fields.insert("status".into(), json!("RECOVERING"));
+                fields.insert("powerState".into(), json!("Recovering"));
+            }
         }
         out.push(vm);
     }
@@ -1159,6 +1167,17 @@ mod tests {
         assert_eq!(get("vm-lost")["powerState"], "Missing");
         // Here, and not in the record yet.
         assert_eq!(get("vm-new")["registered"], false);
+        assert_eq!(get("vm-mine")["takenFrom"], Value::Null);
+
+        // Taken from a lost node: being brought back until it is up, whether
+        // its new owner has set it up yet or not.
+        let mut taken = rec("vm-lost", 2, None);
+        taken.taken_from = Some(3);
+        assert_eq!(merge(&[taken.clone()], 1, &addrs, vec![], &remote)[0]["status"], "RECOVERING", "not set up yet");
+        let off: HashMap<u64, Option<Vec<Value>>> = [(2, Some(vec![json!({ "id": "vm-lost", "status": "SHUT_OFF" })]))].into_iter().collect();
+        assert_eq!(merge(&[taken.clone()], 1, &addrs, vec![], &off)[0]["status"], "RECOVERING", "set up, not up");
+        let up: HashMap<u64, Option<Vec<Value>>> = [(2, Some(vec![json!({ "id": "vm-lost", "status": "ACTIVE" })]))].into_iter().collect();
+        assert_eq!(merge(&[taken], 1, &addrs, vec![], &up)[0]["status"], "ACTIVE");
         assert_eq!(get("vm-mine")["registered"], true);
     }
 

@@ -32,10 +32,13 @@ const STATE = {
   ERROR:   { label: 'Error', color: 'var(--red)' },
   // In a cluster: the node that runs it does not answer, so nobody knows.
   UNKNOWN: { label: 'Unknown', color: 'var(--amber)' },
+  // Its node was lost; another node is bringing it back.
+  RECOVERING: { label: 'Recovering', color: 'var(--amber)' },
 }
 const stateOf = (vm) => STATE[vm.status] || { label: vm.status || 'Unknown', color: 'var(--dim)' }
 const isOn = (vm) => vm.status === 'RUNNING' || vm.status === 'BOOTING'
 const isUnknown = (vm) => vm.status === 'UNKNOWN'
+const isRecovering = (vm) => vm.status === 'RECOVERING'
 const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '')
 
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
@@ -285,10 +288,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         </button>
       </header>
 
-      {vm.takenFrom && (
-        <p className="vm-note pad" role="status">The node this virtual machine was on is gone. It is being started on {vm.node}; that can take a minute or two, until the shared store lets go of the lost node.</p>
-      )}
-      {isUnknown(vm) ? (
+      {isRecovering(vm) ? (
+        <p className="vm-note pad" role="status">The node this virtual machine was on is gone. It is being started on {vm.node}; that can take a minute or two, until the shared store lets go of the lost node. Nothing needs doing.</p>
+      ) : isUnknown(vm) ? (
         <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
       ) : !admin ? (
         <p className="vm-note pad">You have read-only access. Sign in as administrator to start, stop or delete this virtual machine.</p>
@@ -333,7 +335,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
 
       <div className="vm-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'details'} className={tab === 'details' ? 'on' : ''} onClick={() => setTab('details')}>Details</button>
-        {admin && !isUnknown(vm) && <button role="tab" aria-selected={tab === 'console'} className={tab === 'console' ? 'on' : ''} onClick={() => setTab('console')}>Console</button>}
+        {admin && !isUnknown(vm) && !isRecovering(vm) && <button role="tab" aria-selected={tab === 'console'} className={tab === 'console' ? 'on' : ''} onClick={() => setTab('console')}>Console</button>}
       </div>
 
       {tab === 'details' ? (
@@ -410,9 +412,10 @@ export default function VMs() {
   const list = vms || []
   const running = list.filter(isOn).length
   const unknown = list.filter(isUnknown).length
-  const stopped = list.length - running - unknown
+  const recovering = list.filter(isRecovering).length
+  const stopped = list.length - running - unknown - recovering
   const shown = list.filter(v =>
-    (filter === 'all' || (filter === 'on' ? isOn(v) : !isOn(v) && !isUnknown(v))) &&
+    (filter === 'all' || (filter === 'on' ? isOn(v) : !isOn(v) && !isUnknown(v) && !isRecovering(v))) &&
     (v.name || '').toLowerCase().includes(search.trim().toLowerCase()))
   const selected = list.find(v => v.id === selectedId)
 
@@ -443,7 +446,7 @@ export default function VMs() {
         <header className="vm-head">
           <div>
             <h1>Virtual machines</h1>
-            <p>{vms === null ? 'Asking the node' : `${list.length} in all, ${running} running${unknown ? `, ${unknown} unknown` : ''}`}</p>
+            <p>{vms === null ? 'Asking the node' : `${list.length} in all, ${running} running${recovering ? `, ${recovering} recovering` : ''}${unknown ? `, ${unknown} unknown` : ''}`}</p>
           </div>
           {admin && <button className="vm-btn primary" onClick={() => setCreating(true)}>New VM</button>}
         </header>
