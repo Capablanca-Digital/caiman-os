@@ -450,7 +450,10 @@ async fn main() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("set-admin-password") {
-        if let Err(e) = auth::set_admin_password_from_stdin() {
+        // On a thread of its own: it waits for the API, and must not do so
+        // on the runtime.
+        let done = std::thread::spawn(auth::set_admin_password_from_stdin).join().unwrap_or_else(|_| Err(std::io::Error::other("it stopped unexpectedly")));
+        if let Err(e) = done {
             eprintln!("caiman-api: {e}");
             std::process::exit(1);
         }
@@ -532,6 +535,8 @@ async fn main() {
         tokio::spawn(events::run());
         // The cluster's times, before the guard acts on them.
         tokio::spawn(timing::run());
+        // Sessions and the administrator password, the cluster's when there is one.
+        tokio::spawn(auth::run());
         // A machine whose monitor died on a healthy node is started again.
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
@@ -561,6 +566,7 @@ async fn main() {
             .route("/api/cluster/storage",            get(shared::status))
             .route("/api/events",                     get(events::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
+            .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
             .route("/api/cluster/token",              get(cluster::join_token))

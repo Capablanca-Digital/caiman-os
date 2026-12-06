@@ -46,6 +46,161 @@ const SECRET_FILES: [&str; 2] = ["/root/caiman-jwt-secret.txt", "/etc/caiman/jwt
 const ADMIN_PASSWORD_FILE: &str = "/etc/caiman/admin-password";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 
+// ---- the cluster's own ----------------------------------------------------------------
+//
+// A node alone signs sessions with its own key and checks the administrator
+// password it was given. In a cluster both are the cluster's, kept in its
+// record: a session opened on one node is good on every node, and so is the
+// password. Whoever reaches the console through an address that moves from
+// node to node must not be thrown out when it moves.
+
+const KEY_IN_RECORD: &str = "auth/signing-key";
+const PASSWORD_IN_RECORD: &str = "auth/admin-password";
+/// The cluster's key as this node last knew it, so that a restarted API
+/// honours sessions before it has read the record again.
+const CLUSTER_KEY_FILE: &str = "/etc/caiman/cluster-signing-key";
+
+#[derive(Default, Clone)]
+struct OfTheCluster {
+    key: Option<String>,
+    password: Option<String>,
+}
+
+fn of_the_cluster() -> &'static std::sync::RwLock<OfTheCluster> {
+    static KNOWN: std::sync::OnceLock<std::sync::RwLock<OfTheCluster>> = std::sync::OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let key = std::fs::read_to_string(CLUSTER_KEY_FILE).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        std::sync::RwLock::new(OfTheCluster { key, password: None })
+    })
+}
+
+/// The keys a token may be signed with, the one to sign with first.
+fn keys(cluster: Option<String>, own: String) -> Vec<String> {
+    match cluster {
+        Some(key) if key != own => vec![key, own],
+        _ => vec![own],
+    }
+}
+
+/// The stored password to check against: the cluster's if it has one.
+fn password_to_check(cluster: Option<String>, own: Option<String>) -> Option<String> {
+    cluster.or(own)
+}
+
+fn own_password() -> Option<String> {
+    std::fs::read_to_string(ADMIN_PASSWORD_FILE).ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// Runs for the life of the API: keeps this node on the cluster's signing
+/// key and administrator password.
+pub async fn run() {
+    use caiman_cluster::types::Command;
+    use serde_json::json;
+    loop {
+        match crate::cluster::current().await {
+            None => {
+                let mut known = of_the_cluster().write().unwrap();
+                // A node in no cluster has only its own. A key file left
+                // from a cluster it was in is not used.
+                if !crate::cluster::is_member() {
+                    *known = OfTheCluster::default();
+                }
+            }
+            Some(cluster) => {
+                let text = |v: Option<serde_json::Value>| v.and_then(|v| v.as_str().map(str::to_string));
+                let mut key = text(cluster.get(KEY_IN_RECORD).await);
+                let mut password = text(cluster.get(PASSWORD_IN_RECORD).await);
+                // The leader gives the cluster what it has, once. Only if
+                // absent: two nodes that both think they lead cannot each
+                // put theirs.
+                if cluster.status().leader == Some(cluster.id()) {
+                    if key.is_none() {
+                        let mine = get_secret();
+                        let put = Command::Swap { key: KEY_IN_RECORD.into(), expect: None, value: Some(json!(mine)) };
+                        if cluster.write(put).await.is_ok_and(|r| r.applied) {
+                            key = Some(mine);
+                            crate::events::note(
+                                crate::events::Level::Info,
+                                None,
+                                "Sessions are now the cluster's: one opened on any node is good on every node.",
+                            );
+                        }
+                    }
+                    if password.is_none() {
+                        if let Some(mine) = own_password() {
+                            let put = Command::Swap { key: PASSWORD_IN_RECORD.into(), expect: None, value: Some(json!(mine)) };
+                            if cluster.write(put).await.is_ok_and(|r| r.applied) {
+                                password = Some(mine);
+                                crate::events::note(
+                                    crate::events::Level::Warn,
+                                    None,
+                                    "The administrator password of this node is now the cluster's: it is the one to use on every node. A node that had a different one no longer accepts it.",
+                                );
+                            }
+                        }
+                    }
+                }
+                let changed = {
+                    let mut known = of_the_cluster().write().unwrap();
+                    let changed = known.key != key && key.is_some();
+                    // The record as this node has it is the truth; a key it
+                    // has not received yet does not erase the one it knew.
+                    if key.is_some() {
+                        known.key = key.clone();
+                    }
+                    known.password = password;
+                    changed
+                };
+                if changed {
+                    if let Some(key) = &key {
+                        if let Err(e) = write_private(CLUSTER_KEY_FILE, key) {
+                            tracing::warn!("could not save the cluster's signing key to {CLUSTER_KEY_FILE}: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewPassword {
+    pub password: String,
+}
+
+fn refuse(status: StatusCode, why: &str) -> (StatusCode, Json<ErrResp>) {
+    (status, Json(ErrResp { error: why.into() }))
+}
+
+/// `PUT /api/auth/admin-password` -- an administrator sets the password.
+/// In a cluster it is the cluster's and holds on every node.
+pub async fn set_admin_password(Json(new): Json<NewPassword>) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrResp>)> {
+    use caiman_cluster::types::Command;
+    if new.password.chars().count() < 12 {
+        return Err(refuse(StatusCode::BAD_REQUEST, "the administrator password must be at least 12 characters"));
+    }
+    let password = new.password;
+    let hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "the password could not be stored"))?;
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            cluster
+                .write(Command::Put { key: PASSWORD_IN_RECORD.into(), value: serde_json::json!(hash) })
+                .await
+                .map_err(|e| refuse(StatusCode::SERVICE_UNAVAILABLE, &format!("the cluster cannot be changed right now: {e:#}")))?;
+            of_the_cluster().write().unwrap().password = Some(hash);
+            crate::events::note(crate::events::Level::Info, None, "An administrator changed the administrator password of the cluster.");
+            Ok(Json(serde_json::json!({ "changed": true, "holds": "on every node of the cluster" })))
+        }
+        None => {
+            write_private(ADMIN_PASSWORD_FILE, &hash).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("the password could not be saved: {e}")))?;
+            Ok(Json(serde_json::json!({ "changed": true, "holds": "on this node" })))
+        }
+    }
+}
+
 /// The key tokens are signed with: from the environment, from a file, or,
 /// the first time, generated and saved. There is no built-in default: a key
 /// that ships in the source lets anyone mint an administrator token.
@@ -130,23 +285,59 @@ pub fn set_admin_password_from_stdin() -> std::io::Result<()> {
     if password.chars().count() < 12 {
         return Err(std::io::Error::other("the administrator password must be at least 12 characters"));
     }
-    write_private(ADMIN_PASSWORD_FILE, &hash_password(password))?;
-    println!("administrator password saved to {ADMIN_PASSWORD_FILE}");
-    Ok(())
+    // Through the API running here, if there is one: in a cluster the
+    // password is the cluster's, and only the API can put it there.
+    let api = std::env::var("CAIMAN_API").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
+    let through_the_api = (|| -> Result<String, String> {
+        let http = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+        let token: serde_json::Value =
+            http.post(format!("{api}/auth/bootstrap")).send().map_err(|_| "not running".to_string())?.json().map_err(|e| e.to_string())?;
+        let answer = http
+            .put(format!("{api}/api/auth/admin-password"))
+            .bearer_auth(token["token"].as_str().unwrap_or(""))
+            .json(&serde_json::json!({ "password": password }))
+            .send()
+            .map_err(|e| e.to_string())?;
+        let ok = answer.status().is_success();
+        let body: serde_json::Value = answer.json().unwrap_or_default();
+        if ok {
+            Ok(body["holds"].as_str().unwrap_or("on this node").to_string())
+        } else {
+            Err(body["error"].as_str().unwrap_or("the API refused").to_string())
+        }
+    })();
+    match through_the_api {
+        Ok(holds) if holds != "on this node" => {
+            println!("administrator password changed; it holds {holds}");
+            Ok(())
+        }
+        Ok(_) => {
+            println!("administrator password saved to {ADMIN_PASSWORD_FILE}");
+            Ok(())
+        }
+        // No API running here: this node is being set up. Its own file.
+        Err(why) if why == "not running" => {
+            write_private(ADMIN_PASSWORD_FILE, &hash_password(password))?;
+            println!("administrator password saved to {ADMIN_PASSWORD_FILE}");
+            Ok(())
+        }
+        Err(why) => Err(std::io::Error::other(format!("the password was not changed: {why}"))),
+    }
 }
 
 fn admin_password_matches(password: &str) -> bool {
-    match std::fs::read_to_string(ADMIN_PASSWORD_FILE) {
-        Ok(stored) => verify_password(&stored, password),
+    let of_cluster = of_the_cluster().read().unwrap().password.clone();
+    match password_to_check(of_cluster, own_password()) {
+        Some(stored) => verify_password(&stored, password),
         // No password set: nobody logs in as administrator over the network.
-        Err(_) => false,
+        None => false,
     }
 }
 
 fn make_token(username: &str, role: &str, provider: &str)
     -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)>
 {
-    let secret = get_secret();
+    let secret = keys(of_the_cluster().read().unwrap().key.clone(), get_secret()).remove(0);
     let now = Utc::now();
     let exp = now + chrono::Duration::hours(JWT_EXPIRY_HOURS);
     let claims = Claims {
@@ -240,12 +431,16 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
 }
 
 pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
-    let secret = get_secret();
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &Validation::default(),
-    ).map(|d| d.claims)
+    // The cluster's key, and this node's own for sessions it opened before
+    // it had the cluster's.
+    let mut last = None;
+    for key in keys(of_the_cluster().read().unwrap().key.clone(), get_secret()) {
+        match decode::<Claims>(token, &DecodingKey::from_secret(key.as_bytes()), &Validation::default()) {
+            Ok(decoded) => return Ok(decoded.claims),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.expect("there is always this node's own key"))
 }
 
 // Axum middleware
@@ -288,6 +483,22 @@ mod tests {
         assert!(!verify_password(&stored, ""));
         // Two hashes of one password differ: each has its own salt.
         assert_ne!(stored, hash_password("correct horse battery"));
+    }
+
+    #[test]
+    fn in_a_cluster_the_cluster_s_key_signs_and_the_node_s_own_still_reads() {
+        assert_eq!(keys(None, "own".into()), ["own"]);
+        assert_eq!(keys(Some("cluster".into()), "own".into()), ["cluster", "own"]);
+        // The node whose key became the cluster's has one key, not two.
+        assert_eq!(keys(Some("own".into()), "own".into()), ["own"]);
+    }
+
+    #[test]
+    fn the_cluster_s_password_replaces_the_node_s() {
+        assert_eq!(password_to_check(None, None), None);
+        assert_eq!(password_to_check(None, Some("node".into())).as_deref(), Some("node"));
+        assert_eq!(password_to_check(Some("cluster".into()), Some("node".into())).as_deref(), Some("cluster"));
+        assert_eq!(password_to_check(Some("cluster".into()), None).as_deref(), Some("cluster"));
     }
 
     #[test]
