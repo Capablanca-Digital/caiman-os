@@ -46,9 +46,10 @@ works today.
 | **Compatibility devices** | works | Emulated NVMe disk and Intel e1000 network card, for guests without virtio drivers. Tested with Linux guests and with Windows Server 2025. |
 | **cloud-init** | works | Host name, network and credentials handed to the guest on a seed disk. |
 | **DHCP on the node's bridge** | works | A guest that does not read cloud-init gets the address reserved for it, the one the console shows. Unknown MACs get no answer. |
-| **caiman-api** (REST + JWT + WebSocket) | works | VM lifecycle: create / start / stop / delete / console. Imports a qcow2 or raw disk as a new VM. Founds or joins a cluster (`caiman-api cluster init | join | status`). Administrator password required to change anything; other logins are read-only. |
-| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state. The import page is not connected to the API yet. The API serves it: open `http://<node>:8765/`. No TLS yet. |
-| **caiman-cluster** | works | Three or more nodes keep one replicated record (Raft, through the `openraft` library) and carry on when a minority stops. Members are told apart as active or not responding. Tested with three nodes in a lab; virtual machines are not in the shared record yet, and members do not talk over TLS. |
+| **caiman-api** (REST + JWT + WebSocket) | works | VM lifecycle: create / start / stop / delete / console. Imports a qcow2 or raw disk as a new VM. Founds or joins a cluster (`caiman-api cluster init | join | status`). In a cluster any node answers for every virtual machine and passes a change, or a console, on to the node that runs it. Serves the console itself at `http://<node>:8765/`. Administrator password required to change anything; other logins are read-only. |
+| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state and what each is doing on the shared store. In a cluster: the node of each virtual machine, a choice of node when creating one, and moving a stopped one to another node. The import page is not connected to the API yet. No TLS yet. |
+| **caiman-cluster** | works | Three or more nodes keep one replicated record (Raft, through the `openraft` library) and carry on when a minority stops. Members are told apart as active or not responding. Every virtual machine is in that record: its description, the node that owns it, whether it should be running, and an address that is unique in the cluster. Tested with three nodes in a lab. Members do not talk over TLS yet. |
+| **Shared store** | works | An NFS export the administrator mounts on every node at `/var/lib/caiman/shared`. A new virtual machine's disk goes there, and a stopped virtual machine can be moved to another node. A node uses the directory only if it holds the cluster's mark, so one that forgot to mount is refused. Tested on NFS 4.2 in a lab. |
 | **caiman-cni** (NAT + bridge) | works | Per-VM TAP on a bridge, NAT to the host uplink, address fixed per VM. |
 | **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |
 | **Import: disk conversion** | works | qcow2 disks, as Proxmox and libvirt store them, are converted to the raw disk the VMM takes: compressed images, snapshot and clone chains, every layout current QEMU writes. Checked byte for byte against qemu-img. An official Debian cloud image converted this way boots to a login prompt. VMDK and VHDX are not read yet. |
@@ -60,7 +61,7 @@ works today.
 | **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
 | **caiman-bts** | scaffolding | Snapshot / backup / template REST routes defined; storage backend not implemented |
 | **caiman_net.ko** (XDP) | skeleton | Module structure in place; XDP program not finalized |
-| **HA / auto-failover** | in progress | Cluster membership and a replicated record exist. Still to do: virtual machines in that record, their disks on shared storage, fencing of a failed node, and the restart itself. |
+| **HA / auto-failover** | works in a lab | The virtual machines of a node that dies, if their disks are on the shared store, start again on the other nodes by themselves. Every node writes a beat to the store; a node whose beat stands still for 45 s is no longer writing there and its machines are given to others. A node that cannot write its beat for 20 s kills its own machines, and a watchdog restarts a node whose API hangs. A node that only loses the cluster's network keeps its machines: nobody takes them while its beat goes on. Tested with three nested nodes on one NFS server: a power cut (the machine was back in 107 s both times it was measured, most of it the NFS server's lease on the dead node; a third run found a defect, since fixed, that left it off), loss of storage, a hung API, and a partition. **Not tested on physical servers.** The NFS server is a single point of failure, and members talk in clear. |
 | **Live migration < 200ms** | target | Goal — not measured yet |
 | **8us network latency** | target | Goal — not measured yet |
 
@@ -111,7 +112,7 @@ battle-tested, and have ecosystems we do not have yet.
 | Stability | alpha | GA, ~15 years | GA, ~20 years | GA, ~10 years | GA, ~3 years |
 | Distributed storage | planned | external Ceph | vSAN | DSF | Longhorn |
 | Live migration | planned | yes | yes (vMotion) | yes | yes |
-| HA / auto-failover | planned | yes | yes | yes | yes |
+| HA / auto-failover | lab only, on NFS | yes | yes | yes | yes |
 | Backup / DR | planned | PBS | SRM | Mine | external |
 | GPU MIG / vGPU | partial | passthrough | yes | yes | passthrough |
 | Multi-tenant / SSO | planned | LDAP / SAML | AD / SAML | AD | OIDC |
@@ -215,7 +216,7 @@ source of truth. Summary below.
 - [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
 - [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt. The converter and the API entry point are done; what is left is the console and fetching the disk from the source
 - [ ] **Phase 3** · Caimán Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
-- [ ] **Phase 4** · In progress. Cluster and HA / auto-failover first (nodes already form a cluster and detect a failed member); then distributed storage, live migration and DRS
+- [ ] **Phase 4** · In progress. Cluster and HA / auto-failover are done and tested in a lab on shared NFS storage; next physical hardware and TLS between nodes, then distributed storage, live migration and DRS
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
 - [ ] **Phase 6** · Self-service deploy (PaaS)
 

@@ -214,7 +214,7 @@ footer a:hover { color: var(--text); }
   <section class="band" id="status">
     <div class="wrap">
       <h2>Where it stands</h2>
-      <p class="intro">One node runs virtual machines well, Windows Server included. Three nodes form a cluster and notice when one of them stops. Restarting its virtual machines on another node is what is being built now.</p>
+      <p class="intro">One node runs virtual machines well, Windows Server included. Three nodes form a cluster, and when one of them dies its virtual machines come back on the others. That has been tested in a lab, not yet on physical servers.</p>
       <div class="ledger">
         <div>
           <h3><i></i>Works today</h3>
@@ -227,15 +227,17 @@ footer a:hover { color: var(--text); }
             <li><b>An API and a console</b><span>Create, start, stop and delete virtual machines, and work in their serial console from the browser. An administrator password to change anything, read-only for everyone else.</span></li>
             <li><b>An installer</b><span>One ISO turns a blank machine into a node.</span></li>
             <li><b>Disks from Proxmox and libvirt</b><span>A qcow2 disk becomes a running virtual machine with one call to the API: compressed images, snapshots and clones included. The conversion is checked byte for byte against qemu-img.</span></li>
-            <li><b>A cluster of nodes</b><span>Three or more nodes keep one shared record and carry on when one of them stops. The console shows which are active and which are not responding. Tested with three nodes in a lab.</span></li>
+            <li><b>A cluster of nodes</b><span>Three or more nodes keep one shared record and carry on when one of them stops. Every virtual machine can be seen and managed from any node, its console included. Tested with three nodes in a lab.</span></li>
+            <li><b>Shared storage, and moving a machine</b><span>With an NFS export mounted on every node, a virtual machine's disk lives where any node can reach it. A stopped virtual machine moves to another node from the console and starts there with the same disk and the same address.</span></li>
+            <li><b>High availability</b><span>When a node dies, its virtual machines on shared storage start again on the other nodes by themselves. In the lab that took a little under two minutes, most of it waiting for the NFS server to release what the dead node held. A node that only loses the cluster's network keeps its virtual machines running: nobody takes them while it still writes to the storage.</span></li>
           </ul>
         </div>
         <div>
           <h3><i></i>Not yet</h3>
           <ul>
-            <li><b>High availability</b><span>The cluster knows when a node stops, but does not restart its virtual machines on another yet. That needs shared storage and a safe way to cut off the failed node. Both are next.</span></li>
-            <li><b>Live migration and balancing</b><span>Not started.</span></li>
-            <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on the node. No snapshots, no replication.</span></li>
+            <li><b>High availability on physical servers</b><span>All of the above was tested with nodes that are themselves virtual machines, on a single NFS server. Physical servers, storage without a single point of failure and encrypted traffic between nodes are still to come.</span></li>
+            <li><b>Live migration and balancing</b><span>A virtual machine has to be stopped to move. Moving it while it runs, and balancing nodes automatically, are not started.</span></li>
+            <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on its node or on an NFS export. No snapshots, and no replicated storage of its own.</span></li>
             <li><b>A graphical console</b><span>Guests are reached over the serial console or the network. Windows too, through the management console it offers on the serial port.</span></li>
             <li><b>Import from the console</b><span>The import page of the console is not connected yet. Bringing a virtual machine in is one call to the API, and its disk has to be copied to the node by hand first.</span></li>
             <li><b>Benchmarks</b><span>None published. When there are, they will be measured on this code and reproducible.</span></li>
@@ -343,7 +345,7 @@ footer a:hover { color: var(--text); }
         <li><b>Phase 1</b><span>Finish the single node: more than one disk per virtual machine, local volumes with snapshots, the installer on physical hardware, TLS for the console.</span></li>
         <li><b>Phase 2</b><span>Bring virtual machines in from Proxmox and libvirt, powered off. Their disks already come in through the API. Fetching them from the other hypervisor is what is missing.</span></li>
         <li><b>Phase 3</b><span>The same from vSphere, then Nutanix, OpenStack and Harvester.</span></li>
-        <li class="now"><b>Phase 4, now</b><span>A cluster. Nodes already form one and notice a member that stops. Next comes high availability, so the virtual machines of a failed node restart on another. Then replicated storage, live migration and balancing.</span></li>
+        <li class="now"><b>Phase 4, now</b><span>A cluster with high availability. Nodes form one, virtual machines are managed from any of them, and those of a node that dies come back on the others, on shared NFS storage. Next: physical hardware and encrypted traffic between nodes, then replicated storage, live migration and balancing.</span></li>
         <li><b>Phase 5</b><span>Named users with SPID, CIE and eIDAS sign-in, and audit logging.</span></li>
         <li><b>Phase 6</b><span>Self-service deployment.</span></li>
       </ol>
