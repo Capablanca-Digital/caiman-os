@@ -106,6 +106,38 @@ function Timing({ hasStore }) {
   )
 }
 
+// The address that is always on a node that is up: the leader holds it.
+function ClusterAddress() {
+  const { isLive } = useApp()
+  const [got, setGot] = useState(null)
+  useEffect(() => {
+    if (!isLive) return
+    let stopped = false
+    const ask = async () => { const a = await clusterFetch('/api/cluster/address'); if (!stopped && a) setGot(a) }
+    ask()
+    const timer = setInterval(ask, 3000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [isLive])
+  if (!got?.clustered) return null
+  if (!got.address) {
+    return (
+      <p className="nd-addr">
+        This cluster has no address of its own, so the console is lost with the node you reach it through.
+        Give it one, on any node: <code>caiman-api cluster address 10.0.0.50</code>
+      </p>
+    )
+  }
+  const here = window.location.hostname === got.address
+  return (
+    <p className="nd-addr">
+      Cluster address <strong>{got.address}</strong>{got.heldBy ? <>, on {got.heldBy} now.</> : <>. No node holds it: there is no majority.</>}
+      {' '}{here
+        ? 'You are using it: if that node stops, this console carries on from another.'
+        : 'Open the console there and it stays reachable when a node stops.'}
+    </p>
+  )
+}
+
 export default function Nodes() {
   const { nodes, membership, lastUpdated, unreachable, isLive } = useApp()
 
@@ -134,6 +166,8 @@ export default function Nodes() {
         </div>
         {lastUpdated && <p className="nd-when">{unreachable ? 'Not reachable. Last seen ' : 'Updated '}{lastUpdated.toLocaleTimeString()}</p>}
       </header>
+
+      {membership && <ClusterAddress />}
 
       {membership && !membership.hasQuorum && (
         <p className="nd-alert" role="alert">
@@ -238,6 +272,10 @@ const CSS = `
 .nd-track div.hot { background: var(--red); }
 .nd-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .nd-meter span { grid-column: 1 / -1; font-family: inherit !important; }
+
+.nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
+.nd-addr strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.nd-addr code { font-family: 'Roboto Mono', monospace; font-size: 13.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
 
 .nd-timing { margin-top: 28px; }
 .nd-timing h2 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }

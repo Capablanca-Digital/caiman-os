@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use tower_http::cors::CorsLayer;
 use tracing::info;
 
+mod address;
 mod auth;
 mod cluster;
 mod dhcp;
@@ -537,6 +538,8 @@ async fn main() {
         tokio::spawn(timing::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
+        // The cluster's address, on this node while it leads.
+        tokio::spawn(address::run());
         // A machine whose monitor died on a healthy node is started again.
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
@@ -546,6 +549,8 @@ async fn main() {
             use tokio::signal::unix::{signal, SignalKind};
             if let Ok(mut term) = signal(SignalKind::terminate()) {
                 term.recv().await;
+                // First, and fast: the next leader takes the address at once.
+                address::let_go().await;
                 guard::going_down().await;
                 std::process::exit(0);
             }
@@ -566,6 +571,7 @@ async fn main() {
             .route("/api/cluster/storage",            get(shared::status))
             .route("/api/events",                     get(events::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
+            .route("/api/cluster/address",            get(address::get).put(address::put))
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
