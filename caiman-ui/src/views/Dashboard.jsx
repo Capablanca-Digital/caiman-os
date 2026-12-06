@@ -1,4 +1,5 @@
 import { useApp } from '../store.jsx'
+import { useEvents } from './Activity.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
 import { AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 
@@ -108,11 +109,18 @@ export default function Dashboard() {
   const vcpus = vms.reduce((a, v) => a + (v.cpus || 0), 0)
   const vmMem = vms.reduce((a, v) => a + (v.mem || 0), 0)
 
-  const events = vms.flatMap(v => [
+  // What the cluster wrote down, when it has written anything. A node that
+  // keeps no events yet falls back to what the machines' own dates say.
+  const { events: written } = useEvents(null, 6)
+  const fromRecord = !!written && written.length > 0
+  const guessed = vms.flatMap(v => [
     v.startedAt && v.status === 'RUNNING' && { at: v.startedAt, text: `${v.name} started` },
     v.createdAt && { at: v.createdAt, text: `${v.name} created` },
     v.terminatedAt && { at: v.terminatedAt, text: `${v.name} stopped` },
   ]).filter(Boolean).sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 6)
+  const events = fromRecord
+    ? written.map(e => ({ at: e.at, level: e.level, text: `${e.vmName ? `${e.vmName}: ` : ''}${e.text}` }))
+    : guessed
 
   const checks = [
     ['Node API', !unreachable && isLive, unreachable ? 'not answering' : 'answering'],
@@ -232,10 +240,10 @@ export default function Dashboard() {
 
         <div className="hv-stack">
           <section className="hv-panel">
-            <h2>Recent activity</h2>
+            <h2>Recent activity {fromRecord && <button type="button" className="hv-more" onClick={() => setView('activity')}>See all</button>}</h2>
             {events.length === 0 ? <p className="hv-empty">Nothing yet.</p> : (
               <ul className="hv-events">
-                {events.map((e, i) => <li key={i}><span>{e.text}</span><time>{ago(e.at)}</time></li>)}
+                {events.map((e, i) => <li key={i} className={e.level && e.level !== 'info' ? `hv-${e.level}` : ''}><span>{e.text}</span><time>{ago(e.at)}</time></li>)}
               </ul>
             )}
           </section>
@@ -322,6 +330,11 @@ const CSS = `
 .hv-pill { display: inline-block; font-size: 13px; font-weight: 600; padding: 1px 10px; border: 1px solid; border-radius: 999px; }
 
 .hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 15px; }
+.hv-events li span { overflow-wrap: anywhere; }
+.hv-events li.hv-warn span { border-left: 3px solid var(--amber, #c58a00); padding-left: 8px; }
+.hv-events li.hv-error span { border-left: 3px solid var(--red); padding-left: 8px; }
+.hv-more { float: right; font: inherit; font-size: 13.5px; font-weight: 500; color: inherit; opacity: .75; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.hv-more:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .hv-events li + li { border-top: 1px solid ${T.line}; }
 .hv-events time { color: ${T.dim}; font-size: 13.5px; white-space: nowrap; }
 .hv-planned { border-style: dashed; background: transparent; }

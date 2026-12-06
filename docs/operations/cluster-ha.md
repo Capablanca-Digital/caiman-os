@@ -130,6 +130,30 @@ that the old node is gone from the store, or that node answers and says it
 is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
 and a second one is refused.
 
+## Reading what happened
+
+The cluster writes down what it does to your machines and why: a move, a
+node that stopped responding, a machine given to another node and running
+again, a monitor that died and was started again, a node entering and
+leaving maintenance.
+
+Open **Activity** in Havana, or the detail of a machine for its own history.
+From a shell:
+
+```
+curl -s -H "Authorization: Bearer $TOKEN" "http://NODE:8765/api/events?limit=50"
+curl -s -H "Authorization: Bearer $TOKEN" "http://NODE:8765/api/events?vm=vm-1234abcd"
+```
+
+The events are kept in the cluster's record, so every node gives the same
+list and a node that dies does not take its part with it. A node without a
+majority cannot write there. It keeps its events, shows them when asked
+(`unwritten` says how many) and writes them with their real time once the
+majority is back. The last 500 events are kept.
+
+Each event carries a level: `info` for what went as it should, `warn` for a
+problem the cluster dealt with, `error` for one that needs a person.
+
 ## What is not there
 
 - Storage that survives the loss of the NFS server. It is a single point of

@@ -4,6 +4,7 @@ import Dashboard from './views/Dashboard.jsx'
 import VMs from './views/VMs.jsx'
 import Topology from './views/Topology.jsx'
 import Nodes from './views/Nodes.jsx'
+import Activity from './views/Activity.jsx'
 import Import from './views/Import.jsx'
 import ClusterView from './views/ClusterView.jsx'
 import Planned, { PLANNED } from './views/Planned.jsx'
@@ -16,6 +17,7 @@ const NAV = [
   { id: 'dashboard', label: 'Overview', group: 'overview',  icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="2" y="2" width="7" height="7" rx="1"/><rect x="11" y="2" width="7" height="7" rx="1"/><rect x="2" y="11" width="7" height="7" rx="1"/><rect x="11" y="11" width="7" height="7" rx="1"/></svg> },
   { id: 'vms',       label: 'Virtual machines', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 5V4M15 5V4"/><path d="M5 10h2M9 10h2"/></svg> },
   { id: 'nodes',     label: 'Nodes', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="3" y="2.5" width="14" height="4.5" rx="1"/><rect x="3" y="8" width="14" height="4.5" rx="1"/><rect x="3" y="13.5" width="14" height="4.5" rx="1"/><path d="M6 4.75h.01M6 10.25h.01M6 15.75h.01"/></svg> },
+  { id: 'activity',  label: 'Activity', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M4 5h12M4 10h12M4 15h8"/><circle cx="2" cy="5" r=".6"/><circle cx="2" cy="10" r=".6"/><circle cx="2" cy="15" r=".6"/></svg> },
   { id: 'topo',      label: 'Topology', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
   { id: 'import',    label: 'Import', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
   { id: 'snapshots', planned: true, label: 'Snapshots', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="10" r="7"/><path d="M10 7v3l2 2"/><path d="M3.5 3.5l4 4M12.5 12.5l4 4"/></svg> },
@@ -43,7 +45,7 @@ const K = {
 
 function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'night' }
 
-const VIEWS = { cluster: ClusterView, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, topo: Topology }
+const VIEWS = { cluster: ClusterView, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, topo: Topology }
 
 function Layout() {
   const { view, setView, toast, vms, nodes, alerts, isLive, unreachable } = useApp()

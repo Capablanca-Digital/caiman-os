@@ -574,6 +574,7 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
         return Err(not_now(format!("the record of {id} changed meanwhile; try again")));
     }
     info!("cluster: {id} ({}) moved to {addr}", state.name);
+    note(Level::Info, Some((id, &state.name)), format!("Moved by an administrator to {}. Its disk stayed on the shared store.", host_of(&addr)));
 
     // What this node kept of it. The disk and the seed stay on the store.
     crate::vm::runner::cni_del(id).await;
@@ -820,6 +821,13 @@ async fn adopt(cluster: &Cluster) {
 
 // ---- taking over the machines of a lost node ------------------------------------------
 
+/// A member as a person would name it: the host in its address.
+fn node_name(cluster: &Cluster, id: u64) -> String {
+    cluster.status().members.into_iter().find(|m| m.id == id).map(|m| host_of(&m.addr)).unwrap_or_else(|| format!("node {id}"))
+}
+
+use crate::events::{note, Level};
+
 /// Among the members that can take a machine, the one with the fewest.
 /// `load` is how many machines each already has by the record.
 pub fn choose(candidates: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
@@ -832,6 +840,12 @@ fn given(old: &VmRecord, target: u64) -> VmRecord {
     new.taken_from = Some(old.owner);
     new.owner = target;
     new
+}
+
+/// Machines for which "nobody can take it" was already said.
+fn no_taker() -> &'static std::sync::Mutex<BTreeSet<String>> {
+    static SAID: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> = std::sync::OnceLock::new();
+    SAID.get_or_init(Default::default)
 }
 
 /// The leader's part. A member that this node has seen write nothing to
@@ -882,12 +896,29 @@ async fn take_over(cluster: &Cluster) {
         }
         let Some(target) = choose(&able, &load) else {
             warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
+            if no_taker().lock().unwrap().insert(old.id.clone()) {
+                note(
+                    Level::Error,
+                    Some((&old.id, &old.name)),
+                    format!("{} is lost and no other node can take this machine: none is both responding and writing to the shared store.", node_name(cluster, lost)),
+                );
+            }
             continue;
         };
         match replace(cluster, was, &given(&old, target)).await {
             Ok(true) => {
                 *load.entry(target).or_default() += 1;
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
+                note(
+                    Level::Warn,
+                    Some((&old.id, &old.name)),
+                    format!(
+                        "{} wrote nothing to the shared store for {} s and is taken for lost. This machine is given to {}.",
+                        node_name(cluster, lost),
+                        crate::guard::silent_on_the_store(lost).map(|d| d.as_secs()).unwrap_or(0),
+                        node_name(cluster, target)
+                    ),
+                );
             }
             // Someone else changed it first; the next round sees what it is now.
             Ok(false) => info!("cluster: the record of {} changed while it was being given away", old.id),
@@ -951,6 +982,11 @@ async fn start_taken(cluster: &Cluster) {
                 let stayed = since.elapsed() >= STAYS_UP;
                 if stayed {
                     warn!("cluster: {} ({}) is running again, on this node, after node {lost} was lost", old.id, old.name);
+                    note(
+                        Level::Info,
+                        Some((&old.id, &old.name)),
+                        format!("Running again on this node, after {} was lost.", node_name(cluster, lost)),
+                    );
                 }
                 stayed
             }
@@ -983,6 +1019,34 @@ async fn start_taken(cluster: &Cluster) {
     }
 }
 
+/// The leader notes when a member stops responding and when it responds
+/// again. Only the leader knows, and only changes are worth a line.
+fn who_is_there(cluster: &Cluster) {
+    static WAS: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, bool>>> = std::sync::OnceLock::new();
+    let was = WAS.get_or_init(Default::default);
+    let status = cluster.status();
+    if status.leader != Some(cluster.id()) {
+        // Not this node's to say; and what it knew is stale if it leads again.
+        was.lock().unwrap().clear();
+        return;
+    }
+    let mut was = was.lock().unwrap();
+    for m in &status.members {
+        let Some(responding) = m.responding else { continue };
+        match was.insert(m.id, responding) {
+            Some(before) if before != responding => {
+                let name = host_of(&m.addr);
+                if responding {
+                    note(Level::Info, None, format!("{name} is responding again."));
+                } else {
+                    note(Level::Warn, None, format!("{name} stopped responding. Its machines are left alone while it still writes to the shared store."));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Machines from the shared store that this node still holds and the record
 /// gives to another member: they were moved, or taken over while this node
 /// was away. The record is the authority. If one is somehow still running
@@ -999,6 +1063,11 @@ async fn let_go(cluster: &Cluster) {
         }
         if state.is_alive() {
             tracing::error!("cluster: {} ({}) runs here and belongs to another node now; killing it", state.id, state.name);
+            note(
+                Level::Error,
+                Some((&state.id, &state.name)),
+                format!("Found running on this node while the record gives it to {}. Killed here at once.", node_name(cluster, record.owner)),
+            );
             let _ = crate::vm::runner::kill_vm(&mut state);
         }
         crate::vm::runner::cni_del(&state.id).await;
@@ -1006,7 +1075,14 @@ async fn let_go(cluster: &Cluster) {
             let _ = std::fs::remove_file(format!("{}/{}.{log}", crate::vm::state::STATE_DIR, state.id));
         }
         match VmState::forget_here(&state.id) {
-            Ok(()) => info!("cluster: {} ({}) is another node's now; this node let go of it", state.id, state.name),
+            Ok(()) => {
+                info!("cluster: {} ({}) is another node's now; this node let go of it", state.id, state.name);
+                note(
+                    Level::Info,
+                    Some((&state.id, &state.name)),
+                    format!("This node is back and found the machine given to {}. It let go of it.", node_name(cluster, record.owner)),
+                );
+            }
             Err(e) => warn!("cluster: {} is another node's now and could not be let go of: {e:#}", state.id),
         }
     }
@@ -1025,7 +1101,10 @@ async fn recover(cluster: &Cluster) {
         match VmState::load(&record.id) {
             Ok(state) if state.is_alive() => {}
             Ok(_) => match crate::vm::runner::restart_vm(&record.id, &hostname).await {
-                Ok(_) => info!("cluster: {} ({}) started again, as the record wants", record.id, record.name),
+                Ok(_) => {
+                    info!("cluster: {} ({}) started again, as the record wants", record.id, record.name);
+                    note(Level::Info, Some((&record.id, &record.name)), "Started by its node, which is back and found it should be running.");
+                }
                 Err(e) => warn!("cluster: {} should be running and could not be started: {e:#}", record.id),
             },
             Err(_) => warn!("cluster: the record says {} is on this node, and it is not here", record.id),
@@ -1057,6 +1136,7 @@ pub async fn run() {
                 warn!("cluster: {} is this node's by the record and cannot be set up here: {e:#}", r.id);
             }
         }
+        who_is_there(&cluster);
         take_over(&cluster).await;
         start_taken(&cluster).await;
         adopt(&cluster).await;

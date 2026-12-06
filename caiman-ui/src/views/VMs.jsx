@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
+import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { useApp, normalizeVm } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
 
@@ -191,6 +192,19 @@ function NewVm({ onClose, onCreated, members }) {
 }
 
 // ── One VM ────────────────────────────────────────────────────────────────
+// What has happened to this machine: moves, restarts, recoveries.
+function History({ vmId }) {
+  const { events } = useEvents(vmId, 20)
+  if (!events || events.length === 0) return null
+  return (
+    <section className="vm-history">
+      <style>{EVENT_CSS}</style>
+      <h3>What happened to it</h3>
+      <EventList events={events} />
+    </section>
+  )
+}
+
 function Detail({ vm, admin, members, onAction, onClose }) {
   const [tab, setTab] = useState('details')
   const [lines, setLines] = useState([])
@@ -357,6 +371,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           <dl>
             {facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           </dl>
+          <History vmId={vm.id} />
         </div>
       ) : (
         <div className="vm-console">
@@ -551,6 +566,11 @@ const CSS = `
 .vm-note { color: var(--dim); font-size: 14px; }
 .vm-note.pad { padding: 14px 20px; border-bottom: 1px solid var(--line); }
 
+.vm-history { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.vm-history h3 { margin: 0 0 4px; font-size: 15px; font-weight: 700; }
+.vm-history .ev-list h2 { padding-left: 0; }
+.vm-history .ev-row { grid-template-columns: 76px 1fr; padding: 6px 0; row-gap: 2px; }
+.vm-history .ev-row p { grid-column: 1 / -1; }
 .vm-detail { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .vm-detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 20px 14px; }
 .vm-detail h2 { font-size: 22px; font-weight: 700; margin-bottom: 6px; overflow-wrap: anywhere; }

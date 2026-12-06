@@ -213,6 +213,13 @@ async fn look() {
             (decision, tally.starts)
         };
         let name = VmState::load(&id).map(|s| s.name).unwrap_or_default();
+        if let (Next::StartIn(wait), starts) = &decision {
+            crate::events::note(
+                crate::events::Level::Warn,
+                Some((&id, &name)),
+                format!("Its monitor ended badly. Starting it again in {} s (start {} of {}). It said: {}", wait.as_secs(), starts + 1, WAITS.len(), last_words(&id)),
+            );
+        }
         match decision {
             (Next::StartIn(wait), starts) => warn!(
                 "monitor: the monitor of {id} ({name}) ended badly; starting it again in {} s (start {} of {}). It said: {}",
@@ -226,6 +233,11 @@ async fn look() {
                 error!(
                     "monitor: {id} ({name}) ended badly again after {} starts; leaving it for a person. It said: {said}",
                     WAITS.len()
+                );
+                crate::events::note(
+                    crate::events::Level::Error,
+                    Some((&id, &name)),
+                    format!("Its monitor ended badly {} times in a row. Left stopped for a person to look at. It said: {said}", WAITS.len() + 1),
                 );
                 if let Ok(mut state) = VmState::load(&id) {
                     state.status = VmStatus::Error;
@@ -259,7 +271,10 @@ async fn look() {
             continue;
         }
         match crate::vm::runner::restart_vm(&id, &hostname).await {
-            Ok(_) => info!("monitor: {id} started again"),
+            Ok(state) => {
+                info!("monitor: {id} started again");
+                crate::events::note(crate::events::Level::Info, Some((&id, &state.name)), "Started again after its monitor ended badly.");
+            }
             // It will be seen not running at the next look only if it ran;
             // a start that could not even be made counts as a bad end.
             Err(e) => {

@@ -28,6 +28,7 @@ mod import;
 mod vm;
 mod node;
 mod demo;
+mod events;
 mod guard;
 mod monitor;
 mod registry;
@@ -526,6 +527,8 @@ async fn main() {
         // In a cluster: start what should be running, enter what is not
         // in the record yet.
         tokio::spawn(registry::run());
+        // What happened, written where every node can read it.
+        tokio::spawn(events::run());
         // A machine whose monitor died on a healthy node is started again.
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
@@ -553,6 +556,7 @@ async fn main() {
             .route("/api/cluster",                    get(get_cluster_real))
             .route("/api/cluster/members",            get(cluster::members))
             .route("/api/cluster/storage",            get(shared::status))
+            .route("/api/events",                     get(events::list))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
             .route("/api/cluster/token",              get(cluster::join_token))

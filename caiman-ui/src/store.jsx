@@ -76,7 +76,7 @@ export const DRS_RULES = [
 ]
 
 // ── API helper ────────────────────────────────────────────────────────────
-async function clusterFetch(path) {
+export async function clusterFetch(path) {
   const cluster = getActiveCluster()
   if (!cluster) return null
   try {
