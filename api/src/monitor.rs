@@ -101,11 +101,31 @@ fn next(starts: usize, since_last_start: Option<Duration>) -> Next {
     }
 }
 
+/// A line of a monitor's log as a person would read it: without the colour
+/// codes a terminal would have swallowed.
+pub fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // ESC [ ... up to the letter that ends the sequence.
+            for d in chars.by_ref() {
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.trim().chars().take(200).collect()
+}
+
 /// The last thing a machine's monitor wrote.
-fn last_words(id: &str) -> String {
+pub fn last_words(id: &str) -> String {
     std::fs::read_to_string(format!("{}/{id}.vmm.log", crate::vm::state::STATE_DIR))
         .ok()
-        .and_then(|log| log.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(200).collect()))
+        .and_then(|log| log.lines().rev().map(plain).find(|l| !l.is_empty()))
         .unwrap_or_else(|| "it said nothing".into())
 }
 
@@ -278,6 +298,14 @@ mod tests {
         // Three starts behind it, but the last one held for ten minutes.
         assert_eq!(next(3, Some(SETTLED)), Next::StartIn(Duration::from_secs(5)));
         assert_eq!(next(3, Some(SETTLED - Duration::from_secs(1))), Next::GiveUp);
+    }
+
+    #[test]
+    fn a_log_line_is_read_without_its_colour_codes() {
+        let line = "\u{1b}[2m2026-12-06T12:48:22.109770Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m caiman_vmm: VM running";
+        assert_eq!(plain(line), "2026-12-06T12:48:22.109770Z  INFO caiman_vmm: VM running");
+        assert_eq!(plain("  Error: disk is in use  "), "Error: disk is in use");
+        assert_eq!(plain("\u{1b}[0m"), "");
     }
 
     #[test]

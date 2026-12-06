@@ -926,13 +926,6 @@ async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
 /// A monitor that cannot take the lock on its image ends at once.
 const STAYS_UP: Duration = Duration::from_secs(15);
 
-/// The last thing a machine's monitor said, for the log.
-fn last_words(id: &str) -> String {
-    std::fs::read_to_string(format!("{}/{id}.vmm.log", crate::vm::state::STATE_DIR))
-        .ok()
-        .and_then(|log| log.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(160).collect()))
-        .unwrap_or_else(|| "it said nothing".into())
-}
 
 /// The new owner's part: start the machines that were given to this node
 /// from a lost one, once it is sure that node is not running them, and
@@ -966,7 +959,7 @@ async fn start_taken(cluster: &Cluster) {
                 if up_since.lock().unwrap().remove(&old.id).is_some() {
                     info!(
                         "cluster: {} ({}) did not stay up, most likely the store still holds the lost node's lock; trying again. Its monitor said: {}",
-                        old.id, old.name, last_words(&old.id)
+                        old.id, old.name, crate::monitor::last_words(&old.id)
                     );
                 }
                 if !given_up_by(cluster, lost, &old.id).await {
