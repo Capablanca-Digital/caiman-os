@@ -176,13 +176,16 @@ on live migration.
       there. 45 s without it and a node's VMs are given away; a node that
       cannot write it for 20 s kills its own; a watchdog covers a hung API.
       A node cut off from the cluster that still writes to the store keeps
-      its VMs. Tested in the lab: power cut (back in 107 s, twice), storage loss,
+      its VMs. Tested in the lab: power cut (back in 55 s with the NFS
+      server's lease at 30 s, 107 s with its default of 90 s), storage loss,
       hung API, partition.
 - [ ] The same on physical servers, with a hardware watchdog.
 - [ ] TLS between members. Today they share a secret sent in clear, and a
       console crosses between nodes in clear.
-- [ ] Recovery in well under a minute: today it waits for the NFS server to
-      give up the dead node, 90 s by default on Linux.
+- [x] Recovery under a minute: 55 s in the lab once the NFS server's lease
+      is set to 30 s instead of its default 90 s.
+- [ ] Recovery faster than that. What is left is Caimán's own wait of 45 s
+      before a silent node counts as gone.
 - [ ] Restart a VM whose monitor crashed; a visible record of what HA did;
       start order; a node in maintenance that dies.
 - [ ] Put an existing local VM on the shared store.

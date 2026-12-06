@@ -1,0 +1,142 @@
+# A cluster with high availability
+
+How to put three nodes together so that the virtual machines of a node that
+dies start again on the others, and what to expect when things fail.
+
+> Everything here was done and tested in a lab: three nodes that are
+> themselves virtual machines, on one NFS server, with a software watchdog.
+> It has not been run on physical servers yet. The times below were measured
+> there.
+
+## What you need
+
+- Three nodes that can reach each other on the API port (8765). Two is not
+  enough: with one of two gone the other has no majority and changes nothing.
+- An NFS export that all of them can mount (NFS 4.1 or later).
+- The same network for virtual machines on every node. It is 10.100.0.0/24
+  unless `CAIMAN_VM_NET` names another /24 in the API's environment. It has
+  to be another one if the nodes' own network is 10.100.0.0/24.
+
+## 1. Form the cluster
+
+On the first node, with the address the others will reach it at:
+
+```bash
+caiman-api cluster init --addr http://10.0.0.1:8765
+caiman-api cluster token
+```
+
+On each of the others, with its own address and that token:
+
+```bash
+caiman-api cluster join --addr http://10.0.0.2:8765 --token <token>
+```
+
+`caiman-api cluster status` on any node lists the members and says whether
+there is a majority. The token is a secret: whoever holds it can join.
+Members talk to each other in clear; keep that network private.
+
+## 2. Give it a shared store
+
+Mount the same export on every node, at this path:
+
+```
+nfs-server:/export  /var/lib/caiman/shared  nfs4  hard,noatime,_netdev  0 0
+```
+
+`hard` matters: with `soft` a slow server turns into write errors inside the
+guests. Caimán mounts nothing itself. The first node to use the store leaves
+a mark in it; a node whose directory does not hold that mark is refused, so
+one that forgot to mount cannot put disks on its own drive under a path that
+says "shared". `GET /api/cluster/storage` on a node says whether it can use
+the store and, if not, why.
+
+From then on a new virtual machine's disk goes to the store, unless it is
+created with `"storage": "local"`. A virtual machine with a local disk works
+as before and is not covered by any of what follows.
+
+### The NFS server's lease
+
+When a node dies, the server keeps what that node held (its lock on each
+image) for its lease time, and no other node can start those machines until
+it lets go. On a Linux server the default is 90 seconds. Set it to 30:
+
+```ini
+# /etc/nfs.conf.d/caiman.conf, then restart nfs-server
+[nfsd]
+lease-time=30
+grace-time=30
+```
+
+Do not go below 30. A node kills its own machines after 20 seconds without
+reaching the store, and the lease has to be comfortably longer than a brief
+network stall. Other NFS servers have their own setting for this.
+
+Restarting the server with machines running was tested: the nodes missed the
+store for about 10 seconds and nothing was touched. A server that takes more
+than 20 seconds to come back will make every node kill its machines from the
+store.
+
+## 3. A watchdog on every node
+
+```bash
+modprobe softdog && echo softdog > /etc/modules-load.d/softdog.conf
+```
+
+Use the server's hardware watchdog instead if it has one. While a node runs
+machines from the store the API holds `/dev/watchdog`; if the API hangs, the
+kernel restarts the node within 30 seconds. Without a watchdog the API says
+so in its log and carries on: a hung API is then the one case that is not
+covered, and only the lock on the image stands between two nodes and one
+disk.
+
+## 4. The service
+
+The API has to be able to restart without taking the machines with it, and
+should log what it does:
+
+```ini
+[Service]
+KillMode=process
+Restart=always
+Environment=RUST_LOG=info
+```
+
+## What happens when
+
+| What fails | What Caimán does | Measured |
+|---|---|---|
+| A node loses power | Its machines from the store are given to the other nodes and started there. A machine being brought back shows as Recovering | Running again 55 s after the cut, with a 30 s lease; 107 s with the default 90 s |
+| A node loses the cluster's network but still reaches the store | Nothing. It shows as not responding and its machines as Unknown, and they go on running. Nobody takes them while the node still writes to the store | 90 s cut, same process before and after |
+| A node loses the store | It kills its own machines from the store after 20 s. The other nodes take them 45 s after its last write | Killed at 24 s |
+| The API of a node crashes | systemd restarts it. Its machines are not touched | |
+| The API of a node hangs | The watchdog restarts the node; its machines are then taken by the others, or started by it when it is back | Restarted at 29 s |
+| The API is stopped on purpose | The node is in maintenance: its machines go on running and nobody takes them, even if it then dies | |
+| A node comes back | It lets go of the machines that were given to others and starts those that are still its own | |
+| Two of three nodes go | The one left has no majority and changes nothing. Its machines go on running | |
+
+## How it decides
+
+Every node rewrites the time on a small file of its own on the store every
+five seconds, and watches the others'. That file is the proof of life,
+because the store is the one thing two nodes must both reach to damage a
+disk. A node whose file has stood still for 45 seconds is not writing there
+any more: it killed its machines itself at 20 seconds, or the watchdog
+restarted it at 30, or it is dead. Each node measures those times on its own
+clock; no two clocks are compared.
+
+The node that takes a machine does not start it until it has seen for itself
+that the old node is gone from the store, or that node answers and says it
+is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
+and a second one is refused.
+
+## What is not there
+
+- Storage that survives the loss of the NFS server. It is a single point of
+  failure unless the server has high availability of its own.
+- Encryption between members.
+- Moving a virtual machine while it runs. A stopped one can be moved from
+  the console or with `POST /api/vms/<id>/move`.
+- Restarting a virtual machine whose monitor crashed on a healthy node.
+- A record, in the console, of what high availability did and when. Today it
+  is in each node's log, on lines that start with `cluster:` and `guard:`.
