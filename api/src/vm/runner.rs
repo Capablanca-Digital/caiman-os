@@ -557,17 +557,19 @@ async fn spawn_reserved(
     // Reap the child to avoid zombies and reconcile state on exit.
     let reap_id = id.to_string();
     tokio::spawn(async move {
-        match child.wait().await {
-            Ok(s)  => info!("VM {reap_id} process exited: {s}"),
-            Err(e) => warn!("VM {reap_id} wait error: {e}"),
-        }
+        // A monitor that ends well is a guest that switched itself off. One
+        // that ends badly failed: it could not take its disk, or it crashed.
+        let ended_well = match child.wait().await {
+            Ok(s)  => { info!("VM {reap_id} process exited: {s}"); s.success() }
+            Err(e) => { warn!("VM {reap_id} wait error: {e}"); false }
+        };
         if let Ok(mut st) = VmState::load(&reap_id) {
             st.status      = VmStatus::ShutOff;
             st.power_state = "Stopped".to_string();
             st.pid         = None;
             let _ = st.save();
         }
-        crate::registry::exited(&reap_id).await;
+        crate::registry::exited(&reap_id, ended_well).await;
     });
     Ok(state)
 }
@@ -661,17 +663,19 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // Reap the child to avoid zombies and reconcile state on exit.
     let reap_id = id.to_string();
     tokio::spawn(async move {
-        match child.wait().await {
-            Ok(s)  => info!("VM {reap_id} process exited: {s}"),
-            Err(e) => warn!("VM {reap_id} wait error: {e}"),
-        }
+        // A monitor that ends well is a guest that switched itself off. One
+        // that ends badly failed: it could not take its disk, or it crashed.
+        let ended_well = match child.wait().await {
+            Ok(s)  => { info!("VM {reap_id} process exited: {s}"); s.success() }
+            Err(e) => { warn!("VM {reap_id} wait error: {e}"); false }
+        };
         if let Ok(mut st) = VmState::load(&reap_id) {
             st.status      = VmStatus::ShutOff;
             st.power_state = "Stopped".to_string();
             st.pid         = None;
             let _ = st.save();
         }
-        crate::registry::exited(&reap_id).await;
+        crate::registry::exited(&reap_id, ended_well).await;
     });
     Ok(state)
 }

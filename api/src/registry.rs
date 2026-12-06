@@ -371,10 +371,16 @@ pub async fn deleted(id: &str) -> Result<()> {
     forget(&cluster, id).await
 }
 
-/// A machine's process ended by itself: the guest powered off, or the
-/// monitor died. Either way it is no longer wanted running, or the next
-/// start of this API would bring back a machine its user switched off.
-pub async fn exited(id: &str) {
+/// A machine's process ended by itself. If it ended well the guest switched
+/// itself off: it is no longer wanted running, or the next start of this
+/// API would bring back a machine its user switched off. If it ended badly
+/// the monitor failed, and the machine is still wanted: writing "stopped"
+/// for it would be the record saying something nobody asked for.
+pub async fn exited(id: &str, ended_well: bool) {
+    if !ended_well {
+        warn!("cluster: the monitor of {id} ended badly; the machine is still wanted running");
+        return;
+    }
     // Killed because this node lost the store: still wanted running, and
     // another node will take it.
     if crate::guard::killed_by_the_guard(id) {
@@ -666,6 +672,14 @@ pub fn merge(
             fields.insert("desired".into(), json!(record.desired));
             fields.insert("registered".into(), json!(true));
             fields.insert("takenFrom".into(), json!(record.taken_from.map(|id| id.to_string())));
+            // Taken from a lost node and not up yet: its new owner may not
+            // even have set it up, because the store answers about the image
+            // only once it has given the lost node up. That is a machine
+            // being brought back, not one that is missing or switched off.
+            if record.taken_from.is_some() && fields.get("status") != Some(&json!("ACTIVE")) && fields.get("status") != Some(&json!("UNKNOWN")) {
+                fields.insert("status".into(), json!("RECOVERING"));
+                fields.insert("powerState".into(), json!("Recovering"));
+            }
         }
         out.push(vm);
     }
@@ -897,11 +911,30 @@ async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
     }
 }
 
+/// For how long a taken machine has to stay up before its start counts.
+/// A monitor that cannot take the lock on its image ends at once.
+const STAYS_UP: Duration = Duration::from_secs(15);
+
+/// The last thing a machine's monitor said, for the log.
+fn last_words(id: &str) -> String {
+    std::fs::read_to_string(format!("{}/{id}.vmm.log", crate::vm::state::STATE_DIR))
+        .ok()
+        .and_then(|log| log.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(160).collect()))
+        .unwrap_or_else(|| "it said nothing".into())
+}
+
 /// The new owner's part: start the machines that were given to this node
-/// from a lost one, once it is sure that node is not running them. The
-/// lock on the image is still there underneath: until the store has let
-/// go of the lost node's lock the start is refused, and tried again.
+/// from a lost one, once it is sure that node is not running them, and
+/// keep at it until one stays up.
+///
+/// Starting a monitor and the machine running are two things. The lock on
+/// the image is still there underneath: until the store has let go of the
+/// lost node's lock, the monitor starts, is refused its disk and ends. So a
+/// start counts only when the machine is still up a while later; until then
+/// it is tried again every round.
 async fn start_taken(cluster: &Cluster) {
+    static UP_SINCE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    let up_since = UP_SINCE.get_or_init(Default::default);
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for (was, old) in stored(cluster).await {
         let Some(lost) = old.taken_from else { continue };
@@ -909,25 +942,35 @@ async fn start_taken(cluster: &Cluster) {
             continue;
         }
         let done = match VmState::load(&old.id) {
-            Ok(state) if state.is_alive() => true,
+            Ok(state) if state.is_alive() => {
+                let since = *up_since.lock().unwrap().entry(old.id.clone()).or_insert_with(std::time::Instant::now);
+                let stayed = since.elapsed() >= STAYS_UP;
+                if stayed {
+                    warn!("cluster: {} ({}) is running again, on this node, after node {lost} was lost", old.id, old.name);
+                }
+                stayed
+            }
             Ok(_) if old.desired != Desired::Running => true,
             Ok(_) => {
+                if up_since.lock().unwrap().remove(&old.id).is_some() {
+                    info!(
+                        "cluster: {} ({}) did not stay up, most likely the store still holds the lost node's lock; trying again. Its monitor said: {}",
+                        old.id, old.name, last_words(&old.id)
+                    );
+                }
                 if !given_up_by(cluster, lost, &old.id).await {
                     continue;
                 }
-                match crate::vm::runner::restart_vm(&old.id, &hostname).await {
-                    Ok(_) => {
-                        warn!("cluster: {} ({}) is running again, on this node, after node {lost} was lost", old.id, old.name);
-                        true
-                    }
-                    Err(e) => {
-                        info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
-                        false
-                    }
+                if let Err(e) = crate::vm::runner::restart_vm(&old.id, &hostname).await {
+                    info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
                 }
+                false
             }
             Err(_) => false, // not set up here yet
         };
+        if done {
+            up_since.lock().unwrap().remove(&old.id);
+        }
         if done {
             let mut new = old.clone();
             new.taken_from = None;
@@ -1124,6 +1167,17 @@ mod tests {
         assert_eq!(get("vm-lost")["powerState"], "Missing");
         // Here, and not in the record yet.
         assert_eq!(get("vm-new")["registered"], false);
+        assert_eq!(get("vm-mine")["takenFrom"], Value::Null);
+
+        // Taken from a lost node: being brought back until it is up, whether
+        // its new owner has set it up yet or not.
+        let mut taken = rec("vm-lost", 2, None);
+        taken.taken_from = Some(3);
+        assert_eq!(merge(&[taken.clone()], 1, &addrs, vec![], &remote)[0]["status"], "RECOVERING", "not set up yet");
+        let off: HashMap<u64, Option<Vec<Value>>> = [(2, Some(vec![json!({ "id": "vm-lost", "status": "SHUT_OFF" })]))].into_iter().collect();
+        assert_eq!(merge(&[taken.clone()], 1, &addrs, vec![], &off)[0]["status"], "RECOVERING", "set up, not up");
+        let up: HashMap<u64, Option<Vec<Value>>> = [(2, Some(vec![json!({ "id": "vm-lost", "status": "ACTIVE" })]))].into_iter().collect();
+        assert_eq!(merge(&[taken], 1, &addrs, vec![], &up)[0]["status"], "ACTIVE");
         assert_eq!(get("vm-mine")["registered"], true);
     }
 
