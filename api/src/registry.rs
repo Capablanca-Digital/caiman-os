@@ -411,7 +411,8 @@ pub async fn exited(id: &str, ended_well: bool) {
 
 /// Send a request to another member and hand back its answer as it came.
 async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Response {
-    let mut request = reqwest::Client::new()
+    let (http, addr) = crate::cluster::to(addr).await;
+    let mut request = http
         .request(method, format!("{addr}{path}"))
         .header(SECRET_HEADER, crate::cluster::secret())
         // Stopping a machine waits for its guest; creating one copies a disk,
@@ -545,8 +546,9 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
     // The other node must be there, and must see the same store. It is
     // asked directly: who is responding is something only the leader
     // knows, and this node need not be the leader.
-    let store = reqwest::Client::new()
-        .get(format!("{addr}/cluster/storage"))
+    let (http, at) = crate::cluster::to(&addr).await;
+    let store = http
+        .get(format!("{at}/cluster/storage"))
         .header(SECRET_HEADER, crate::cluster::secret())
         .timeout(Duration::from_secs(5))
         .send()
@@ -723,9 +725,9 @@ pub async fn list() -> Option<Vec<Value>> {
     let addrs: HashMap<u64, String> = cluster.status().members.into_iter().map(|m| (m.id, m.addr)).collect();
     let owners: BTreeSet<u64> = records.iter().map(|r| r.owner).filter(|o| *o != me).collect();
     let secret = crate::cluster::secret();
-    let http = reqwest::Client::new();
+    let http = cluster.http();
     let asked = owners.into_iter().map(|owner| {
-        let (http, secret, addr) = (http.clone(), secret.clone(), addrs.get(&owner).cloned());
+        let (http, secret, addr) = (http.clone(), secret.clone(), addrs.get(&owner).map(|a| cluster.reach(a)));
         async move {
             let Some(addr) = addr else { return (owner, None) };
             let answer = http
@@ -938,7 +940,8 @@ async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
         // No longer a member, and its beat is not known to be still: wait.
         return false;
     };
-    let answer = reqwest::Client::new()
+    let (http, addr) = crate::cluster::to(&addr).await;
+    let answer = http
         .get(format!("{addr}/cluster/vms"))
         .header(SECRET_HEADER, crate::cluster::secret())
         .timeout(Duration::from_secs(3))

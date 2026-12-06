@@ -571,6 +571,7 @@ async fn main() {
             .route("/api/cluster/storage",            get(shared::status))
             .route("/api/events",                     get(events::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
+            .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/address",            get(address::get).put(address::put))
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/cluster/init",               post(cluster::init))
@@ -595,13 +596,20 @@ async fn main() {
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 
+        // The members' own port serves what members ask of each other and
+        // nothing else.
+        cluster::serve_members(peers.clone());
+
         let app = Router::new()
             .merge(public)
             .merge(protected)
             .merge(peers)
             // Whatever is not the API is Havana, the console.
             .fallback(ui::serve)
-            .layer(cors);
+            .layer(cors)
+            // Once the cluster has moved to its secure port, members are
+            // heard there and not here.
+            .layer(middleware::from_fn(cluster::members_only_at_their_port));
 
         info!("PRODUCTION MODE -- listening on {addr}");
         let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -650,21 +658,39 @@ async fn vm_console_ws_for_peers(
     ws.on_upgrade(move |socket| handle_console(socket, id))
 }
 
+/// A connection to a member, in clear or over TLS.
+trait Line: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Line for T {}
+
 /// Carry a console between a browser and the member that runs the machine.
 async fn console_through(mut browser: axum::extract::ws::WebSocket, addr: String, id: String) {
     use axum::extract::ws::Message;
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Far};
 
-    let url = format!("{}/cluster/vms/{id}/console/ws", addr.replacen("http", "ws", 1));
+    // The member's secure port once the cluster has moved there.
+    let (_, at) = cluster::to(&addr).await;
+    let url = format!("{}/cluster/vms/{id}/console/ws", at.replacen("http", "ws", 1));
     let connected = async {
-        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+        let mut request = url.as_str().into_client_request().map_err(|e| e.to_string())?;
         let secret = cluster::secret().parse().map_err(|_| "the cluster secret is not usable".to_string())?;
         request.headers_mut().insert(caiman_cluster::node::SECRET_HEADER, secret);
-        tokio::time::timeout(std::time::Duration::from_secs(5), tokio_tungstenite::connect_async(request))
-            .await
-            .map_err(|_| "it does not answer".to_string())?
-            .map_err(|e| e.to_string())
+        let rest = at.split_once("://").map(|(_, r)| r).unwrap_or(&at);
+        let host = rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest).to_string();
+        let open = async {
+            let tcp = tokio::net::TcpStream::connect(rest).await.map_err(|e| e.to_string())?;
+            // One kind of line for both, so what follows does not care.
+            let line: Box<dyn Line> = if at.starts_with("https://") {
+                let member = cluster::current().await.ok_or("this node is in no cluster")?;
+                let config = member.tls_client().map_err(|e| format!("{e:#}"))?;
+                let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host).map_err(|e| e.to_string())?;
+                Box::new(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)).connect(name, tcp).await.map_err(|e| e.to_string())?)
+            } else {
+                Box::new(tcp)
+            };
+            tokio_tungstenite::client_async(request, line).await.map_err(|e| e.to_string())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), open).await.map_err(|_| "it does not answer".to_string())?
     };
     let (mut owner, _) = match connected.await {
         Ok(owner) => owner,

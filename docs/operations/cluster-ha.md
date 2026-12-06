@@ -132,6 +132,39 @@ that the old node is gone from the store, or that node answers and says it
 is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
 and a second one is refused.
 
+## Secure connections between members
+
+Members talk to each other on a port of their own, the one after the API's
+(8766), over TLS 1.3. Each node makes a key the first time it starts and
+the key never leaves it. The cluster's record holds the fingerprint of each
+member's certificate, and a member lets in only a connection that shows a
+certificate with one of those fingerprints. There is no certificate
+authority: no authority's key to guard, nothing that expires for the whole
+cluster on one day, and a member that is removed is refused from that
+moment.
+
+A new cluster still starts in clear, and so does one upgraded from an
+earlier version. To see where it stands, and this node's fingerprint:
+
+```
+caiman-api cluster secure
+```
+
+When it says every member has a secure port, move the cluster to it:
+
+```
+caiman-api cluster secure now
+```
+
+From then on members call each other on 8766 and the API port refuses what
+members say to each other. Open 8766 between the nodes and close it to
+everything else. The API port still answers a node that asks to join, which
+shows the join token; that goes away with single-use tokens.
+
+The step is one way. If the secure port ever fails on every node at once,
+start the API of each with `CAIMAN_CLUSTER_PLAIN=1` and they talk in clear
+again until you remove it.
+
 ## An address for the cluster
 
 Every node serves the console, each at its own address. Reach it through

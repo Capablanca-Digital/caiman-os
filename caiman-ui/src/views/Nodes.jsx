@@ -106,6 +106,52 @@ function Timing({ hasStore }) {
   )
 }
 
+// Whether members talk over TLS, each known by its key, and the one step
+// that moves a cluster there.
+function Security() {
+  const { isLive, showToast } = useApp()
+  const [got, setGot] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const cluster = getActiveCluster()
+  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  useEffect(() => {
+    if (!isLive) return
+    let stopped = false
+    const ask = async () => { const s = await clusterFetch('/api/cluster/security'); if (!stopped && s) setGot(s) }
+    ask()
+    const timer = setInterval(ask, 4000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [isLive])
+  if (!got?.clustered) return null
+
+  const move = async () => {
+    setBusy(true)
+    try {
+      const res = await fetch(`${cluster.url}/api/cluster/security`, { method: 'PUT', headers: { Authorization: `Bearer ${cluster.token}` } })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) setGot(body)
+      else showToast(body.error || 'The cluster could not be moved')
+    } catch { showToast('The node did not answer') }
+    setBusy(false)
+  }
+
+  if (got.secure) {
+    return <p className="nd-addr">Members talk to each other only over TLS, each known by its own key.</p>
+  }
+  if (got.forcedPlain) {
+    return <p className="nd-addr nd-plain">This node was started with CAIMAN_CLUSTER_PLAIN: it talks to the other members in clear, whatever the cluster says.</p>
+  }
+  return (
+    <p className="nd-addr nd-plain">
+      Members talk to each other in clear: whoever can read the cluster's network can read what they say.
+      {' '}{got.waitingFor.length
+        ? `The cluster can move to secure connections once every member runs a version that has them. Waiting for ${got.waitingFor.join(', ')}.`
+        : 'Every member is ready for secure connections.'}
+      {admin && !got.waitingFor.length && <> <button type="button" className="nd-move" disabled={busy} onClick={move}>Move the cluster to TLS</button></>}
+    </p>
+  )
+}
+
 // The address that is always on a node that is up: the leader holds it.
 function ClusterAddress() {
   const { isLive } = useApp()
@@ -168,6 +214,7 @@ export default function Nodes() {
       </header>
 
       {membership && <ClusterAddress />}
+      {membership && <Security />}
 
       {membership && !membership.hasQuorum && (
         <p className="nd-alert" role="alert">
@@ -274,6 +321,10 @@ const CSS = `
 .nd-meter span { grid-column: 1 / -1; font-family: inherit !important; }
 
 .nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
+.nd-plain { color: var(--text); }
+.nd-move { font: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 12px; margin-left: 6px; cursor: pointer; }
+.nd-move:hover:not(:disabled) { border-color: var(--green); }
+.nd-move:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-addr strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .nd-addr code { font-family: 'Roboto Mono', monospace; font-size: 13.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
 
