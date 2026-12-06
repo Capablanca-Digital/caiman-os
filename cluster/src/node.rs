@@ -132,6 +132,112 @@ fn secure_url(addr: &str, port: u16) -> String {
 #[derive(Clone, Copy, Debug)]
 pub struct FromMember;
 
+/// A request over the secure port from a node that is not a member: it
+/// showed a certificate with this fingerprint and proved it holds the key.
+/// All it may do is ask to join.
+#[derive(Clone, Debug)]
+pub struct Asking(pub String);
+
+/// What a node asking to join is told once its code is found good.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Greeting {
+    /// The members, by their fingerprints: who the new node is to let in.
+    pub fingerprints: BTreeSet<String>,
+    /// The cluster's shared secret. Members that talk over TLS do not use
+    /// it; it is what lets them talk in clear again if TLS ever fails.
+    pub secret: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JoinCode {
+    code: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JoinAsk {
+    code: String,
+    id: NodeId,
+    addr: String,
+    port: u16,
+}
+
+/// A join token taken apart: a code good once, and the member that gave it,
+/// by where it listens and by its fingerprint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JoinToken {
+    pub code: String,
+    pub fingerprint: String,
+    /// `host:port` of the member's secure port.
+    pub at: String,
+}
+
+const TOKEN_KIND: &str = "caiman1";
+/// How long a join token is good for.
+const TOKEN_LIFE: Duration = Duration::from_secs(3600);
+
+impl JoinToken {
+    pub fn parse(token: &str) -> Result<Self> {
+        let not_one = || anyhow::anyhow!("that is not a join token");
+        let (head, at) = token.trim().split_once('@').ok_or_else(not_one)?;
+        let parts: Vec<&str> = head.split('.').collect();
+        let [kind, code, fingerprint] = parts[..] else { return Err(not_one()) };
+        let hex = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if kind != TOKEN_KIND || !hex(code, 32) || !hex(fingerprint, 64) || at.is_empty() || at.contains('/') || !at.contains(':') {
+            return Err(not_one());
+        }
+        Ok(JoinToken { code: code.to_string(), fingerprint: fingerprint.to_string(), at: at.to_string() })
+    }
+
+    /// Whether `token` is of this kind at all, as opposed to the older one
+    /// that carried the cluster's secret.
+    pub fn looks_like(token: &str) -> bool {
+        token.trim().starts_with("caiman1.")
+    }
+}
+
+impl std::fmt::Display for JoinToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{TOKEN_KIND}.{}.{}@{}", self.code, self.fingerprint, self.at)
+    }
+}
+
+/// Where a code is kept: under its hash, so that reading the record does
+/// not give anyone a code to use.
+fn code_key(code: &str) -> String {
+    format!("join/{}", crate::tls::fingerprint(code.as_bytes()))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Whether what the record holds under a code says it is still good.
+fn still_good(stored: &serde_json::Value, now: u64) -> bool {
+    stored["expires"].as_u64().is_some_and(|expires| now < expires)
+}
+
+/// The first step of joining, for a node that is in no cluster: ask the
+/// member the token came from, and no other, who the members are. `dir` is
+/// where this node keeps its key.
+pub async fn greet(dir: &Path, token: &JoinToken) -> Result<Greeting> {
+    let identity = crate::tls::Identity::open(&dir.join("tls")).context("this node's key")?;
+    let http = reqwest::Client::builder()
+        .use_preconfigured_tls(identity.client_to(&token.fingerprint)?)
+        .build()
+        .context("the client for asking to join")?;
+    let answer = http
+        .post(format!("https://{}/cluster/raft/join-hello", token.at))
+        .timeout(Duration::from_secs(20))
+        .json(&JoinCode { code: token.code.clone() })
+        .send()
+        .await
+        .with_context(|| format!("reaching the member at {}; it must be the one the token came from, and its secure port open", token.at))?;
+    if !answer.status().is_success() {
+        bail!("the member at {} refused: {}", token.at, answer.text().await.unwrap_or_default());
+    }
+    answer.json().await.context("reading the member's answer")
+}
+
 const TRANSPORT_KEY: &str = "cluster/transport";
 
 fn end_key(id: NodeId) -> String {
@@ -351,7 +457,9 @@ impl Cluster {
         use hyper_util::rt::{TokioExecutor, TokioIo};
         use tower::ServiceExt;
         let port = listener.local_addr()?.port();
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(self.inner.identity.server(&self.inner.trusted)?));
+        // Anyone with a key gets through the handshake; what it may ask is
+        // decided below, at every request, by whose key it is.
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(self.inner.identity.server_for_anyone_with_a_key()?));
         let secret = axum::http::HeaderValue::from_str(&self.inner.secret).context("the cluster secret as a header")?;
         self.inner.secure_port.store(port as u32, std::sync::atomic::Ordering::Relaxed);
         loop {
@@ -365,7 +473,6 @@ impl Cluster {
             };
             let (acceptor, app, secret, trusted) = (acceptor.clone(), app.clone(), secret.clone(), self.inner.trusted.clone());
             tokio::spawn(async move {
-                // A stranger is turned away here, before a byte of HTTP.
                 let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else { return };
                 let Some(who) = tls.get_ref().1.peer_certificates().and_then(|c| c.first()).map(|c| crate::tls::fingerprint(c.as_ref())) else {
                     return;
@@ -373,13 +480,20 @@ impl Cluster {
                 let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
                     // Looked at again at every request: a member put out
                     // while its connection was open is not served on it.
-                    let still_a_member = trusted.has(&who);
+                    let is_a_member = trusted.has(&who);
+                    // A node that is not a member may ask to join, and that
+                    // is all: nothing else of the cluster's is for it.
+                    let may_ask = matches!(request.uri().path(), "/cluster/raft/join-hello" | "/cluster/raft/join-add");
                     request.headers_mut().insert(SECRET_HEADER, secret.clone());
-                    request.extensions_mut().insert(FromMember);
+                    if is_a_member {
+                        request.extensions_mut().insert(FromMember);
+                    } else {
+                        request.extensions_mut().insert(Asking(who.clone()));
+                    }
                     request.extensions_mut().insert(axum::extract::ConnectInfo(remote));
                     let app = app.clone();
                     async move {
-                        if !still_a_member {
+                        if !is_a_member && !may_ask {
                             let mut refused = axum::response::Response::new(axum::body::Body::empty());
                             *refused.status_mut() = StatusCode::FORBIDDEN;
                             return Ok(refused);
@@ -448,6 +562,62 @@ impl Cluster {
             bail!("the leader at {} refused: {}", leader.addr, response.text().await.unwrap_or_default());
         }
         Ok(())
+    }
+
+    /// A token for one node to join with: good once, for an hour, and only
+    /// for a cluster that talks over its secure port.
+    pub async fn new_join_token(&self) -> Result<JoinToken> {
+        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        if !self.is_secure() || port == 0 {
+            bail!("this cluster's members do not talk over their secure port yet");
+        }
+        let mut bytes = [0u8; 16];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+        let code: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let now = now_secs();
+        // Codes nobody used go when the next one is made.
+        for (key, stored) in self.list("join/").await {
+            if !still_good(&stored, now) {
+                let _ = self.write(Command::Delete { key }).await;
+            }
+        }
+        self.write(Command::Put { key: code_key(&code), value: serde_json::json!({ "expires": now + TOKEN_LIFE.as_secs() }) }).await?;
+        let rest = self.inner.addr.split_once("://").map(|(_, r)| r).unwrap_or(&self.inner.addr);
+        let host = rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest);
+        Ok(JoinToken { code, fingerprint: self.fingerprint(), at: format!("{host}:{port}") })
+    }
+
+    /// The second step of joining, after [`greet`]: let the members in and
+    /// ask the one the token came from to add this node. The code is spent
+    /// by this.
+    pub async fn join_with(&self, token: &JoinToken, greeting: &Greeting) -> Result<()> {
+        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        if port == 0 {
+            bail!("this node's secure port is not open");
+        }
+        self.inner.told.write().unwrap().extend(greeting.fingerprints.iter().cloned());
+        self.look_at_the_record().await;
+        let ask = JoinAsk { code: token.code.clone(), id: self.inner.id, addr: self.inner.addr.clone(), port };
+        let answer = self
+            .inner
+            .way
+            .http
+            .post(format!("https://{}/cluster/raft/join-add", token.at))
+            .timeout(Duration::from_secs(90))
+            .json(&ask)
+            .send()
+            .await
+            .with_context(|| format!("asking the member at {}", token.at))?;
+        if !answer.status().is_success() {
+            bail!("the member at {} refused: {}", token.at, answer.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Whether `code` is one this cluster gave and nobody has used.
+    async fn code_is_good(&self, code: &str) -> Option<serde_json::Value> {
+        let stored = self.get(&code_key(code)).await?;
+        still_good(&stored, now_secs()).then_some(stored)
     }
 
     /// Make this node the first and only member of a new cluster. Refused if
@@ -634,6 +804,8 @@ impl Cluster {
             .route("/cluster/raft/remove-member", post(forwarded_remove))
             .route("/cluster/raft/status", get(peer_status))
             .route("/cluster/raft/trust", get(peer_trust))
+            .route("/cluster/raft/join-hello", post(join_hello))
+            .route("/cluster/raft/join-add", post(join_add))
             .with_state(self.clone());
         let secret = self.inner.secret.clone();
         peer_routes(self.inner.raft.clone()).merge(forwarded).layer(axum::middleware::from_fn(
@@ -666,6 +838,53 @@ type Failure = (StatusCode, String);
 
 fn failure(e: anyhow::Error) -> Failure {
     (StatusCode::CONFLICT, format!("{e:#}"))
+}
+
+fn refusal(status: StatusCode, why: &str) -> Failure {
+    (status, why.to_string())
+}
+
+const BAD_CODE: &str = "that join token is not good: it was used, it is over an hour old, or it is not from this cluster";
+
+/// A node that is not a member asks who the members are, showing its code.
+async fn join_hello(
+    State(cluster): State<Cluster>,
+    asking: Option<axum::Extension<Asking>>,
+    Json(ask): Json<JoinCode>,
+) -> Result<Json<Greeting>, Failure> {
+    if asking.is_none() {
+        return Err(refusal(StatusCode::FORBIDDEN, "asked for at the secure port only"));
+    }
+    if cluster.code_is_good(&ask.code).await.is_none() {
+        return Err(refusal(StatusCode::FORBIDDEN, BAD_CODE));
+    }
+    Ok(Json(Greeting { fingerprints: cluster.inner.trusted.all(), secret: cluster.inner.secret.clone() }))
+}
+
+/// The same node asks to be added. Its code is spent first, so that it
+/// adds one node and no more; who the node is, by its key, is what the
+/// connection itself proved.
+async fn join_add(
+    State(cluster): State<Cluster>,
+    asking: Option<axum::Extension<Asking>>,
+    Json(ask): Json<JoinAsk>,
+) -> Result<Json<()>, Failure> {
+    let Some(axum::Extension(Asking(fingerprint))) = asking else {
+        return Err(refusal(StatusCode::FORBIDDEN, "asked for at the secure port only"));
+    };
+    let Some(stored) = cluster.code_is_good(&ask.code).await else {
+        return Err(refusal(StatusCode::FORBIDDEN, BAD_CODE));
+    };
+    // Named as stored: of two nodes that show the same code, one gets it.
+    let spend = Command::Swap { key: code_key(&ask.code), expect: Some(stored), value: None };
+    match cluster.write(spend).await {
+        Ok(reply) if reply.applied => {}
+        Ok(_) => return Err(refusal(StatusCode::FORBIDDEN, BAD_CODE)),
+        Err(e) => return Err(failure(e)),
+    }
+    let addr = ask.addr.trim_end_matches('/').to_string();
+    let end = SecureEnd { fingerprint, port: ask.port, addr: addr.clone() };
+    cluster.add_member_with(ask.id, &addr, Some(end)).await.map(Json).map_err(failure)
 }
 
 async fn peer_trust(State(cluster): State<Cluster>) -> Json<Trust> {

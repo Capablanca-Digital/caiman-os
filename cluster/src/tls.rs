@@ -92,8 +92,31 @@ impl Identity {
             .with_protocol_versions(&[&rustls::version::TLS13])
             .context("TLS 1.3")?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Known { trusted: trusted.clone(), provider }))
+            .with_custom_certificate_verifier(Arc::new(Known { trusted: trusted.clone(), provider, anyone: false }))
             .with_client_auth_cert(self.chain(), self.private_key())
+            .context("this node's certificate")?;
+        Ok(config)
+    }
+
+    /// For calling one node known by its fingerprint and no other: how a
+    /// node that is not a member yet makes sure of who it is asking.
+    pub fn client_to(&self, fingerprint: &str) -> Result<rustls::ClientConfig> {
+        let only = Trusted::default();
+        only.set([fingerprint.to_string()].into());
+        self.client(&only)
+    }
+
+    /// For being called by members and by nodes asking to join: anyone
+    /// who shows a certificate and proves it holds its key gets through
+    /// the handshake. Who it is, by [`fingerprint`], and what it may ask,
+    /// is for the caller to decide at each request.
+    pub fn server_for_anyone_with_a_key(&self) -> Result<rustls::ServerConfig> {
+        let provider = provider();
+        let config = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .context("TLS 1.3")?
+            .with_client_cert_verifier(Arc::new(Known { trusted: Trusted::default(), provider, anyone: true }))
+            .with_single_cert(self.chain(), self.private_key())
             .context("this node's certificate")?;
         Ok(config)
     }
@@ -104,7 +127,7 @@ impl Identity {
         let config = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .context("TLS 1.3")?
-            .with_client_cert_verifier(Arc::new(Known { trusted: trusted.clone(), provider }))
+            .with_client_cert_verifier(Arc::new(Known { trusted: trusted.clone(), provider, anyone: false }))
             .with_single_cert(self.chain(), self.private_key())
             .context("this node's certificate")?;
         Ok(config)
@@ -123,6 +146,8 @@ fn provider() -> Arc<CryptoProvider> {
 struct Known {
     trusted: Trusted,
     provider: Arc<CryptoProvider>,
+    /// Let any certificate through; its holder still has to prove the key.
+    anyone: bool,
 }
 
 impl std::fmt::Debug for Trusted {
@@ -133,7 +158,7 @@ impl std::fmt::Debug for Trusted {
 
 impl Known {
     fn check(&self, certificate: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        if self.trusted.has(&fingerprint(certificate.as_ref())) {
+        if self.anyone || self.trusted.has(&fingerprint(certificate.as_ref())) {
             Ok(())
         } else {
             Err(rustls::Error::InvalidCertificate(rustls::CertificateError::ApplicationVerificationFailure))
@@ -284,6 +309,23 @@ mod tests {
         // The thief shows A's certificate, which is public, with its own key.
         let forged = Identity { certificate: a.certificate.clone(), key: thief.key.clone() };
         let result = forged.client(&a_trusts).map_err(|e| e.to_string()).and_then(|client| shake(client, b.server(&b_trusts).unwrap()));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_node_asking_to_join_gets_through_only_with_its_own_key_and_only_to_the_node_it_was_told_of() {
+        let ((member, _), (other_member, _), (asker, _), (thief, _)) = (node("m5"), node("o5"), node("q5"), node("t5"));
+        // The asker knows one member by its fingerprint, from the token.
+        let to_member = asker.client_to(&member.fingerprint()).unwrap();
+        assert!(shake(to_member.clone(), member.server_for_anyone_with_a_key().unwrap()).is_ok());
+        // Something else answering at that address is not talked to.
+        assert!(shake(to_member, other_member.server_for_anyone_with_a_key().unwrap()).is_err());
+        // Showing a certificate is not enough without its key.
+        let forged = Identity { certificate: asker.certificate.clone(), key: thief.key.clone() };
+        let result = forged
+            .client_to(&member.fingerprint())
+            .map_err(|e| e.to_string())
+            .and_then(|client| shake(client, member.server_for_anyone_with_a_key().unwrap()));
         assert!(result.is_err());
     }
 

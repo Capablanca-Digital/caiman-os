@@ -297,7 +297,8 @@ async fn a_cluster_moves_to_its_secure_port_and_then_needs_no_other() {
     nodes[leader].cluster.stop().await;
     let rest: Vec<&Node> = nodes.iter().enumerate().filter(|(i, _)| *i != leader).map(|(_, n)| *n).collect();
     until("another member leads", || leader_of(&rest).is_some()).await;
-    rest[0].cluster.write(put("still", json!("deciding"))).await.unwrap();
+    // Asked of a member that may not have heard yet who leads now.
+    until_async("the rest decide again", || async { rest[0].cluster.write(put("still", json!("deciding"))).await.is_ok() }).await;
 
     // A member put out is no longer let in: its key opens nothing.
     let out = rest[2];
@@ -325,5 +326,70 @@ async fn a_cluster_does_not_move_while_a_member_has_no_secure_port() {
     if let Err(why) = refused {
         assert!(why.to_string().contains("waiting for"), "{why}");
         assert!(!a.cluster.is_secure());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_joins_a_secure_cluster_with_a_token_good_once() {
+    use caiman_cluster::node::{greet, JoinToken};
+    let scratch = Scratch::new();
+    let (a, b, c) = three(&scratch).await;
+    // A cluster that still talks in clear gives no such token.
+    assert!(a.cluster.new_join_token().await.is_err());
+    until_async("every member has published its secure end", || async { c.cluster.not_ready_for_secure().await.is_empty() }).await;
+    c.cluster.make_secure().await.unwrap();
+    for node in [&a, &b, &c] {
+        until("every member has seen the move", || node.cluster.is_secure()).await;
+    }
+    // From here on nothing may need the plain ports, joining included.
+    for node in [&a, &b, &c] {
+        node.server.abort();
+    }
+
+    let token = b.cluster.new_join_token().await.unwrap();
+    assert_eq!(JoinToken::parse(&token.to_string()).unwrap(), token);
+    // The record holds the code's hash, never the code.
+    let record: Vec<String> = a.cluster.list("join/").await.into_iter().map(|(k, v)| format!("{k}{v}")).collect();
+    until_async("the code reaches the other members", || async { !a.cluster.list("join/").await.is_empty() }).await;
+    assert!(!record.iter().any(|entry| entry.contains(&token.code)));
+
+    // Something else answering where the token says the member is, is not
+    // talked to: the token names the member by its key.
+    let elsewhere = JoinToken { at: c.cluster.new_join_token().await.unwrap().at, ..token.clone() };
+    let d = Node::start(&scratch.0.join("d"), 0).await;
+    assert!(greet(&d.dir, &elsewhere).await.is_err(), "asked a node that is not the one the token names");
+
+    let greeting = greet(&d.dir, &token).await.unwrap();
+    assert_eq!(greeting.fingerprints.len(), 3);
+    d.cluster.join_with(&token, &greeting).await.unwrap();
+    until("the fourth is a member", || d.cluster.status().members.iter().filter(|m| m.voter).count() == 4).await;
+    until("the fourth has seen the move", || d.cluster.is_secure()).await;
+    d.cluster.write(put("from", json!("the new member"))).await.unwrap();
+
+    // The same token again, for another node: spent.
+    let e = Node::start(&scratch.0.join("e"), 0).await;
+    let again = greet(&e.dir, &token).await;
+    assert!(again.unwrap_err().to_string().contains("not good"), "a spent token was accepted");
+    // And a node that skips the first step gets no further with it.
+    let made_up = caiman_cluster::node::Greeting { fingerprints: greeting.fingerprints.clone(), secret: String::new() };
+    assert!(e.cluster.join_with(&token, &made_up).await.is_err());
+    assert_eq!(a.cluster.status().members.len(), 4);
+}
+
+#[test]
+fn what_is_not_a_join_token_is_not_taken_for_one() {
+    use caiman_cluster::node::JoinToken;
+    let (code, fp) = ("ab".repeat(16), "cd".repeat(32));
+    assert!(JoinToken::parse(&format!("caiman1.{code}.{fp}@10.0.0.1:8766")).is_ok());
+    for bad in [
+        format!("{}@http://10.0.0.1:8765", "ab".repeat(32)),            // the older kind
+        format!("caiman1.{code}.{fp}"),                                 // no member
+        format!("caiman1.{code}.{fp}@10.0.0.1"),                        // no port
+        format!("caiman1.{code}.{fp}@https://10.0.0.1:8766/x"),         // an address with more in it
+        format!("caiman1.{}.{fp}@10.0.0.1:8766", "zz".repeat(16)),      // not a code
+        format!("caiman2.{code}.{fp}@10.0.0.1:8766"),
+        String::new(),
+    ] {
+        assert!(JoinToken::parse(&bad).is_err(), "{bad}");
     }
 }
