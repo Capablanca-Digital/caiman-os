@@ -132,6 +132,26 @@ that the old node is gone from the store, or that node answers and says it
 is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
 and a second one is refused.
 
+## One password and one session for the whole cluster
+
+In a cluster the administrator password is the cluster's, not each node's.
+Set it on any node, as root:
+
+```
+echo 'a long password of your own' | caiman-api set-admin-password
+```
+
+It holds on every node at once. A session opened on one node is good on
+every other, so a console reached through an address that moves between
+nodes does not ask you to sign in again when it moves.
+
+When a node that already had a password forms or joins a cluster, the
+password of the node leading the cluster at that moment becomes the
+cluster's, and the others stop being accepted. Activity says which node it
+was. Set a new one afterwards if you are not sure which that is.
+
+Without a majority the password cannot be changed; signing in still works.
+
 ## Choosing how fast it acts
 
 Three times decide how soon a machine comes back and how much trouble the

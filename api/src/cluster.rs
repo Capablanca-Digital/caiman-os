@@ -41,6 +41,12 @@ fn state_dir() -> String {
     place("/var/lib/caiman/cluster", "state")
 }
 
+/// Whether this node was made part of a cluster, even if the cluster is
+/// not up in this process yet.
+pub fn is_member() -> bool {
+    std::path::Path::new(&secret_file()).exists()
+}
+
 fn secret_file() -> String {
     place("/etc/caiman/cluster-secret", "secret")
 }
