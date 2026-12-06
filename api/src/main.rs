@@ -29,6 +29,7 @@ mod vm;
 mod node;
 mod demo;
 mod guard;
+mod monitor;
 mod registry;
 mod shared;
 mod vmnet;
@@ -222,6 +223,7 @@ async fn start_here(id: &str) -> axum::response::Response {
     if let Err(e) = on_this_node(&id, Some(registry::Desired::Running)).await {
         return refused(e);
     }
+    monitor::started_by_hand(&id);
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     match restart_vm(&id, &hostname).await {
         Ok(s)  => ok(s).into_response(),
@@ -524,6 +526,8 @@ async fn main() {
         // In a cluster: start what should be running, enter what is not
         // in the record yet.
         tokio::spawn(registry::run());
+        // A machine whose monitor died on a healthy node is started again.
+        tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
         tokio::spawn(guard::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.

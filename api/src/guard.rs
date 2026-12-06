@@ -296,6 +296,12 @@ fn killed() -> &'static Mutex<std::collections::HashSet<String>> {
     KILLED.get_or_init(Default::default)
 }
 
+/// The machine is being started again: what the guard did to it before is
+/// over.
+pub fn starting(id: &str) {
+    killed().lock().unwrap().remove(id);
+}
+
 /// Whether the guard, and not its guest, ended this machine.
 pub fn killed_by_the_guard(id: &str) -> bool {
     killed().lock().unwrap().contains(id)

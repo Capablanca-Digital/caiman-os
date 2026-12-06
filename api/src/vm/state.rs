@@ -59,6 +59,9 @@ pub struct VmState {
     /// it is on this node.
     #[serde(default)]
     pub storage:         Option<String>,
+    /// Why the machine was left stopped, when the node gave up on it.
+    #[serde(default)]
+    pub fault:           Option<String>,
     pub volumes:         Vec<String>,
 
     // Network
