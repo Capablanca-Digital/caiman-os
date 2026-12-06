@@ -112,7 +112,7 @@ function Layout() {
 
         <div className="sh-foot">
           <p className={unreachable ? 'bad' : ''}>
-            <i />{unreachable ? 'Node not answering' : nodes.length ? `${nodes[0].name}${nodes.length > 1 ? ` +${nodes.length - 1}` : ''}` : 'Connecting'}
+            <i />{unreachable ? 'Reconnecting' : nodes.length ? `${nodes[0].name}${nodes.length > 1 ? ` +${nodes.length - 1}` : ''}` : 'Connecting'}
           </p>
           <small>{running} of {vms.length} VMs running</small>
           <small>Console {pkg.version}</small>
