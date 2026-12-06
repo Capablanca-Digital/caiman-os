@@ -74,13 +74,7 @@ function Layout() {
 
       <aside className="sh-side">
         <div className="sh-brand">
-          <svg viewBox="0 0 24 24" fill="none" width="30" height="30" aria-hidden="true">
-            <ellipse cx="12" cy="12" rx="10" ry="7" stroke={K.green} strokeWidth="1.5"/>
-            <circle cx="8" cy="10.5" r="2" fill={K.green}/>
-            <circle cx="7.5" cy="10" r="0.8" fill={K.side}/>
-            <path d="M12 19C12 19 19 17 21 12" stroke={K.green} strokeWidth="1.2" strokeLinecap="round"/>
-            <path d="M3 12C5 16 8 18 12 18" stroke={K.green} strokeWidth="1.2" strokeLinecap="round"/>
-          </svg>
+          <svg viewBox="0 0 32 24" fill="none" width="40" height="30" aria-hidden="true"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill={K.green}/><circle cx="11.3" cy="12.1" r="2.25" fill={K.side}/><ellipse cx="11.3" cy="12.1" rx=".65" ry="1.75" fill={K.green}/><path d="M6 20h20" stroke={K.green} strokeWidth="1.8" strokeLinecap="round" opacity=".5"/></svg>
           <div>
             <strong>Caimán OS</strong>
             <span>Havana</span>
