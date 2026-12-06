@@ -453,6 +453,7 @@ async fn spawn_reserved(
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
         disk_size_gib: req.disk_gib,
+        fault:         None,
         storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
         ip:            None,
@@ -554,6 +555,8 @@ async fn spawn_reserved(
     }
     state.save()?;
 
+    crate::monitor::starting(id.as_ref());
+    crate::guard::starting(id.as_ref());
     // Reap the child to avoid zombies and reconcile state on exit.
     let reap_id = id.to_string();
     tokio::spawn(async move {
@@ -569,6 +572,7 @@ async fn spawn_reserved(
             st.pid         = None;
             let _ = st.save();
         }
+        crate::monitor::saw_end(&reap_id, ended_well);
         crate::registry::exited(&reap_id, ended_well).await;
     });
     Ok(state)
@@ -658,8 +662,11 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     state.started_at  = Some(Utc::now());
     state.pty         = None;
     state.node_name   = node_name.to_string();
+    state.fault       = None;
     state.save()?;
 
+    crate::monitor::starting(id.as_ref());
+    crate::guard::starting(id.as_ref());
     // Reap the child to avoid zombies and reconcile state on exit.
     let reap_id = id.to_string();
     tokio::spawn(async move {
@@ -675,6 +682,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
             st.pid         = None;
             let _ = st.save();
         }
+        crate::monitor::saw_end(&reap_id, ended_well);
         crate::registry::exited(&reap_id, ended_well).await;
     });
     Ok(state)
@@ -712,6 +720,7 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
                 anyhow::bail!("kill({pid}, SIGTERM): {err}");
             }
         }
+        crate::monitor::on_purpose(&state.id);
         info!("VM {} sent SIGTERM to pid={}", state.id, pid);
     }
     state.status = VmStatus::ShutOff;
@@ -729,6 +738,7 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
             libc::kill(-(pid as i32), libc::SIGKILL);
             libc::kill(pid as i32, libc::SIGKILL);
         }
+        crate::monitor::on_purpose(&state.id);
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
     }
     state.status = VmStatus::ShutOff;

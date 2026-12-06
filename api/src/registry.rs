@@ -87,6 +87,7 @@ pub fn definition_of(state: &VmState) -> Value {
     let mut d = state.clone();
     d.status = VmStatus::ShutOff;
     d.power_state = "Stopped".into();
+    d.fault = None;
     d.task_state = None;
     d.pid = None;
     d.tap = None;
@@ -369,6 +370,16 @@ pub async fn wanted(id: &str, desired: Desired) -> Result<()> {
 pub async fn deleted(id: &str) -> Result<()> {
     let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
     forget(&cluster, id).await
+}
+
+/// Whether this node owns the machine, it should be running, and it is not
+/// one being brought back from a lost node.
+pub async fn wanted_running_here(cluster: &Cluster, id: &str) -> bool {
+    match record(cluster, id).await {
+        Some(r) => r.owner == cluster.id() && r.desired == Desired::Running && r.taken_from.is_none(),
+        // Not in the record yet: it is this node's until the record says otherwise.
+        None => true,
+    }
 }
 
 /// A machine's process ended by itself. If it ended well the guest switched

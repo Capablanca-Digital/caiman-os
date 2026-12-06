@@ -288,6 +288,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         </button>
       </header>
 
+      {vm.fault && (
+        <p className="vm-error pad" role="alert">{vm.fault} Start it again once the cause is fixed.</p>
+      )}
       {isRecovering(vm) ? (
         <p className="vm-note pad" role="status">The node this virtual machine was on is gone. It is being started on {vm.node}; that can take a minute or two, until the shared store lets go of the lost node. Nothing needs doing.</p>
       ) : isUnknown(vm) ? (
