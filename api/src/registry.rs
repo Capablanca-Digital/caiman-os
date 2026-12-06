@@ -69,6 +69,9 @@ pub struct VmRecord {
     /// "shared" when its disk is on the cluster's shared store.
     #[serde(default)]
     pub storage: Option<String>,
+    /// The external network it is on, which not every node may carry.
+    #[serde(default)]
+    pub network: Option<String>,
     /// Everything a member needs to run the machine without asking the one
     /// that had it: its whole description, with nothing of the moment in it
     /// (no process, no tap, no figures). Absent in records written before
@@ -125,6 +128,7 @@ impl VmRecord {
             uuid: state.uuid.clone(),
             created_at: state.created_at,
             storage: state.storage.clone(),
+            network: state.network.clone(),
             definition: Some(definition_of(state)),
             taken_from: None,
         }
@@ -324,6 +328,28 @@ pub async fn reserve(id: &str) -> Result<Option<String>> {
     let Some(cluster) = crate::cluster::current().await else { return Ok(None) };
     must_have_majority(&cluster)?;
     Ok(Some(claim_ip(&cluster, id, None).await?))
+}
+
+/// Claim the address asked for a machine of an external network: any
+/// address, but one that no other machine of the cluster has.
+pub async fn reserve_given(id: &str, ip: &str) -> Result<Option<String>> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(Some(ip.to_string())) };
+    must_have_majority(&cluster)?;
+    let mine = json!(id);
+    let reply = cluster.write(Command::Swap { key: format!("{IP}{ip}"), expect: None, value: Some(mine.clone()) }).await?;
+    if reply.applied || reply.previous.as_ref() == Some(&mine) {
+        Ok(Some(ip.to_string()))
+    } else {
+        Err(Refusal::Invalid(format!("{ip} belongs to another machine of the cluster")).into())
+    }
+}
+
+/// The external network of every machine that is on one, for counting.
+pub async fn networks_in_use() -> Vec<String> {
+    match crate::cluster::current().await {
+        Some(cluster) => stored(&cluster).await.into_iter().filter_map(|(_, r)| r.network).collect(),
+        None => VmState::list_all().into_iter().filter_map(|s| s.network).collect(),
+    }
 }
 
 /// After a machine was created here and is running.
@@ -534,6 +560,18 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
     let target = members.iter().find(|m| m.addr == addr).expect("named from this list");
 
     let state = VmState::load(id).with_context(|| format!("{id} is not on this node"))?;
+    if let Some(name) = &state.network {
+        if let Some(network) = crate::networks::find(name).await {
+            if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
+                return Err(invalid(format!(
+                    "{} is on the network {name}, which {} cannot carry: it has no bridge for external networks{}",
+                    state.name,
+                    host_of(&addr),
+                    if network.vlan.is_some() { ", or one that does not tell VLANs apart" } else { "" }
+                )));
+            }
+        }
+    }
     if state.storage.as_deref() != Some("shared") {
         return Err(invalid(format!(
             "the disk of {} is on this node, not on the shared store, so no other node can run it",
@@ -896,6 +934,17 @@ async fn take_over(cluster: &Cluster) {
         if able.contains(&lost) || !crate::guard::gone_from_the_store(lost) || crate::guard::in_maintenance(cluster, lost).await {
             continue;
         }
+        // A machine of an external network goes only where that network is.
+        let able = match &old.network {
+            None => able.clone(),
+            Some(name) => match crate::networks::find(name).await {
+                Some(network) => {
+                    let carry = crate::networks::carriers(cluster, &network).await;
+                    able.iter().copied().filter(|id| carry.contains(id)).collect()
+                }
+                None => able.clone(),
+            },
+        };
         let Some(target) = choose(&able, &load) else {
             warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
             if no_taker().lock().unwrap().insert(old.id.clone()) {
@@ -1195,6 +1244,7 @@ mod tests {
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
             uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None,
+            network: None,
         }
     }
 
