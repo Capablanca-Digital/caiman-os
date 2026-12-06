@@ -41,6 +41,12 @@ fn state_dir() -> String {
     place("/var/lib/caiman/cluster", "state")
 }
 
+/// Whether this node was made part of a cluster, even if the cluster is
+/// not up in this process yet.
+pub fn is_member() -> bool {
+    std::path::Path::new(&secret_file()).exists()
+}
+
 fn secret_file() -> String {
     place("/etc/caiman/cluster-secret", "secret")
 }
@@ -372,7 +378,19 @@ pub async fn command(args: &[String]) -> Result<()> {
                     if m["voter"] == json!(true) { "" } else { " (joining)" }, hears);
             }
         }
-        _ => bail!("usage: caiman-api cluster <init|join|token|status>"),
+        Some("address") => {
+            let got = match args.get(1).map(String::as_str) {
+                None => call(http.get(format!("{api}/api/cluster/address"))).await?,
+                Some("none") => call(http.put(format!("{api}/api/cluster/address")).json(&json!({ "address": null }))).await?,
+                Some(ip) => call(http.put(format!("{api}/api/cluster/address")).json(&json!({ "address": ip }))).await?,
+            };
+            match (got["address"].as_str(), got["heldBy"].as_str()) {
+                (Some(ip), Some(node)) => println!("The cluster's address is {ip}, on {node}."),
+                (Some(ip), None) => println!("The cluster's address is {ip}. No node holds it: the cluster has no majority."),
+                _ => println!("The cluster has no address of its own. Give it one with: caiman-api cluster address 10.0.0.50"),
+            }
+        }
+        _ => bail!("usage: caiman-api cluster <init|join|token|status|address [IP|none]>"),
     }
     Ok(())
 }

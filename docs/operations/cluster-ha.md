@@ -132,6 +132,54 @@ that the old node is gone from the store, or that node answers and says it
 is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
 and a second one is refused.
 
+## An address for the cluster
+
+Every node serves the console, each at its own address. Reach it through
+one node and you lose it with that node, though the cluster carries on.
+Give the cluster an address of its own, on any node:
+
+```
+caiman-api cluster address 10.0.0.50
+```
+
+The node leading the cluster holds it. When that node is lost, the cluster
+elects another within a few seconds and the new one takes the address; the
+console you had open carries on, with the same session. `caiman-api cluster
+address` says where it is now, and `caiman-api cluster address none` removes
+it.
+
+Choose an address that no machine has and that nothing hands out: outside
+your DHCP range, and on the same network as the nodes. It works by the new
+holder announcing itself to that network, so the nodes must share it. Nodes
+on separate routed networks, as with most rented servers, cannot move an
+address this way.
+
+The address is kept with a lifetime of ten seconds that its holder keeps
+renewing. If the API of that node dies without a word, the kernel removes
+the address by itself, so two nodes do not answer for it for long. Without
+a majority no node holds it; each node's console is still there at its own
+address, to look at.
+
+## One password and one session for the whole cluster
+
+In a cluster the administrator password is the cluster's, not each node's.
+Set it on any node, as root:
+
+```
+echo 'a long password of your own' | caiman-api set-admin-password
+```
+
+It holds on every node at once. A session opened on one node is good on
+every other, so a console reached through an address that moves between
+nodes does not ask you to sign in again when it moves.
+
+When a node that already had a password forms or joins a cluster, the
+password of the node leading the cluster at that moment becomes the
+cluster's, and the others stop being accepted. Activity says which node it
+was. Set a new one afterwards if you are not sure which that is.
+
+Without a majority the password cannot be changed; signing in still works.
+
 ## Choosing how fast it acts
 
 Three times decide how soon a machine comes back and how much trouble the

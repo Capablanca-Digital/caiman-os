@@ -1,4 +1,4 @@
-import { useState, useEffect, createContext, useContext } from 'react'
+import { useState, useEffect, createContext, useContext, useRef } from 'react'
 import { getActiveCluster, loadClusters, saveClusters, signOut } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
@@ -173,6 +173,7 @@ export function AppProvider({ children }) {
   const [history, setHistory]     = useState([])
   const [lastUpdated, setLastUpdated] = useState(null)
   const [unreachable, setUnreachable] = useState(false)
+  const retry = useRef(null)
   // Who is in the cluster and who leads; null on a node that is in none.
   const [membership, setMembership] = useState(null)
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
@@ -225,8 +226,13 @@ export function AppProvider({ children }) {
       clusterFetch('/api/cluster/members'),
     ])
 
-    setUnreachable(!clusterData && !vmsData)
-    setMembership(membersData?.clustered ? membersData.status : null)
+    const silent = !clusterData && !vmsData
+    setUnreachable(silent)
+    // A node that does not answer says nothing about the cluster: what was
+    // known stays on screen. With a cluster address the next answer comes
+    // from another node within seconds, so ask again soon.
+    if (silent) { clearTimeout(retry.current); retry.current = setTimeout(fetchClusterData, 1500) }
+    if (membersData) setMembership(membersData.clustered ? membersData.status : null)
     // /api/nodes lists every member of a cluster; /api/cluster only knows
     // the node that was asked.
     const rawNodes = Array.isArray(nodesData) && nodesData.length ? nodesData : clusterData?.nodes
