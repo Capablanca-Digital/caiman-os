@@ -1,4 +1,6 @@
-import { useApp } from '../store.jsx'
+import { useEffect, useState } from 'react'
+import { useApp, clusterFetch } from '../store.jsx'
+import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -24,6 +26,84 @@ function onStore(member) {
   if (member.goneFromStore) return member.maintenance ? 'Silent, in maintenance' : `Gone, silent for ${member.storeSilentSecs} s`
   if (member.storeSilentSecs >= 15) return `Silent for ${member.storeSilentSecs} s`
   return 'Writing'
+}
+
+const PROFILE = {
+  patient: ['Patient', 'Rides out a long stall of the shared store. Machines come back slowly.'],
+  normal: ['Normal', 'The balance most clusters want.'],
+  fast: ['Fast', 'Machines come back sooner. The shared store must answer without stalls, and an NFS server must give up a dead node\u2019s locks in 20 s or less.'],
+}
+
+// How long the cluster waits before it acts on a silent node. One choice
+// for the whole cluster; a change is safe only once every member has seen
+// it, so until then each node applies the careful side of both.
+function Timing({ hasStore }) {
+  const { isLive, showToast } = useApp()
+  const [timing, setTiming] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const cluster = getActiveCluster()
+  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+
+  useEffect(() => {
+    if (!isLive) return
+    let stopped = false
+    const ask = async () => { const t = await clusterFetch('/api/cluster/timing'); if (!stopped && t) setTiming(t) }
+    ask()
+    const timer = setInterval(ask, 3000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [isLive])
+
+  if (!timing?.clustered || !hasStore) return null
+
+  const choose = async (id) => {
+    setBusy(true)
+    try {
+      const res = await fetch(`${cluster.url}/api/cluster/timing`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${cluster.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ profile: id }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) setTiming(body)
+      else showToast(body.error || 'The timing could not be changed')
+    } catch { showToast('The node did not answer') }
+    setBusy(false)
+  }
+
+  const target = timing.changingTo || timing.profile
+  return (
+    <section className="nd-timing" aria-labelledby="nd-timing-h">
+      <h2 id="nd-timing-h">When a node goes silent</h2>
+      <p>How long the cluster waits before it gives a silent node’s machines to another. The same for every node.</p>
+      <div className="nd-profiles" role="radiogroup" aria-labelledby="nd-timing-h">
+        {timing.profiles.map(({ id, times }) => {
+          const [label, text] = PROFILE[id] || [id, '']
+          return (
+            <button key={id} type="button" role="radio" aria-checked={target === id} disabled={!admin || busy}
+              className={target === id ? 'on' : ''} onClick={() => target !== id && choose(id)}>
+              <strong>{label}{timing.profile === id && timing.changingTo && ' (in use)'}</strong>
+              <span>{text}</span>
+              <dl>
+                <div><dt>A node without the store kills its machines after</dt><dd>{times.ownLimit} s</dd></div>
+                <div><dt>A hung node is restarted after</dt><dd>{times.watchdog} s</dd></div>
+                <div><dt>A silent node’s machines are taken after</dt><dd>{times.takeAfter} s</dd></div>
+              </dl>
+            </button>
+          )
+        })}
+      </div>
+      {timing.changingTo && (
+        <p className="nd-warn" role="status">
+          Changing to {PROFILE[timing.changingTo]?.[0]}. {timing.waitingFor.length
+            ? `Waiting for ${timing.waitingFor.join(', ')} to see the change.`
+            : 'Every member has seen it; finishing.'}
+          {' '}Meanwhile every node gives up its machines after {timing.applied.ownLimit} s and takes another’s after {timing.applied.takeAfter} s.
+          {admin && <> Choose {PROFILE[timing.profile]?.[0]} again to drop the change.</>}
+        </p>
+      )}
+      {!admin && <p className="nd-note">Only an administrator can change this.</p>}
+    </section>
+  )
 }
 
 export default function Nodes() {
@@ -98,6 +178,8 @@ export default function Nodes() {
         </table>
       </div>
 
+      {membership && <Timing hasStore={hasStore} />}
+
       {isLive && !membership && (
         <section className="nd-how">
           <h2>Make it a cluster</h2>
@@ -156,6 +238,25 @@ const CSS = `
 .nd-track div.hot { background: var(--red); }
 .nd-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .nd-meter span { grid-column: 1 / -1; font-family: inherit !important; }
+
+.nd-timing { margin-top: 28px; }
+.nd-timing h2 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
+.nd-timing > p { color: var(--dim); max-width: 76ch; }
+.nd-timing > p.nd-warn { color: var(--text); margin-top: 14px; }
+.nd-note { margin-top: 10px; font-size: 14px; }
+.nd-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.nd-profiles button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.nd-profiles button:disabled { cursor: default; }
+.nd-profiles button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
+.nd-profiles button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.nd-profiles strong { font-size: 16px; }
+.nd-profiles span { color: var(--dim); font-size: 14px; min-height: 3.9em; }
+.nd-profiles dl { margin: 6px 0 0; display: grid; gap: 4px; }
+.nd-profiles dl div { display: flex; justify-content: space-between; gap: 12px; font-size: 13.5px; border-top: 1px solid var(--line); padding-top: 4px; }
+.nd-profiles dt { color: var(--dim); }
+.nd-profiles dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+@media (max-width: 900px) { .nd-profiles { grid-template-columns: 1fr; } .nd-profiles span { min-height: 0; } }
 
 .nd-how { margin-top: 24px; max-width: 68ch; }
 .nd-how h2 { font-size: 19px; font-weight: 700; margin-bottom: 6px; }

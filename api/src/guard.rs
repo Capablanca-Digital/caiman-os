@@ -13,14 +13,14 @@
 //!   other members watch those files. A node whose file keeps changing is
 //!   alive and has its storage, whatever the cluster's network says: its
 //!   machines are left alone. A node whose file has stood still for
-//!   [`TAKE_AFTER`] is no longer writing anything there.
+//!   the cluster's wait before taking is no longer writing anything there.
 //! - **The node's own limit.** A member that has not managed to write its
-//!   beat for [`OWN_LIMIT`] kills its machines from the store, by itself.
-//!   That limit is well under [`TAKE_AFTER`], so by the time anyone else
+//!   beat for its own limit kills its machines from the store, by itself.
+//!   That limit is well under the cluster's wait before taking, so by the time anyone else
 //!   may start them they are dead.
 //! - **The watchdog.** The rule above is this program's to keep, and this
 //!   program can hang. While it runs machines from the store it holds the
-//!   kernel's watchdog and feeds it; if it stops for [`WATCHDOG_SECS`], the
+//!   kernel's watchdog and feeds it; if it stops for the watchdog's time, the
 //!   kernel restarts the node, machines and all.
 //! - **Maintenance.** Stopping this program on purpose releases the
 //!   watchdog and says so in the cluster's record, so nobody takes for dead
@@ -44,18 +44,6 @@ use serde_json::{json, Value};
 use tracing::{error, info, warn};
 
 use crate::vm::state::VmState;
-
-/// How often a node writes its beat and reads the others'.
-const BEAT_EVERY: Duration = Duration::from_secs(5);
-/// A node that has not written its beat for this long kills its machines
-/// from the store.
-pub const OWN_LIMIT: Duration = Duration::from_secs(20);
-/// The kernel restarts a node whose API stopped feeding it for this long.
-pub const WATCHDOG_SECS: i32 = 30;
-/// A node whose beat has not changed for this long is not writing to the
-/// store any more. Longer than [`OWN_LIMIT`] and than [`WATCHDOG_SECS`],
-/// with room to spare.
-pub const TAKE_AFTER: Duration = Duration::from_secs(45);
 
 const NODES: &str = ".nodes";
 
@@ -197,18 +185,18 @@ pub fn silent_on_the_store(id: u64) -> Option<Duration> {
 /// of the others means something only then: a node that cannot reach the
 /// store sees every beat stand still.
 pub fn i_reach_the_store() -> bool {
-    LAST_WRITTEN.lock().unwrap().is_some_and(|at| at.elapsed() < BEAT_EVERY * 2 + Duration::from_secs(2))
+    LAST_WRITTEN.lock().unwrap().is_some_and(|at| at.elapsed() < crate::timing::now().beat * 2 + Duration::from_secs(2))
 }
 
 /// Whether `id` was seen writing to the store just now.
 pub fn writing_to_the_store(id: u64) -> bool {
-    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still < BEAT_EVERY * 3)
+    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still < crate::timing::now().beat * 3)
 }
 
 /// Whether this node has seen for itself that `id` is no longer writing to
 /// the store, for long enough that its machines can be taken.
 pub fn gone_from_the_store(id: u64) -> bool {
-    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still >= TAKE_AFTER)
+    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still >= crate::timing::now().take_after)
 }
 
 /// `mark` is the store's mark as the cluster knows it. This node writes its
@@ -275,12 +263,12 @@ enum Verdict {
 
 /// `since_beat`: time since this node last wrote its beat, or since this
 /// API started if it has not written one yet. A restarted API finds its
-/// machines running and gets the same [`OWN_LIMIT`] to prove it can reach
+/// machines running and gets the same its own limit to prove it can reach
 /// the store; it must not kill them for not having tried yet.
-fn verdict(running: usize, since_beat: Duration) -> Verdict {
+fn verdict(running: usize, since_beat: Duration, own_limit: Duration) -> Verdict {
     match running {
         0 => Verdict::Idle,
-        _ if since_beat < OWN_LIMIT => Verdict::Guarding,
+        _ if since_beat < own_limit => Verdict::Guarding,
         _ => Verdict::Kill,
     }
 }
@@ -309,9 +297,13 @@ pub fn killed_by_the_guard(id: &str) -> bool {
 
 // ---- the watchdog --------------------------------------------------------------------
 
-struct Watchdog(std::fs::File);
+/// The device and the seconds it was last told to wait.
+struct Watchdog(std::fs::File, i32);
 
 static WATCHDOG: Mutex<Option<Watchdog>> = Mutex::new(None);
+
+/// WDIOC_SETTIMEOUT
+const SET_TIMEOUT: u32 = 0xC004_5706;
 
 fn watchdog_device() -> Option<PathBuf> {
     match std::env::var("CAIMAN_WATCHDOG") {
@@ -324,17 +316,17 @@ fn watchdog_device() -> Option<PathBuf> {
 /// Take the watchdog, or feed it if it is already held.
 fn feed_watchdog() {
     static SAID: AtomicBool = AtomicBool::new(false);
+    let wanted = crate::timing::now().watchdog.as_secs() as i32;
     let mut held = WATCHDOG.lock().unwrap();
     if held.is_none() {
         let Some(device) = watchdog_device() else { return };
         match std::fs::OpenOptions::new().write(true).open(&device) {
             Ok(file) => {
                 use std::os::fd::AsRawFd;
-                // WDIOC_SETTIMEOUT
-                let mut secs: libc::c_int = WATCHDOG_SECS;
-                unsafe { libc::ioctl(file.as_raw_fd(), 0xC004_5706u32 as _, &mut secs) };
+                let mut secs: libc::c_int = wanted;
+                unsafe { libc::ioctl(file.as_raw_fd(), SET_TIMEOUT as _, &mut secs) };
                 info!("guard: holding {} ({secs}s): if this API stops, the kernel restarts the node", device.display());
-                *held = Some(Watchdog(file));
+                *held = Some(Watchdog(file, wanted));
             }
             Err(e) => {
                 if !SAID.swap(true, Ordering::SeqCst) {
@@ -348,7 +340,15 @@ fn feed_watchdog() {
             }
         }
     }
-    if let Some(Watchdog(file)) = held.as_mut() {
+    if let Some(Watchdog(file, told)) = held.as_mut() {
+        // The cluster's timing changed while the watchdog was held.
+        if *told != wanted {
+            use std::os::fd::AsRawFd;
+            let mut secs: libc::c_int = wanted;
+            unsafe { libc::ioctl(file.as_raw_fd(), SET_TIMEOUT as _, &mut secs) };
+            info!("guard: the watchdog now waits {secs}s");
+            *told = wanted;
+        }
         let _ = file.write_all(b"\0");
     }
 }
@@ -356,7 +356,7 @@ fn feed_watchdog() {
 /// Give the watchdog back: the letter V tells the kernel this is on
 /// purpose, and it stops counting.
 fn release_watchdog() {
-    if let Some(Watchdog(mut file)) = WATCHDOG.lock().unwrap().take() {
+    if let Some(Watchdog(mut file, _)) = WATCHDOG.lock().unwrap().take() {
         let _ = file.write_all(b"V");
         info!("guard: watchdog released");
     }
@@ -409,11 +409,11 @@ pub async fn about(cluster: &Cluster, id: u64) -> Value {
 
 /// Runs for the life of the API.
 pub async fn run() {
-    let started = Instant::now();
+    let mut trying_since: Option<Instant> = None;
     let mut back = false;
     let mut said_kill = false;
     loop {
-        tokio::time::sleep(BEAT_EVERY).await;
+        tokio::time::sleep(crate::timing::now().beat).await;
         let Some(cluster) = crate::cluster::current().await else {
             release_watchdog();
             continue;
@@ -431,14 +431,19 @@ pub async fn run() {
         // Only a cluster that has a store has anything to guard.
         let mark = cluster.get("store/shared").await.and_then(|m| m.as_str().map(str::to_string));
         if mark.is_some() || !running.is_empty() {
+            // The limit counts from the first time this node had a beat to
+            // write, not from when its API started: a node that ran for an
+            // hour before its cluster got a store has not been failing to
+            // reach it for an hour.
+            trying_since.get_or_insert_with(Instant::now);
             let store = crate::shared::dir();
             let me = cluster.id();
             look_at_the_others(&store, cluster.status().members.iter().map(|m| m.id).filter(|id| *id != me).collect());
             round_at_the_store(store, me, cluster.addr().to_string(), mark);
         }
 
-        let since_beat = LAST_WRITTEN.lock().unwrap().unwrap_or(started).elapsed();
-        match verdict(running.len(), since_beat) {
+        let since_beat = LAST_WRITTEN.lock().unwrap().or(trying_since).map(|at| at.elapsed()).unwrap_or_default();
+        match verdict(running.len(), since_beat, crate::timing::now().own_limit) {
             Verdict::Idle => {
                 release_watchdog();
                 said_kill = false;
@@ -518,8 +523,9 @@ mod tests {
         // Node 1 keeps writing; node 2 has not moved since first seen.
         assert_eq!(watch.still_for(1, at(12)), Some(Duration::from_secs(2)));
         assert_eq!(watch.still_for(2, at(12)), Some(Duration::from_secs(12)));
-        assert!(watch.still_for(2, at(44)).unwrap() < TAKE_AFTER);
-        assert!(watch.still_for(2, at(45)).unwrap() >= TAKE_AFTER);
+        let take_after = crate::timing::Times::of(crate::timing::Profile::Normal).take_after;
+        assert!(watch.still_for(2, at(44)).unwrap() < take_after);
+        assert!(watch.still_for(2, at(45)).unwrap() >= take_after);
         // It writes again: the count starts over.
         watch.note(&beats(12, 11), at(50));
         assert_eq!(watch.still_for(2, at(52)), Some(Duration::from_secs(2)));
@@ -529,13 +535,14 @@ mod tests {
 
     #[test]
     fn a_node_kills_its_machines_before_anyone_may_take_them() {
-        assert_eq!(verdict(0, Duration::from_secs(500)), Verdict::Idle);
-        assert_eq!(verdict(2, Duration::from_secs(4)), Verdict::Guarding);
+        let limit = Duration::from_secs(20);
+        assert_eq!(verdict(0, Duration::from_secs(500), limit), Verdict::Idle);
+        assert_eq!(verdict(2, Duration::from_secs(4), limit), Verdict::Guarding);
         // An API just restarted, machines running, no beat written yet.
-        assert_eq!(verdict(2, Duration::from_secs(5)), Verdict::Guarding);
-        assert_eq!(verdict(2, OWN_LIMIT), Verdict::Kill);
-        // The order the whole thing rests on.
-        assert!(OWN_LIMIT + BEAT_EVERY * 2 < TAKE_AFTER);
-        assert!(Duration::from_secs(WATCHDOG_SECS as u64) + BEAT_EVERY * 2 <= TAKE_AFTER);
+        assert_eq!(verdict(2, Duration::from_secs(5), limit), Verdict::Guarding);
+        assert_eq!(verdict(2, limit, limit), Verdict::Kill);
+        // A shorter limit kills sooner. The order the whole thing rests on
+        // is checked with the profiles, in `timing`.
+        assert_eq!(verdict(2, Duration::from_secs(16), Duration::from_secs(15)), Verdict::Kill);
     }
 }

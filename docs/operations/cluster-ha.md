@@ -68,14 +68,16 @@ lease-time=30
 grace-time=30
 ```
 
-Do not go below 30. A node kills its own machines after 20 seconds without
-reaching the store, and the lease has to be comfortably longer than a brief
-network stall. Other NFS servers have their own setting for this.
+Do not go below 30 with the default timing. A node kills its own machines
+after 20 seconds without reaching the store, and the lease has to be longer
+than that and comfortably longer than a brief network stall. With the Fast
+timing (see "Choosing how fast it acts") that limit is 15 seconds and the
+lease can be 20. Other NFS servers have their own setting for this.
 
 Restarting the server with machines running was tested: the nodes missed the
 store for about 10 seconds and nothing was touched. A server that takes more
 than 20 seconds to come back will make every node kill its machines from the
-store.
+store (15 seconds with the Fast timing, 40 with Patient).
 
 ## 3. A watchdog on every node
 
@@ -129,6 +131,45 @@ The node that takes a machine does not start it until it has seen for itself
 that the old node is gone from the store, or that node answers and says it
 is not running it. Under all of that, `caiman-vmm` takes a lock on the image,
 and a second one is refused.
+
+## Choosing how fast it acts
+
+Three times decide how soon a machine comes back and how much trouble the
+cluster rides out without acting. They come as a profile, one for the whole
+cluster:
+
+| Profile | A node without the store kills its machines after | A hung node is restarted after | A silent node's machines are taken after |
+|---|---|---|---|
+| Patient | 40 s | 60 s | 90 s |
+| Normal (default) | 20 s | 30 s | 45 s |
+| Fast | 15 s | 20 s | 30 s |
+
+Choose it in Havana, on the **Nodes** page, or:
+
+```
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"profile":"fast"}' http://NODE:8765/api/cluster/timing
+```
+
+Two things to know before choosing Fast.
+
+The first column is also how long your shared store may stall before every
+node kills its machines. An NFS server that takes 15 s to restart or fail
+over costs you all the machines on the store with Fast, and none with
+Normal. Measure your store before you shorten this.
+
+An NFS server keeps the locks of a dead node until its lease runs out
+(90 s by default on Linux). A machine cannot start on another node before
+that, whatever the profile says: the cluster keeps trying until the server
+lets go. For the profile to be what decides, set the server's lease below
+the last column: 30 s for Normal, 20 s for Fast.
+
+A change takes effect in two steps, because two nodes on different times
+could both run the same machine. First every node applies the careful side
+of both profiles: the shorter limits for itself, the longer wait before it
+takes from others. When every member has seen the change, the new profile
+is applied whole. A member that is down holds the change at the careful
+step until it returns; choosing the profile in use again drops the change.
 
 ## Reading what happened
 
