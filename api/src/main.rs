@@ -33,6 +33,7 @@ mod guard;
 mod monitor;
 mod registry;
 mod shared;
+mod timing;
 mod vmnet;
 mod ui;
 
@@ -529,6 +530,8 @@ async fn main() {
         tokio::spawn(registry::run());
         // What happened, written where every node can read it.
         tokio::spawn(events::run());
+        // The cluster's times, before the guard acts on them.
+        tokio::spawn(timing::run());
         // A machine whose monitor died on a healthy node is started again.
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
@@ -557,6 +560,7 @@ async fn main() {
             .route("/api/cluster/members",            get(cluster::members))
             .route("/api/cluster/storage",            get(shared::status))
             .route("/api/events",                     get(events::list))
+            .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
             .route("/api/cluster/token",              get(cluster::join_token))
