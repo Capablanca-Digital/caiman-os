@@ -6,6 +6,7 @@
 pub mod net;
 pub mod node;
 pub mod store;
+pub mod tls;
 pub mod types;
 
 pub use node::{Cluster, Member, Status};

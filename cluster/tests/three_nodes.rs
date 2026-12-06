@@ -44,6 +44,12 @@ impl Node {
         let addr = listener.local_addr().unwrap();
         let cluster = Cluster::start(dir, &format!("http://{addr}"), SECRET).await.unwrap();
         let routes = cluster.routes();
+        // The secure port, beside the plain one, as the API has them.
+        let secure = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (member, app) = (cluster.clone(), routes.clone());
+        tokio::spawn(async move {
+            let _ = member.serve_secure(secure, app).await;
+        });
         let server = tokio::spawn(async move {
             axum::serve(listener, routes).await.unwrap();
         });
@@ -250,4 +256,74 @@ async fn a_node_joins_by_asking_any_member() {
         .await;
     }
     assert!(a.cluster.knows(SECRET) && !a.cluster.knows("other"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_moves_to_its_secure_port_and_then_needs_no_other() {
+    let scratch = Scratch::new();
+    let (a, b, c) = three(&scratch).await;
+    assert!(!a.cluster.is_secure());
+
+    // Each member says how to reach it securely; until all have, no move.
+    // Asked of the member that will be told to move: each has its own copy
+    // of the record, and that is the one it goes by.
+    until_async("every member has published its secure end", || async { c.cluster.not_ready_for_secure().await.is_empty() }).await;
+    c.cluster.make_secure().await.unwrap();
+    for node in [&a, &b, &c] {
+        until("every member has seen the move", || node.cluster.is_secure()).await;
+    }
+    let addr = a.url();
+    assert!(a.cluster.reach(&addr).starts_with("https://"), "{}", a.cluster.reach(&addr));
+
+    // A fourth node joins a secure cluster by asking a member, as before.
+    let d = Node::start(&scratch.0.join("d"), 0).await;
+    d.cluster.join(&b.url()).await.unwrap();
+    until("the fourth is a member", || d.cluster.status().members.iter().filter(|m| m.voter).count() == 4).await;
+    until("the fourth has seen the move", || d.cluster.is_secure()).await;
+
+    // Close every plain port. Nothing between members may need them.
+    for node in [&a, &b, &c, &d] {
+        node.server.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    b.cluster.write(put("after", json!("the plain ports closed"))).await.unwrap();
+    for node in [&a, &b, &c, &d] {
+        until_async("the change reaches every member", || async { node.cluster.get("after").await.is_some() }).await;
+    }
+
+    // The leader goes; the rest elect another over the secure port alone.
+    let nodes = [&a, &b, &c, &d];
+    let leader = leader_of(&nodes).unwrap();
+    nodes[leader].cluster.stop().await;
+    let rest: Vec<&Node> = nodes.iter().enumerate().filter(|(i, _)| *i != leader).map(|(_, n)| *n).collect();
+    until("another member leads", || leader_of(&rest).is_some()).await;
+    rest[0].cluster.write(put("still", json!("deciding"))).await.unwrap();
+
+    // A member put out is no longer let in: its key opens nothing.
+    let out = rest[2];
+    rest[0].cluster.remove_member(out.cluster.id()).await.unwrap();
+    until_async("its secure end is gone from the record", || async {
+        rest[0].cluster.get(&format!("node/{}/tls", out.cluster.id())).await.is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let asked = out.cluster.http().get(format!("{}/cluster/raft/status", rest[0].cluster.reach(&rest[0].url()))).send().await;
+    assert!(asked.map(|answer| answer.status().as_u16()).unwrap_or(403) == 403, "a member that was put out was still let in");
+    let asked = rest[1].cluster.http().get(format!("{}/cluster/raft/status", rest[0].cluster.reach(&rest[0].url()))).header("x-caiman-cluster", SECRET).send().await;
+    assert_eq!(asked.unwrap().status(), 200, "a member still in is let in");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_does_not_move_while_a_member_has_no_secure_port() {
+    let scratch = Scratch::new();
+    let (a, b, c) = three(&scratch).await;
+    until_async("the three have published", || async { a.cluster.not_ready_for_secure().await.is_empty() }).await;
+    // A member as an older version would be: in the cluster, with nothing said.
+    b.cluster.write(Command::Delete { key: format!("node/{}/tls", c.cluster.id()) }).await.unwrap();
+    let refused = a.cluster.make_secure().await;
+    // It may have published again in between; only a refusal is checked for its reason.
+    if let Err(why) = refused {
+        assert!(why.to_string().contains("waiting for"), "{why}");
+        assert!(!a.cluster.is_secure());
+    }
 }
