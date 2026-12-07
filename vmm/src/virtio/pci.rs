@@ -132,7 +132,18 @@ impl VirtioPciDevice {
         copy_from(&r, offset, data);
     }
 
+    /// DIAGNOSTIC BUILD, NOT FOR MERGING: with /etc/caiman/net-provoke present
+    /// the vCPU is held 300 µs after it writes the low half of a queue's
+    /// "available" address, so that the data plane surely looks at the queue
+    /// before the high half arrives.
     fn common_write(&mut self, offset: usize, data: &[u8]) {
+        self.common_write_for_real(offset, data);
+        if offset == 0x28 && std::path::Path::new("/etc/caiman/net-provoke").exists() {
+            std::thread::sleep(std::time::Duration::from_micros(300));
+        }
+    }
+
+    fn common_write_for_real(&mut self, offset: usize, data: &[u8]) {
         let val = le_value(data);
         let mut st = self.state.lock().unwrap();
         match offset {
