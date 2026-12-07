@@ -88,6 +88,14 @@ impl NetState {
         }
     }
 
+    /// Whether the driver has finished setting the device up (DRIVER_OK)
+    /// and has not asked for a reset or reported a failure since.
+    pub fn driver_is_ready(&self) -> bool {
+        const DRIVER_OK: u32 = 0x04;
+        const FAILED: u32 = 0x80;
+        self.status & DRIVER_OK != 0 && self.status & FAILED == 0
+    }
+
     /// Handle MMIO read from the guest
     pub fn mmio_read(&self, offset: u64) -> u32 {
         match offset {
@@ -282,6 +290,14 @@ fn dataplane_loop(
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
 
     loop {
+        // Nothing is done for a driver that has not finished: until it
+        // says DRIVER_OK its queues are not ours to look at. Frames that
+        // arrive meanwhile wait in the TAP.
+        if !state.lock().unwrap().driver_is_ready() {
+            std::thread::sleep(std::time::Duration::from_micros(500));
+            continue;
+        }
+
         // -- TX: drain guest TX queue -> TAP -------------------------------
         {
             let mut st = state.lock().unwrap();
@@ -337,6 +353,57 @@ mod tests {
 
     fn wbuf(addr: u64, len: u32) -> Descriptor {
         Descriptor { addr, len, flags: VIRTQ_DESC_F_WRITE, next: 0 }
+    }
+
+    /// What hung a node of the lab at boot. With more than 4 GiB a guest
+    /// may put a ring above 4 GiB and gives its address in two writes. The
+    /// data plane, which looks at the queues all the time, could look
+    /// between the two: at the low half alone, an address with anything in
+    /// it. It took what it read there for buffers to send, and from then on
+    /// was out of step with the real ring, handing the guest back buffers
+    /// the guest had never given ("id 0 is not a head").
+    #[test]
+    fn a_queue_half_configured_is_not_looked_at() {
+        use crate::kvm::memory::GuestMemory;
+        let mem = GuestMemory::alloc(8192, false).unwrap();
+        let (desc, avail, used) = (0x1_0000_1000u64, 0x1_0000_3000u64, 0x1_0000_5000u64);
+        // Where the low half of the available ring's address points, there
+        // is something else: here, a 7 where the ring's index would be.
+        mem.write_slice(&7u16.to_le_bytes(), (avail & 0xFFFF_FFFF) + 2).unwrap();
+
+        let mut q = Virtqueue::new(256);
+        q.desc_table = desc;
+        q.avail_ring = avail & 0xFFFF_FFFF; // the low half has arrived, the high half has not
+        assert_eq!(q.next_avail(&mem), None, "looked at a queue the driver was still setting up");
+
+        // The driver finishes. Its real ring is empty.
+        q.avail_ring = avail;
+        q.set_used_ring_addr(used);
+        q.ready = true;
+        assert_eq!(q.next_avail(&mem), None, "out of step with the real ring");
+        // And a buffer the driver then gives is the one handed back.
+        mem.write_slice(&5u16.to_le_bytes(), avail + 4).unwrap(); // ring[0] = descriptor 5
+        mem.write_slice(&1u16.to_le_bytes(), avail + 2).unwrap(); // idx = 1
+        assert_eq!(q.next_avail(&mem), Some(5));
+        assert!(q.add_used(&mem, 5, 0));
+        assert_eq!(mem.read_slice(used + 2, 2).unwrap(), 1u16.to_le_bytes());
+        assert_eq!(mem.read_slice(used + 4, 4).unwrap(), 5u32.to_le_bytes());
+        assert_eq!(q.next_avail(&mem), None);
+    }
+
+    #[test]
+    fn nothing_is_done_until_the_driver_says_it_is_ready() {
+        let mut st = NetState::new([2, 0, 0, 0, 0, 1]);
+        assert!(!st.driver_is_ready());
+        st.set_status(0x03); // ACKNOWLEDGE | DRIVER
+        assert!(!st.driver_is_ready());
+        st.set_status(0x0F); // ... FEATURES_OK | DRIVER_OK
+        assert!(st.driver_is_ready());
+        st.set_status(0x8F); // FAILED
+        assert!(!st.driver_is_ready());
+        st.set_status(0); // reset
+        assert!(!st.driver_is_ready());
+        assert!(!st.queues[1].ready);
     }
 
     #[test]
