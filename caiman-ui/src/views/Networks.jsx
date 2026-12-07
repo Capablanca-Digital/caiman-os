@@ -8,13 +8,17 @@ import { getActiveCluster, decodeTokenInfo } from '../components/clusters/Cluste
 export default function Networks() {
   const { isLive, showToast } = useApp()
   const [got, setGot] = useState(null)
+  const [inner, setInner] = useState(null)
   const [form, setForm] = useState({ name: '', vlan: '', cidr: '', gateway: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
 
-  const ask = async () => { const d = await clusterFetch('/api/networks'); if (d) setGot(d) }
+  const ask = async () => {
+    const d = await clusterFetch('/api/networks'); if (d) setGot(d)
+    const o = await clusterFetch('/api/cluster/overlay'); if (o) setInner(o)
+  }
   useEffect(() => {
     if (!isLive) return
     ask()
@@ -57,10 +61,14 @@ export default function Networks() {
   const networks = got?.networks || []
 
   let summary
+  const innerNodes = inner?.nodes || []
+  const joined = !!inner?.on && innerNodes.length > 1
+  const reaching = innerNodes.filter(n => n.overlay?.state === 'up')
+  const notReaching = innerNodes.filter(n => n.overlay?.state !== 'up')
   if (!isLive) summary = 'No node connected.'
   else if (!got) summary = 'Asking the node.'
-  else if (networks.length === 0) summary = 'Every virtual machine is on its node’s own network, behind NAT.'
-  else summary = `${networks.length} ${networks.length === 1 ? 'network' : 'networks'} of the site, besides each node’s own behind NAT.`
+  else if (networks.length === 0) summary = joined ? 'Every virtual machine is on the cluster’s internal network, behind NAT.' : 'Every virtual machine is on its node’s own network, behind NAT.'
+  else summary = `${networks.length} ${networks.length === 1 ? 'network' : 'networks'} of the site, besides ${joined ? 'the cluster’s internal one' : 'each node’s own'} behind NAT.`
 
   return (
     <div className="nw">
@@ -75,6 +83,26 @@ export default function Networks() {
           The node you are signed in to has no bridge named <code>{got.bridge}</code>, so it cannot put a virtual machine on
           any of these. The bridge is made in the node's own network set-up, with its physical interface in it.
         </p>
+      )}
+
+      {joined && (
+        <div className="nw-panel">
+          <table>
+            <thead><tr><th>Internal network</th><th>Range</th><th>Gateway</th><th>Between nodes</th><th>Nodes it reaches</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">default</th>
+                <td>{inner.network}</td>
+                <td>{inner.gateway}<small>The same on every node. Each machine goes out through the node it is on.</small></td>
+                <td>VXLAN tunnel, not encrypted<small>New machines use frames of {inner.guest_mtu} bytes.</small></td>
+                <td>
+                  {reaching.length ? reaching.map(n => n.name).join(', ') : 'none'}
+                  {notReaching.map(n => <small key={n.id}>Not {n.name}{n.overlay?.why ? `: ${n.overlay.why}` : ''}</small>)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       )}
 
       {networks.length > 0 && (

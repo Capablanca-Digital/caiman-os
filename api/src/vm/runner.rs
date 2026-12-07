@@ -557,6 +557,9 @@ async fn spawn_reserved(
                 hostname:      super::seed::hostname_from(&req.name),
                 mac:           mac.clone(),
                 net:           super::seed::parse_ip_config(&ip_config),
+                // On the internal network of a cluster a frame has to fit
+                // in the tunnel between nodes.
+                mtu:           if external.is_none() { crate::overlay::guest_mtu() } else { None },
                 root_password: req.root_password.clone(),
                 ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
             })?;
@@ -588,8 +591,9 @@ async fn spawn_reserved(
 
     let pid = child.id().unwrap_or(0);
     info!("VM {} started: pid={} name={} tap={} net={}", id, pid, req.name, tap_name, net_mode);
-    if let Some((_, attach)) = &external {
-        crate::networks::announce(&mac, attach.vlan);
+    match &external {
+        Some((_, attach)) => crate::networks::announce(&mac, attach.vlan),
+        None => crate::overlay::announce(&mac),
     }
 
     state.status     = VmStatus::Active;
@@ -719,6 +723,9 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     if state.network.is_some() {
         // It may have come from another node: the site's switches are told.
         crate::networks::announce(&state.mac, state.vlan);
+    } else {
+        // And so are the other nodes, for a machine of the internal network.
+        crate::overlay::announce(&state.mac);
     }
 
     state.status      = VmStatus::Active;

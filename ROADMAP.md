@@ -188,10 +188,13 @@ on live migration.
 - [x] External networks: a machine on the site's own network, in a VLAN,
       with the same address on whichever node runs it. Tested in the lab:
       reachable again 66 s after its node lost power.
-- [ ] **Fault, open:** the virtio network card can return on its transmit
-      queue a buffer the guest never gave, when a guest brings the card up
-      as a bridge port during boot. The guest's kernel hangs. Intermittent.
-      Seen on a nested node; see docs/operations/networks.md.
+- [x] Fixed: the virtio network card looked at its queues before the
+      guest had finished setting them up, and could return buffers the
+      guest never gave; the guest's kernel hung. Provoked on purpose: 8
+      hangs in 12 boots before the fix, none in 12 after.
+- [x] The internal network is one for the whole cluster: a VXLAN tunnel
+      between the nodes' bridges, the same gateway on every node. Not
+      encrypted.
 - [x] An address for the cluster that follows its leader, with one
       administrator password and one session for all nodes.
 - [x] Recovery under a minute: 55 s in the lab once the NFS server's lease

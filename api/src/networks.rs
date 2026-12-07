@@ -211,6 +211,13 @@ pub fn announce(mac: &str, vlan: Option<u16>) {
     }
 }
 
+/// The same, through one interface: `mac` is on this side of it.
+pub fn tell_where(mac: &str, interface: &str) -> std::io::Result<()> {
+    let bytes: Vec<u8> = mac.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    let Ok(mac) = <[u8; 6]>::try_from(&bytes[..]) else { return Ok(()) };
+    send_on(interface, &presence_frame(mac, None))
+}
+
 /// A reverse-ARP request from `mac` to everyone: it carries no address and
 /// asks for nothing anyone answers, but every switch that sees it learns
 /// which way `mac` lies.

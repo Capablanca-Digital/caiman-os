@@ -182,6 +182,10 @@ fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
         option(OPT_ROUTER, &SERVER.octets());
         let dns: Vec<u8> = NAMESERVERS.iter().flat_map(|a| a.octets()).collect();
         option(OPT_DNS, &dns);
+        // Interface MTU (option 26), where frames have to fit a tunnel.
+        if let Some(mtu) = crate::overlay::guest_mtu() {
+            option(26, &mtu.to_be_bytes());
+        }
     }
     reply.push(OPT_END);
     reply.resize(reply.len().max(300), 0); // the minimum some clients insist on

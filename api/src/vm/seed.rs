@@ -26,6 +26,8 @@ pub struct SeedSpec {
     pub mac: String,
     /// Address and gateway assigned by CNI; `None` leaves the card on DHCP.
     pub net: Option<StaticNet>,
+    /// The frame size the card is told to use; `None` leaves the guest's own.
+    pub mtu: Option<u16>,
     pub root_password: Option<String>,
     pub ssh_keys: Vec<String>,
 }
@@ -116,6 +118,9 @@ pub fn network_config(spec: &SeedSpec) -> String {
             nic.insert("dhcp4".into(), json!(true));
         }
     }
+    if let Some(mtu) = spec.mtu {
+        nic.insert("mtu".into(), json!(mtu));
+    }
     render(&json!({ "version": 2, "ethernets": { "nic0": nic } }))
 }
 
@@ -155,6 +160,7 @@ mod tests {
             instance_id: "vm-1a2b3c4d".into(),
             hostname: "web-01".into(),
             mac: "02:aa:bb:00:1a:2b".into(),
+            mtu: None,
             net: Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()) }),
             root_password: Some("s3cret".into()),
             ssh_keys: vec!["ssh-ed25519 AAAA user@host".into()],
@@ -164,6 +170,14 @@ mod tests {
     fn parse_cloud_config(text: &str) -> Value {
         let body = text.strip_prefix("#cloud-config\n").expect("cloud-config header");
         serde_json::from_str(body).unwrap()
+    }
+
+    #[test]
+    fn a_frame_size_is_told_only_when_there_is_one_to_tell() {
+        let told: Value = serde_json::from_str(&network_config(&SeedSpec { mtu: Some(1450), ..spec() })).unwrap();
+        assert_eq!(told["ethernets"]["nic0"]["mtu"], 1450);
+        let untold: Value = serde_json::from_str(&network_config(&spec())).unwrap();
+        assert!(untold["ethernets"]["nic0"].get("mtu").is_none());
     }
 
     #[test]
