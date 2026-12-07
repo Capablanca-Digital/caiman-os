@@ -129,32 +129,6 @@ mkdir -p \
 chmod 755 "$RUN_DIR"
 ok "Directories created under /var/lib/caiman and /var/run/caiman"
 
-# ── 5. Kernel module (caiman_net.ko) ──────────────────────────────────────
-step "Building caiman_net kernel module"
-
-KMOD_DIR="$INSTALL_DIR/kmod"
-mkdir -p "$KMOD_DIR"
-
-# Try to download pre-built kmod first
-KMOD_URL="https://github.com/teampmladv/caiman-os/releases/download/v${CAIMAN_VERSION}/caiman_net-$(uname -r).ko"
-if curl -fsSL -o "$KMOD_DIR/caiman_net.ko" "$KMOD_URL" 2>/dev/null; then
-    ok "Downloaded pre-built caiman_net.ko for kernel $(uname -r)"
-else
-    warn "Pre-built kmod not found for $(uname -r) — will build from source"
-    # Build is done separately via: make build-kmod
-    # For now, skip and continue without XDP acceleration
-    warn "XDP acceleration disabled — run 'make build-kmod' separately"
-fi
-
-# Load module if built
-if [[ -f "$KMOD_DIR/caiman_net.ko" ]]; then
-    if insmod "$KMOD_DIR/caiman_net.ko" 2>/dev/null; then
-        ok "caiman_net.ko loaded (XDP acceleration active)"
-    else
-        warn "caiman_net.ko failed to load — continuing without XDP"
-    fi
-fi
-
 # ── 6. Network bridge setup ───────────────────────────────────────────────
 step "Setting up network bridge (caiman0)"
 
@@ -276,6 +250,4 @@ echo -e "  curl -X POST http://localhost:8765/api/vms \\"
 echo -e "    -H 'Content-Type: application/json' \\"
 echo -e "    -d '{\"name\":\"vm-01\",\"cpus\":2,\"memMib\":512,\"kernel\":\"/var/lib/caiman/vmlinuz\"}'"
 echo
-echo -e "  ${DIM}Kernel module (XDP acceleration):${NC}"
-echo -e "  make build-kmod   # builds caiman_net.ko for $(uname -r)"
 echo -e "${BRT}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"

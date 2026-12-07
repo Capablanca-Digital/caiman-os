@@ -94,7 +94,7 @@ async fn take_off(ip: Ipv4Addr, interface: &str) {
 
 /// Tell the network that the address is here now: an unsolicited ARP, which
 /// makes switches and neighbours forget where it was.
-fn tell_the_neighbours(ip: Ipv4Addr, interface: &str) -> std::io::Result<()> {
+pub(crate) fn tell_the_neighbours(ip: Ipv4Addr, interface: &str) -> std::io::Result<()> {
     let mac_text = std::fs::read_to_string(format!("/sys/class/net/{interface}/address"))?;
     let mac: Vec<u8> = mac_text.trim().split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
     if mac.len() != 6 || mac.iter().all(|b| *b == 0) {

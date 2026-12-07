@@ -2,10 +2,12 @@
 
 A virtual machine goes on one of two kinds of network.
 
-**Its node's own, behind NAT.** The default. The machine reaches the
-outside through its node and nothing outside reaches it. Two machines on
-different nodes do not see each other. Good for a machine that only makes
-connections; no use for a server.
+**The internal network, behind NAT.** The default. The machine reaches
+the outside through the node it is on and nothing outside reaches it. In a
+cluster this is one network for all the nodes: machines on different nodes
+see each other, and a machine keeps its address and its neighbours when it
+moves or is recovered elsewhere. Good for machines that talk to each other
+and make connections out; no use for a server others must reach.
 
 **An external network.** One of your site's networks, as a port group is
 elsewhere. The machine has an address of its own on it, is reached from
@@ -44,22 +46,12 @@ A bridge with another name: start the API with
 
 ### A node that is itself a Caimán virtual machine
 
-A lab made of nodes that run as virtual machines on Caimán must not make
-the bridge at boot. The virtio network card Caimán gives a guest can hand
-back, on its transmit queue, a buffer the guest never gave it, when the
-guest brings the card up as a port of a bridge during boot. Linux then
-marks the queue broken and spins in `virtnet_open` for ever
-(`virtio_net virtio1: output.0:id 0 is not a head!`, then soft lockups in
-`systemd-network`). It does not happen at every boot. It was seen on a
-Debian 12 node, kernel 6.1, and it is a fault in Caimán's monitor, still
-open.
-
-Until it is fixed, let such a node boot with its address on the interface
-and make the bridge once the network is up: keep the bridge's netplan file
-out of `/etc/netplan`, and have a service that runs after
-`network-online.target` and before `caiman-api.service` copy it to
-`/run/netplan` and run `netplan apply`. A node on a physical server, with a
-physical card, is not affected.
+Versions before the fix of 2026-12-07 could hang such a node at boot when
+it made the bridge then (`virtio_net virtio1: output.0:id 0 is not a
+head!`, then soft lockups in `systemd-network`). The monitor looked at the
+network card's queues before the guest had finished setting them up. It is
+fixed; a node made of a virtual machine can have its bridge at boot like
+any other.
 
 The Networks page of the console says which nodes can carry each network.
 A machine on an external network is created, moved and recovered only to
@@ -93,6 +85,31 @@ After a move or a recovery the new node announces the machine's hardware
 address through the bridge's physical ports, in its VLAN, so that your
 switches send its traffic to the new place at once and not when their
 tables expire.
+
+## The internal network between nodes
+
+On a node alone the internal network is a bridge, `caiman0`, with the node
+as gateway. In a cluster every node joins its bridge to the others' with a
+VXLAN tunnel over the cluster's network, and keeps the list of far ends as
+members come and go. There is nothing to set up.
+
+- **The gateway is the same on every node**, address and hardware address,
+  and never crosses the tunnel. A machine goes out through the node it is
+  on, so losing another node does not cut it off.
+- **UDP port 4789 between the nodes** has to be open. Each node takes
+  packets on it from members only.
+- **Frame size.** The tunnel adds 50 bytes. New machines on this network
+  are given an MTU of 1450 (by cloud-init, or by DHCP). Machines made
+  before keep 1500: between nodes the kernel tells them to send smaller
+  (TCP adapts by itself) or splits the packet in two.
+- **Not encrypted.** What two machines on different nodes say to each other
+  crosses the cluster's network as they sent it. Keep that network to the
+  nodes.
+- **Turning it off:** start the API with `CAIMAN_OVERLAY=off` on every
+  node. Each node's machines are then alone again.
+
+`GET /api/cluster/overlay` and the Networks page say which nodes the
+network reaches, and why not for one that it does not.
 
 ## Limits
 
