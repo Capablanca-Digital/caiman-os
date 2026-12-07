@@ -288,6 +288,10 @@ fn dataplane_loop(
     let mut tx_buf = vec![0u8; 2048];
 
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
+    let spin = std::path::Path::new("/etc/caiman/net-spin").exists();
+    if spin {
+        info!("virtio-net: DIAGNOSTIC: looking at the queues without pause");
+    }
 
     loop {
         // Nothing is done for a driver that has not finished: until it
@@ -341,8 +345,14 @@ fn dataplane_loop(
             }
         }
 
-        // Brief yield to avoid 100% CPU on empty queues
-        std::thread::sleep(std::time::Duration::from_micros(100));
+        // DIAGNOSTIC BUILD, NOT FOR MERGING: with /etc/caiman/net-spin present the
+        // data plane does not sleep between looks at the queues, so that it
+        // looks between any two writes the driver makes.
+        if spin {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_micros(100));
+        }
     }
 }
 
