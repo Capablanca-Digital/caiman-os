@@ -189,7 +189,9 @@ async fn when_the_leader_dies_another_takes_over_and_it_catches_up_on_return() {
     let new_leader = [&b, &c][leader_of(&[&b, &c]).unwrap()];
     assert_ne!(new_leader.cluster.id(), old_leader);
     assert_eq!(new_leader.cluster.get("before").await, Some(json!(true)), "nothing confirmed is lost");
-    b.cluster.write(put("during", json!(true))).await.unwrap();
+    // Asked of a member that may not have heard yet who leads now: it is
+    // told to try again, and does.
+    until_async("the two that are left decide", || async { b.cluster.write(put("during", json!(true))).await.is_ok() }).await;
 
     // Back from the same disk, at the same address.
     let a = Node::start(&dir, port).await;
