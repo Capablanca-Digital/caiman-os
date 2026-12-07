@@ -42,6 +42,25 @@ hangs from has to carry those VLANs tagged.
 A bridge with another name: start the API with
 `CAIMAN_EXTERNAL_BRIDGE=name`.
 
+### A node that is itself a Caimán virtual machine
+
+A lab made of nodes that run as virtual machines on Caimán must not make
+the bridge at boot. The virtio network card Caimán gives a guest can hand
+back, on its transmit queue, a buffer the guest never gave it, when the
+guest brings the card up as a port of a bridge during boot. Linux then
+marks the queue broken and spins in `virtnet_open` for ever
+(`virtio_net virtio1: output.0:id 0 is not a head!`, then soft lockups in
+`systemd-network`). It does not happen at every boot. It was seen on a
+Debian 12 node, kernel 6.1, and it is a fault in Caimán's monitor, still
+open.
+
+Until it is fixed, let such a node boot with its address on the interface
+and make the bridge once the network is up: keep the bridge's netplan file
+out of `/etc/netplan`, and have a service that runs after
+`network-online.target` and before `caiman-api.service` copy it to
+`/run/netplan` and run `netplan apply`. A node on a physical server, with a
+physical card, is not affected.
+
 The Networks page of the console says which nodes can carry each network.
 A machine on an external network is created, moved and recovered only to
 nodes that can.
