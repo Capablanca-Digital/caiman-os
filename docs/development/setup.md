@@ -33,16 +33,6 @@ cargo build --release --workspace
 cargo build --release -p caiman-vmm
 cargo build --release -p caiman-api
 
-# Build eBPF programs
-clang -O2 -g -target bpf \
-    -I/usr/include/x86_64-linux-gnu \
-    -c kernel/ebpf/xdp_vm_router.c \
-    -o kernel/ebpf/xdp_vm_router.o
-
-# Build kernel module
-make -C /lib/modules/$(uname -r)/build \
-    M=$PWD/kernel/caiman_net modules
-
 # Build the UI
 cd ui && npm ci && npm run build && cd ..
 ```
@@ -98,7 +88,6 @@ caiman-os/
 │       ├── virtio/     virtio devices (net, blk, queue, tap)
 │       ├── device/     serial console (16550A)
 │       ├── ebpf/       BPF map helpers
-│       └── netlink_ctrl.rs  caiman_net.ko integration
 │
 ├── api/                REST API + WebSocket
 │   └── src/
@@ -122,9 +111,6 @@ caiman-os/
 ├── cli/                Terminal CLI
 ├── gpu/                GPU/MIG support
 │
-├── kernel/
-│   ├── caiman_net/     C kernel module + XDP
-│   └── ebpf/           XDP programs (clang → BPF bytecode)
 │
 ├── ui/                 React dashboard
 │   └── src/

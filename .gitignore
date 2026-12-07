@@ -12,7 +12,6 @@ target/
 *.symvers
 *.order
 .tmp_versions/
-kernel/caiman_net/*.o
 kernel/ebpf/*.o
 microseg/ebpf/*.o
 Module.symvers

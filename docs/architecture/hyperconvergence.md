@@ -68,24 +68,13 @@ Storage backends supported:
 - **NFS v4.1** — pNFS with parallel data paths
 - **vVols** — storage-policy-based management
 
-### Networking layer — caiman_net.ko + XDP
+### Networking layer
 
-The kernel module `caiman_net.ko` attaches an XDP program to the uplink NIC. It routes VM traffic at XDP native hook before the kernel network stack — zero-copy, zero-overhead:
-
-```
-NIC hardware → XDP hook (caiman_net.ko) → TAP fd (VM interface)
-                   │
-                   ├── lookup mac_to_ifindex[dst_mac]  (~8µs)
-                   ├── check policy_map[{src,dst}]     (~5µs micro-seg)
-                   └── XDP_REDIRECT → zero-copy to TAP
-```
-
-Without Caimán's XDP module, traffic goes through:
-```
-NIC → driver → socket buffer → netfilter → bridge → TAP  (~100µs)
-```
-
-The 12× latency improvement comes entirely from bypassing the kernel network stack.
+Machines are connected through the Linux bridge of their node: NAT for the
+internal network, VLANs for the site's networks, and a VXLAN tunnel that
+makes the internal network one for the whole cluster. There is no kernel
+module of Caimán's. Network latency has not been measured; earlier versions
+of this page gave figures for an XDP module that never worked.
 
 ---
 
@@ -115,7 +104,7 @@ Nutanix invented the term "hyperconverged infrastructure" in 2011. Caimán OS is
 | Annual license | $0 | $8K–$15K per socket |
 | VMM | Direct KVM | QEMU/KVM |
 | Storage | VSAN (NVMe-oF) | Nutanix DSF (iSCSI-based) |
-| Network | XDP native | OVS + Flow |
+| Network | Linux bridge, VXLAN between nodes | OVS + Flow |
 | AI integration | MCP server | None |
 | Source available | Apache 2.0 | Proprietary |
 
@@ -127,7 +116,7 @@ Proxmox is the closest open-source alternative — also free, also KVM-based. Ke
 |-----------|-----------|-----------|
 | VMM | Direct KVM (no QEMU) | QEMU/KVM |
 | Distributed storage | VSAN built-in | Ceph (separate cluster) |
-| Network latency | 8µs (XDP) | ~100µs (Linux bridge) |
+| Network | Linux bridge, VXLAN between nodes; not measured | Linux bridge, SDN zones |
 | Resource scheduler | σ-balancer DRS | Basic (no auto-balance) |
 | Live migration | <200ms | ~2–10s |
 | AI integration | MCP server | None |

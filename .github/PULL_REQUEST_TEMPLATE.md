@@ -14,10 +14,9 @@
 
 ## Subsistemas afectados
 
-- [ ] `kernel/caiman_net` — módulo kernel + XDP
 - [ ] `vmm` — VMM Rust (KVM directo, sin QEMU)
 - [ ] `cni` — plugin CNI
-- [ ] `microseg` — micro-segmentación XDP
+- [ ] `microseg` — micro-segmentación
 - [ ] `drs` — Distributed Resource Scheduler
 - [ ] `storage` — VSAN / vVols
 - [ ] `livemig` — live migration
@@ -36,7 +35,7 @@
 - [ ] CHANGELOG actualizado (si es feature o fix)
 - [ ] No hay secretos ni credenciales en el código
 - [ ] El módulo kernel compila en kernel 6.6+
-- [ ] Los programas XDP validan con `bpftool prog load`
+- [ ] Los programas eBPF validan con `bpftool prog load`
 
 ## Cómo testear
 

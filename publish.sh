@@ -53,7 +53,6 @@ git commit -m "feat: Caimán OS v0.1.0 — initial commit
 🐊 Named after the Cuban crocodile. Built for the cloud.
 
 Stack completo:
-- kernel/caiman_net  — módulo kernel C + XDP/eBPF (sin QEMU)
 - vmm/               — VMM Rust con KVM directo (/dev/kvm ioctls)
 - cni/               — plugin CNI compatible con Calico/Cilium/Flannel
 - microseg/          — micro-segmentación XDP zero-trust < 5µs

@@ -127,7 +127,7 @@ async fn demo_cluster(State(store): State<SharedDemo>) -> Json<Value> {
     Json(json!({
         "nodes": [node], "vms": vms,
         "balanceSigma": sigma, "drsMode": "FullyAutomated",
-        "totalCpuPct": node.cpu_usage_pct, "xdpThroughputGbps": 2.4,
+        "totalCpuPct": node.cpu_usage_pct, "xdpThroughputGbps": 0.0,
         "xdpDropsTotal": 0
     }))
 }

@@ -121,9 +121,8 @@ Build everything:
 
 That runs (in order):
 
-1. `build-ebpf` — compile XDP/eBPF programs with clang
-2. `build-kmod` — compile the kernel module against your running kernel
-3. `build-rust` — `cargo build --release --workspace`
+1. `build-ebpf` — compile the eBPF programs with clang
+2. `build-rust` — `cargo build --release --workspace`
 
 If you only care about Rust:
 
@@ -325,7 +324,7 @@ Once approved, the reviewer or a maintainer will merge. We squash-merge so the r
 Changes to these paths need approval from a core maintainer, not just any contributor:
 
 - `vmm/` — anything touching KVM ioctls
-- `kernel/` — kernel module or eBPF programs
+- `microseg/ebpf/` — eBPF programs
 - `storage/` (when replication ships) — anything touching the data path
 - `livemig/` — anything touching memory transfer
 - `.github/workflows/` — CI changes
@@ -357,10 +356,11 @@ Run these locally. CI will catch them anyway, but it is faster to fix on your ma
 
 If any of these fail, fix before pushing. Repeated PRs with broken CI are tiresome for reviewers.
 
-If you are touching the kernel module or eBPF:
+If you are touching eBPF:
 
     make build-ebpf
-    make build-kmod
+
+There is no kernel module. eBPF programs are loaded from user space.
 
 ---
 
