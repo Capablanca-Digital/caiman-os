@@ -289,6 +289,16 @@ fn dataplane_loop(
 
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
     let spin = std::path::Path::new("/etc/caiman/net-spin").exists();
+    let mut seen = std::collections::HashSet::new();
+    let mut said_ready = false;
+    let who = tap_name.clone();
+    let diag = move |line: &str| {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/root/virtio-diag.log") {
+            let _ = writeln!(f, "{} {who} pid {}: {line}", chrono_like_now(), std::process::id());
+        }
+    };
+    diag(&format!("data plane started, spin={spin}"));
     if spin {
         info!("virtio-net: DIAGNOSTIC: looking at the queues without pause");
     }
@@ -297,9 +307,31 @@ fn dataplane_loop(
         // Nothing is done for a driver that has not finished: until it
         // says DRIVER_OK its queues are not ours to look at. Frames that
         // arrive meanwhile wait in the TAP.
-        if !state.lock().unwrap().driver_is_ready() {
-            std::thread::sleep(std::time::Duration::from_micros(500));
-            continue;
+        {
+            let st = state.lock().unwrap();
+            let ready = st.driver_is_ready();
+            // DIAGNOSTIC: what would have been read from a queue still being set up.
+            for (i, queue) in st.queues.iter().enumerate() {
+                if let Some((at, idx)) = queue.would_have_seen(&mem) {
+                    if seen.insert((i, at, idx)) {
+                        diag(&format!("queue {i} ({}) not enabled, address so far {at:#x}: index there is {idx}; the old code would have taken {idx} buffers that do not exist", if i == 1 { "transmit" } else { "receive" }));
+                    }
+                }
+            }
+            if ready && !said_ready {
+                said_ready = true;
+                diag(&format!(
+                    "driver ready. receive: desc {:#x} avail {:#x} used {:#x}; transmit: desc {:#x} avail {:#x} used {:#x}",
+                    st.queues[0].desc_table, st.queues[0].avail_ring, st.queues[0].used_ring(),
+                    st.queues[1].desc_table, st.queues[1].avail_ring, st.queues[1].used_ring()
+                ));
+            }
+            if !ready {
+                said_ready = false;
+                drop(st);
+                if spin { std::thread::yield_now() } else { std::thread::sleep(std::time::Duration::from_micros(500)) }
+                continue;
+            }
         }
 
         // -- TX: drain guest TX queue -> TAP -------------------------------
@@ -443,4 +475,9 @@ mod tests {
         assert_eq!(write_rx_frame(&mem, &[wbuf(0x4000, 12), wbuf(0x8000, 32)], &[7u8; 60]), 0);
         assert_eq!(mem.read_slice(0x8000, 4).unwrap(), [0xEE; 4]); // untouched
     }
+}
+
+/// DIAGNOSTIC: seconds since the epoch, enough to order lines.
+fn chrono_like_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

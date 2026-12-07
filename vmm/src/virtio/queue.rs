@@ -109,6 +109,17 @@ impl Virtqueue {
         Some(desc_idx)
     }
 
+    /// DIAGNOSTIC: what the code before the fix would have seen on a queue
+    /// the driver has not enabled: where it would have read the available
+    /// index, and what is there. `None` when it would have seen nothing new.
+    pub fn would_have_seen(&self, mem: &GuestMemory) -> Option<(u64, u16)> {
+        if self.ready {
+            return None;
+        }
+        let idx = self.read_avail_idx(mem)?;
+        (idx != self.last_avail_idx).then_some((self.avail_ring, idx))
+    }
+
     /// Read a full descriptor chain starting at `head`.
     pub fn read_chain(&self, mem: &GuestMemory, head: u16) -> Vec<Descriptor> {
         let mut chain = Vec::new();
