@@ -44,6 +44,9 @@ const EVERYONE: &str = "00:00:00:00:00:00";
 /// 1500 less the 50 bytes of wrapping.
 pub const GUEST_MTU: u16 = 1450;
 const EVERY: Duration = Duration::from_secs(5);
+/// Rounds a node may go without knowing the cluster's members before it is
+/// said to be a fault.
+const PATIENCE: u32 = 6;
 
 fn key(node: u64) -> String {
     format!("node/{node}/overlay")
@@ -273,6 +276,7 @@ pub async fn run() {
     let mut last: Option<Value> = None;
     // Whatever an earlier run left is cleared once, not looked for forever.
     let mut may_be_up = true;
+    let mut unknown_for = 0u32;
     loop {
         let cluster = if on() { crate::cluster::current().await } else { None };
         let Some(cluster) = cluster else {
@@ -286,7 +290,15 @@ pub async fn run() {
         };
         may_be_up = true;
         let status = cluster.status();
-        let state = match ends(&status.members, cluster.id()) {
+        let ends = ends(&status.members, cluster.id());
+        // Just started, the node does not know the members yet: that is not
+        // a fault to report, unless it stays so.
+        unknown_for = if ends.is_none() { unknown_for + 1 } else { 0 };
+        if (1..=PATIENCE).contains(&unknown_for) {
+            tokio::time::sleep(EVERY).await;
+            continue;
+        }
+        let state = match ends {
             None => json!({ "state": "error", "why": "this node's own address is not among the members'" }),
             Some((mine, others)) => match put_up(mine, &others).await {
                 Ok(()) => json!({ "state": "up", "address": mine, "others": others, "mtu": GUEST_MTU }),
