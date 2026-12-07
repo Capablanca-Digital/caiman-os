@@ -106,6 +106,15 @@ fn port_rules(others: &BTreeSet<Ipv4Addr>) -> String {
     text
 }
 
+/// Whether the chain, as `iptables -S` lists it, already says exactly this:
+/// then it is left alone, and its counters go on counting.
+fn port_rules_stand(listing: &str, others: &BTreeSet<Ipv4Addr>) -> bool {
+    let rules: Vec<&str> = listing.lines().filter(|l| l.starts_with("-A ")).collect();
+    let mut wanted: Vec<String> = others.iter().map(|o| format!("-A {CHAIN} -s {o}/32 -j ACCEPT")).collect();
+    wanted.push(format!("-A {CHAIN} -j DROP"));
+    rules == wanted
+}
+
 async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
     let out = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("running {program}: {e}"))?;
     if out.status.success() {
@@ -202,6 +211,11 @@ async fn gateway_stays_home(gateway: Ipv4Addr) -> Result<(), String> {
 /// The tunnel's port open to the members and to nobody else.
 async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
+    let jump = ["INPUT", "-p", "udp", "--dport", PORT, "-j", CHAIN];
+    let stands = run_it("iptables", &["-S", CHAIN]).await.is_ok_and(|listing| port_rules_stand(&listing, others));
+    if stands && run_it("iptables", &[&["-C"], &jump[..]].concat()).await.is_ok() {
+        return Ok(());
+    }
     let mut restore = tokio::process::Command::new("iptables-restore")
         .arg("--noflush")
         .stdin(std::process::Stdio::piped())
@@ -215,7 +229,6 @@ async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
     if !out.status.success() {
         return Err(format!("iptables-restore: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let jump = ["INPUT", "-p", "udp", "--dport", PORT, "-j", CHAIN];
     if run_it("iptables", &[&["-C"], &jump[..]].concat()).await.is_err() {
         run_it("iptables", &[&["-I"], &jump[..]].concat()).await?;
     }
@@ -363,5 +376,17 @@ mod tests {
         assert_eq!(lines, ["*filter", ":CAIMAN-OVERLAY - [0:0]", "-A CAIMAN-OVERLAY -s 10.0.0.2 -j ACCEPT", "-A CAIMAN-OVERLAY -s 10.0.0.3 -j ACCEPT", "-A CAIMAN-OVERLAY -j DROP", "COMMIT"]);
         // With nobody else in the cluster, nobody gets in.
         assert_eq!(port_rules(&BTreeSet::new()).lines().nth(2), Some("-A CAIMAN-OVERLAY -j DROP"));
+    }
+
+    #[test]
+    fn rules_that_already_say_it_are_left_alone() {
+        let two = BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3)]);
+        let listing = "-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n-A CAIMAN-OVERLAY -j DROP\n";
+        assert!(port_rules_stand(listing, &two));
+        // A member gone, a member more, or the closing rule missing: written again.
+        assert!(!port_rules_stand(listing, &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2)])));
+        assert!(!port_rules_stand(listing, &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3), Ipv4Addr::new(10, 0, 0, 4)])));
+        assert!(!port_rules_stand("-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n", &two));
+        assert!(!port_rules_stand("", &two));
     }
 }
