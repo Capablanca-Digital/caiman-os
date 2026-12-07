@@ -92,6 +92,13 @@ impl Virtqueue {
 
     /// Returns the next available descriptor chain head, if any.
     pub fn next_avail(&mut self, mem: &GuestMemory) -> Option<u16> {
+        // Not before the driver says the queue is set up. Its three
+        // addresses arrive one half at a time; a queue looked at between
+        // two of those writes is at an address that is not a ring at all,
+        // and what is read there as "available" is whatever lies there.
+        if !self.ready {
+            return None;
+        }
         let avail_idx = self.read_avail_idx(mem)?;
         if self.last_avail_idx == avail_idx {
             return None; // no new descriptors
@@ -123,7 +130,7 @@ impl Virtqueue {
 
     /// Mark descriptor chain as used, notify guest.
     pub fn add_used(&mut self, mem: &GuestMemory, head: u16, len: u32) -> bool {
-        if self.used_ring == 0 { return false; }
+        if self.used_ring == 0 || !self.ready { return false; }
         let ring_idx = self.used_idx % self.size;
         let elem_offset = self.used_ring
             + 4 // flags(2) + idx(2)
