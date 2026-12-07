@@ -223,6 +223,11 @@ pub struct CreateVmRequest {
     pub labels:    Option<HashMap<String, String>>,
     /// Network mode: "nat" (default) | "bridge" | "none"
     pub net_mode:  Option<String>,
+    /// An external network to put it on, by name. Without one it goes
+    /// behind its node's NAT.
+    pub network:   Option<String>,
+    /// A fixed address on that network; without one the guest asks DHCP.
+    pub ip:        Option<String>,
     /// Let the guest run virtual machines of its own (a Caimán node inside a
     /// VM, for instance). Off unless asked for.
     pub nested_virt: Option<bool>,
@@ -238,10 +243,22 @@ pub struct CreateVmRequest {
 ///
 /// `fixed_ip` is the address the cluster's record gave the machine; without
 /// it caiman-cni picks one from this node's own pool.
-async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&str>) -> Result<(String, String)> {
+async fn cni_add(
+    vm_id: &str,
+    net_mode: &str,
+    uplink: &str,
+    fixed_ip: Option<&str>,
+    external: Option<&crate::networks::Attach>,
+) -> Result<(String, String)> {
     let tap_name = format!("caim{}", &vm_id[vm_id.len().saturating_sub(8)..]);
 
-    let output = Command::new(CNI_BINARY)
+    let mut cni = Command::new(CNI_BINARY);
+    if let Some(attach) = external {
+        cni.env("CAIMAN_BRIDGE", &attach.bridge)
+            .env("CAIMAN_VLAN", attach.vlan.map(|v| v.to_string()).unwrap_or_default())
+            .env("CAIMAN_IP_CONFIG", &attach.ip_config);
+    }
+    let output = cni
         .env("CNI_COMMAND",     "ADD")
         .env("CNI_CONTAINERID", vm_id)
         .env("CNI_IFNAME",      "eth0")
@@ -260,7 +277,14 @@ async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&st
                 .find(|l| l.starts_with("CAIMAN_IP_CONFIG="))
                 .map(|l| l.trim_start_matches("CAIMAN_IP_CONFIG=").to_string())
                 .unwrap_or_default();
-            if ip_config.is_empty() && net_mode != "none" {
+            if let Some(attach) = external {
+                // On an external network an empty answer is a machine that
+                // asks DHCP. What must be there is its tap, on the bridge.
+                if !std::path::Path::new(&format!("{}/{tap_name}/master", crate::networks::sys())).exists() {
+                    let why = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it said nothing");
+                    anyhow::bail!("the machine could not be put on the bridge {}: {}", attach.bridge, why.trim());
+                }
+            } else if ip_config.is_empty() && net_mode != "none" {
                 // caiman-cni answers even when it failed; without this the
                 // machine starts with no network and nothing says why.
                 let why = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it said nothing");
@@ -270,6 +294,9 @@ async fn cni_add(vm_id: &str, net_mode: &str, uplink: &str, fixed_ip: Option<&st
             Ok((tap_name, ip_config))
         }
         Err(e) => {
+            if let Some(attach) = external {
+                anyhow::bail!("caiman-cni could not be run, so the machine cannot be put on the bridge {}: {e}", attach.bridge);
+            }
             warn!("caiman-cni not found, using fallback tap: {e}");
             // Fallback: create tap manually
             let _ = tokio::process::Command::new("ip")
@@ -321,8 +348,25 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     // before anything is built, and the machine is entered once it runs.
     let had_prepared_disk = prepared.is_some();
     let home = crate::shared::home_for_new(req.storage.as_deref(), had_prepared_disk).await?;
-    let fixed_ip = crate::registry::reserve(&id).await?;
-    match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home).await {
+    // On an external network the address is the site's or the one asked
+    // for; behind NAT it comes from the cluster's own range.
+    let external = match req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default") {
+        None => None,
+        Some(name) => {
+            let invalid = |why: String| crate::registry::Refusal::Invalid(why);
+            let network = crate::networks::find(name).await.ok_or_else(|| invalid(format!("there is no network named {name}")))?;
+            let attach = crate::networks::attach(&network, req.ip.as_deref(), crate::networks::carrier_here().as_ref()).map_err(invalid)?;
+            Some((network.name, attach))
+        }
+    };
+    let fixed_ip = match &external {
+        None => crate::registry::reserve(&id).await?,
+        Some(_) => match req.ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty()) {
+            Some(ip) => crate::registry::reserve_given(&id, ip).await?,
+            None => None,
+        },
+    };
+    match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home, external).await {
         Ok(state) => {
             crate::registry::created(&state, fixed_ip.as_deref()).await;
             Ok(state)
@@ -374,6 +418,7 @@ async fn spawn_reserved(
     id: String,
     fixed_ip: Option<&str>,
     home: Option<std::path::PathBuf>,
+    external: Option<(String, crate::networks::Attach)>,
 ) -> Result<VmState> {
     let cpus    = req.cpus.unwrap_or(1);
     let mem_mib = req.mem_mib.unwrap_or(256);
@@ -430,7 +475,8 @@ async fn spawn_reserved(
     let mac = mac_for(&id);
 
     // 1. Setup network via CNI
-    let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink, fixed_ip).await?;
+    let net_mode = if external.is_some() { "external".to_string() } else { net_mode };
+    let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink, fixed_ip, external.as_ref().map(|(_, a)| a)).await?;
 
     // 2. Write initial state
     let disk_id = disk.as_ref().map(|d| {
@@ -474,6 +520,8 @@ async fn spawn_reserved(
         terminated_at: None,
         uuid:          uuid::Uuid::new_v4().to_string(),
         net_mode:      Some(net_mode.clone()),
+        network:       external.as_ref().map(|(name, _)| name.clone()),
+        vlan:          external.as_ref().and_then(|(_, a)| a.vlan),
         mac:           mac.clone(),
         uplink:        uplink.clone(),
         labels:        req.labels.unwrap_or_default(),
@@ -540,6 +588,9 @@ async fn spawn_reserved(
 
     let pid = child.id().unwrap_or(0);
     info!("VM {} started: pid={} name={} tap={} net={}", id, pid, req.name, tap_name, net_mode);
+    if let Some((_, attach)) = &external {
+        crate::networks::announce(&mac, attach.vlan);
+    }
 
     state.status     = VmStatus::Active;
     state.pid        = Some(pid);
@@ -602,7 +653,18 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     let mut ip_config = String::new();
     if !tap_exists {
         // The same address as before: caiman-cni remembers it per machine.
-        let (_new_tap, ipc) = cni_add(id, &net_mode, &uplink, state.ip.as_deref()).await?;
+        // A machine of an external network goes back on the bridge, in
+        // its VLAN; its address is already in its seed.
+        let external = match &state.network {
+            Some(name) => {
+                let Some(carrier) = crate::networks::carrier_here() else {
+                    anyhow::bail!("{} is on the network {name}, and this node has no bridge named {} to reach it through", state.name, crate::networks::bridge_name());
+                };
+                Some(crate::networks::Attach { bridge: carrier.bridge, vlan: state.vlan, ip_config: String::new() })
+            }
+            None => None,
+        };
+        let (_new_tap, ipc) = cni_add(id, &net_mode, &uplink, state.ip.as_deref(), external.as_ref()).await?;
         ip_config = ipc;
         if !ip_config.is_empty() {
             state.ip = ip_config.splitn(2, '=').nth(1)
@@ -654,6 +716,10 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     let mut child = cmd.spawn().with_context(|| format!("spawning {VMM_BINARY}"))?;
     let pid = child.id().unwrap_or(0);
     info!("VM {id} restarted: pid={pid}");
+    if state.network.is_some() {
+        // It may have come from another node: the site's switches are told.
+        crate::networks::announce(&state.mac, state.vlan);
+    }
 
     state.status      = VmStatus::Active;
     state.pid         = Some(pid);

@@ -70,6 +70,12 @@ pub struct VmState {
     pub uplink:          String,
     pub tap:             Option<String>,
     pub net_mode:        Option<String>,
+    /// The external network it is on; none for its node's own, behind NAT.
+    #[serde(default)]
+    pub network:         Option<String>,
+    /// That network's VLAN when the machine was put on it.
+    #[serde(default)]
+    pub vlan:            Option<u16>,
 
     // Host
     pub node_name:       String,

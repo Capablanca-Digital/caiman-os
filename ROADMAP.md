@@ -185,6 +185,13 @@ on live migration.
       good once. Tested in the lab; the join with a token only locally.
 - [x] A record of what the cluster did and why, the same from every node.
 - [x] Timing profiles for the whole cluster, changed in two safe steps.
+- [x] External networks: a machine on the site's own network, in a VLAN,
+      with the same address on whichever node runs it. Tested in the lab:
+      reachable again 66 s after its node lost power.
+- [ ] **Fault, open:** the virtio network card can return on its transmit
+      queue a buffer the guest never gave, when a guest brings the card up
+      as a bridge port during boot. The guest's kernel hangs. Intermittent.
+      Seen on a nested node; see docs/operations/networks.md.
 - [x] An address for the cluster that follows its leader, with one
       administrator password and one session for all nodes.
 - [x] Recovery under a minute: 55 s in the lab once the NFS server's lease

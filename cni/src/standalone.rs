@@ -29,6 +29,15 @@ pub async fn add(vm_id: &str, _ifname: &str, _netns: &str) -> Result<String> {
     let mode   = NetMode::from_env();
     let uplink = bridge::detect_uplink();
 
+    // An external network: the machine goes on a bridge the node already
+    // has, in a VLAN if the network is one. No bridge of ours, no NAT, no
+    // address from this node's pool.
+    if let Some(bridge) = std::env::var("CAIMAN_BRIDGE").ok().filter(|b| !b.is_empty()) {
+        let vlan: Option<u16> = std::env::var("CAIMAN_VLAN").ok().and_then(|v| v.parse().ok());
+        tracing::info!("caiman-cni ADD vm={vm_id} bridge={bridge} vlan={vlan:?}");
+        return external(vm_id, &bridge, vlan);
+    }
+
     tracing::info!("caiman-cni ADD vm={vm_id} mode={mode:?} uplink={uplink}");
 
     // 1. Ensure bridge exists
@@ -61,6 +70,46 @@ pub async fn add(vm_id: &str, _ifname: &str, _netns: &str) -> Result<String> {
     );
 
     Ok(ip_config)
+}
+
+fn bridge_cmd(args: &[&str]) -> Result<()> {
+    let out = std::process::Command::new("bridge").args(args).output()?;
+    if !out.status.success() {
+        anyhow::bail!("bridge {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Put a machine's tap on `bridge`, in `vlan` if there is one. Returns what
+/// the API said its address is to be, or nothing for a machine that asks
+/// the site's DHCP.
+fn external(vm_id: &str, bridge: &str, vlan: Option<u16>) -> Result<String> {
+    // CAIMAN_SYS_NET is for tests: the real place is always /sys/class/net.
+    let sys = format!("{}/{bridge}", std::env::var("CAIMAN_SYS_NET").unwrap_or_else(|_| "/sys/class/net".into()));
+    if !std::path::Path::new(&format!("{sys}/bridge")).is_dir() {
+        anyhow::bail!("there is no bridge named {bridge} on this node");
+    }
+    let tap_name = tap_name(vm_id);
+    tap::create_tap(&tap_name, bridge)?;
+    if let Some(vid) = vlan {
+        if std::fs::read_to_string(format!("{sys}/bridge/vlan_filtering")).map(|v| v.trim() != "1").unwrap_or(true) {
+            let _ = tap::delete_tap(&tap_name);
+            anyhow::bail!("the bridge {bridge} does not tell VLANs apart; turn it on with: ip link set {bridge} type bridge vlan_filtering 1");
+        }
+        let vid = vid.to_string();
+        // The machine sees plain frames; the bridge puts them in the VLAN.
+        bridge_cmd(&["vlan", "add", "dev", &tap_name, "vid", &vid, "pvid", "untagged"])?;
+        let _ = bridge_cmd(&["vlan", "del", "dev", &tap_name, "vid", "1"]);
+        // And lets that VLAN out, tagged, through the ports that lead off
+        // the node: all but the machines' own.
+        for port in std::fs::read_dir(format!("{sys}/brif"))?.flatten() {
+            let port = port.file_name().to_string_lossy().into_owned();
+            if !port.starts_with("caim") {
+                bridge_cmd(&["vlan", "add", "dev", &port, "vid", &vid])?;
+            }
+        }
+    }
+    Ok(std::env::var("CAIMAN_IP_CONFIG").unwrap_or_default())
 }
 
 pub async fn del(vm_id: &str, _ifname: &str) -> Result<()> {

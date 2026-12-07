@@ -1,0 +1,511 @@
+//! Networks a virtual machine can be put on.
+//!
+//! Until now every machine went behind its node's own NAT: reachable from
+//! that node and from nowhere else, and behind another NAT after a move.
+//! An external network puts a machine on the site's own network instead,
+//! as a port group does elsewhere: with an address of its own, optionally
+//! in a VLAN, reachable from outside and the same on whichever node runs
+//! it.
+//!
+//! A network is the cluster's: its name and VLAN are kept in the record,
+//! so it exists on every node. What a node needs in order to carry it is a
+//! bridge that its physical interface belongs to (`vmbr0`, or
+//! `CAIMAN_EXTERNAL_BRIDGE`). That bridge is the system's to set up, at
+//! install; this code attaches machines to it and never moves the node's
+//! own address around.
+
+use std::collections::BTreeSet;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::Json;
+use caiman_cluster::types::Command;
+use caiman_cluster::Cluster;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::warn;
+
+use crate::events::{note, Level};
+
+const PREFIX: &str = "net/";
+const FILE: &str = "/var/lib/caiman/networks.json";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Network {
+    pub name: String,
+    /// The VLAN its machines are in; none for the bridge's untagged network.
+    #[serde(default)]
+    pub vlan: Option<u16>,
+    /// The network's range, as `10.0.20.0/24`. Needed only to give a
+    /// machine a fixed address; without it machines ask the site's DHCP.
+    #[serde(default)]
+    pub cidr: Option<String>,
+    #[serde(default)]
+    pub gateway: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// The bridge on this node that external networks go through.
+pub fn bridge_name() -> String {
+    std::env::var("CAIMAN_EXTERNAL_BRIDGE").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "vmbr0".into())
+}
+
+/// What this node has for external networks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Carrier {
+    pub bridge: String,
+    /// Whether the bridge tells VLANs apart; without it only networks
+    /// with no VLAN can be carried.
+    pub vlans: bool,
+}
+
+pub fn sys() -> String {
+    std::env::var("CAIMAN_SYS_NET").unwrap_or_else(|_| "/sys/class/net".into())
+}
+
+/// The bridge, if this node has it.
+pub fn carrier_here() -> Option<Carrier> {
+    let bridge = bridge_name();
+    let dir = format!("{}/{bridge}/bridge", sys());
+    if !std::path::Path::new(&dir).is_dir() {
+        return None;
+    }
+    let vlans = std::fs::read_to_string(format!("{dir}/vlan_filtering")).is_ok_and(|v| v.trim() == "1");
+    Some(Carrier { bridge, vlans })
+}
+
+/// The ports of the bridge that lead out of the node: all but the
+/// machines' own taps.
+fn uplinks(bridge: &str) -> Vec<String> {
+    let Ok(ports) = std::fs::read_dir(format!("{}/{bridge}/brif", sys())) else { return Vec::new() };
+    ports.flatten().filter_map(|p| p.file_name().into_string().ok()).filter(|name| !name.starts_with("caim")).collect()
+}
+
+fn carrier_key(id: u64) -> String {
+    format!("node/{id}/external")
+}
+
+/// Whether a node with `carrier` can run a machine of `network`.
+pub fn can_carry(carrier: Option<&Carrier>, network: &Network) -> bool {
+    match carrier {
+        None => false,
+        Some(c) => network.vlan.is_none() || c.vlans,
+    }
+}
+
+// ---- where networks are kept ------------------------------------------------------------
+
+fn read_file() -> Vec<Network> {
+    std::fs::read_to_string(FILE).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_file(all: &[Network]) -> std::io::Result<()> {
+    let tmp = format!("{FILE}.new");
+    std::fs::write(&tmp, serde_json::to_string_pretty(all).unwrap_or_default())?;
+    std::fs::rename(tmp, FILE)
+}
+
+pub async fn all() -> Vec<Network> {
+    match crate::cluster::current().await {
+        Some(cluster) => cluster.list(PREFIX).await.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect(),
+        None => read_file(),
+    }
+}
+
+pub async fn find(name: &str) -> Option<Network> {
+    all().await.into_iter().find(|n| n.name == name)
+}
+
+/// The members that can run a machine of `network`.
+pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
+    let mut ids = BTreeSet::new();
+    for member in cluster.status().members {
+        let carrier: Option<Carrier> = cluster.get(&carrier_key(member.id)).await.and_then(|v| serde_json::from_value(v).ok());
+        if can_carry(carrier.as_ref(), network) {
+            ids.insert(member.id);
+        }
+    }
+    ids
+}
+
+// ---- putting a machine on one -----------------------------------------------------------
+
+/// How to connect one machine: what caiman-cni is told.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attach {
+    pub bridge: String,
+    pub vlan: Option<u16>,
+    /// `ip=<address>::<gateway>:<mask>::eth0:none`, or empty for a machine
+    /// that asks the site's DHCP.
+    pub ip_config: String,
+}
+
+fn parse_cidr(cidr: &str) -> Option<(Ipv4Addr, u8)> {
+    let (addr, len) = cidr.split_once('/')?;
+    let len: u8 = len.parse().ok()?;
+    (1..=30).contains(&len).then_some(())?;
+    let addr: Ipv4Addr = addr.parse().ok()?;
+    let mask = u32::MAX << (32 - len as u32);
+    // The network's own address, not one inside it.
+    (u32::from(addr) & !mask == 0).then_some((addr, len))
+}
+
+fn inside(ip: Ipv4Addr, net: Ipv4Addr, len: u8) -> bool {
+    let mask = u32::MAX << (32 - len as u32);
+    let (ip, net) = (u32::from(ip), u32::from(net));
+    // Neither the network's address nor its broadcast.
+    ip & mask == net && ip != net && ip != net | !mask
+}
+
+/// The connection for a machine of `network` with the address asked for,
+/// if one was. Says why not, in words for the person who asked.
+pub fn attach(network: &Network, ip: Option<&str>, carrier: Option<&Carrier>) -> Result<Attach, String> {
+    let Some(carrier) = carrier else {
+        return Err(format!(
+            "this node has no bridge named {} to reach external networks through; it is made in the node's network set-up, with its physical interface in it",
+            bridge_name()
+        ));
+    };
+    if network.vlan.is_some() && !carrier.vlans {
+        return Err(format!(
+            "the bridge {b} on this node does not tell VLANs apart, and the network {n} is a VLAN; turn it on with: ip link set {b} type bridge vlan_filtering 1",
+            b = carrier.bridge,
+            n = network.name
+        ));
+    }
+    let ip_config = match ip.map(str::trim).filter(|ip| !ip.is_empty()) {
+        None => String::new(),
+        Some(ip) => {
+            let addr: Ipv4Addr = ip.parse().map_err(|_| format!("{ip} is not an IPv4 address"))?;
+            let Some((net, len)) = network.cidr.as_deref().and_then(parse_cidr) else {
+                return Err(format!("the network {} has no range, so a machine on it cannot be given a fixed address; leave the address out and it asks the site's DHCP", network.name));
+            };
+            if !inside(addr, net, len) {
+                return Err(format!("{ip} is not an address of the network {} ({})", network.name, network.cidr.as_deref().unwrap_or("")));
+            }
+            let mask = Ipv4Addr::from(u32::MAX << (32 - len as u32));
+            format!("ip={addr}::{}:{mask}::eth0:none", network.gateway.as_deref().unwrap_or(""))
+        }
+    };
+    Ok(Attach { bridge: carrier.bridge.clone(), vlan: network.vlan, ip_config })
+}
+
+/// Tell the site's switches that a machine is on this node now, so that
+/// what is sent to it comes here at once and not to where it was. Sent out
+/// of the bridge's physical ports, as the machine itself would send it.
+pub fn announce(mac: &str, vlan: Option<u16>) {
+    let Some(carrier) = carrier_here() else { return };
+    let bytes: Vec<u8> = mac.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
+    let Ok(mac) = <[u8; 6]>::try_from(&bytes[..]) else { return };
+    let frame = presence_frame(mac, vlan);
+    for port in uplinks(&carrier.bridge) {
+        if let Err(e) = send_on(&port, &frame) {
+            warn!("networks: could not tell the network through {port} where a machine is: {e}");
+        }
+    }
+}
+
+/// A reverse-ARP request from `mac` to everyone: it carries no address and
+/// asks for nothing anyone answers, but every switch that sees it learns
+/// which way `mac` lies.
+fn presence_frame(mac: [u8; 6], vlan: Option<u16>) -> Vec<u8> {
+    let mut f = Vec::with_capacity(64);
+    f.extend_from_slice(&[0xff; 6]);
+    f.extend_from_slice(&mac);
+    if let Some(vid) = vlan {
+        f.extend_from_slice(&[0x81, 0x00]);
+        f.extend_from_slice(&(vid & 0x0fff).to_be_bytes());
+    }
+    f.extend_from_slice(&[0x80, 0x35]); // RARP
+    f.extend_from_slice(&[0x00, 0x01, 0x08, 0x00, 6, 4, 0x00, 0x03]); // Ethernet, IPv4, request reverse
+    f.extend_from_slice(&mac);
+    f.extend_from_slice(&[0; 4]);
+    f.extend_from_slice(&mac);
+    f.extend_from_slice(&[0; 4]);
+    f.resize(60, 0); // the least an Ethernet frame may be
+    f
+}
+
+fn send_on(interface: &str, frame: &[u8]) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(interface).map_err(std::io::Error::other)?;
+    // SAFETY: plain libc calls on values owned here; the socket is closed
+    // on every path.
+    unsafe {
+        let index = libc::if_nametoindex(name.as_ptr());
+        if index == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let protocol = (libc::ETH_P_ALL as u16).to_be();
+        let fd = libc::socket(libc::AF_PACKET, libc::SOCK_RAW, protocol as i32);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut to: libc::sockaddr_ll = std::mem::zeroed();
+        to.sll_family = libc::AF_PACKET as u16;
+        to.sll_protocol = protocol;
+        to.sll_ifindex = index as i32;
+        to.sll_halen = 6;
+        to.sll_addr[..6].copy_from_slice(&[0xff; 6]);
+        let mut result = Ok(());
+        for _ in 0..3 {
+            let sent = libc::sendto(fd, frame.as_ptr().cast(), frame.len(), 0, (&to as *const libc::sockaddr_ll).cast(), std::mem::size_of::<libc::sockaddr_ll>() as u32);
+            if sent < 0 {
+                result = Err(std::io::Error::last_os_error());
+                break;
+            }
+        }
+        libc::close(fd);
+        result
+    }
+}
+
+/// Runs for the life of the API: says in the record what this node has for
+/// external networks, so the cluster knows where a machine can go.
+pub async fn run() {
+    loop {
+        if let Some(cluster) = crate::cluster::current().await {
+            if cluster.status().has_quorum {
+                let mine = carrier_here();
+                let stored: Option<Carrier> = cluster.get(&carrier_key(cluster.id())).await.and_then(|v| serde_json::from_value(v).ok());
+                if stored != mine {
+                    let change = match &mine {
+                        Some(carrier) => Command::Put { key: carrier_key(cluster.id()), value: json!(carrier) },
+                        None => Command::Delete { key: carrier_key(cluster.id()) },
+                    };
+                    let _ = cluster.write(change).await;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+// ---- the API ----------------------------------------------------------------------------
+
+/// `GET /api/networks`
+pub async fn list() -> Json<Value> {
+    let networks = all().await;
+    let cluster = crate::cluster::current().await;
+    let vms = crate::registry::networks_in_use().await;
+    let mut out = Vec::new();
+    for network in networks {
+        let (mut on, mut missing) = (Vec::new(), Vec::new());
+        match &cluster {
+            Some(cluster) => {
+                let can = carriers(cluster, &network).await;
+                for member in cluster.status().members {
+                    let name = crate::timing::name_of(cluster, member.id).await;
+                    if can.contains(&member.id) { on.push(name) } else { missing.push(name) }
+                }
+            }
+            None => {
+                let here = sysinfo::System::host_name().unwrap_or_else(|| "this node".into());
+                if can_carry(carrier_here().as_ref(), &network) { on.push(here) } else { missing.push(here) }
+            }
+        }
+        let machines = vms.iter().filter(|n| **n == network.name).count();
+        let mut entry = json!(network);
+        entry["nodes"] = json!(on);
+        entry["nodesWithout"] = json!(missing);
+        entry["machines"] = json!(machines);
+        out.push(entry);
+    }
+    Json(json!({ "networks": out, "bridge": bridge_name(), "here": carrier_here() }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewNetwork {
+    name: String,
+    vlan: Option<u16>,
+    cidr: Option<String>,
+    gateway: Option<String>,
+}
+
+/// What is wrong with a network as asked for, if anything.
+fn checked(new: NewNetwork) -> Result<Network, String> {
+    let name = new.name.trim().to_lowercase();
+    let good_name = !name.is_empty()
+        && name.len() <= 32
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    if !good_name {
+        return Err("a network's name is 1 to 32 lowercase letters, digits and hyphens".into());
+    }
+    if name == "default" || name == "nat" {
+        return Err(format!("{name} is the name of each node's own network behind NAT"));
+    }
+    if let Some(vlan) = new.vlan {
+        if !(1..=4094).contains(&vlan) {
+            return Err("a VLAN is a number from 1 to 4094".into());
+        }
+    }
+    let cidr = new.cidr.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+    let gateway = new.gateway.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    let range = match &cidr {
+        Some(cidr) => Some(parse_cidr(cidr).ok_or(format!("{cidr} is not a network range such as 10.0.20.0/24"))?),
+        None => None,
+    };
+    if let Some(gateway) = &gateway {
+        let addr: Ipv4Addr = gateway.parse().map_err(|_| format!("{gateway} is not an IPv4 address"))?;
+        match range {
+            Some((net, len)) if inside(addr, net, len) => {}
+            Some(_) => return Err(format!("the gateway {gateway} is not inside {}", cidr.as_deref().unwrap_or(""))),
+            None => return Err("a gateway needs the network's range too".into()),
+        }
+    }
+    Ok(Network { name, vlan: new.vlan, cidr, gateway, created_at: Utc::now() })
+}
+
+fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Response {
+    (status, Json(json!({ "error": why.into() }))).into_response()
+}
+
+/// `POST /api/networks`
+pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
+    let network = match checked(new) {
+        Ok(network) => network,
+        Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+    };
+    let existing = all().await;
+    if existing.iter().any(|n| n.name == network.name) {
+        return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name));
+    }
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            let put = Command::Swap { key: format!("{PREFIX}{}", network.name), expect: None, value: Some(json!(network)) };
+            match cluster.write(put).await {
+                Ok(reply) if reply.applied => {}
+                Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name)),
+                Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}")),
+            }
+        }
+        None => {
+            let mut all = existing;
+            all.push(network.clone());
+            if let Err(e) = write_file(&all) {
+                return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("the network could not be saved: {e}"));
+            }
+        }
+    }
+    note(
+        Level::Info,
+        None,
+        format!("An administrator made the network {}{}.", network.name, network.vlan.map(|v| format!(", VLAN {v}")).unwrap_or_default()),
+    );
+    (StatusCode::CREATED, Json(json!(network))).into_response()
+}
+
+/// `DELETE /api/networks/:name`
+pub async fn delete(Path(name): Path<String>) -> axum::response::Response {
+    if find(&name).await.is_none() {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no network named {name}"));
+    }
+    let using = crate::registry::networks_in_use().await.into_iter().filter(|n| *n == name).count();
+    if using > 0 {
+        return refuse(StatusCode::CONFLICT, format!("{using} virtual machine{} on the network {name}; delete or move them first", if using == 1 { " is" } else { "s are" }));
+    }
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            if let Err(e) = cluster.write(Command::Delete { key: format!("{PREFIX}{name}") }).await {
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}"));
+            }
+        }
+        None => {
+            let rest: Vec<Network> = read_file().into_iter().filter(|n| n.name != name).collect();
+            if let Err(e) = write_file(&rest) {
+                return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("the change could not be saved: {e}"));
+            }
+        }
+    }
+    note(Level::Info, None, format!("An administrator removed the network {name}."));
+    Json(json!({ "deleted": name })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(vlan: Option<u16>, cidr: Option<&str>, gateway: Option<&str>) -> Network {
+        Network { name: "servers".into(), vlan, cidr: cidr.map(str::to_string), gateway: gateway.map(str::to_string), created_at: Utc::now() }
+    }
+
+    fn bridge(vlans: bool) -> Carrier {
+        Carrier { bridge: "vmbr0".into(), vlans }
+    }
+
+    #[test]
+    fn a_machine_with_no_address_asks_the_site_and_one_with_an_address_gets_it_whole() {
+        let network = net(Some(20), Some("10.0.20.0/23"), Some("10.0.20.1"));
+        let dhcp = attach(&network, None, Some(&bridge(true))).unwrap();
+        assert_eq!(dhcp, Attach { bridge: "vmbr0".into(), vlan: Some(20), ip_config: String::new() });
+        let fixed = attach(&network, Some("10.0.21.7"), Some(&bridge(true))).unwrap();
+        assert_eq!(fixed.ip_config, "ip=10.0.21.7::10.0.20.1:255.255.254.0::eth0:none");
+        // What the seed for the guest is built from reads it back the same.
+        let seed = crate::vm::seed::parse_ip_config(&fixed.ip_config).unwrap();
+        assert_eq!((seed.address.as_str(), seed.prefix, seed.gateway.as_deref()), ("10.0.21.7", 23, Some("10.0.20.1")));
+        // No gateway: an address and nothing more.
+        let alone = attach(&net(None, Some("192.168.5.0/24"), None), Some("192.168.5.9"), Some(&bridge(false))).unwrap();
+        assert_eq!(crate::vm::seed::parse_ip_config(&alone.ip_config).unwrap().gateway, None);
+    }
+
+    #[test]
+    fn what_cannot_work_is_refused_with_its_reason() {
+        let network = net(Some(20), Some("10.0.20.0/24"), None);
+        assert!(attach(&network, None, None).unwrap_err().contains("no bridge"));
+        assert!(attach(&network, None, Some(&bridge(false))).unwrap_err().contains("vlan_filtering"));
+        for (ip, word) in [("10.0.21.7", "not an address of"), ("10.0.20.0", "not an address of"), ("10.0.20.255", "not an address of"), ("ten", "not an IPv4")] {
+            assert!(attach(&network, Some(ip), Some(&bridge(true))).unwrap_err().contains(word), "{ip}");
+        }
+        assert!(attach(&net(None, None, None), Some("10.0.0.5"), Some(&bridge(true))).unwrap_err().contains("no range"));
+    }
+
+    #[test]
+    fn a_node_carries_a_network_only_if_it_can() {
+        assert!(!can_carry(None, &net(None, None, None)));
+        assert!(can_carry(Some(&bridge(false)), &net(None, None, None)));
+        assert!(!can_carry(Some(&bridge(false)), &net(Some(7), None, None)));
+        assert!(can_carry(Some(&bridge(true)), &net(Some(7), None, None)));
+    }
+
+    #[test]
+    fn a_network_as_asked_for_is_checked() {
+        let ask = |name: &str, vlan, cidr: Option<&str>, gw: Option<&str>| {
+            checked(NewNetwork { name: name.into(), vlan, cidr: cidr.map(str::to_string), gateway: gw.map(str::to_string) })
+        };
+        let good = ask(" Servers-20 ", Some(20), Some("10.0.20.0/24"), Some("10.0.20.1")).unwrap();
+        assert_eq!((good.name.as_str(), good.vlan), ("servers-20", Some(20)));
+        assert!(ask("lan", None, None, None).is_ok());
+        for bad in [
+            ask("", None, None, None),
+            ask("with space", None, None, None),
+            ask("default", None, None, None),
+            ask("v", Some(0), None, None),
+            ask("v", Some(4095), None, None),
+            ask("v", None, Some("10.0.20.5/24"), None),      // an address inside, not the network
+            ask("v", None, Some("10.0.20.0/33"), None),
+            ask("v", None, Some("10.0.20.0/24"), Some("10.0.21.1")),
+            ask("v", None, None, Some("10.0.20.1")),
+        ] {
+            assert!(bad.is_err());
+        }
+    }
+
+    #[test]
+    fn the_presence_frame_is_from_the_machine_to_everyone_in_its_vlan() {
+        let mac = [0x02, 0xca, 1, 2, 3, 4];
+        let plain = presence_frame(mac, None);
+        assert_eq!((&plain[0..6], &plain[6..12], &plain[12..14]), (&[0xff; 6][..], &mac[..], &[0x80, 0x35][..]));
+        assert_eq!(plain.len(), 60);
+        let tagged = presence_frame(mac, Some(20));
+        assert_eq!((&tagged[12..14], &tagged[14..16], &tagged[16..18]), (&[0x81, 0x00][..], &[0x00, 20][..], &[0x80, 0x35][..]));
+        assert_eq!(&tagged[26..32], &mac[..], "the sender's hardware address");
+    }
+}

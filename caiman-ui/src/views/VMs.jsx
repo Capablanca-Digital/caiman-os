@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
-import { useApp, normalizeVm } from '../store.jsx'
+import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
 
 // The API decides what a token may do; this only keeps the page from
@@ -62,8 +62,11 @@ function NewVm({ onClose, onCreated, members }) {
   const [form, setForm] = useState({
     node: '', name: '', cpus: 2, mem: 2048, boot: 'firmware', image: 'debian-12.img',
     kernel: '/var/lib/caiman/kernels/vmlinuz', disk_bus: 'virtio', net_model: 'virtio',
-    net_mode: 'nat', ssh_key: '', password: '',
+    net_mode: 'nat', ssh_key: '', password: '', network: '', ip: '',
   })
+  const [networks, setNetworks] = useState([])
+  useEffect(() => { clusterFetch('/api/networks').then(d => setNetworks(d?.networks || [])) }, [])
+  const chosen = networks.find(n => n.name === form.network)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
@@ -81,6 +84,7 @@ function NewVm({ onClose, onCreated, members }) {
     try {
       const body = { name: form.name.trim(), cpus: Number(form.cpus), memMib: Number(form.mem), netMode: form.net_mode }
       if (form.node) body.node = form.node
+      if (form.network) { body.network = form.network; if (form.ip.trim()) body.ip = form.ip.trim() }
       if (form.boot === 'firmware') {
         // The VM boots from its own disk: no kernel of ours, and its name,
         // address and credentials reach it through cloud-init.
@@ -124,6 +128,24 @@ function NewVm({ onClose, onCreated, members }) {
               {members.map(m => <option key={m.addr} value={m.addr} disabled={!m.active}>{m.name}{m.active ? '' : ' (not responding)'}</option>)}
             </select>
           </label>
+        )}
+
+        {networks.length > 0 && (
+          <label>Network
+            <select value={form.network} onChange={set('network')}>
+              <option value="">The node's own, behind NAT</option>
+              {networks.map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ''}</option>)}
+            </select>
+          </label>
+        )}
+        {chosen && (
+          <label><span>Address <em>{chosen.cidr ? `optional, inside ${chosen.cidr}` : 'given by the network\u2019s DHCP'}</em></span>
+            <input value={form.ip} onChange={set('ip')} disabled={!chosen.cidr}
+              placeholder={chosen.cidr ? 'Leave empty to ask DHCP' : 'This network has no range for fixed addresses'} />
+          </label>
+        )}
+        {chosen && chosen.nodesWithout.length > 0 && (
+          <p className="vm-note">{chosen.nodesWithout.join(', ')} cannot carry this network, so the virtual machine cannot run or be recovered there.</p>
         )}
 
         <div className="vm-field">
@@ -283,7 +305,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ['Boot', bootOf(vm)],
     vm.firmware ? ['Disk', vm.diskBus === 'nvme' ? 'NVMe' : 'virtio'] : ['Kernel', (vm.kernel || '—').split('/').pop()],
     ['Network card', vm.netModel === 'e1000' ? 'Intel e1000' : 'virtio'],
-    ['Network', vm.netMode || '—'],
+    ['Network', vm.network ? `${vm.network}${vm.vlan ? `, VLAN ${vm.vlan}` : ''}` : 'Its node\u2019s own, behind NAT'],
     ['Created', fmtDate(vm.createdAt)],
     ['Started', isOn(vm) ? fmtDate(vm.startedAt) : '—'],
     ['Up', isOn(vm) ? vm.uptime : '—'],
