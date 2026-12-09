@@ -746,6 +746,7 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
             let why = why.lines().rev().find(|l| l.contains("Error") || l.contains("error") || l.contains("restoring")).unwrap_or("its log says nothing").to_string();
             anyhow::bail!("{} could not go on from where it was suspended ({ended}): {why}. It is still suspended; to start it afresh instead, delete {saved}", state.name);
         }
+        crate::events::note(crate::events::Level::Info, Some((id, &state.name)), "Going on from where it was suspended.");
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let _ = tokio::fs::remove_file(&taken).await;
