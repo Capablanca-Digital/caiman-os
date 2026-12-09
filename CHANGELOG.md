@@ -15,6 +15,18 @@ What follows is on `main` and in no ISO yet.
   paths and variables keep their names (`caiman-api`, `/etc/caiman`,
   `CAIMAN_*`).
 
+### Suspend to disk
+
+- `caimanos vm suspend NAME` writes a running machine to disk, memory
+  and all, and ends it; starting it goes on from where it was, with its
+  programs still running and its clock moved on by the time away.
+  Tested in the lab under load: memory and disk checked across repeated
+  cycles, none corrupted. First step towards live migration.
+- For now: machines with virtio disk and network on PCI, on the node
+  where they were suspended. The memory is written whole (about a
+  second and a half for 780 MiB in the lab) and the file sits beside
+  the machine's disk.
+
 ### Cluster and high availability
 
 - Three or more nodes keep one replicated record and carry on when one

@@ -146,6 +146,7 @@ API's defaults.
 
     caimanos vm stop web-2          # asks the machine to shut down
     caimanos vm start web-2
+    caimanos vm suspend web-2       # to disk as it is; start goes on from there
     caimanos vm kill web-2          # at once, as pulling the plug
     caimanos vm delete web-2        # the machine and its disk
 
