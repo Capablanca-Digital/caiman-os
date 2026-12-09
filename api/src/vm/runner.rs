@@ -623,7 +623,9 @@ async fn spawn_reserved(
         };
         if let Ok(mut st) = VmState::load(&reap_id) {
             st.status      = VmStatus::ShutOff;
-            st.power_state = "Stopped".to_string();
+            // A machine that ended because it was suspended is not one
+            // that was switched off.
+            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
             st.pid         = None;
             let _ = st.save();
         }
@@ -717,9 +719,38 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
 
     attach_console(&mut cmd, id)?;
 
+    // A suspended machine goes on from where it was. The file is set
+    // aside under another name first: whatever happens next, a later
+    // start does not go back to this moment a second time.
+    let resuming = {
+        let (saved, taken) = (saved_path(id), format!("{}.resuming", saved_path(id)));
+        match tokio::fs::rename(&saved, &taken).await {
+            Ok(()) => {
+                cmd.arg("--restore").arg(&taken);
+                Some((saved, taken))
+            }
+            Err(_) => None,
+        }
+    };
+
     let mut child = cmd.spawn().with_context(|| format!("spawning {VMM_BINARY}"))?;
     let pid = child.id().unwrap_or(0);
-    info!("VM {id} restarted: pid={pid}");
+    info!("VM {id} restarted: pid={pid}{}", if resuming.is_some() { ", going on from where it was suspended" } else { "" });
+    if let Some((saved, taken)) = resuming {
+        // A monitor that cannot take the saved machine says so and ends at
+        // once. Then the file goes back, and the machine stays suspended.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        if let Ok(Some(ended)) = child.try_wait() {
+            let _ = tokio::fs::rename(&taken, &saved).await;
+            let why = std::fs::read_to_string(format!("{STATE_DIR}/{id}.vmm.log")).unwrap_or_default();
+            let why = why.lines().rev().find(|l| l.contains("Error") || l.contains("error") || l.contains("restoring")).unwrap_or("its log says nothing").to_string();
+            anyhow::bail!("{} could not go on from where it was suspended ({ended}): {why}. It is still suspended; to start it afresh instead, delete {saved}", state.name);
+        }
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let _ = tokio::fs::remove_file(&taken).await;
+        });
+    }
     if state.network.is_some() {
         // It may have come from another node: the site's switches are told.
         crate::networks::announce(&state.mac, state.vlan);
@@ -751,7 +782,9 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
         };
         if let Ok(mut st) = VmState::load(&reap_id) {
             st.status      = VmStatus::ShutOff;
-            st.power_state = "Stopped".to_string();
+            // A machine that ended because it was suspended is not one
+            // that was switched off.
+            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
             st.pid         = None;
             let _ = st.save();
         }
@@ -831,6 +864,67 @@ pub fn delete_vm(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Where the VMM takes orders for a VM (`--control-sock`): pause, save.
+pub fn control_sock_path(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/control.sock")
+}
+
+/// Where a suspended VM is kept until it is started again.
+pub fn saved_path(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/saved")
+}
+
+/// Give the VMM one order and take its answer, which is `ok …` or
+/// `error: …`.
+async fn order(id: &str, line: &str, within: std::time::Duration) -> Result<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let path = control_sock_path(id);
+    let stream = tokio::net::UnixStream::connect(&path).await.map_err(|_| {
+        anyhow::anyhow!("this machine was started by a version that takes no orders; stop it and start it once, and it will")
+    })?;
+    let (reading, mut writing) = stream.into_split();
+    writing.write_all(format!("{line}\n").as_bytes()).await.context("giving the order")?;
+    let mut answer = String::new();
+    tokio::time::timeout(within, BufReader::new(reading).read_line(&mut answer))
+        .await
+        .map_err(|_| anyhow::anyhow!("the monitor did not answer \"{}\" within {} s", line.split(' ').next().unwrap_or(line), within.as_secs()))?
+        .context("reading the monitor's answer")?;
+    let answer = answer.trim();
+    match answer.strip_prefix("ok") {
+        Some(rest) => Ok(rest.trim().to_string()),
+        None => anyhow::bail!("{}", answer.strip_prefix("error: ").unwrap_or(answer)),
+    }
+}
+
+/// Suspend a VM to disk: its monitor writes everything it holds to a file
+/// and ends. Starting the VM again goes on from that file. If saving
+/// fails the VM goes on running, and the error says why.
+pub async fn suspend_vm(state: &mut VmState) -> Result<String> {
+    if !state.is_alive() {
+        anyhow::bail!("{} is not running", state.name);
+    }
+    let saved = saved_path(&state.id);
+    let said = order(&state.id, &format!("save {saved}"), std::time::Duration::from_secs(300)).await?;
+    // Saved and stopped. Ending it is ours to do, and on purpose.
+    crate::monitor::on_purpose(&state.id);
+    let _ = order(&state.id, "quit", std::time::Duration::from_secs(10)).await;
+    for _ in 0..50 {
+        if !state.is_alive() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if state.is_alive() {
+        kill_vm(state)?;
+    }
+    state.status = VmStatus::ShutOff;
+    state.power_state = "Suspended".to_string();
+    state.pid = None;
+    state.save()?;
+    info!("VM {} suspended: {said}", state.id);
+    Ok(said)
+}
+
 /// Where the VMM serves a VM's serial console (`--console-sock`).
 pub fn console_sock_path(id: &str) -> String {
     format!("/var/lib/caiman/vms/{id}/console.sock")
@@ -856,6 +950,7 @@ fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
 
     cmd.arg("--console-sock").arg(console_sock_path(id))
         .arg("--console-log").arg(&log_path)
+        .arg("--control-sock").arg(control_sock_path(id))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log_stderr)

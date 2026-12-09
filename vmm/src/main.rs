@@ -12,10 +12,12 @@ use tracing::{info, warn};
 mod acpi;
 mod cmdline;
 mod console;
+mod control;
 mod device;
 mod kvm;
 mod seed;
 mod smbios;
+mod snapshot;
 mod virtio;
 
 use device::serial::Serial;
@@ -106,6 +108,17 @@ struct Args {
     /// With --console-sock: also append the serial output to this file.
     #[arg(long, requires = "console_sock")]
     console_log: Option<std::path::PathBuf>,
+
+    /// Take orders on this Unix socket: pause, resume, save, quit. See
+    /// `control.rs`.
+    #[arg(long)]
+    control_sock: Option<std::path::PathBuf>,
+
+    /// Go on from a machine saved with the `save` order instead of
+    /// starting. Every other option must be what it was when the machine
+    /// was saved: same memory, vCPUs, disks and cards.
+    #[arg(long)]
+    restore: Option<std::path::PathBuf>,
 }
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
@@ -202,6 +215,22 @@ extern "C" fn forward_signal(signal: libc::c_int) {
 /// that died with SIGKILL partway through the exec, depending on timing,
 /// with vCPU and device threads still alive. Here the worker ends like any
 /// other process and nothing of it is carried over.
+/// The command line without `--restore <file>` (or `--restore=<file>`).
+fn without_restore(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut kept = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+        } else if arg == "--restore" {
+            skip_next = true;
+        } else if !arg.to_string_lossy().starts_with("--restore=") {
+            kept.push(arg);
+        }
+    }
+    kept
+}
+
 fn supervise(vm_id: &str, console_sock: Option<&std::path::Path>, console_log: Option<&std::path::Path>) -> Result<()> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::sync::atomic::Ordering::SeqCst;
@@ -216,10 +245,16 @@ fn supervise(vm_id: &str, console_sock: Option<&std::path::Path>, console_log: O
     };
 
     let mut streak = 0;
+    let mut started_before = false;
     loop {
         let started = std::time::Instant::now();
         let mut command = std::process::Command::new("/proc/self/exe");
-        command.args(std::env::args_os().skip(1)).env(WORKER_ENV, "1");
+        // A saved machine is gone on from once. When the guest resets
+        // after that, it starts like any other: going back to the saved
+        // moment would undo everything it has done since.
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        command.args(if started_before { without_restore(args) } else { args }).env(WORKER_ENV, "1");
+        started_before = true;
         // Keep our own name on the command line instead of "/proc/self/exe".
         if let Some(name) = std::env::args_os().next() {
             command.arg0(name);
@@ -369,8 +404,14 @@ async fn run(args: Args) -> Result<VmEnd> {
     let mem = kvm::memory::GuestMemory::alloc(args.mem_mib, false)?;
     let mem = Arc::new(mem);
 
+    // Going on from a saved machine: the devices' workers start below and
+    // must leave the queues alone until everything is back in place.
+    if args.restore.is_some() {
+        snapshot::freeze();
+    }
+
     // -- 2. VM (creates KVM fd + VM fd + registers memory) -----------------
-    let vm = kvm::vm::Vm::new(&*mem)?;
+    let vm = Arc::new(kvm::vm::Vm::new(&*mem)?);
 
     let virtio_pci = match (args.virtio_bus.as_deref(), &args.firmware) {
         (Some("mmio"), Some(_)) => anyhow::bail!("--firmware needs --virtio-bus pci: firmware finds devices by PCI enumeration"),
@@ -528,6 +569,39 @@ async fn run(args: Args) -> Result<VmEnd> {
     let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
     let platform = Arc::new(Platform::new(vm_events_tx));
 
+    let halt = kvm::vcpu::Halt::new(&vm, args.cpus as usize);
+    let machine = Arc::new(control::Machine {
+        vm: Arc::clone(&vm),
+        mem: Arc::clone(&mem),
+        halt: Arc::clone(&halt),
+        pci: Arc::clone(&pci),
+        serial: Arc::clone(&serial),
+        platform: Arc::clone(&platform),
+        cpus: args.cpus,
+        mem_mib: args.mem_mib,
+        cannot_save: if args.nested_virt {
+            Some("a machine that may run virtual machines of its own cannot be saved yet".into())
+        } else if !virtio_pci {
+            Some("a machine whose devices are not on the PCI bus cannot be saved yet".into())
+        } else {
+            None
+        },
+    });
+    // A saved machine: its memory replaces what the start loaded, and its
+    // state goes into the machine just built. The vCPUs take theirs below.
+    let saved = match &args.restore {
+        Some(path) => {
+            let state = snapshot::read(path, &mem)?;
+            machine.restore(&state).with_context(|| format!("restoring {}", path.display()))?;
+            info!("going on from {} (saved {} by version {})", path.display(), state["saved_at"].as_str().unwrap_or("?"), state["saved_by"].as_str().unwrap_or("?"));
+            Some(state)
+        }
+        None => None,
+    };
+    if let Some(path) = &args.control_sock {
+        control::serve(path.clone(), Arc::clone(&machine))?;
+    }
+
     let _vcpu_threads: Vec<_> = (0..args.cpus)
         .map(|id| {
             let s  = Arc::clone(&serial);
@@ -536,8 +610,9 @@ async fn run(args: Args) -> Result<VmEnd> {
             let kick = vblk_kick.as_ref().and_then(|k| k.try_clone().ok());
             let pc = Arc::clone(&pci);
             let pl = Arc::clone(&platform);
-            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load)
-                .map(|vcpu| vcpu.run(s, vn, vb, kick, pc, pl))
+            let hl = Arc::clone(&halt);
+            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load, saved.as_ref().map(|s| &s["vcpus"][id as usize]))
+                .map(|vcpu| vcpu.run(s, vn, vb, kick, pc, pl, hl))
         })
         .collect::<Result<_>>()?;
 
@@ -579,6 +654,30 @@ async fn run(args: Args) -> Result<VmEnd> {
     match &e1000 {
         Some((nic, gsi)) => nic.start(vm.vm_fd(), *gsi, &args.tap, Arc::clone(&mem))?,
         None => vnet.start_dataplane(&args.tap, Arc::clone(&mem))?,
+    }
+
+    if saved.is_some() {
+        // Everything is back: the workers may look at the queues again.
+        // The driver's notifications and the interrupts that were on
+        // their way when the machine was saved did not travel with it, so
+        // each device is told to look, and each one with something for
+        // the guest raises its line again.
+        snapshot::thaw();
+        for blk in vblk.iter().chain(_seed_disk.iter()) {
+            let _ = blk.kickfd.write(1);
+            if *virtio::pci::VirtioDeviceState::irq_status(&mut *blk.state.lock().unwrap()) != 0 {
+                let _ = blk.irqfd.write(1);
+            }
+        }
+        if e1000.is_none() {
+            let mut net = vnet.state.lock().unwrap();
+            if let Ok(kick) = net.kick() {
+                let _ = kick.write(1);
+            }
+            if *virtio::pci::VirtioDeviceState::irq_status(&mut *net) != 0 {
+                let _ = vnet.irqfd.write(1);
+            }
+        }
     }
 
     // The VM ends at the first of: guest power-off, guest reset, or a vCPU
@@ -662,6 +761,14 @@ mod disk_lock_tests {
 mod reset_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_guest_that_resets_does_not_go_back_to_the_saved_moment() {
+        let args = |list: &[&str]| list.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert_eq!(without_restore(args(&["--disk", "d.img", "--restore", "/x/saved", "--cpus", "2"])), args(&["--disk", "d.img", "--cpus", "2"]));
+        assert_eq!(without_restore(args(&["--restore=/x/saved", "--cpus", "2"])), args(&["--cpus", "2"]));
+        assert_eq!(without_restore(args(&["--cpus", "2"])), args(&["--cpus", "2"]));
+    }
 
     #[test]
     fn a_reset_after_a_normal_run_restarts_and_clears_the_streak() {

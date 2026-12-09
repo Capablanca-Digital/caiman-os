@@ -59,10 +59,146 @@ impl Drop for KvmRunPtr {
 }
 unsafe impl Send for KvmRunPtr {}
 
+/// Stopping every vCPU of a machine, outside the guest and with nothing
+/// half done, and letting them go again.
+///
+/// A vCPU thread looks at this before each entry into the guest. Whoever
+/// wants the machine stopped raises `want` and sends each thread a signal,
+/// which takes it out of the guest if it is in; the signal is sent again
+/// until every thread has parked, which covers the one that was between
+/// looking and entering.
+pub struct Halt {
+    want: std::sync::atomic::AtomicBool,
+    inner: Mutex<Parked>,
+    changed: std::sync::Condvar,
+    threads: Mutex<Vec<libc::pthread_t>>,
+    msr_indices: Vec<u32>,
+    cpus: usize,
+}
+
+struct Parked {
+    count: usize,
+    /// vCPUs asked to hand in their state and that have not yet.
+    to_save: Vec<bool>,
+    saved: Vec<Option<std::result::Result<serde_json::Value, String>>>,
+}
+
+/// The signal that takes a vCPU thread out of the guest. Its handler does
+/// nothing; arriving is the whole point.
+const KICK_SIGNAL: libc::c_int = libc::SIGUSR1;
+extern "C" fn kicked(_: libc::c_int) {}
+
+impl Halt {
+    pub fn new(vm: &Vm, cpus: usize) -> Arc<Self> {
+        // Without SA_RESTART, so that KVM_RUN comes back instead of going on.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = kicked as extern "C" fn(libc::c_int) as usize;
+            libc::sigaction(KICK_SIGNAL, &action, std::ptr::null_mut());
+        }
+        let msr_indices = vm.kvm().get_msr_index_list().map(|list| list.as_slice().to_vec()).unwrap_or_default();
+        Arc::new(Self {
+            want: std::sync::atomic::AtomicBool::new(false),
+            inner: Mutex::new(Parked { count: 0, to_save: vec![false; cpus], saved: vec![None; cpus] }),
+            changed: std::sync::Condvar::new(),
+            threads: Mutex::new(Vec::new()),
+            msr_indices,
+            cpus,
+        })
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.want.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Stop every vCPU. With `save`, each hands in its state, in order of
+    /// vCPU. Stopping a machine already stopped is fine, and is how its
+    /// state is asked for afterwards.
+    pub fn stop(&self, save: bool) -> Result<Vec<serde_json::Value>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if save {
+                inner.to_save.iter_mut().for_each(|wanted| *wanted = true);
+                inner.saved.iter_mut().for_each(|slot| *slot = None);
+            }
+            self.want.store(true, SeqCst);
+            self.changed.notify_all();
+        }
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut inner = self.inner.lock().unwrap();
+        while inner.count < self.cpus || inner.to_save.iter().any(|wanted| *wanted) {
+            if std::time::Instant::now() > give_up {
+                let parked = inner.count;
+                drop(inner);
+                self.go();
+                anyhow::bail!("only {parked} of {} vCPUs stopped within 10 s; the machine was left running", self.cpus);
+            }
+            for thread in self.threads.lock().unwrap().iter() {
+                unsafe { libc::pthread_kill(*thread, KICK_SIGNAL) };
+            }
+            inner = self.changed.wait_timeout(inner, std::time::Duration::from_millis(2)).unwrap().0;
+        }
+        if !save {
+            return Ok(Vec::new());
+        }
+        let handed_in: Vec<_> = inner.saved.iter_mut().map(Option::take).collect();
+        drop(inner);
+        handed_in
+            .into_iter()
+            .enumerate()
+            .map(|(id, state)| state.ok_or_else(|| anyhow::anyhow!("vCPU {id} handed in nothing"))?.map_err(|e| anyhow::anyhow!("vCPU {id}: {e}")))
+            .collect()
+    }
+
+    /// Let the vCPUs run again.
+    pub fn go(&self) {
+        let _inner = self.inner.lock().unwrap();
+        self.want.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn enlist(&self) {
+        self.threads.lock().unwrap().push(unsafe { libc::pthread_self() });
+    }
+
+    /// Called by a vCPU thread that found `want` raised: wait here until
+    /// let go, handing in the vCPU's state when asked.
+    fn park(&self, id: u64, fd: &mut VcpuFd) {
+        // An exit for a read from a device is only finished, the value put
+        // in the guest's register, on the next entry. Enter and come
+        // straight back, so that the registers saved are complete.
+        fd.set_kvm_immediate_exit(1);
+        let _ = fd.run();
+        fd.set_kvm_immediate_exit(0);
+
+        let mut inner = self.inner.lock().unwrap();
+        inner.count += 1;
+        self.changed.notify_all();
+        while self.is_stopped() {
+            if inner.to_save.get(id as usize).copied().unwrap_or(false) {
+                let state = crate::snapshot::save_vcpu(fd, &self.msr_indices).map_err(|e| format!("{e:#}"));
+                inner.saved[id as usize] = Some(state);
+                inner.to_save[id as usize] = false;
+                self.changed.notify_all();
+            }
+            inner = self.changed.wait(inner).unwrap();
+        }
+        inner.count -= 1;
+        drop(inner);
+        // Tell the guest it was stopped, so its watchdogs do not take the
+        // gap for a processor that hung. Guests without a KVM clock have
+        // nothing to tell, and that is the error ignored here.
+        let _ = fd.kvmclock_ctrl();
+    }
+}
+
 pub struct Vcpu { id: u64, fd: VcpuFd, run: KvmRunPtr }
 
 impl Vcpu {
-    pub fn new(vm: &Vm, id: u64, ncpus: u8, nested_virt: bool, mem: &GuestMemory, kernel: &KernelLoadResult) -> Result<Self> {
+    /// `saved`: the state of this vCPU in a saved machine, to go on from
+    /// instead of starting at the kernel's or the firmware's entry.
+    pub fn new(vm: &Vm, id: u64, ncpus: u8, nested_virt: bool, mem: &GuestMemory, kernel: &KernelLoadResult, saved: Option<&serde_json::Value>) -> Result<Self> {
         let fd = vm.vm_fd().create_vcpu(id)?;
         let mmap_size = vm.kvm().get_vcpu_mmap_size().context("KVM_GET_VCPU_MMAP_SIZE")?;
         let run = KvmRunPtr::new(&fd, mmap_size)?;
@@ -71,26 +207,34 @@ impl Vcpu {
         // Only the boot CPU starts at the kernel entry point. With the
         // in-kernel irqchip KVM keeps the others parked until the guest
         // sends them INIT/SIPI, which also resets their registers.
-        if id == 0 {
-            configure_regs(&fd, kernel)?;
-            configure_sregs(&fd, mem)?;
+        match saved {
+            Some(saved) => crate::snapshot::restore_vcpu(&fd, saved).map_err(|e| anyhow::anyhow!("vCPU {id}: {e:#}"))?,
+            None if id == 0 => {
+                configure_regs(&fd, kernel)?;
+                configure_sregs(&fd, mem)?;
+            }
+            None => {}
         }
         Ok(Self { id, fd, run })
     }
-    pub fn run(mut self, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>) -> JoinHandle<()> {
+    pub fn run(mut self, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>, halt: Arc<Halt>) -> JoinHandle<()> {
         thread::Builder::new()
             .name(format!("vcpu-{}", self.id))
             .spawn(move || {
-                run_loop(self.id, &mut self.fd, &self.run, serial, vnet, vblk, blk_kick, pci, Arc::clone(&plat));
+                halt.enlist();
+                run_loop(self.id, &mut self.fd, &self.run, serial, vnet, vblk, blk_kick, pci, Arc::clone(&plat), &halt);
                 plat.notify(VmEvent::VcpuExit(self.id));
             })
             .expect("spawning vCPU thread")
     }
 
 }
-fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>) {
+fn run_loop(id: u64, fd: &mut VcpuFd, run: &KvmRunPtr, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>, halt: &Halt) {
     info!("vCPU {id} entering run loop");
     loop {
+        if halt.is_stopped() {
+            halt.park(id, fd);
+        }
         match fd.run() {
             Ok(exit) => {
                 match exit {

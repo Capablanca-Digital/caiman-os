@@ -215,6 +215,37 @@ async fn stop_here(id: &str) -> axum::response::Response {
     }
 }
 
+/// `POST /api/vms/:id/suspend`: save the machine to disk and end it.
+/// Starting it goes on from where it was.
+async fn suspend_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "suspend").await {
+        return answer;
+    }
+    suspend_here(&id).await
+}
+
+async fn suspend_here(id: &str) -> axum::response::Response {
+    // For the cluster a suspended machine is a stopped one: nobody starts
+    // it until asked.
+    if let Err(e) = on_this_node(id, Some(registry::Desired::Stopped)).await {
+        return refused(e);
+    }
+    match VmState::load(id) {
+        Ok(mut s) => match vm::runner::suspend_vm(&mut s).await {
+            Ok(said) => {
+                events::note(events::Level::Info, Some((id, &s.name)), format!("Suspended to disk on this node: {said}. Starting it goes on from here."));
+                ok(s).into_response()
+            }
+            Err(e) => {
+                // Not suspended, so still meant to run.
+                let _ = on_this_node(id, Some(registry::Desired::Running)).await;
+                refused(e)
+            }
+        },
+        Err(_) => err(StatusCode::NOT_FOUND, "not found").into_response(),
+    }
+}
+
 async fn start_vm_h(Path(id): Path<String>) -> axum::response::Response {
     // A machine of another member of the cluster: that member does it.
     if let Some(answer) = registry::pass_on(&id, "start").await {
@@ -301,6 +332,7 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
     }
     match action.as_str() {
         "stop" => stop_here(&id).await,
+        "suspend" => suspend_here(&id).await,
         "start" => start_here(&id).await,
         "force-stop" => force_stop_here(&id).await,
         "delete" => delete_here(&id).await,
@@ -567,6 +599,7 @@ async fn main() {
             .route("/api/vms/:id",                    get(get_vm).delete(delete_vm_h))
             .route("/api/vms/:id/start",              post(start_vm_h))
             .route("/api/vms/:id/stop",               post(stop_vm_h))
+            .route("/api/vms/:id/suspend",            post(suspend_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/move",               post(move_vm_h))
             .route("/api/vms/:id/console",            get(vm_logs))

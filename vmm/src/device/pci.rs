@@ -46,6 +46,13 @@ const BAR_TYPE_64: u8 = 0x04;
 const STATUS_CAP_LIST: u8 = 0x10;
 
 pub trait PciDevice: Send {
+    /// What the device holds, for saving a machine. `None`: this device
+    /// cannot be saved yet, and neither can a machine that has it.
+    fn saved(&self) -> Option<serde_json::Value> { None }
+    /// Put back what `saved` gave. The device is as it is at start.
+    fn restore(&mut self, _saved: &serde_json::Value) -> anyhow::Result<()> {
+        anyhow::bail!("this device cannot be restored")
+    }
     fn config(&self) -> &PciConfig;
     fn config_mut(&mut self) -> &mut PciConfig;
     /// Access to BAR 0, offset relative to the start of the BAR.
@@ -70,6 +77,20 @@ pub struct PciConfig {
 }
 
 impl PciConfig {
+    /// The configuration space as the guest left it: where it put the
+    /// BARs, what it enabled.
+    pub fn saved(&self) -> serde_json::Value {
+        serde_json::Value::String(self.bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        let text = saved.as_str().filter(|t| t.len() == 512).ok_or_else(|| anyhow::anyhow!("a saved PCI configuration is missing or damaged"))?;
+        for (i, byte) in self.bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)?;
+        }
+        Ok(())
+    }
+
     /// `class` is (class, subclass, prog-if).
     pub fn new(vendor: u16, device: u16, revision: u8, class: (u8, u8, u8)) -> Self {
         let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, io_bar_size: 0, next_cap: 0x40, last_cap: None };
@@ -211,6 +232,8 @@ struct HostBridge {
 impl PciDevice for HostBridge {
     fn config(&self) -> &PciConfig { &self.config }
     fn config_mut(&mut self) -> &mut PciConfig { &mut self.config }
+    fn saved(&self) -> Option<serde_json::Value> { Some(self.config.saved()) }
+    fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> { self.config.restore(saved) }
 }
 
 pub struct PciHostBridge {
@@ -225,6 +248,39 @@ impl PciHostBridge {
         let mut slots: [Option<Box<dyn PciDevice>>; SLOTS] = std::array::from_fn(|_| None);
         slots[0] = Some(Box::new(HostBridge { config: PciConfig::new(0x8086, host_bridge_id, 0x02, (0x06, 0x00, 0x00)) }));
         Self { config_address: 0, next_bar: MMIO32_WINDOW.start, next_io: IO_BAR_BASE, slots }
+    }
+
+    /// Every device on the bus, for saving a machine. Fails naming the
+    /// slot of a device that cannot be saved.
+    pub fn saved(&self) -> anyhow::Result<serde_json::Value> {
+        let mut slots = Vec::new();
+        for (n, slot) in self.slots.iter().enumerate() {
+            slots.push(match slot {
+                None => serde_json::Value::Null,
+                Some(device) => device.saved().ok_or_else(|| {
+                    let c = device.config().saved();
+                    let id = c.as_str().map_or(String::new(), |t| format!("{}{}:{}{}", &t[2..4], &t[0..2], &t[6..8], &t[4..6]));
+                    anyhow::anyhow!("the device in PCI slot {n} ({id}) cannot be saved yet")
+                })?,
+            });
+        }
+        Ok(serde_json::json!({ "config_address": self.config_address, "slots": slots }))
+    }
+
+    /// Put back what `saved` gave, into a bus built with the same devices
+    /// in the same slots.
+    pub fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        self.config_address = saved["config_address"].as_u64().unwrap_or(0) as u32;
+        let slots = saved["slots"].as_array().ok_or_else(|| anyhow::anyhow!("the saved machine has no PCI bus"))?;
+        for (n, slot) in self.slots.iter_mut().enumerate() {
+            match (slot, slots.get(n).filter(|s| !s.is_null())) {
+                (Some(device), Some(saved)) => device.restore(saved).map_err(|e| anyhow::anyhow!("PCI slot {n}: {e}"))?,
+                (None, None) => {}
+                (Some(_), None) => anyhow::bail!("this machine has a device in PCI slot {n} and the saved one had none"),
+                (None, Some(_)) => anyhow::bail!("the saved machine had a device in PCI slot {n} and this one has none"),
+            }
+        }
+        Ok(())
     }
 
     /// Plug a device into the first free slot. Returns the slot number.

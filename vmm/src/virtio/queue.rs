@@ -90,6 +90,30 @@ impl Virtqueue {
 
     // -- Descriptor iteration ----------------------------------------------
 
+    /// The queue as the driver set it up and as far as it has been served,
+    /// for saving a machine. The rings themselves are in guest memory.
+    pub fn saved(&self) -> serde_json::Value {
+        serde_json::json!({
+            "size": self.size, "ready": self.ready,
+            "desc": self.desc_table, "avail": self.avail_ring, "used": self.used_ring,
+            "last_avail": self.last_avail_idx, "used_idx": self.used_idx,
+        })
+    }
+
+    pub fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        let n = |key: &str| saved[key].as_u64().ok_or_else(|| anyhow::anyhow!("a saved queue has no {key}"));
+        let size = n("size")? as u16;
+        anyhow::ensure!(size <= self.max_size, "a saved queue of {size} entries does not fit one of {}", self.max_size);
+        self.size = size;
+        self.ready = saved["ready"].as_bool().unwrap_or(false);
+        self.desc_table = n("desc")?;
+        self.avail_ring = n("avail")?;
+        self.used_ring = n("used")?;
+        self.last_avail_idx = n("last_avail")? as u16;
+        self.used_idx = n("used_idx")? as u16;
+        Ok(())
+    }
+
     /// Whether the driver has put a buffer in the queue that has not been
     /// taken yet. Looking does not take it.
     pub fn has_avail(&self, mem: &GuestMemory) -> bool {

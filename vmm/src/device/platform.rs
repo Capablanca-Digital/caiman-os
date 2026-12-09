@@ -67,6 +67,34 @@ impl Platform {
         }
     }
 
+    /// Power management registers, the CMOS and how long the ACPI timer
+    /// has been counting.
+    pub fn saved(&self) -> serde_json::Value {
+        let pm = self.pm.lock().unwrap();
+        let cmos = self.cmos.lock().unwrap();
+        serde_json::json!({
+            "pm_status": pm.status, "pm_enable": pm.enable, "pm_control": pm.control,
+            "pm_running_nanos": pm.started.elapsed().as_nanos() as u64,
+            "cmos_index": cmos.index, "cmos_ram": cmos.ram.to_vec(),
+            "reset_control": *self.reset_control.lock().unwrap(),
+        })
+    }
+
+    pub fn restore(&self, saved: &serde_json::Value) {
+        let n = |key: &str| saved[key].as_u64().unwrap_or(0);
+        let mut pm = self.pm.lock().unwrap();
+        (pm.status, pm.enable, pm.control) = (n("pm_status") as u16, n("pm_enable") as u16, n("pm_control") as u16);
+        // The timer goes on from the count it had, not from zero: a guest
+        // that measures time with it must not see it run backwards.
+        pm.started = Instant::now().checked_sub(std::time::Duration::from_nanos(n("pm_running_nanos"))).unwrap_or_else(Instant::now);
+        let mut cmos = self.cmos.lock().unwrap();
+        cmos.index = n("cmos_index") as u8;
+        for (byte, saved) in cmos.ram.iter_mut().zip(saved["cmos_ram"].as_array().into_iter().flatten()) {
+            *byte = saved.as_u64().unwrap_or(0) as u8;
+        }
+        *self.reset_control.lock().unwrap() = n("reset_control") as u8;
+    }
+
     pub fn notify(&self, event: VmEvent) {
         let _ = self.events.lock().unwrap().send(event);
     }
