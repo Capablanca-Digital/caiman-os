@@ -33,6 +33,8 @@ pub const SECRET_HEADER: &str = "x-caiman-cluster";
 
 /// How long a change may take to be confirmed before the caller is told.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long taking a removed member's key from the record is tried for.
+const FORGET_WITHIN: Duration = Duration::from_secs(30);
 
 /// A member has not been heard from for this long: reported as not responding.
 const SILENT_AFTER: Duration = Duration::from_secs(5);
@@ -666,18 +668,40 @@ impl Cluster {
 
     /// Take the node `id` out of the cluster.
     pub async fn remove_member(&self, id: NodeId) -> Result<()> {
-        let voters: BTreeSet<NodeId> = self.inner.raft.voter_ids().filter(|v| *v != id).collect();
+        let before: BTreeSet<NodeId> = self.inner.raft.voter_ids().collect();
+        let voters: BTreeSet<NodeId> = before.iter().copied().filter(|v| *v != id).collect();
         if voters.is_empty() {
             bail!("the last member cannot be removed");
         }
+        if !before.contains(&id) {
+            // Already out; what may be left is its key.
+            return self.forget_the_key_of(id).await;
+        }
         match self.inner.raft.change_membership(voters, false).await {
-            Ok(_) => {
-                // Its key opens nothing from now on.
-                let _ = self.write(Command::Delete { key: end_key(id) }).await;
-                Ok(())
-            }
+            Ok(_) => self.forget_the_key_of(id).await,
             Err(e) => self.or_forward("remove-member", &id, e).await,
         }
+    }
+
+    /// Its key opens nothing from now on. This has to happen: a member put
+    /// out whose key stayed in the record would still be let in. Right
+    /// after a member goes the cluster may be choosing a leader again (it
+    /// surely is when the one that went was leading), so a first refusal
+    /// is not the answer; it is tried until done, and said if it was not.
+    async fn forget_the_key_of(&self, id: NodeId) -> Result<()> {
+        let give_up = std::time::Instant::now() + FORGET_WITHIN;
+        let mut last = None;
+        while std::time::Instant::now() < give_up {
+            match self.write(Command::Delete { key: end_key(id) }).await {
+                Ok(_) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        bail!(
+            "the member is out of the cluster, but its key could not be taken from the record ({}); until it is, that node is still let in. Remove it again to finish",
+            last.map_or_else(|| "no reason given".to_string(), |e| format!("{e:#}"))
+        )
     }
 
     /// Change the shared state. Done when a majority has the change on disk.

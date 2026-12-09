@@ -302,9 +302,13 @@ async fn a_cluster_moves_to_its_secure_port_and_then_needs_no_other() {
     // Asked of a member that may not have heard yet who leads now.
     until_async("the rest decide again", || async { rest[0].cluster.write(put("still", json!("deciding"))).await.is_ok() }).await;
 
-    // A member put out is no longer let in: its key opens nothing.
-    let out = rest[2];
-    rest[0].cluster.remove_member(out.cluster.id()).await.unwrap();
+    // A member put out is no longer let in: its key opens nothing. The
+    // hardest one to put out is the one that leads: it steps down as it
+    // goes, and what is left to do has to be done through whoever follows.
+    let out = rest[leader_of(&rest).unwrap()];
+    let asked = *rest.iter().find(|n| n.cluster.id() != out.cluster.id()).unwrap();
+    asked.cluster.remove_member(out.cluster.id()).await.unwrap();
+    let rest: Vec<&Node> = { let mut others: Vec<&Node> = rest.iter().copied().filter(|n| n.cluster.id() != out.cluster.id()).collect(); others.push(out); others };
     until_async("its secure end is gone from the record", || async {
         rest[0].cluster.get(&format!("node/{}/tls", out.cluster.id())).await.is_none()
     })
