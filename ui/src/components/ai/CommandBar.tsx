@@ -79,7 +79,7 @@ export function CommandBar({ onQuery }: Props) {
             {/* Input row */}
             <div className="flex items-center gap-2.5 px-3.5 py-2.5
                             border-b border-caiman-border">
-              {/* Caiman eye */}
+              {/* Caimanos eye */}
               <div className="w-5 h-5 rounded-full border-[1.5px] border-caiman-green
                               flex items-center justify-center flex-shrink-0">
                 <div className="w-2.5 h-2.5 rounded-full bg-caiman-bright animate-heartbeat" />

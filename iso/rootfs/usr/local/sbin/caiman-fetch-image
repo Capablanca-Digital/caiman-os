@@ -3,7 +3,7 @@
 #
 #   caiman-fetch-image debian-12
 #
-# Only images published as raw disks are listed: Caiman OS does not read
+# Only images published as raw disks are listed: Caimanos does not read
 # qcow2. Create a VM from one with "Boot from: its own disk" in the
 # dashboard, giving the image name printed at the end.
 set -eu

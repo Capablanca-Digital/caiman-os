@@ -2,7 +2,7 @@
 set -e
 
 # ==========================================================================
-#  Caiman OS -- Universal Installer v1.2.0
+#  Caimanos -- Universal Installer v1.2.0
 #  curl -fsSL https://caimanos.com/install.sh | sudo bash
 #
 #  Supports:
@@ -278,14 +278,14 @@ EOF
 ok "docker-compose.yml created"
 
 # ── Pull images ────────────────────────────────────────────────────────────
-step "Pulling Caiman OS images"
+step "Pulling Caimanos images"
 info "Downloading caiman-api:${CAIMAN_VERSION}..."
 cd "$INSTALL_DIR"
 $COMPOSE pull -q 2>/dev/null || $COMPOSE pull
 ok "Images downloaded"
 
 # ── Start services ─────────────────────────────────────────────────────────
-step "Starting Caiman OS"
+step "Starting Caimanos"
 $COMPOSE up -d
 sleep 3
 
@@ -335,7 +335,7 @@ ok "Services restarted (bootstrap disabled)"
 # ── Done ───────────────────────────────────────────────────────────────────
 echo ""
 echo -e "${G}  ==========================================================${NC}"
-echo -e "${G}  🐊 Caiman OS v${CAIMAN_VERSION} installed successfully!${NC}"
+echo -e "${G}  🐊 Caimanos v${CAIMAN_VERSION} installed successfully!${NC}"
 echo -e "${G}  ==========================================================${NC}"
 echo ""
 echo -e "  ${D}Mode:${NC}      $([ "$KVM_AVAILABLE" = "1" ] && echo "${G}Production (KVM enabled)${NC}" || echo "${A}Demo (no KVM)${NC}")"

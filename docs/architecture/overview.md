@@ -2,10 +2,10 @@
 
 ## Design principles
 
-Caimán OS is built around three core principles:
+Caimanos is built around three core principles:
 
 1. **No QEMU** — Direct KVM ioctls in Rust. `caiman-vmm` is 1.8MB vs QEMU's 250MB.
-2. **The kernel's own networking** — Machines are connected through the Linux bridge: NAT, VLANs and a VXLAN tunnel between nodes. There is no kernel module of Caimán's. No network latency figure has been measured yet.
+2. **The kernel's own networking** — Machines are connected through the Linux bridge: NAT, VLANs and a VXLAN tunnel between nodes. There is no kernel module of Caimanos's. No network latency figure has been measured yet.
 3. **API-first** — Everything is controlled via REST. The dashboard, CLI, and DRS scheduler all use the same API.
 
 ---

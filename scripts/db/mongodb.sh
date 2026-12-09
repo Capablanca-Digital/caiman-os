@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Mongodb Installer
+#  Caimanos — Mongodb Installer
 #  NoSQL document database
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/db/mongodb.sh)
 #         bash <(curl -fsSL ...) --new-vm --name mongodb-01
@@ -21,12 +21,12 @@ APP_DESC="NoSQL document database"
 show_help() {
   echo "Usage: bash mongodb.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: mongodb-01)"
   echo "  --cpus N          vCPUs (default: 2)"
   echo "  --mem MiB         RAM (default: 2048)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

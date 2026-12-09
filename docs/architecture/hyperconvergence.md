@@ -1,4 +1,4 @@
-# Hyperconvergence in Caimán OS
+# Hyperconvergence in Caimanos
 
 ## What is HCI?
 
@@ -7,7 +7,7 @@ Hyperconverged Infrastructure (HCI) collapses three traditionally separate infra
 ```
 Traditional (3 separate systems)          HCI (1 platform)
 ────────────────────────────────          ────────────────
- [Compute]  [Storage]  [Network]    →     [Caimán OS]
+ [Compute]  [Storage]  [Network]    →     [Caimanos]
  vSphere    NetApp      Cisco              single codebase
  QEMU       SAN        OVS                single team
  3 vendors  3 licenses  3 configs         $0 license
@@ -17,14 +17,14 @@ The key insight: compute, storage, and networking don't need to be physically se
 
 ---
 
-## How Caimán OS implements HCI
+## How Caimanos implements HCI
 
 ### Compute layer — caiman-vmm
 
-Unlike every other HCI solution on the market, Caimán's VMM talks directly to `/dev/kvm` without QEMU:
+Unlike every other HCI solution on the market, Caimanos's VMM talks directly to `/dev/kvm` without QEMU:
 
 ```
-Traditional HCI stack:      Caimán OS:
+Traditional HCI stack:      Caimanos:
 ────────────────────        ──────────
 Guest VM                    Guest VM
     │                           │
@@ -73,7 +73,7 @@ Storage backends supported:
 Machines are connected through the Linux bridge of their node: NAT for the
 internal network, VLANs for the site's networks, and a VXLAN tunnel that
 makes the internal network one for the whole cluster. There is no kernel
-module of Caimán's. Network latency has not been measured; earlier versions
+module of Caimanos's. Network latency has not been measured; earlier versions
 of this page gave figures for an XDP module that never worked.
 
 ---
@@ -82,9 +82,9 @@ of this page gave figures for an XDP module that never worked.
 
 ### vs. VMware vSAN + NSX-T + vSphere
 
-vSAN/NSX-T/vSphere is the original commercial HCI stack. Caimán OS is its open-source replacement:
+vSAN/NSX-T/vSphere is the original commercial HCI stack. Caimanos is its open-source replacement:
 
-| Dimension | Caimán OS | VMware HCI |
+| Dimension | Caimanos | VMware HCI |
 |-----------|-----------|-----------|
 | Annual license | $0 | $10K–$20K per socket |
 | VMM overhead | 1.8 MB | ~250 MB (QEMU) |
@@ -93,13 +93,13 @@ vSAN/NSX-T/vSphere is the original commercial HCI stack. Caimán OS is its open-
 | Install time | 5 min | Days (vCenter, vSAN, NSX wizard) |
 | Configuration | One YAML | Three separate products |
 
-VMware's main advantage is a larger ecosystem and more hardware certifications. Caimán OS runs on any x86 server with a KVM-capable CPU.
+VMware's main advantage is a larger ecosystem and more hardware certifications. Caimanos runs on any x86 server with a KVM-capable CPU.
 
 ### vs. Nutanix AHV
 
-Nutanix invented the term "hyperconverged infrastructure" in 2011. Caimán OS is architecturally similar but open-source and significantly lighter:
+Nutanix invented the term "hyperconverged infrastructure" in 2011. Caimanos is architecturally similar but open-source and significantly lighter:
 
-| Dimension | Caimán OS | Nutanix AHV |
+| Dimension | Caimanos | Nutanix AHV |
 |-----------|-----------|------------|
 | Annual license | $0 | $8K–$15K per socket |
 | VMM | Direct KVM | QEMU/KVM |
@@ -112,7 +112,7 @@ Nutanix invented the term "hyperconverged infrastructure" in 2011. Caimán OS is
 
 Proxmox is the closest open-source alternative — also free, also KVM-based. Key differences:
 
-| Dimension | Caimán OS | Proxmox VE |
+| Dimension | Caimanos | Proxmox VE |
 |-----------|-----------|-----------|
 | VMM | Direct KVM (no QEMU) | QEMU/KVM |
 | Distributed storage | VSAN built-in | Ceph (separate cluster) |
@@ -121,11 +121,11 @@ Proxmox is the closest open-source alternative — also free, also KVM-based. Ke
 | Live migration | <200ms | ~2–10s |
 | AI integration | MCP server | None |
 
-Proxmox is more mature (10+ years, large community). Caimán OS is faster and lighter, with automatic DRS balancing and AI integration.
+Proxmox is more mature (10+ years, large community). Caimanos is faster and lighter, with automatic DRS balancing and AI integration.
 
 ---
 
-## When to use Caimán OS
+## When to use Caimanos
 
 **Best fit:**
 - Replacing VMware after Broadcom price increases

@@ -1,10 +1,10 @@
-# Caimán OS — Roadmap
+# Caimanos — Roadmap
 
-This document is the single source of truth for where Caimán OS is going and in
+This document is the single source of truth for where Caimanos is going and in
 what order. It supersedes the short milestone list in the README. Where the two
 disagree, this file wins, and the README will be updated to match.
 
-Caimán OS is **alpha software**. The VMM runs real VMs without QEMU and boots
+Caimanos is **alpha software**. The VMM runs real VMs without QEMU and boots
 standard Linux distributions, but most higher-level subsystems are still
 scaffolding. This roadmap is honest about that: each item is labelled with its
 real state, and dates are directional, not commitments.
@@ -23,7 +23,7 @@ real state, and dates are directional, not commitments.
   `scaffolding` · `skeleton` · `target`.
 - **Ordering is deliberate.** We finish the things that deliver value first
   (migration off existing hypervisors), then the platform depth that makes
-  Caimán a production destination, and we leave the self-service layer for last.
+  Caimanos a production destination, and we leave the self-service layer for last.
 
 ---
 
@@ -54,7 +54,7 @@ The runtime works on a single node, nodes form a cluster, and the virtual
 machines of a node that dies start again on the others when their disks are
 on shared NFS storage. All of that is tested in a lab of nested nodes, not on
 physical servers. Moving a running virtual machine, balancing, and storage of
-Caimán's own still need implementation. Phase 4 was brought forward and is
+Caimanos's own still need implementation. Phase 4 was brought forward and is
 being worked on now.
 
 ---
@@ -101,9 +101,9 @@ hand to an evaluator.
 
 ---
 
-## Phase 2 — Caimán Bridge: cold import (Proxmox, libvirt)
+## Phase 2 — Caimanos Bridge: cold import (Proxmox, libvirt)
 
-**Goal:** move real workloads off an existing hypervisor and onto Caimán, with a
+**Goal:** move real workloads off an existing hypervisor and onto Caimanos, with a
 scheduled maintenance window.
 
 The discovery layer already calls real source APIs, the converter reads the
@@ -127,7 +127,7 @@ the source.
       **Proxmox** and from **libvirt/KVM**.
 
 **Scope note:** this phase is *cold* migration only — power off at the source,
-convert, boot on Caimán. Warm / continuous sync depends on live migration
+convert, boot on Caimanos. Warm / continuous sync depends on live migration
 (Phase 4). Cold migration with a maintenance window already covers the large
 majority of real-world "move off my old hypervisor" needs.
 
@@ -136,7 +136,7 @@ single-node runtime — a migration path in, not just a place to create VMs.
 
 ---
 
-## Phase 3 — Caimán Bridge: vSphere and broader sources
+## Phase 3 — Caimanos Bridge: vSphere and broader sources
 
 **Goal:** cover the migration sources people most urgently want to leave.
 
@@ -145,7 +145,7 @@ single-node runtime — a migration path in, not just a place to create VMs.
 - [ ] Then **Nutanix**, **OpenStack**, **Harvester**, **Oracle**, as demand
       dictates.
 
-**Outcome:** Caimán Bridge becomes a credible "exit any hypervisor" tool. Still
+**Outcome:** Caimanos Bridge becomes a credible "exit any hypervisor" tool. Still
 cold-only; live/continuous modes arrive with Phase 4.
 
 ---
@@ -199,17 +199,17 @@ on live migration.
       administrator password and one session for all nodes.
 - [x] Recovery under a minute: 55 s in the lab once the NFS server's lease
       is set to 30 s instead of its default 90 s.
-- [ ] Recovery faster than that. What is left is Caimán's own wait of 45 s
+- [ ] Recovery faster than that. What is left is Caimanos's own wait of 45 s
       before a silent node counts as gone.
 - [ ] Restart a VM whose monitor crashed; a visible record of what HA did;
       start order; a node in maintenance that dies.
 - [ ] Put an existing local VM on the shared store.
-- [ ] Caimán Storage — distributed block storage (vSAN-style).
+- [ ] Caimanos Storage — distributed block storage (vSAN-style).
 - [ ] Live migration end-to-end (pre-copy; dirty-page tracking; sub-second
       blackout target, to be *measured*).
 - [ ] DRS active across nodes.
 
-**Outcome:** Caimán graduates from "single-node, good for pilots and smaller
+**Outcome:** Caimanos graduates from "single-node, good for pilots and smaller
 deployments" to a runtime that can carry production-scale, highly-available
 workloads. This is also what enables warm and continuous Bridge sync.
 
@@ -217,7 +217,7 @@ workloads. This is also what enables warm and continuous Bridge sync.
 
 ## Phase 5 — Sovereign runtime: identity, audit, portability
 
-**Goal:** make Caimán deployable in regulated and public-sector environments.
+**Goal:** make Caimanos deployable in regulated and public-sector environments.
 
 - [ ] Identity federation (Keycloak; SPID / CIE / eIDAS connectors for
       public-sector identity).
@@ -227,7 +227,7 @@ workloads. This is also what enables warm and continuous Bridge sync.
       monitoring stack).
 - [ ] Hardening to the security posture regulated deployments require.
 
-**Outcome:** Caimán becomes a runtime that an operator can deploy on sovereign
+**Outcome:** Caimanos becomes a runtime that an operator can deploy on sovereign
 infrastructure and stand behind in front of an auditor.
 
 ---
@@ -243,7 +243,7 @@ of the now-hardened sovereign runtime.
 
 This is intentionally **last**. Self-service deployment is greenfield
 convenience; it depends on everything below it being solid, and it matters less
-than migration and reliability for the environments Caimán targets first.
+than migration and reliability for the environments Caimanos targets first.
 
 ---
 
@@ -277,7 +277,7 @@ Until then: pre-1.0, breaking changes expected, not for production.
 
 ## A note on honesty
 
-Caimán is early. Established platforms are mature and battle-tested; Caimán is
+Caimanos is early. Established platforms are mature and battle-tested; Caimanos is
 not, yet. The one thing this project will not do is overstate where it is. Every
 capability is labelled with its real state, performance numbers are targets until
 measured, and this roadmap is sequenced by what actually delivers value rather

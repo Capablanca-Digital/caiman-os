@@ -1,4 +1,4 @@
-/// caiman — Caimán OS command-line interface
+/// caiman — Caimanos command-line interface
 ///
 /// Usage examples:
 ///   caiman vm list
@@ -33,7 +33,7 @@ use output::OutputFormat;
 #[command(
     name    = "caiman",
     version = env!("CARGO_PKG_VERSION"),
-    about   = "🐊 Caimán OS — Hypervisor management CLI",
+    about   = "🐊 Caimanos — Hypervisor management CLI",
     long_about = "Manage VMs, DRS, micro-segmentation, storage and GPU\
                   from the terminal.\n\
                   Named after the Cuban crocodile. Built for the cloud.",

@@ -2,7 +2,7 @@
 name        = "caiman-microseg"
 version     = "0.1.0"
 edition     = "2021"
-description = "Caimán OS — microseg subsystem"
+description = "Caimanos — microseg subsystem"
 license     = "Apache-2.0"
 
 [[bin]]

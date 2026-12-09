@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Vaultwarden Installer
+#  Caimanos — Vaultwarden Installer
 #  Bitwarden-compatible password manager
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/productivity/vaultwarden.sh)
 #         bash <(curl -fsSL ...) --new-vm --name vaultwarden-01
@@ -21,12 +21,12 @@ APP_DESC="Bitwarden-compatible password manager"
 show_help() {
   echo "Usage: bash vaultwarden.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: vaultwarden-01)"
   echo "  --cpus N          vCPUs (default: 1)"
   echo "  --mem MiB         RAM (default: 512)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

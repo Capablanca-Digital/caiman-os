@@ -3,7 +3,7 @@ name        = "caiman-cluster"
 version     = "0.1.0"
 edition     = "2021"
 license     = "Apache-2.0"
-description = "Cluster membership and replicated state for Caimán nodes"
+description = "Cluster membership and replicated state for Caimanos nodes"
 
 [dependencies]
 openraft    = { version = "0.10", features = ["serde", "type-alias"] }

@@ -2,7 +2,7 @@
   "name": "caiman-ui",
   "version": "0.1.0",
   "private": true,
-  "description": "Caimán OS — Hypervisor management dashboard. Better than Rancher. Better than vSphere.",
+  "description": "Caimanos — Hypervisor management dashboard. Better than Rancher. Better than vSphere.",
   "type": "module",
   "scripts": {
     "dev":     "vite",

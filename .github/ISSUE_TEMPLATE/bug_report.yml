@@ -1,5 +1,5 @@
 name: Bug report
-description: Reportar un bug en Caimán OS
+description: Reportar un bug en Caimanos
 labels: ["bug", "triage"]
 body:
   - type: dropdown
@@ -27,5 +27,5 @@ body:
   - type: input
     id: version
     attributes:
-      label: Versión de Caimán OS
+      label: Versión de Caimanos
       placeholder: v0.1.0

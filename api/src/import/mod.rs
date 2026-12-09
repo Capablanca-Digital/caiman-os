@@ -185,7 +185,7 @@ async fn import_from_proxmox(vm: &SourceVm) -> Result<ImportResult, String> {
         vm_id:   uuid::Uuid::new_v4().to_string(),
         name:    vm.name.clone(),
         status:  "imported".to_string(),
-        message: "VM registered in Caiman. Disk transfer queued.".to_string(),
+        message: "VM registered in Caimanos. Disk transfer queued.".to_string(),
     })
 }
 

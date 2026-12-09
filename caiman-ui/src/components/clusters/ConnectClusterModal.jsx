@@ -49,7 +49,7 @@ export default function ConnectClusterModal({ onClose, onConnected }) {
             <span style={{ fontSize:26 }}>🐊</span>
             <div>
               <div style={{ fontSize:16, fontWeight:700, fontFamily:'Roboto, sans-serif' }}>Connect Cluster</div>
-              <div style={{ fontSize:11, color:C.dim }}>Add a remote Caiman OS node</div>
+              <div style={{ fontSize:11, color:C.dim }}>Add a remote Caimanos node</div>
             </div>
           </div>
           <button style={{ background:'none', border:'none', color:C.dim, fontSize:16, cursor:'pointer' }} onClick={onClose}>x</button>

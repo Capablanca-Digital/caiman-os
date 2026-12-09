@@ -15,7 +15,7 @@ pub enum OutputFormat {
     Jsonl,
 }
 
-// ── Caimán color palette ──────────────────────────────────────────────────
+// ── Caimanos color palette ──────────────────────────────────────────────────
 
 pub fn bright(s: &str)  -> ColoredString { s.truecolor(118, 255, 3) }
 pub fn green(s: &str)   -> ColoredString { s.truecolor(76,  175, 80) }
@@ -162,7 +162,7 @@ pub fn format_uptime(secs: u64) -> String {
     else { format!("{}m", m) }
 }
 
-// ── Caiman logo ───────────────────────────────────────────────────────────
+// ── Caimanos logo ───────────────────────────────────────────────────────────
 
 pub fn print_logo() {
     println!("{}", bright("

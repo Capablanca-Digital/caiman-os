@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Nginx Installer
+#  Caimanos — Nginx Installer
 #  High-performance web server
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/web/nginx.sh)
 #         bash <(curl -fsSL ...) --new-vm --name nginx-01
@@ -21,12 +21,12 @@ APP_DESC="High-performance web server"
 show_help() {
   echo "Usage: bash nginx.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: nginx-01)"
   echo "  --cpus N          vCPUs (default: 1)"
   echo "  --mem MiB         RAM (default: 512)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

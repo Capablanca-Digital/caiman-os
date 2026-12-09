@@ -2,7 +2,7 @@
 name        = "caiman"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS CLI — manage VMs, DRS, storage and GPU"
+description = "Caimanos CLI — manage VMs, DRS, storage and GPU"
 license     = "Apache-2.0"
 
 [[bin]]

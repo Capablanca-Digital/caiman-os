@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Provisioning via iDRAC / iLO / Redfish BMC
+#  Caimanos — Provisioning via iDRAC / iLO / Redfish BMC
 #  Sin SO instalado. Solo IPMI/iDRAC access.
 #
 #  Soporta:
@@ -11,7 +11,7 @@
 #    Redfish-compatible BMC    (cualquier vendor)
 #
 #  Método recomendado: Virtual Media + Redfish API
-#  El BMC monta el ISO de Caimán como unidad virtual CD-ROM
+#  El BMC monta el ISO de Caimanos como unidad virtual CD-ROM
 #  y arranca desde él sin tocar el hardware físicamente.
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -29,7 +29,7 @@ BMC_IP=""
 BMC_USER="root"
 BMC_PASS="calvin"          # Dell default; cambia esto
 BMC_TYPE="idrac"           # idrac | ilo | supermicro | generic
-ISO_URL=""                 # URL del ISO Caimán accesible desde el BMC
+ISO_URL=""                 # URL del ISO Caimanos accesible desde el BMC
 ROLE="cp"
 UPLINK="eth0"
 CP_IP=""
@@ -40,7 +40,7 @@ DRY_RUN=0
 
 usage() {
   cat <<EOF
-Caimán OS — Provisioning vía BMC/iDRAC
+Caimanos — Provisioning vía BMC/iDRAC
 
   $0 [opciones]
 
@@ -48,7 +48,7 @@ Opciones obligatorias:
   --bmc-ip      <IP>      IP del iDRAC/iLO/BMC
   --bmc-user    <user>    Usuario BMC (default: root)
   --bmc-pass    <pass>    Contraseña BMC
-  --iso-url     <URL>     URL del ISO Caimán (accesible desde el BMC)
+  --iso-url     <URL>     URL del ISO Caimanos (accesible desde el BMC)
                           Ej: http://192.168.1.100/caiman-0.1.0.iso
 
 Opciones de rol:
@@ -303,7 +303,7 @@ monitor_boot() {
   log "Presiona Ctrl+] para desconectar cuando la instalación termine"
   echo
   echo -e "${DIM}  Tip: la instalación tarda ~10 minutos${NC}"
-  echo -e "${DIM}  Cuando veas '🐊 Caimán OS installed' el nodo está listo${NC}"
+  echo -e "${DIM}  Cuando veas '🐊 Caimanos installed' el nodo está listo${NC}"
   echo
 
   case "$BMC_TYPE" in
@@ -370,7 +370,7 @@ post_install() {
     echo
     echo -e "${DIM}  $join_cmd${NC}"
     echo
-    echo -e "  O con el script de Caimán:"
+    echo -e "  O con el script de Caimanos:"
     local node_ip
     node_ip=$(ssh -o StrictHostKeyChecking=no "caiman@${node_hostname}" \
       "ip route get 1.1.1.1 | awk '{print \$7; exit}'" 2>/dev/null || echo "<NODE_IP>")
@@ -432,7 +432,7 @@ batch_mode() {
 
 # ── MAIN ───────────────────────────────────────────────────────────────────
 main() {
-  echo -e "\n${BRT}🐊 Caimán OS — Provisioning vía BMC/iDRAC${NC}"
+  echo -e "\n${BRT}🐊 Caimanos — Provisioning vía BMC/iDRAC${NC}"
   echo -e "${DIM}   BMC: $BMC_TYPE @ $BMC_IP | Rol: $ROLE | ISO: $ISO_URL${NC}\n"
 
   [[ -z "$BMC_IP" ]]  && die "--bmc-ip requerido"
@@ -449,7 +449,7 @@ main() {
   reboot_server
 
   echo
-  echo -e "${BRT}  El servidor está arrancando desde el ISO de Caimán.${NC}"
+  echo -e "${BRT}  El servidor está arrancando desde el ISO de Caimanos.${NC}"
   echo -e "${DIM}  Opciones para monitorear:${NC}"
   echo
   echo -e "  1. ${GRN}Consola serial (SOL):${NC}"

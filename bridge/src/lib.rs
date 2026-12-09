@@ -1,4 +1,4 @@
-//! Caiman Bridge: import and migration from foreign hypervisors.
+//! Caimanos Bridge: import and migration from foreign hypervisors.
 
 #[cfg(feature = "ssh")]
 pub mod acquire;

@@ -44,7 +44,7 @@ const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(
 
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
 const fmtDate = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
-const bootOf = (vm) => vm.firmware ? 'Own disk (UEFI)' : 'Caimán kernel'
+const bootOf = (vm) => vm.firmware ? 'Own disk (UEFI)' : 'Caimanos kernel'
 
 function Pill({ vm }) {
   const s = stateOf(vm)
@@ -168,7 +168,7 @@ function NewVm({ onClose, onCreated, members }) {
 
         <div className="vm-field">
           <span>Boot from</span>
-          <Choice field="boot" options={[['firmware', 'Its own disk (UEFI)'], ['kernel', 'Caimán kernel']]} />
+          <Choice field="boot" options={[['firmware', 'Its own disk (UEFI)'], ['kernel', 'Caimanos kernel']]} />
         </div>
 
         {form.boot === 'firmware' ? (

@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Caimán OS: virtual machines on KVM, without QEMU</title>
-<meta name="description" content="Caimán OS is an open-source virtualization platform written in Rust. It runs virtual machines directly on KVM, without QEMU. Alpha software, Apache 2.0.">
-<meta property="og:title" content="Caimán OS: virtual machines on KVM, without QEMU">
+<title>Caimanos: virtual machines on KVM, without QEMU</title>
+<meta name="description" content="Caimanos is an open-source virtualization platform written in Rust. It runs virtual machines directly on KVM, without QEMU. Alpha software, Apache 2.0.">
+<meta property="og:title" content="Caimanos: virtual machines on KVM, without QEMU">
 <meta property="og:description" content="An open-source virtualization platform written in Rust. Alpha. This page says what works today and what does not.">
 <meta property="og:image" content="https://caimanos.com/img/havana-night.webp">
 <meta property="og:type" content="website">
@@ -166,9 +166,9 @@ footer a:hover { color: var(--text); }
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="Caimán OS">
+    <a class="brand" href="#top" aria-label="Caimanos">
       <svg viewBox="0 0 32 24" width="37" height="28" fill="none" aria-hidden="true"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="var(--green)"/><circle cx="11.3" cy="12.1" r="2.25" fill="var(--bg)"/><ellipse cx="11.3" cy="12.1" rx=".65" ry="1.75" fill="var(--green)"/><path d="M6 20h20" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" opacity=".5"/></svg>
-      Caimán OS
+      Caimanos
     </a>
     <nav aria-label="Sections">
       <a href="#status">Status</a>
@@ -195,7 +195,7 @@ footer a:hover { color: var(--text); }
   <div class="open wrap">
     <p class="alpha">Alpha. For a lab, not for production.</p>
     <h1>Virtual machines on KVM, without QEMU.</h1>
-    <p class="lead">Caimán OS is an open-source virtualization platform written in Rust. Its own virtual machine monitor talks to the Linux kernel directly, and an API and a web console run on top. This page says what works today and what does not.</p>
+    <p class="lead">Caimanos is an open-source virtualization platform written in Rust. Its own virtual machine monitor talks to the Linux kernel directly, and an API and a web console run on top. This page says what works today and what does not.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/Capablanca-Digital/caiman-os/releases/download/v1.4.1/caiman-os-1.4.1-x86_64.iso">Download the ISO <small>v1.4.1, 210 MB</small></a>
       <a class="btn" href="https://ui.caimanos.com">Open the live console</a>
@@ -205,8 +205,8 @@ footer a:hover { color: var(--text); }
 
   <div class="shot wrap">
     <figure>
-      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, the Caimán OS console: CPU and memory of the node, nine virtual machines of which eight are running, and a list of what is not built yet.">
-      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, the Caimán OS console: CPU and memory of the node, nine virtual machines of which eight are running, and a list of what is not built yet.">
+      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, the Caimanos console: CPU and memory of the node, nine virtual machines of which eight are running, and a list of what is not built yet.">
+      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, the Caimanos console: CPU and memory of the node, nine virtual machines of which eight are running, and a list of what is not built yet.">
       <figcaption>Havana, the web console. The live one is open to everyone in read-only mode: you can look at a real node, not change it.</figcaption>
     </figure>
   </div>
@@ -296,7 +296,7 @@ footer a:hover { color: var(--text); }
         <li>
           <div>
             <h3>Download and check the ISO</h3>
-            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimán OS v1.4.1</a>, 210 MB. Its SHA-256:</p>
+            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimanos v1.4.1</a>, 210 MB. Its SHA-256:</p>
             <p class="sum">22badc5d79dd37d81bd8192039abf0743fa02276fe7470322da8876f5bccae8d</p>
           </div>
         </li>
@@ -324,7 +324,7 @@ footer a:hover { color: var(--text); }
         <div>
           <h3>Tested</h3>
           <ul>
-            <li>The whole path inside a Caimán virtual machine with UEFI: boot, install, restart, the console and the API answering.</li>
+            <li>The whole path inside a Caimanos virtual machine with UEFI: boot, install, restart, the console and the API answering.</li>
             <li>An ISO built by the same workflow that builds the release, downloaded and installed before the version was tagged.</li>
           </ul>
         </div>
@@ -361,7 +361,7 @@ footer a:hover { color: var(--text); }
 
 <footer>
   <div class="wrap">
-    <p>Caimán OS is free software under the Apache 2.0 license, with no paid edition. Made by Capablanca Digital OÜ. Named after the Cuban crocodile.</p>
+    <p>Caimanos is free software under the Apache 2.0 license, with no paid edition. Made by Capablanca Digital OÜ. Named after the Cuban crocodile.</p>
     <a href="https://github.com/Capablanca-Digital/caiman-os">GitHub</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/releases">Releases</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/issues">Issues</a>

@@ -103,7 +103,7 @@ export default function DRSPage() {
                 <div>
                   <div className="text-caiman-text mb-1">DRS is dormant in single-node mode</div>
                   <div className="leading-relaxed">
-                    To enable live migration, fault-tolerant placement, and automatic load balancing, federate this node with at least one additional Caimán host. See <span className="text-caiman-green">Settings → Federation</span> (coming soon).
+                    To enable live migration, fault-tolerant placement, and automatic load balancing, federate this node with at least one additional Caimanos host. See <span className="text-caiman-green">Settings → Federation</span> (coming soon).
                   </div>
                 </div>
               </div>

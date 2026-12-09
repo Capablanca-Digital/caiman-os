@@ -2,7 +2,7 @@
 name        = "caiman-storage"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — VSAN distributed storage + vVols SAN/NAS"
+description = "Caimanos — VSAN distributed storage + vVols SAN/NAS"
 license     = "Apache-2.0"
 
 [[bin]]

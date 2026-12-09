@@ -1,4 +1,4 @@
-//! bridge.rs -- Caiman bridge + NAT setup
+//! bridge.rs -- Caimanos bridge + NAT setup
 //! Crea caiman0, habilita IP forwarding y masquerade automaticamente
 
 use anyhow::{Context, Result};

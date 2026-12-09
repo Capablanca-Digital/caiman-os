@@ -2,7 +2,7 @@
 name        = "caiman-livemig"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — live migration (pre-copy, < 200ms blackout)"
+description = "Caimanos — live migration (pre-copy, < 200ms blackout)"
 license     = "Apache-2.0"
 
 [[bin]]

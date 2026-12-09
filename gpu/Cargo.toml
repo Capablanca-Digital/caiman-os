@@ -2,7 +2,7 @@
 name        = "caiman-gpu"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — GPU passthrough, MIG, and vGPU management"
+description = "Caimanos — GPU passthrough, MIG, and vGPU management"
 license     = "Apache-2.0"
 
 [[bin]]

@@ -1,4 +1,4 @@
-// ── Core types for Caimán OS UI ──────────────────────────────────────────
+// ── Core types for Caimanos UI ──────────────────────────────────────────
 
 export type VmStatus = 'RUNNING' | 'MIGRATING' | 'STOPPED' | 'BOOTING' | 'ERROR'
 export type NodeStatus = 'HEALTHY' | 'HIGH_LOAD' | 'CRITICAL' | 'OFFLINE'

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Uptime-Kuma Installer
+#  Caimanos — Uptime-Kuma Installer
 #  Self-hosted uptime monitoring
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/monitoring/uptime-kuma.sh)
 #         bash <(curl -fsSL ...) --new-vm --name uptime-kuma-01
@@ -21,12 +21,12 @@ APP_DESC="Self-hosted uptime monitoring"
 show_help() {
   echo "Usage: bash uptime-kuma.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: uptime-kuma-01)"
   echo "  --cpus N          vCPUs (default: 1)"
   echo "  --mem MiB         RAM (default: 512)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

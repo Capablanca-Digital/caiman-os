@@ -90,7 +90,7 @@ jobs:
         run: |
           NOTES=".github/release-notes/${GITHUB_REF_NAME}.md"
           if [ ! -f "$NOTES" ]; then
-            printf '# Caimán OS %s\n\nNo release notes were written for this version.\n' "$GITHUB_REF_NAME" > RELEASE_NOTES.md
+            printf '# Caimanos %s\n\nNo release notes were written for this version.\n' "$GITHUB_REF_NAME" > RELEASE_NOTES.md
             NOTES=RELEASE_NOTES.md
           fi
           echo "notes_file=$NOTES" >> "$GITHUB_OUTPUT"
@@ -98,7 +98,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: "Caimán OS ${{ github.ref_name }}"
+          name: "Caimanos ${{ github.ref_name }}"
           body_path: ${{ steps.notes.outputs.notes_file }}
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}

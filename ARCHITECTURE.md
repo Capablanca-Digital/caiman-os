@@ -1,6 +1,6 @@
-# Caiman OS — Architecture
+# Caimanos — Architecture
 
-> This document describes the architecture of Caiman OS — what it is today,
+> This document describes the architecture of Caimanos — what it is today,
 > what it is becoming, and the principles that guide every technical
 > decision. If you are a new developer, a potential co-founder, an
 > investor, or a partner, this is the one document you need to read.
@@ -10,19 +10,19 @@
 
 ---
 
-## 1. What Caiman Is
+## 1. What Caimanos Is
 
-Caiman OS is an open-source hyperconverged infrastructure (HCI) platform
+Caimanos is an open-source hyperconverged infrastructure (HCI) platform
 built natively in Rust. It unifies compute, storage, and networking into a
 single coherent stack designed to run on commodity x86_64 hardware —
 without QEMU, without a SAN, and without a separate network controller.
 
-The defining technical choice is no QEMU. Caiman's virtual machine
+The defining technical choice is no QEMU. Caimanos's virtual machine
 monitor (VMM) speaks directly to the Linux KVM subsystem via ioctl(2)
 in Rust. The current VMM is approximately 5,000 lines of Rust and boots
 Linux 6.6 on AMD bare metal in ~1.3 seconds.
 
-Caiman is built with three audiences in mind, in this order:
+Caimanos is built with three audiences in mind, in this order:
 
 1. Self-hosters and homelab operators who want a modern, fast, open
    alternative to existing virtualization platforms.
@@ -35,34 +35,34 @@ Caiman is built with three audiences in mind, in this order:
 
 ---
 
-## 2. What Caiman Is Not
+## 2. What Caimanos Is Not
 
 Defining what we are not is as important as defining what we are. The
 following are explicit non-goals. Contributions that move the project
 toward these are not accepted.
 
-- Caiman is not Kubernetes. We do not compete with k8s. Kubernetes
-  can run on top of Caiman VMs; Caiman does not orchestrate containers.
+- Caimanos is not Kubernetes. We do not compete with k8s. Kubernetes
+  can run on top of Caimanos VMs; Caimanos does not orchestrate containers.
 
-- Caiman is not OpenStack. OpenStack offers vast API surface and
+- Caimanos is not OpenStack. OpenStack offers vast API surface and
   enormous configurability at the cost of operational complexity.
-  Caiman deliberately exposes a smaller, opinionated surface.
+  Caimanos deliberately exposes a smaller, opinionated surface.
 
-- Caiman is not a public cloud. Caiman runs on hardware the operator
+- Caimanos is not a public cloud. Caimanos runs on hardware the operator
   controls. We do not aim to replace AWS, GCP, or Azure.
 
-- Caiman is not for ultra-small edge devices. Minimum supported
+- Caimanos is not for ultra-small edge devices. Minimum supported
   hardware is x86_64 with KVM, IOMMU, and at least 4 GiB of RAM. We do
   not target Raspberry Pi or similar.
 
-- Caiman is not a bare-metal provisioning system. We assume a Linux
+- Caimanos is not a bare-metal provisioning system. We assume a Linux
   host is already installed. We do not compete with MaaS, Tinkerbell,
   or Foreman.
 
-- Caiman does not emulate non-native architectures. KVM acceleration
+- Caimanos does not emulate non-native architectures. KVM acceleration
   is required. We do not provide software emulation. No ARM-on-x86.
 
-- Caiman is not a hypervisor for Xen or Hyper-V. KVM only.
+- Caimanos is not a hypervisor for Xen or Hyper-V. KVM only.
 
 ---
 
@@ -144,7 +144,7 @@ cpu_usage_pct). Rust struct fields use snake_case internally with
 
 ### 3.6 Each component is a separate binary
 
-Caiman is not a single monolithic binary. Each major component
+Caimanos is not a single monolithic binary. Each major component
 (caiman-vmm, caiman-api, caiman-storage, caiman-drs, etc.) is
 its own binary, managed by systemd, with its own configuration file
 under /etc/caiman/.
@@ -175,7 +175,7 @@ There are no proprietary plugins.
 
 This is a deliberate choice. We believe HCI for SMB is underserved
 because every existing player gates the most useful features behind
-expensive licenses. Caiman's commercial model, when it exists, will
+expensive licenses. Caimanos's commercial model, when it exists, will
 be services and support — never code that the community cannot run.
 
 ### 3.9 Async everywhere, no global locks
@@ -202,7 +202,7 @@ normal &str path.
 
 ### 4.1 High-level view
 
-A Caiman node is a Linux host running a coordinated set of Rust
+A Caimanos node is a Linux host running a coordinated set of Rust
 daemons. From bottom to top:
 
                   Operator / API client / Claude / Cursor
@@ -261,7 +261,7 @@ Model Context Protocol so AI assistants can control the cluster.
         caiman-initrd.img
       base-images/                # Read-only base disk images (v1.0+)
         caiman-base-1.0.img
-      bridge-jobs/{job_id}/       # Caiman Bridge migration state (v1.1+)
+      bridge-jobs/{job_id}/       # Caimanos Bridge migration state (v1.1+)
         plan.json
         progress.log
 
@@ -328,7 +328,7 @@ status. Example:
 
 The schema deliberately follows OpenStack Nova conventions (powerState,
 taskState, flavor, securityGroups) so operators familiar with OpenStack
-find Caiman immediately recognizable, and so future OpenStack
+find Caimanos immediately recognizable, and so future OpenStack
 compatibility shims are cheap.
 
 Known wart to fix in v1.0: the status field uses OpenStack-style
@@ -371,7 +371,7 @@ What it does:
 
 What it does not do:
 
-- No QEMU, no SeaBIOS, no GRUB. Caiman boots the kernel directly
+- No QEMU, no SeaBIOS, no GRUB. Caimanos boots the kernel directly
   with earlycon=uart8250,io,0x3f8 and a built-in initrd.
 
 - No PCI device emulation beyond the virtio MMIO devices.
@@ -430,7 +430,7 @@ snapshots and thin provisioning without distribution.
 Status: scaffolding (~1260 lines).
 
 Implements the Kubernetes scheduler extender protocol so kube-scheduler
-can place pods on the optimal Caiman node. Computes the sigma (standard
+can place pods on the optimal Caimanos node. Computes the sigma (standard
 deviation) of cluster load and identifies imbalanced clusters that
 would benefit from VM migration. Currently dormant in single-node
 mode; activates with federation (v1.2+).
@@ -442,8 +442,8 @@ Status: scaffolding (~678 lines).
 Implements the pre-copy live migration protocol used by KVM/QEMU:
 iterative memory copy with dirty page tracking, followed by a brief
 stop-and-copy phase. Designed for sub-second blackout but not yet
-implemented end-to-end. Handles intra-cluster live migration (Caiman
-node to Caiman node). Cross-hypervisor migration is the responsibility
+implemented end-to-end. Handles intra-cluster live migration (Caimanos
+node to Caimanos node). Cross-hypervisor migration is the responsibility
 of caiman-bridge (section 7).
 
 ### 5.7 caiman-gpu — GPU passthrough and partitioning
@@ -475,7 +475,7 @@ storage is functional.
 
 Status: planned, v1.4.
 
-Exposes Caiman functionality through MCP (the open protocol that allows
+Exposes Caimanos functionality through MCP (the open protocol that allows
 AI assistants like Claude Desktop, Cursor, and ChatGPT to control
 external systems). The MCP server does not access state directly; it
 calls caiman-api with the user JWT.
@@ -486,7 +486,7 @@ bridge_discover, bridge_migrate, search_logs.
 
 Resources exposed: vm://{id}, node://{name}, cluster://.
 
-The Caiman dashboard chat panel uses the same MCP server internally.
+The Caimanos dashboard chat panel uses the same MCP server internally.
 There is exactly one tool surface, used identically by external AI
 clients and the embedded UI.
 
@@ -566,12 +566,12 @@ how components interact:
 
 ---
 
-## 7. Caiman Bridge — Migration Architecture
+## 7. Caimanos Bridge — Migration Architecture
 
-Caiman Bridge is the assisted-migration subsystem that imports VMs
-from foreign hypervisors into Caiman with minimum downtime. The
+Caimanos Bridge is the assisted-migration subsystem that imports VMs
+from foreign hypervisors into Caimanos with minimum downtime. The
 working assumption is that frictionless migration is the most valuable
-feature Caiman can offer, because the reason organizations do not
+feature Caimanos can offer, because the reason organizations do not
 change hypervisor is not the destination — it is the cost of moving.
 
 ### 7.1 Goals
@@ -579,7 +579,7 @@ change hypervisor is not the destination — it is the cost of moving.
 - Discover all VMs on a source hypervisor with one operation.
 - Convert disk formats automatically (vmdk to raw, qcow2 to raw, etc).
 - Map source network configurations (vlan tags, MAC addresses) to
-  Caiman equivalents.
+  Caimanos equivalents.
 
 - Minimize downtime per VM. Targets:
   - Cold mode: 5-10 minutes per VM (planned downtime).
@@ -604,44 +604,44 @@ change hypervisor is not the destination — it is the cost of moving.
 
 Discovery means the source API is reachable and we can list VMs and
 their metadata. Cold migration means we can actually transfer the
-disk and start the VM in Caiman.
+disk and start the VM in Caimanos.
 
 ### 7.3 Cold migration flow
 
 Phases:
 
-1. POST /api/bridge/discover with source credentials. Caiman returns
+1. POST /api/bridge/discover with source credentials. Caimanos returns
    the list of VMs available on the source.
 
-2. POST /api/bridge/jobs with the selected VMs. Caiman creates a
+2. POST /api/bridge/jobs with the selected VMs. Caimanos creates a
    migration job with state in /var/lib/caiman/bridge-jobs/{job_id}/.
 
 3. For each VM in the job:
    a. Take a snapshot on the source (live; VM stays running).
-   b. Stream the disk to Caiman over HTTP/REST, converting format if
+   b. Stream the disk to Caimanos over HTTP/REST, converting format if
 
       necessary (qemu-img convert).
 
-   c. Build the Caiman VM config from source metadata.
+   c. Build the Caimanos VM config from source metadata.
    d. Schedule planned downtime, notify the operator, wait for
 
       confirmation.
 
    e. Shut down the source VM.
    f. Copy the delta (changes since the snapshot).
-   g. Boot the VM in Caiman.
+   g. Boot the VM in Caimanos.
    h. Validate that the guest boots. On failure, roll back: delete the
 
-      Caiman VM and restart the source VM.
+      Caimanos VM and restart the source VM.
 
    i. On success, archive the source VM (do not delete by default).
 
 4. The operator updates DNS or load balancer to point at the new
-   address. This is operator action, not Caiman action.
+   address. This is operator action, not Caimanos action.
 
 ### 7.4 Disk conversion
 
-Caiman Bridge reads qcow2 with its own Rust reader and writes the raw
+Caimanos Bridge reads qcow2 with its own Rust reader and writes the raw
 disk the VMM takes; qemu-img is only the reference the result is checked
 against. VMDK and VHDX are not read yet. A Windows guest needs no driver
 injection: it boots on the emulated NVMe disk and e1000 card with the
@@ -651,7 +651,7 @@ console turned on, because there is no graphical console.
 ### 7.5 Network mapping
 
 The Bridge UI prompts the operator to map source networks (vlan tags,
-named networks in vSphere, Proxmox bridges) to Caiman networks. The
+named networks in vSphere, Proxmox bridges) to Caimanos networks. The
 mapping is stored in the migration plan and applied per-VM during
 boot.
 
@@ -663,8 +663,8 @@ Continuous Sync mode for near-zero-downtime cutover, marketed
 separately as a disaster recovery feature.
 
 Bridge is not a generic V2V tool that converts VMs between arbitrary
-hypervisors. The destination is always Caiman. Bidirectional support
-(Caiman to vSphere, for example) is not a current priority.
+hypervisors. The destination is always Caimanos. Bidirectional support
+(Caimanos to vSphere, for example) is not a current priority.
 
 ---
 
@@ -707,7 +707,7 @@ to /dev/kvm for VM creation.
 
 ### 8.5 Threat model
 
-Caiman is not intended to defend against a compromised host. If the
+Caimanos is not intended to defend against a compromised host. If the
 host is rooted, all VMs are compromised. The threat model is:
 
 In scope: protecting VMs from each other (KVM isolation, per-VM TAP,
@@ -723,7 +723,7 @@ guest (KVM is assumed correct).
 
 ## 9. AI / MCP Integration
 
-Caiman is built in the post-LLM era and treats AI assistants as
+Caimanos is built in the post-LLM era and treats AI assistants as
 first-class users, not as an afterthought.
 
 ### 9.1 MCP-first design
@@ -731,7 +731,7 @@ first-class users, not as an afterthought.
 Every operation a human can perform through the UI is also exposed as
 a tool through caiman-mcp (the Model Context Protocol server). An
 operator running Claude Desktop, Cursor, or any MCP-capable client can
-manage their Caiman cluster with natural language.
+manage their Caimanos cluster with natural language.
 
 This is not chat-on-top-of-an-API. The MCP server is built into the
 platform with the same authentication, the same audit log, and the
@@ -740,9 +740,9 @@ indistinguishable from a careful operator clicking through the UI.
 
 ### 9.2 Embedded chat
 
-The Caiman dashboard includes an optional chat panel that uses
+The Caimanos dashboard includes an optional chat panel that uses
 caiman-mcp internally. The operator picks a backend LLM (Anthropic,
-OpenAI, or a local Ollama instance running inside Caiman itself). API
+OpenAI, or a local Ollama instance running inside Caimanos itself). API
 keys, when used, are stored encrypted on the backend, never in the
 browser.
 
@@ -764,7 +764,7 @@ These are not required for v1.4 launch.
   third-party AI providers without explicit operator consent.
 
 - We do not require an internet connection. Local LLM (Ollama on
-  Caiman itself) is a first-class option.
+  Caimanos itself) is a first-class option.
 
 - We do not lock operators into one AI provider.
 
@@ -772,8 +772,8 @@ These are not required for v1.4 launch.
 
 ## 10. Federation Architecture (target, v1.2+)
 
-Today, Caiman runs on a single node. Federation — clustering 3 or more
-Caiman nodes that share state and can run any VM on any node — is the
+Today, Caimanos runs on a single node. Federation — clustering 3 or more
+Caimanos nodes that share state and can run any VM on any node — is the
 headline feature for v1.2.
 
 ### 10.1 Membership
@@ -877,6 +877,6 @@ contributor, see also the careers page at caimanos.com/careers.
 
 ---
 
-This document is maintained by the core Caiman team. Substantial
+This document is maintained by the core Caimanos team. Substantial
 changes require approval from the project maintainer. Last updated:
 May 2026.

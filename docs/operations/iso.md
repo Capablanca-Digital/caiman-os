@@ -1,6 +1,6 @@
 # Installing from the ISO
 
-The ISO installs a Caimán OS node on a blank disk. It is alpha software:
+The ISO installs a Caimanos node on a blank disk. It is alpha software:
 use it on a test machine.
 
 **What has been tested:** the ISO inside a caiman-vmm virtual machine with
@@ -40,8 +40,8 @@ dd if=caiman-os-<version>-x86_64.iso of=/dev/sdX bs=4M conv=fsync status=progres
 
 The boot menu has two entries:
 
-- **Install Caiman OS**
-- **Caiman OS live**: runs from memory and changes nothing on the machine
+- **Install Caimanos**
+- **Caimanos live**: runs from memory and changes nothing on the machine
 
 Both start the same system. It runs entirely from memory and is already a
 working node, so the USB drive can be removed once it is up. Output goes to

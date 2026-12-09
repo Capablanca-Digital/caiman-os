@@ -1,5 +1,5 @@
 -- migrations/001_bts_catalog.sql
--- Caimán BTS: Backup, Templates & Snapshots catalog
+-- Caimanos BTS: Backup, Templates & Snapshots catalog
 -- Applied by SQLx migrate at startup
 
 -- ── Snapshots ──────────────────────────────────────────────────────────────

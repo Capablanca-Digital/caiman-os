@@ -1,10 +1,10 @@
-# Contributing to Caiman OS
+# Contributing to Caimanos
 
 Welcome. This is the day-one guide for anyone joining the project, whether as a contributor, a paid engineer, or a co-founder.
 
 If you have not yet read [ARCHITECTURE.md](./ARCHITECTURE.md), read it first. This document is the operational manual; ARCHITECTURE.md is the conceptual map.
 
-**Expected onboarding time:** half a day. By the end of today you should have Caiman compiling on your laptop and a test VM booting on the shared dev cluster.
+**Expected onboarding time:** half a day. By the end of today you should have Caimanos compiling on your laptop and a test VM booting on the shared dev cluster.
 
 ---
 
@@ -143,7 +143,7 @@ Common build failures:
 
 ---
 
-## 7. Run Caiman locally
+## 7. Run Caimanos locally
 
 For frontend-only work (UI, design):
 
@@ -209,7 +209,7 @@ These rules are enforced by review. Read them once.
 
 ### 9.1 Plain ASCII in Rust source files
 
-Caiman binaries are statically linked against musl. Non-ASCII characters in Rust source (em-dashes, accented letters in comments, box-drawing characters in ASCII-art) consistently break musl builds in ways that are hard to debug.
+Caimanos binaries are statically linked against musl. Non-ASCII characters in Rust source (em-dashes, accented letters in comments, box-drawing characters in ASCII-art) consistently break musl builds in ways that are hard to debug.
 
 - Comments, string literals, identifiers: ASCII only.
 - User-facing strings (returned via JSON, logged) may contain Unicode — they go through `&str` and are fine at runtime.
@@ -300,7 +300,7 @@ Examples:
 
     feat(vmm): add virtio-rng device
     fix(api): handle WebSocket upgrade without auth header
-    docs(architecture): document Caiman Bridge migration flow
+    docs(architecture): document Caimanos Bridge migration flow
     refactor(storage): split pool management into separate module
     chore(ci): add cargo clippy step
 
@@ -426,9 +426,9 @@ For non-security bugs, open an issue normally.
 
 ## 15. License and IP
 
-Caiman OS is Apache 2.0. By contributing, you agree that your contributions are licensed under the same terms.
+Caimanos is Apache 2.0. By contributing, you agree that your contributions are licensed under the same terms.
 
-We do not currently require a CLA (Contributor License Agreement), but this may change for paid employees and core team members. Capablanca Digital OÜ (the Estonian company that maintains Caiman) may require employees to sign an IP Assignment Agreement separately from contributing to the public repo.
+We do not currently require a CLA (Contributor License Agreement), but this may change for paid employees and core team members. Capablanca Digital OÜ (the Estonian company that maintains Caimanos) may require employees to sign an IP Assignment Agreement separately from contributing to the public repo.
 
 External contributors (people contributing PRs without an employment relationship) contribute under Apache 2.0 inbound = outbound. Your name appears in commit history and CONTRIBUTORS.md.
 
@@ -477,5 +477,5 @@ If anything in this checklist fails, ask in Discord. We expect this list to need
 - Conduct concern → conduct@caimanos.com
 - Anything else → Discord `#general`
 
-Welcome to Caiman. We are glad you are here.
+Welcome to Caimanos. We are glad you are here.
 

@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   iso:
-    name: Build Caimán OS ISO
+    name: Build Caimanos ISO
     # Same release as the host the ISO build is tested on by hand.
     runs-on: ubuntu-24.04
     steps:
@@ -67,7 +67,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          name: "Caimán OS ${{ github.ref_name }}"
+          name: "Caimanos ${{ github.ref_name }}"
           body_path: .github/release-notes/${{ github.ref_name }}.md
           fail_on_unmatched_files: true
           files: |

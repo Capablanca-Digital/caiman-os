@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Caimán OS: máquinas virtuales sobre KVM, sin QEMU</title>
-<meta name="description" content="Caimán OS es una plataforma de virtualización de código abierto escrita en Rust. Ejecuta máquinas virtuales directamente sobre KVM, sin QEMU. Software en fase alfa, licencia Apache 2.0.">
-<meta property="og:title" content="Caimán OS: máquinas virtuales sobre KVM, sin QEMU">
+<title>Caimanos: máquinas virtuales sobre KVM, sin QEMU</title>
+<meta name="description" content="Caimanos es una plataforma de virtualización de código abierto escrita en Rust. Ejecuta máquinas virtuales directamente sobre KVM, sin QEMU. Software en fase alfa, licencia Apache 2.0.">
+<meta property="og:title" content="Caimanos: máquinas virtuales sobre KVM, sin QEMU">
 <meta property="og:description" content="Una plataforma de virtualización de código abierto escrita en Rust. Alfa. Esta página dice qué funciona hoy y qué no.">
 <meta property="og:image" content="https://caimanos.com/img/havana-night.webp">
 <meta property="og:type" content="website">
@@ -166,9 +166,9 @@ footer a:hover { color: var(--text); }
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="Caimán OS">
+    <a class="brand" href="#top" aria-label="Caimanos">
       <svg viewBox="0 0 32 24" width="37" height="28" fill="none" aria-hidden="true"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="var(--green)"/><circle cx="11.3" cy="12.1" r="2.25" fill="var(--bg)"/><ellipse cx="11.3" cy="12.1" rx=".65" ry="1.75" fill="var(--green)"/><path d="M6 20h20" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" opacity=".5"/></svg>
-      Caimán OS
+      Caimanos
     </a>
     <nav aria-label="Secciones">
       <a href="#status">Estado</a>
@@ -195,7 +195,7 @@ footer a:hover { color: var(--text); }
   <div class="open wrap">
     <p class="alpha">Alfa. Para un laboratorio, no para producción.</p>
     <h1>Máquinas virtuales sobre KVM, sin QEMU.</h1>
-    <p class="lead">Caimán OS es una plataforma de virtualización de código abierto escrita en Rust. Su propio monitor de máquinas virtuales habla directamente con el kernel de Linux, y encima funcionan una API y una consola web. Esta página dice qué funciona hoy y qué no.</p>
+    <p class="lead">Caimanos es una plataforma de virtualización de código abierto escrita en Rust. Su propio monitor de máquinas virtuales habla directamente con el kernel de Linux, y encima funcionan una API y una consola web. Esta página dice qué funciona hoy y qué no.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/Capablanca-Digital/caiman-os/releases/download/v1.4.1/caiman-os-1.4.1-x86_64.iso">Descargar la ISO <small>v1.4.1, 210 MB</small></a>
       <a class="btn" href="https://ui.caimanos.com">Abrir la consola en vivo</a>
@@ -205,8 +205,8 @@ footer a:hover { color: var(--text); }
 
   <div class="shot wrap">
     <figure>
-      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, la consola de Caimán OS: CPU y memoria del nodo, nueve máquinas virtuales de las que ocho están en marcha, y una lista de lo que aún no está construido.">
-      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, la consola de Caimán OS: CPU y memoria del nodo, nueve máquinas virtuales de las que ocho están en marcha, y una lista de lo que aún no está construido.">
+      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, la consola de Caimanos: CPU y memoria del nodo, nueve máquinas virtuales de las que ocho están en marcha, y una lista de lo que aún no está construido.">
+      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, la consola de Caimanos: CPU y memoria del nodo, nueve máquinas virtuales de las que ocho están en marcha, y una lista de lo que aún no está construido.">
       <figcaption>Havana, la consola web. La que está en vivo queda abierta a cualquiera en modo de solo lectura: se puede mirar un nodo real, no cambiarlo.</figcaption>
     </figure>
   </div>
@@ -296,7 +296,7 @@ footer a:hover { color: var(--text); }
         <li>
           <div>
             <h3>Descargar y comprobar la ISO</h3>
-            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimán OS v1.4.1</a>, 210 MB. Su SHA-256:</p>
+            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimanos v1.4.1</a>, 210 MB. Su SHA-256:</p>
             <p class="sum">22badc5d79dd37d81bd8192039abf0743fa02276fe7470322da8876f5bccae8d</p>
           </div>
         </li>
@@ -324,7 +324,7 @@ footer a:hover { color: var(--text); }
         <div>
           <h3>Probado</h3>
           <ul>
-            <li>El recorrido completo dentro de una máquina virtual Caimán con UEFI: arranque, instalación, reinicio, y la consola y la API respondiendo.</li>
+            <li>El recorrido completo dentro de una máquina virtual Caimanos con UEFI: arranque, instalación, reinicio, y la consola y la API respondiendo.</li>
             <li>Una ISO generada por el mismo proceso que genera la versión publicada, descargada e instalada antes de etiquetar la versión.</li>
           </ul>
         </div>
@@ -361,7 +361,7 @@ footer a:hover { color: var(--text); }
 
 <footer>
   <div class="wrap">
-    <p>Caimán OS es software libre con licencia Apache 2.0, sin edición de pago. Hecho por Capablanca Digital OÜ. Lleva el nombre del cocodrilo cubano.</p>
+    <p>Caimanos es software libre con licencia Apache 2.0, sin edición de pago. Hecho por Capablanca Digital OÜ. Lleva el nombre del cocodrilo cubano.</p>
     <a href="https://github.com/Capablanca-Digital/caiman-os">GitHub</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/releases">Versiones</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/issues">Incidencias</a>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Plex Installer
+#  Caimanos — Plex Installer
 #  Plex media server
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/media/plex.sh)
 #         bash <(curl -fsSL ...) --new-vm --name plex-01
@@ -21,12 +21,12 @@ APP_DESC="Plex media server"
 show_help() {
   echo "Usage: bash plex.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: plex-01)"
   echo "  --cpus N          vCPUs (default: 4)"
   echo "  --mem MiB         RAM (default: 4096)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

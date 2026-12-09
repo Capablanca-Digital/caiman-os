@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Homeassistant Installer
+#  Caimanos — Homeassistant Installer
 #  Open source home automation
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/home/homeassistant.sh)
 #         bash <(curl -fsSL ...) --new-vm --name homeassistant-01
@@ -21,12 +21,12 @@ APP_DESC="Open source home automation"
 show_help() {
   echo "Usage: bash homeassistant.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: homeassistant-01)"
   echo "  --cpus N          vCPUs (default: 2)"
   echo "  --mem MiB         RAM (default: 2048)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

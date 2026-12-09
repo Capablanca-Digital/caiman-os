@@ -8,7 +8,7 @@
 // streaming machinery here is identical.
 //
 // Agentless: nothing is installed on the PVE host; we use the SSH access the
-// operator already has. The qcow2 conversion happens afterwards on the Caiman
+// operator already has. The qcow2 conversion happens afterwards on the Caimanos
 // side via crate::qcow2, which needs a seekable file -- hence we land the
 // source to a staging file here rather than converting a live stream.
 //

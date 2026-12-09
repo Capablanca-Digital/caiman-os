@@ -1,4 +1,4 @@
-# 🐊 Caimán OS
+# 🐊 Caimanos
 
 **Open-source hyperconverged infrastructure without QEMU.**
 
@@ -22,14 +22,14 @@
 
 ---
 
-## What is Caimán OS?
+## What is Caimanos?
 
-Caimán OS is a **hyperconverged infrastructure (HCI) platform under
+Caimanos is a **hyperconverged infrastructure (HCI) platform under
 active development** that aims to collapse compute, storage, and networking
 into a single Rust codebase running on commodity x86 hardware — without
 QEMU, without a SAN, without a separate network controller.
 
-The key technical bet is **no QEMU**: Caimán's VMM speaks directly to
+The key technical bet is **no QEMU**: Caimanos's VMM speaks directly to
 `/dev/kvm` via ioctls in Rust. The current VMM is about 8,500 lines of Rust.
 It boots unmodified cloud images of the common server distributions from
 their own disk, through UEFI firmware. This is the part that exists and
@@ -71,7 +71,7 @@ works = functional today · partial = partially working · scaffolding = designe
 ## Why no QEMU?
 
 QEMU is a brilliant emulator covering 30+ architectures, dozens of devices,
-and decades of compatibility. Caimán does not need most of that. We support:
+and decades of compatibility. Caimanos does not need most of that. We support:
 
 - One architecture (x86_64)
 - Modern KVM-only acceleration (no software emulation fallback)
@@ -103,10 +103,10 @@ Please do not quote these as benchmarks — they are stated design goals.
 
 ## Comparison vs. the market
 
-Honest version. Caimán is early-stage; established platforms are mature,
+Honest version. Caimanos is early-stage; established platforms are mature,
 battle-tested, and have ecosystems we do not have yet.
 
-|  | **Caimán OS (alpha)** | Proxmox VE | vSphere | Nutanix AHV | Harvester |
+|  | **Caimanos (alpha)** | Proxmox VE | vSphere | Nutanix AHV | Harvester |
 |---|---|---|---|---|---|
 | Stability | alpha | GA, ~15 years | GA, ~20 years | GA, ~10 years | GA, ~3 years |
 | Distributed storage | planned | external Ceph | vSAN | DSF | Longhorn |
@@ -119,7 +119,7 @@ battle-tested, and have ecosystems we do not have yet.
 | No QEMU | **yes** | no | n/a | no | no |
 | Single Rust codebase | **yes** | mixed | proprietary | proprietary | Go + k8s |
 
-The "no QEMU, single Rust codebase" column is what makes Caimán worth
+The "no QEMU, single Rust codebase" column is what makes Caimanos worth
 building. Everything else needs to be earned through implementation.
 
 ---
@@ -212,8 +212,8 @@ source of truth. Summary below.
 
 **Next**
 - [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
-- [ ] **Phase 2** · Caimán Bridge — cold import for Proxmox / libvirt. The converter and the API entry point are done; what is left is the console and fetching the disk from the source
-- [ ] **Phase 3** · Caimán Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
+- [ ] **Phase 2** · Caimanos Bridge — cold import for Proxmox / libvirt. The converter and the API entry point are done; what is left is the console and fetching the disk from the source
+- [ ] **Phase 3** · Caimanos Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
 - [ ] **Phase 4** · In progress. Cluster and HA / auto-failover are done and tested in a lab on shared NFS storage; next physical hardware, then distributed storage, live migration and DRS
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
 - [ ] **Phase 6** · Self-service deploy (PaaS)

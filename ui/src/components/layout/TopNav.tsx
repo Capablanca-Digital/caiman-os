@@ -61,7 +61,7 @@ export function TopNav({ activeTab, onTabChange }: Props) {
         </div>
         <div>
           <div className="font-display text-[14px] font-semibold text-[#e8f5e9] leading-none tracking-wide">
-            Caimán
+            Caimanos
           </div>
           <div className="text-[8px] text-caiman-dim tracking-[2px] leading-none mt-0.5">
             HAVANA · v0.1.0

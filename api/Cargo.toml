@@ -2,7 +2,7 @@
 name        = "caiman-api"
 version     = "1.3.0"
 edition     = "2021"
-description = "Caimán OS — REST API + WebSocket"
+description = "Caimanos — REST API + WebSocket"
 license     = "Apache-2.0"
 
 [[bin]]

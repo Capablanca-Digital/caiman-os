@@ -46,7 +46,7 @@ fn build_vm_cmdline(root_disk: bool, has_disk: bool, ip_config: &str) -> String 
 
 /// Firmware used when a request asks for `"default"`.
 pub const FIRMWARE_DIR: &str = "/var/lib/caiman/firmware";
-/// Firmware images by preference: the one Caiman builds, then the upstream
+/// Firmware images by preference: the one Caimanos builds, then the upstream
 /// CloudHv build nodes set up by hand may still have.
 const DEFAULT_FIRMWARE_NAMES: [&str; 2] = ["CAIMAN-UEFI.fd", "CLOUDHV.fd"];
 /// For guests whose boot loader predates UEFI memory protection (RHEL 8).
@@ -73,7 +73,7 @@ fn is_valid_mac(mac: &str) -> bool {
 }
 
 /// Files a request may name (kernel, initrd, disk, firmware) must live in
-/// Caiman's own data directory. The VMM runs as root: without this a
+/// Caimanos's own data directory. The VMM runs as root: without this a
 /// request could boot, or attach as a disk, any file on the host.
 const DATA_ROOT: &str = "/var/lib/caiman";
 
@@ -228,7 +228,7 @@ pub struct CreateVmRequest {
     pub network:   Option<String>,
     /// A fixed address on that network; without one the guest asks DHCP.
     pub ip:        Option<String>,
-    /// Let the guest run virtual machines of its own (a Caimán node inside a
+    /// Let the guest run virtual machines of its own (a Caimanos node inside a
     /// VM, for instance). Off unless asked for.
     pub nested_virt: Option<bool>,
     /// Grow the VM's disk to this many GiB after cloning it from the base

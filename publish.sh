@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Publish to GitHub
+#  Caimanos — Publish to GitHub
 #  Inicializa el repo y hace el primer push a GitHub
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -18,7 +18,7 @@ GITHUB_USER="${2:-teampmladv}"
 REPO_NAME="caiman-os"
 REMOTE="git@github.com:${GITHUB_ORG}/${REPO_NAME}.git"
 
-echo -e "\n${BRT}🐊 Caimán OS — Publishing to GitHub${NC}"
+echo -e "\n${BRT}🐊 Caimanos — Publishing to GitHub${NC}"
 echo -e "${DIM}   Repo: $REMOTE${NC}\n"
 
 # ── 1. Git init ────────────────────────────────────────────────────────────
@@ -32,7 +32,7 @@ fi
 
 # ── 2. Git config ──────────────────────────────────────────────────────────
 echo -e "${GRN}[2/6]${NC} Configuring git"
-git config user.name  "Caimán OS"
+git config user.name  "Caimanos"
 git config user.email "dev@caiman.io"
 
 # ── 3. Stage all files ─────────────────────────────────────────────────────
@@ -48,7 +48,7 @@ echo
 
 # ── 4. Initial commit ──────────────────────────────────────────────────────
 echo -e "${GRN}[4/6]${NC} Creating initial commit"
-git commit -m "feat: Caimán OS v0.1.0 — initial commit
+git commit -m "feat: Caimanos v0.1.0 — initial commit
 
 🐊 Named after the Cuban crocodile. Built for the cloud.
 
@@ -94,7 +94,7 @@ git push -u origin main
 
 echo
 echo -e "${BRT}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${BRT}  🐊 Caimán OS publicado en GitHub!${NC}"
+echo -e "${BRT}  🐊 Caimanos publicado en GitHub!${NC}"
 echo
 echo -e "  ${GRN}Repositorio:${NC}  https://github.com/$GITHUB_ORG/$REPO_NAME"
 echo -e "  ${GRN}Actions:${NC}      https://github.com/$GITHUB_ORG/$REPO_NAME/actions"
