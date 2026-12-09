@@ -6,84 +6,342 @@ on a node, on your own computer, or inside another program that manages
 the cluster from outside. The same program is also installed under the
 short name `caiman`.
 
-    caimanos vm list
-    caimanos vm create web-1 --cpus 2 --memory 4G --image debian-12.img --firmware
+Contents: [where to connect](#where-to-connect) ·
+[getting the program](#getting-the-program) ·
+[first steps](#first-steps) · [machines](#machines) ·
+[cluster and nodes](#cluster-and-nodes) · [networks](#networks) ·
+[events](#events) · [logging in and profiles](#logging-in-and-profiles) ·
+[for other programs](#for-other-programs) ·
+[when it does not work](#when-it-does-not-work)
+
+## Where to connect
+
+The command line talks to the API of a node. Every node runs it.
+
+| | |
+|---|---|
+| Port | **8765**, TCP |
+| Address | `http://<node or cluster address>:8765` |
+| Protocol | HTTP. Not HTTPS yet: see the warning below |
+
+Which address to give depends on where you are:
+
+**On a node itself.** Give nothing. With no address the program talks to
+`http://127.0.0.1:8765`, the node it is running on, and that node lets it
+in as administrator without a password. This holds for anyone who can run
+programs on the node, not only root: whoever can log in to a node can
+administer the cluster.
+
+**From another machine, to a cluster.** Use the cluster's own address if
+it has one (`caimanos cluster address show` on any node says). That
+address follows the node that leads the cluster, so it goes on answering
+when a node is down. Without one, the address of any member works: every
+node shows the whole cluster and passes a request on to the node that has
+to carry it out. The only difference is that a node that is down does not
+answer.
+
+**From another machine, to a single node.** Its address.
+
+Port **8766** is not for the command line. It is where the members of a
+cluster talk to each other, with certificates, and it refuses everyone
+else.
+
+> **The connection is not encrypted.** The API speaks plain HTTP on 8765,
+> so the password at `auth login` and the token on every command cross the
+> network as they are. Until the API has HTTPS, use the command line from
+> another machine only over a network you trust, or through an SSH tunnel:
+>
+>     ssh -N -L 8765:10.0.0.250:8765 root@a-node &
+>     caimanos --api http://127.0.0.1:8765 auth login
+>
+> Through a tunnel the API sees the request arrive from the node itself.
+> It still asks for the password, because `auth login` always does.
+
+What must be open between your machine and the nodes: TCP 8765, and
+nothing else.
+
+## Getting the program
+
+It is one file with no dependencies. Build it from the repository:
+
+    cargo build --release -p caiman
+    install -m 755 target/release/caimanos /usr/local/bin/caimanos
+    ln -sf caimanos /usr/local/bin/caiman
+
+To copy the same file to machines with other Linux distributions, build it
+static:
+
+    rustup target add x86_64-unknown-linux-musl
+    cargo build --release --target x86_64-unknown-linux-musl -p caiman
+
+It is not on the installer ISO yet.
+
+## First steps
+
+On a node:
+
+    caimanos ping
     caimanos cluster status
-    caimanos events --follow
+    caimanos vm list
 
-Every command has `--help`.
-
-## Who it talks to
-
-On a node, as root, there is nothing to set up: it talks to that node and
-is let in as administrator.
-
-From anywhere else, say which API and log in:
+From your own computer:
 
     caimanos config set http://10.0.0.250:8765 --name prod
     caimanos config use prod
     caimanos auth login
+    caimanos vm list
 
-The cluster's own address is the one to use where there is one: it follows
-the leader, so it answers whichever node is down. The token is kept in
-`~/.config/caimanos/config.json`, readable by you only. Several clusters
-are several profiles; `--profile NAME` picks one for a single command.
+`config set` saves which API a profile talks to. `auth login` asks for the
+administrator password (the user is `admin` unless `--username` says
+otherwise) and saves the token in that profile. After that, commands need
+neither.
 
-Without logging in, from another machine, commands that only look still
-work; commands that change something are refused.
+Every command and every group of commands has `--help`:
+
+    caimanos --help
+    caimanos vm --help
+    caimanos vm create --help
+
+## Machines
+
+A machine is named by its id (`vm-c5d33c27`) or by its name (`web-1`). If
+two machines have the same name, the command lists their ids and does
+nothing.
+
+    caimanos vm list
+
+     ID           NAME          STATUS  NODE    IP            CPUS  MEMORY MIB  NETWORK  STORAGE
+     vm-524ce1ca  compartida-1  ACTIVE  nodo-3  10.101.0.4    1     1024        -        shared
+     vm-af06d7d0  web-1         ACTIVE  nodo-3  10.100.0.201  1     1024        lab      shared
+     vm-c5d33c27  prueba-1      ACTIVE  nodo-1  10.101.0.2    1     1024        -        -
+
+    caimanos vm show web-1
+
+**Create.** Only the name is required; what is not said is left to the
+API's defaults.
+
+    caimanos vm create web-2 \
+        --cpus 2 --memory 4G \
+        --image debian-12.img --firmware \
+        --ssh-key ~/.ssh/id_ed25519.pub
+
+| Option | |
+|---|---|
+| `--cpus N` | Default 1 |
+| `--memory SIZE` | `1024` (MiB), `512M`, `4G`. Default 1024 |
+| `--image FILE` | The base image, by its file name in the node's image store (`/var/lib/caiman/base-images`) |
+| `--firmware` | Boot through UEFI from the image's own disk. What a cloud image such as Debian's needs |
+| `--disk GIB` | Grow the disk to this size |
+| `--network NAME` | A named network of the site. Without it, the internal network |
+| `--ip ADDRESS` | A fixed address on that network |
+| `--node NODE` | The node to make it on. Without it, the one that is asked |
+| `--storage shared\|local` | Where the disk goes. Only machines on the shared store are recovered when their node dies |
+| `--ssh-key KEY\|FILE` | A public key allowed in as root. May be repeated |
+| `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
+| `--nested` | Let the machine run virtual machines of its own |
+| `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
+
+**Start, stop, delete.**
+
+    caimanos vm stop web-2          # asks the machine to shut down
+    caimanos vm start web-2
+    caimanos vm kill web-2          # at once, as pulling the plug
+    caimanos vm delete web-2        # the machine and its disk
+
+`kill` and `delete` ask you to type the machine's name. `--yes` skips the
+question.
+
+**Move** a stopped machine whose disk is on the shared store to another
+node:
+
+    caimanos vm stop web-1
+    caimanos vm move web-1 --to nodo-2
+    caimanos vm start web-1
+
+**See what it is doing.**
+
+    caimanos vm log web-1 -n 50     # the last 50 lines of its console
+    caimanos vm history web-1       # what has happened to it
+
+## Cluster and nodes
+
+    caimanos cluster status
+
+    3 members, all answering.
+     ID                NAME    ADDRESS                  LEADER  VOTES  RESPONDING  MAINTENANCE  STORE SILENT SECS
+     3977237025378269  nodo-2  http://10.100.0.44:8765  no      yes    yes         no           2
+     3977267601303407  nodo-3  http://10.100.0.45:8765  no      yes    yes         no           2
+     3977339700464495  nodo-1  http://10.100.0.43:8765  yes     yes    yes         no           2
+
+    caimanos node list
+    caimanos node show nodo-2
+
+**Make a cluster.** These three run on the node concerned, each with the
+address the other nodes will reach it at:
+
+    # on the first node
+    caimanos cluster init --addr 10.0.0.1:8765
+
+    # on a member, for each node that will join: good once, for an hour
+    caimanos cluster token
+
+    # on the node that joins
+    caimanos cluster join --addr 10.0.0.2:8765 --token <the token>
+
+**The cluster's address**, the one to connect to from outside:
+
+    caimanos cluster address show
+    caimanos cluster address set 10.0.0.250
+    caimanos cluster address clear
+
+**How fast a silent node is given up for lost** (`patient`, `normal`,
+`fast`). A change takes effect when every member has confirmed it:
+
+    caimanos cluster timing show
+    caimanos cluster timing set fast
+
+**The rest.**
+
+    caimanos cluster storage        # the shared store, as this node sees it
+    caimanos cluster network        # the machines' internal network between nodes
+    caimanos cluster secure show    # whether members talk over TLS
+
+See [cluster-ha.md](cluster-ha.md) for what these mean.
+
+## Networks
+
+The networks of the site that machines can be connected to. The internal
+network needs no naming: it is there, and `cluster network` shows it.
+
+    caimanos network list
+    caimanos network create lab --cidr 10.100.0.0/24 --gateway 10.100.0.1
+    caimanos network create v20 --vlan 20 --cidr 10.20.0.0/24
+    caimanos network delete v20
+
+Without `--cidr`, machines on the network take their address from the
+site's DHCP. See [networks.md](networks.md).
+
+## Events
+
+What has happened in the cluster, oldest first.
+
+    caimanos events                 # the last 50
+    caimanos events -n 200
+    caimanos events --vm web-1
+    caimanos events --follow        # and go on showing them; Ctrl-C stops
+
+## Logging in and profiles
+
+    caimanos auth login             # asks for the password
+    caimanos auth whoami
+    caimanos auth logout
+    caimanos auth passwd            # change the administrator password
+
+The administrator names are `admin` and `root`; they need the
+administrator password. Any other name logs in without one and may only
+look. A token lasts a limited time (`auth whoami` shows until when);
+after that, log in again.
+
+A profile is an API and the token for it. One per cluster:
+
+    caimanos config set http://10.0.0.250:8765 --name prod
+    caimanos config set http://192.168.7.10:8765 --name lab
+    caimanos config list
+    caimanos config use prod
+    caimanos --profile lab vm list      # the other one, for one command
+
+They are kept in `~/.config/caimanos/config.json`, readable by you only
+(`caimanos config path` prints where). A saved token is only ever sent to
+the API that gave it.
+
+Which API a command talks to, in order: `--api`, then `CAIMANOS_API`, then
+the profile's, then this node.
 
 ## For other programs
 
-A program that drives Caimanos through this command line needs three
-things, and they are meant to stay as they are:
+A program that manages the cluster through this command line (a script, a
+scheduler, another management platform) needs three things, and they are
+meant to stay as they are.
 
-**Settings from the environment.** `CAIMANOS_API`, `CAIMANOS_TOKEN` and
-`CAIMANOS_PROFILE` do what `--api`, `--token` and `--profile` do. A token
-for a program comes from `caimanos auth token` after logging in once.
+**Settings from the environment.**
 
-**Answers a program can read.** `-o json` (or `yaml`) prints the API's
-answer whole, with nothing before or after it. `-o value -c id,ip` prints
-only those values, one line a row, for a shell script:
-
-    for id in $(caimanos vm list -o value -c id); do …; done
-    ip=$(caimanos vm show web-1 -o value -c ip)
-
-**An exit code that says what happened.**
-
-| Code | Meaning |
+| Variable | Same as |
 |---|---|
-| 0 | Done. |
-| 1 | Something else went wrong. |
-| 2 | The command line is wrong, or the API said the request is. |
-| 3 | The API did not answer. |
-| 4 | Not allowed: no token, an expired one, or a read-only one. |
-| 5 | There is no such machine, network, node or profile. |
-| 6 | Not now: it conflicts with how things stand, or the cluster has no majority. |
+| `CAIMANOS_API` | `--api` |
+| `CAIMANOS_TOKEN` | `--token` |
+| `CAIMANOS_PROFILE` | `--profile` |
+| `CAIMANOS_CONFIG` | where the profiles file is |
 
-What cannot be undone (deleting a machine, stopping it at once, forgetting
-a network) asks for the name to be typed. A program has no terminal to
-type at and must say `--yes`; without it the command is refused before the
-API hears of it.
+To give a program a token: log in once as a person, then
 
-## What there is
+    export CAIMANOS_API=http://10.0.0.250:8765
+    export CAIMANOS_TOKEN=$(caimanos auth token)
 
-| | |
-|---|---|
-| `vm` | `list`, `show`, `create`, `start`, `stop`, `kill`, `delete`, `move`, `log`, `history` |
-| `node` | `list`, `show` |
-| `cluster` | `status`, `init`, `join`, `token`, `address show/set/clear`, `secure show/now`, `timing show/set`, `storage`, `network` |
-| `network` | `list`, `create`, `delete` |
-| `events` | with `--vm`, `-n`, `--follow` |
-| `auth` | `login`, `logout`, `whoami`, `token`, `passwd` |
-| `config` | `list`, `set`, `use`, `delete`, `path` |
-| `ping` | |
+or, with no person involved, send the password on standard input:
 
-A machine is named by its id or by its name. If two machines have the same
-name, the command says so and does nothing.
+    printf '%s\n' "$PASSWORD" | caimanos auth login --password-stdin
 
-It covers what the API does today. Storage volumes, snapshots and
-micro-segmentation will get their commands when the API can do them; there
-are no commands here for things that do not exist yet.
+**Answers a program can read.** `-o json` and `-o yaml` print the API's
+answer whole, with no sentence before or after it. `-o value -c a,b`
+prints only those values, separated by a space, one line a row. A column
+is named by its heading or by a field of the JSON answer.
 
-Not here yet: the interactive console of a machine (`vm console`), imports,
-and managing the node's own service.
+    caimanos vm list -o json | jq '.[] | select(.status == "ACTIVE") | .name'
+
+    for id in $(caimanos vm list -o value -c id); do
+        caimanos vm show "$id" -o value -c name,ip
+    done
+
+    ip=$(caimanos vm create build-7 --image debian-12.img --firmware -o value -c ip)
+
+**An exit code that says what happened.** The message for a person goes
+to standard error; standard output holds only the answer.
+
+| Code | Meaning | What a program may do |
+|---|---|---|
+| 0 | Done | |
+| 1 | Something else went wrong | Report it |
+| 2 | The command line is wrong, or the API said the request is | Fix the request; trying again will not help |
+| 3 | The API did not answer | Try again, or another node |
+| 4 | Not allowed: no token, an expired one, or a read-only one | Log in again |
+| 5 | There is no such machine, network, node or profile | |
+| 6 | Not now: it conflicts with how things stand (the machine is running, another node owns it), or the cluster has no majority | Try again later |
+
+**`--yes` for what cannot be undone.** A program has no terminal to type
+a name at. Without `--yes`, `vm delete`, `vm kill`, `network delete`,
+`cluster address clear` and `cluster secure now` are refused, with code 2,
+before the API hears of them.
+
+## When it does not work
+
+**"cannot reach the API at …" (3).** Nothing answers at that address and
+port. On the node: `systemctl status caiman-api`. From outside: is TCP
+8765 open to you, and is the address right (`caimanos config list`)?
+
+**"This account is read-only" or "not allowed" (4).** You are not logged
+in, or the token has run out, or you logged in under a name that is not an
+administrator's. `caimanos auth login`.
+
+**"the cluster has no majority" (6).** More than half of the members are
+not answering. Machines go on running; nothing can be changed until
+members come back. `caimanos cluster status` from a node that answers.
+
+**It talks to the wrong cluster.** `caimanos ping` prints the address in
+use. A variable `CAIMANOS_API` left set in the shell wins over the
+profile.
+
+**A column shows `-`.** The API did not give that field. `-o json` shows
+everything it did give.
+
+## What is not here yet
+
+The command line covers what the API does today. There are no commands
+for things the API cannot do:
+
+- storage volumes, snapshots and backup;
+- micro-segmentation;
+- live migration.
+
+They will be added together with the API for each. Also not here yet: the
+interactive console of a machine, imports from other platforms, and
+managing the node's own service.
