@@ -99,6 +99,12 @@ impl Machine {
         Ok(())
     }
 
+    /// The last of a restore, with every vCPU made and holding its state.
+    pub fn restore_interrupts(&self, state: &Value) -> Result<()> {
+        let vcpus = state["vcpus"].as_array().map(Vec::as_slice).unwrap_or_default();
+        snapshot::restore_interrupt_controllers(self.vm.vm_fd(), &state["machine"], vcpus)
+    }
+
     fn obey(&self, line: &str) -> Result<String> {
         let (order, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(o, r)| (o, r.trim()));
         match order {

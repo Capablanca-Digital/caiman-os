@@ -602,8 +602,18 @@ async fn run(args: Args) -> Result<VmEnd> {
         control::serve(path.clone(), Arc::clone(&machine))?;
     }
 
-    let _vcpu_threads: Vec<_> = (0..args.cpus)
-        .map(|id| {
+    // Every vCPU is made before any runs: a saved machine's interrupt
+    // controllers go back only once there are processors to hand its
+    // waiting interrupts to.
+    let vcpus: Vec<kvm::vcpu::Vcpu> = (0..args.cpus)
+        .map(|id| kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load, saved.as_ref().map(|s| &s["vcpus"][id as usize])))
+        .collect::<Result<_>>()?;
+    if let Some(state) = &saved {
+        machine.restore_interrupts(state).context("restoring the interrupt controllers")?;
+    }
+    let _vcpu_threads: Vec<_> = vcpus
+        .into_iter()
+        .map(|vcpu| {
             let s  = Arc::clone(&serial);
             let vn = Arc::clone(&vnet_state);
             let vb = vblk_state.clone();
@@ -611,10 +621,9 @@ async fn run(args: Args) -> Result<VmEnd> {
             let pc = Arc::clone(&pci);
             let pl = Arc::clone(&platform);
             let hl = Arc::clone(&halt);
-            kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load, saved.as_ref().map(|s| &s["vcpus"][id as usize]))
-                .map(|vcpu| vcpu.run(s, vn, vb, kick, pc, pl, hl))
+            vcpu.run(s, vn, vb, kick, pc, pl, hl)
         })
-        .collect::<Result<_>>()?;
+        .collect();
 
 
     let started = std::time::Instant::now();

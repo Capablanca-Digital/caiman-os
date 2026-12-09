@@ -206,11 +206,9 @@ pub fn save_machine(vm: &VmFd) -> Result<Value> {
     Ok(Value::Object(saved))
 }
 
+/// The machine's clock and timer. Its interrupt controllers come after
+/// the vCPUs: see `restore_interrupt_controllers`.
 pub fn restore_machine(vm: &VmFd, saved: &Value) -> Result<()> {
-    for (name, _) in CHIPS {
-        let chip: kvm_irqchip = from_hex(&saved[name], name)?;
-        vm.set_irqchip(&chip).map_err(|e| anyhow::anyhow!("restoring the interrupt controller {name}: {e}"))?;
-    }
     vm.set_pit2(&from_hex(&saved["pit"], "timer")?).map_err(|e| anyhow::anyhow!("restoring the timer: {e}"))?;
     // With the time on the wall at saving, KVM moves the guest's clock on
     // by however long it has been since: the guest comes back to the right
@@ -221,6 +219,70 @@ pub fn restore_machine(vm: &VmFd, saved: &Value) -> Result<()> {
     if vm.set_clock(&clock).is_err() {
         clock.flags = 0;
         vm.set_clock(&clock).map_err(|e| anyhow::anyhow!("restoring the machine's clock: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The vectors each saved vCPU holds: asked for, being served, or on
+/// their way in when it was stopped.
+fn vectors_held(vcpus: &[Value]) -> Result<[bool; 256]> {
+    let mut held = [false; 256];
+    for vcpu in vcpus {
+        let lapic: kvm_bindings::kvm_lapic_state = from_hex(&vcpu["lapic"], "interrupt controller")?;
+        // In service at 0x100, asked for at 0x200: 256 bits each, 32 to
+        // every 16 bytes.
+        for base in [0x100usize, 0x200] {
+            for vector in 0..256usize {
+                if lapic.regs[base + (vector / 32) * 16 + (vector % 32) / 8] as u8 & (1 << (vector % 8)) != 0 {
+                    held[vector] = true;
+                }
+            }
+        }
+        let events: kvm_bindings::kvm_vcpu_events = from_hex(&vcpu["events"], "pending events")?;
+        if events.interrupt.injected != 0 {
+            held[events.interrupt.nr as usize] = true;
+        }
+    }
+    Ok(held)
+}
+
+/// A line the controller holds as handed to a processor and not yet
+/// finished, when no processor has it, would wait for ever: nothing more
+/// comes down that line until a finish that nobody is going to give.
+/// Such a line is let go; the device behind it, which still has something
+/// to say, raises it again once the machine runs. Returns the lines let go.
+fn let_go_of_lines_nobody_holds(ioapic: &mut kvm_bindings::kvm_ioapic_state, held: &[bool; 256]) -> Vec<usize> {
+    const LEVEL: u64 = 1 << 15;
+    const HANDED_OVER: u64 = 1 << 14;
+    let mut let_go = Vec::new();
+    for pin in 0..ioapic.redirtbl.len() {
+        // SAFETY: every member of the union is the same 64 bits.
+        let entry = unsafe { ioapic.redirtbl[pin].bits };
+        if entry & LEVEL != 0 && entry & HANDED_OVER != 0 && !held[(entry & 0xff) as usize] {
+            ioapic.redirtbl[pin].bits = entry & !HANDED_OVER;
+            ioapic.irr &= !(1 << pin);
+            let_go.push(pin);
+        }
+    }
+    let_go
+}
+
+/// The interrupt controllers, once every vCPU has been made and given its
+/// state. Before that KVM has no processor to hand a waiting interrupt
+/// to: it marks the line as handed over all the same, and the line is
+/// lost for good.
+pub fn restore_interrupt_controllers(vm: &VmFd, saved: &Value, vcpus: &[Value]) -> Result<()> {
+    let held = vectors_held(vcpus)?;
+    for (name, id) in CHIPS {
+        let mut chip: kvm_irqchip = from_hex(&saved[name], name)?;
+        if id == KVM_IRQCHIP_IOAPIC {
+            // SAFETY: this is the I/O APIC's state, as its `chip_id` says.
+            let let_go = let_go_of_lines_nobody_holds(unsafe { &mut chip.chip.ioapic }, &held);
+            if !let_go.is_empty() {
+                tracing::info!("interrupt lines {let_go:?} were saved as handed to a processor that does not have them: let go, for their devices to raise again");
+            }
+        }
+        vm.set_irqchip(&chip).map_err(|e| anyhow::anyhow!("restoring the interrupt controller {name}: {e}"))?;
     }
     Ok(())
 }
@@ -373,5 +435,34 @@ mod tests {
         assert!(done.load(Ordering::SeqCst));
         thaw();
         assert!(!frozen());
+    }
+
+    #[test]
+    fn a_line_handed_to_nobody_is_let_go_and_one_somebody_holds_is_kept() {
+        let mut ioapic = kvm_bindings::kvm_ioapic_state::default();
+        // Pin 10: level, handed over, vector 0x23. Pin 11: the same with 0x22.
+        ioapic.redirtbl[10].bits = 0x23 | 1 << 15 | 1 << 14;
+        ioapic.redirtbl[11].bits = 0x22 | 1 << 15 | 1 << 14;
+        // Pin 4: edge, never "handed over" in this sense.
+        ioapic.redirtbl[4].bits = 0x24;
+        ioapic.irr = 1 << 10 | 1 << 11;
+
+        let mut lapic = kvm_bindings::kvm_lapic_state::default();
+        lapic.regs[0x100 + 16 + 0] = 1 << 2; // vector 0x22 in service
+        let vcpu = json!({ "lapic": hex_of(&lapic), "events": hex_of(&kvm_bindings::kvm_vcpu_events::default()) });
+        let held = vectors_held(&[vcpu]).unwrap();
+        assert!(held[0x22] && !held[0x23]);
+
+        assert_eq!(let_go_of_lines_nobody_holds(&mut ioapic, &held), vec![10]);
+        assert_eq!(unsafe { ioapic.redirtbl[10].bits }, 0x23 | 1 << 15);
+        assert_eq!(unsafe { ioapic.redirtbl[11].bits }, 0x22 | 1 << 15 | 1 << 14);
+        assert_eq!(ioapic.irr, 1 << 11);
+
+        // One on its way in when the vCPU was stopped counts as held.
+        let mut events = kvm_bindings::kvm_vcpu_events::default();
+        events.interrupt.injected = 1;
+        events.interrupt.nr = 0x23;
+        let held = vectors_held(&[json!({ "lapic": hex_of(&kvm_bindings::kvm_lapic_state::default()), "events": hex_of(&events) })]).unwrap();
+        assert!(held[0x23]);
     }
 }
