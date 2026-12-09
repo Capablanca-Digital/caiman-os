@@ -11,6 +11,7 @@ const LIST: &[Column] = &[
     ("id", &["id"]),
     ("name", &["name"]),
     ("status", &["status"]),
+    ("power", &["powerState"]),
     ("node", &["node", "ownerAddr"]),
     ("ip", &["ip"]),
     ("cpus", &["cpus"]),
