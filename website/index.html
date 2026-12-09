@@ -233,6 +233,9 @@ footer a:hover { color: var(--text); }
             <li><b>A console that does not go down with a node</b><span>There is no management server to protect. Every node carries the console, and the cluster has an address of its own that follows the node leading it. In the lab, cutting the power of that node brought the console back at the same address five seconds later, with the same session.</span></li>
             <li><b>A record of what happened</b><span>The cluster writes down what it does to virtual machines and why: a move, a node that went silent, a machine started again somewhere else. Every node tells the same story, including one that was dead while it happened.</span></li>
             <li><b>Encrypted traffic between nodes</b><span>Nodes talk to each other over TLS, each with a key of its own that never leaves it. The cluster keeps their fingerprints, so there is no certificate authority to guard. A node joins with a token that works once, and a node that is removed is refused from that moment.</span></li>
+            <li><b>Networks of the site, with VLANs</b><span>A virtual machine can sit on a network of your own, tagged with a VLAN if you use them, with an address from your DHCP or a fixed one. Its address stays the same when it starts again on another node.</span></li>
+            <li><b>One internal network for the whole cluster</b><span>Virtual machines on different nodes see each other on the internal network, and each one reaches the outside through the node it is on. Between nodes that traffic is not encrypted.</span></li>
+            <li><b>A command line</b><span>The <code>caimanos</code> command does what the console does: virtual machines, nodes, the cluster, networks and events. It answers in JSON and with exit codes a script can act on, so other tools can manage a cluster through it.</span></li>
           </ul>
         </div>
         <div>
@@ -244,6 +247,7 @@ footer a:hover { color: var(--text); }
             <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on its node or on an NFS export. No snapshots, and no replicated storage of its own.</span></li>
             <li><b>A graphical console</b><span>Guests are reached over the serial console or the network. Windows too, through the management console it offers on the serial port.</span></li>
             <li><b>Import from the console</b><span>The import page of the console is not connected yet. Bringing a virtual machine in is one call to the API, and its disk has to be copied to the node by hand first.</span></li>
+            <li><b>A fast network card</b><span>In our lab a virtual machine receives at about 70 Mbit/s. The limit is its own network card, still a simple one, and not the hardware underneath. Making it fast is the work in hand.</span></li>
             <li><b>Benchmarks</b><span>None published. When there are, they will be measured on this code and reproducible.</span></li>
           </ul>
         </div>

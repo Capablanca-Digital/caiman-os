@@ -201,8 +201,15 @@ on live migration.
       is set to 30 s instead of its default 90 s.
 - [ ] Recovery faster than that. What is left is Caimanos's own wait of 45 s
       before a silent node counts as gone.
-- [ ] Restart a VM whose monitor crashed; a visible record of what HA did;
-      start order; a node in maintenance that dies.
+- [x] A VM whose monitor crashed is started again, three times at most.
+- [x] A command line, `caimanos`, that does what the console does and can
+      be driven by other programs (JSON, exit codes, profiles).
+- [x] Fixed: a member put out of the cluster could keep its TLS key in the
+      record if the cluster was choosing a leader at that moment. Taking the
+      key out is now retried, and reported if it could not be done.
+- [ ] Put a member out of the cluster from the API and the command line.
+      The cluster can do it; nothing offers it yet.
+- [ ] Start order; a node in maintenance that dies.
 - [ ] Put an existing local VM on the shared store.
 - [ ] Caimanos Storage — distributed block storage (vSAN-style).
 - [ ] Live migration end-to-end (pre-copy; dirty-page tracking; sub-second
@@ -255,8 +262,13 @@ not on the critical path:
 - **Micro-segmentation enforcement**: eBPF on each machine's interface,
   loaded by the API. There is no kernel module: the skeleton of one
   (`caiman_net.ko`) never worked and was removed.
-- **Network speed of a machine**: measure it, then make the virtio card
-  event-driven and move it to `vhost-net`.
+- **Network speed of a machine**. Measured in the lab on 2026-12-09: a
+  VM receives at about 68 Mbit/s, because the virtio card hands over one
+  received frame per pass and then sleeps 100 µs. Next: make the card
+  event-driven and measure again; then `vhost-net` if it is still needed.
+- **Tokens for programs**. A token lasts 24 hours and the only credential
+  is the administrator password. A tool that manages a cluster from
+  outside needs long-lived tokens or accounts with limited rights.
 - **MCP / AI integration** (MCP server + embedded assistant). Compelling, but it
   does not move migration or reliability forward, so it is deliberately not
   pulled ahead of the phases above.
