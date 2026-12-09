@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, ensure, Context, Result};
-use kvm_bindings::{kvm_irqchip, kvm_msr_entry, Msrs, KVM_CLOCK_REALTIME, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE};
+use kvm_bindings::{kvm_irqchip, kvm_msr_entry, Msrs, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE};
 use kvm_ioctls::{VcpuFd, VmFd};
 use serde_json::{json, Value};
 
@@ -41,6 +41,26 @@ const MSR_IA32_TSC_DEADLINE: u32 = 0x6e0;
 // -- Stopping the devices' workers ------------------------------------------
 
 static FROZEN: AtomicBool = AtomicBool::new(false);
+/// How long the machine being restored was away, in nanoseconds: set when
+/// its file has been read, and added to every clock it has.
+static AWAY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const MSR_IA32_TSC: u32 = 0x10;
+
+fn wall_ns() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// The time between a machine being saved (`saved_at_ns`, by the clock on
+/// the wall of whoever saved it) and now. Nothing for a file that does
+/// not say, or that claims to come from the future.
+fn time_away(saved_at_ns: Option<u64>, now_ns: u64) -> u64 {
+    saved_at_ns.map_or(0, |then| now_ns.saturating_sub(then))
+}
+
+/// What a counter running at `khz` counts in `ns` nanoseconds.
+fn ticks_in(ns: u64, khz: u64) -> u64 {
+    (ns as u128 * khz as u128 / 1_000_000) as u64
+}
 static GATES: Mutex<Vec<Arc<Mutex<()>>>> = Mutex::new(Vec::new());
 
 /// A device worker asks for one of these once, and holds it locked around
@@ -166,6 +186,12 @@ pub fn restore_vcpu(fd: &VcpuFd, saved: &Value) -> Result<()> {
         .iter()
         .filter_map(|pair| Some((pair[0].as_u64()? as u32, u64::from_str_radix(pair[1].as_str()?, 16).ok()?)))
         .collect();
+    // The processor's counter moves on by the time the machine was away,
+    // like its clock (see `restore_machine`): a guest that tells the time
+    // by one or by the other comes back to the right time.
+    let away = AWAY_NS.load(Ordering::SeqCst);
+    let khz = saved["tsc_khz"].as_u64().unwrap_or(0);
+    let msrs: Vec<(u32, u64)> = msrs.into_iter().map(|(index, data)| if index == MSR_IA32_TSC { (index, data.wrapping_add(ticks_in(away, khz))) } else { (index, data) }).collect();
     let refused = write_msrs(fd, &msrs);
     tracing::debug!("vCPU: {} model-specific registers restored, {refused} refused by KVM", msrs.len() - refused);
     fd.set_vcpu_events(&from_hex(&saved["events"], "pending events")?).map_err(ctx("pending events"))?;
@@ -192,11 +218,14 @@ const CHIPS: [(&str, u32); 3] = [("pic_master", KVM_IRQCHIP_PIC_MASTER), ("pic_s
 pub fn save_machine(vm: &VmFd) -> Result<Value> {
     let mut saved = serde_json::Map::new();
     let mut clock = vm.get_clock().map_err(|e| anyhow::anyhow!("reading the machine's clock: {e}"))?;
-    // Of what KVM says about the clock, one thing is kept: the time on the
-    // wall at which it was read, when KVM gives it. With that, whoever
-    // restores can let the guest's clock make up the time it was away.
-    clock.flags &= KVM_CLOCK_REALTIME;
+    // What KVM says about how it read the clock is of no use to whoever
+    // restores. The time on the wall is: with it the guest's clocks can
+    // make up the time the machine was away. KVM offers to do that itself
+    // on some hosts and not on others (not on the lab's), so it is done
+    // here, the same way everywhere.
+    clock.flags = 0;
     saved.insert("clock".into(), hex_of(&clock));
+    saved.insert("wall_ns".into(), json!(wall_ns()));
     saved.insert("pit".into(), hex_of(&vm.get_pit2().map_err(|e| anyhow::anyhow!("reading the timer: {e}"))?));
     for (name, id) in CHIPS {
         let mut chip = kvm_irqchip { chip_id: id, ..Default::default() };
@@ -210,16 +239,13 @@ pub fn save_machine(vm: &VmFd) -> Result<Value> {
 /// the vCPUs: see `restore_interrupt_controllers`.
 pub fn restore_machine(vm: &VmFd, saved: &Value) -> Result<()> {
     vm.set_pit2(&from_hex(&saved["pit"], "timer")?).map_err(|e| anyhow::anyhow!("restoring the timer: {e}"))?;
-    // With the time on the wall at saving, KVM moves the guest's clock on
-    // by however long it has been since: the guest comes back to the right
-    // time instead of to the moment it was saved. It takes the two hosts'
-    // clocks to agree, as it does for anything else between nodes. A
-    // kernel too old to know of this is given the clock as it was.
+    // The guest's clock goes on from where it was plus the time away. It
+    // takes the two hosts' clocks to agree, as it does for anything else
+    // between nodes.
     let mut clock: kvm_bindings::kvm_clock_data = from_hex(&saved["clock"], "clock")?;
-    if vm.set_clock(&clock).is_err() {
-        clock.flags = 0;
-        vm.set_clock(&clock).map_err(|e| anyhow::anyhow!("restoring the machine's clock: {e}"))?;
-    }
+    clock.flags = 0;
+    clock.clock += AWAY_NS.load(Ordering::SeqCst);
+    vm.set_clock(&clock).map_err(|e| anyhow::anyhow!("restoring the machine's clock: {e}"))?;
     Ok(())
 }
 
@@ -366,6 +392,11 @@ pub fn read(path: &std::path::Path, mem: &GuestMemory) -> Result<Value> {
         input.read_exact(&mut buf[..len]).context("the saved machine's memory is cut short")?;
         mem.write_slice(&buf[..len], guest_addr).with_context(|| format!("the saved machine has memory at {guest_addr:#x}, which this one has not"))?;
     }
+    // Counted here, with the memory read: reading it is most of the time
+    // a restore takes.
+    let away = time_away(state["machine"]["wall_ns"].as_u64(), wall_ns());
+    AWAY_NS.store(away, Ordering::SeqCst);
+    tracing::info!("the machine was away {} ms; its clocks are moved on by as much", away / 1_000_000);
     Ok(state)
 }
 
@@ -464,5 +495,16 @@ mod tests {
         events.interrupt.nr = 0x23;
         let held = vectors_held(&[json!({ "lapic": hex_of(&kvm_bindings::kvm_lapic_state::default()), "events": hex_of(&events) })]).unwrap();
         assert!(held[0x23]);
+    }
+
+    #[test]
+    fn the_time_away_is_counted_and_never_backwards() {
+        assert_eq!(time_away(Some(1_000), 61_000), 60_000);
+        // A file with no time in it, or from a host whose clock is ahead.
+        assert_eq!(time_away(None, 61_000), 0);
+        assert_eq!(time_away(Some(99_000), 61_000), 0);
+        // A minute at 2.4 GHz, and a year without overflowing.
+        assert_eq!(ticks_in(60_000_000_000, 2_400_000), 144_000_000_000);
+        assert_eq!(ticks_in(365 * 86_400 * 1_000_000_000, 3_000_000), 365 * 86_400 * 3_000_000_000);
     }
 }
