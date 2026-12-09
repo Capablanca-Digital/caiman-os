@@ -51,6 +51,10 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         ("GET", "/api/vms") => Json(vms).into_response(),
         ("POST", "/api/vms") => (StatusCode::CREATED, Json(json!({ "id": "vm-new", "name": body["name"], "status": "BOOTING", "ip": "10.101.0.9", "cpus": body["cpus"], "memMib": body["memMib"] }))).into_response(),
         ("POST", "/api/vms/vm-aaa/stop") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "SHUTOFF" })).into_response(),
+        ("PUT", "/api/vms/vm-bbb") => Json(json!({ "id": "vm-bbb", "name": "db", "status": "SHUTOFF", "cpus": body["cpus"], "memMib": body["memMib"] })).into_response(),
+        ("POST", "/api/vms/vm-bbb/clone") => (StatusCode::CREATED, Json(json!({ "id": "vm-copy", "name": body["name"], "status": "BOOTING" }))).into_response(),
+        ("POST", "/api/vms/vm-aaa/pause") | ("POST", "/api/vms/vm-aaa/continue") | ("POST", "/api/vms/vm-aaa/reboot") | ("POST", "/api/vms/vm-aaa/reset") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "ACTIVE" })).into_response(),
+        ("GET", "/api/vms/vm-aaa") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "ACTIVE" })).into_response(),
         ("POST", "/api/vms/vm-bbb/start") => refuse(StatusCode::SERVICE_UNAVAILABLE, "the cluster has no majority: nothing can be changed"),
         ("POST", "/api/vms/vm-bbb/move") => refuse(StatusCode::CONFLICT, "db is running; stop it first"),
         ("DELETE", "/api/vms/vm-bbb") => StatusCode::NO_CONTENT.into_response(),
@@ -179,6 +183,44 @@ fn creating_sends_what_was_said_and_shows_what_was_made() {
     // Asked for JSON, a program gets the machine and no sentence before it.
     let json: Value = serde_json::from_str(&lab.run(&["vm", "create", "api-2", "-o", "json"]).out).unwrap();
     assert_eq!(json["id"], "vm-new");
+}
+
+#[test]
+fn the_power_commands_ask_for_what_they_say() {
+    let lab = Lab::new(true);
+    for (command, route, said) in [("pause", "pause", "Paused web"), ("continue", "continue", "Continued web"), ("resume", "continue", "Continued web"), ("reboot", "reboot", "to be started again")] {
+        let done = lab.run(&["vm", command, "web"]);
+        assert_eq!(done.code, 0, "{command}: {}", done.err);
+        assert!(done.out.contains(said), "{command}: {}", done.out);
+        let (method, path, _, _) = lab.asked().pop().unwrap();
+        assert_eq!((method.as_str(), path), ("POST", format!("/api/vms/vm-aaa/{route}")));
+    }
+    // A reset loses what the guest had not written: not without a yes.
+    assert_eq!(lab.run(&["vm", "reset", "web"]).code, 2);
+    assert!(lab.asked().iter().all(|a| !a.1.ends_with("/reset")));
+    assert_eq!(lab.run(&["vm", "reset", "web", "--yes"]).code, 0);
+    // Asked to wait for a machine that does not switch itself off: said so, with the code for "not now".
+    let waited = lab.run(&["vm", "stop", "web", "--wait", "1"]);
+    assert_eq!(waited.code, 6, "{}", waited.err);
+    assert!(waited.err.contains("still running"));
+}
+
+#[test]
+fn a_stopped_machine_is_resized_and_cloned() {
+    let lab = Lab::new(true);
+    let set = lab.run(&["vm", "set", "db", "--cpus", "4", "--memory", "8G"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/api/vms/vm-bbb"));
+    assert_eq!(body, json!({ "cpus": 4, "memMib": 8192 }));
+    // Nothing to change is the user's mistake, and the API is not asked.
+    assert_eq!(lab.run(&["vm", "set", "db"]).code, 2);
+
+    let cloned = lab.run(&["vm", "clone", "db", "--name", "db-2"]);
+    assert_eq!(cloned.code, 0, "{}", cloned.err);
+    assert!(cloned.out.contains("Cloned db (vm-bbb) as db-2 (vm-copy)"), "{}", cloned.out);
+    let (_, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((path.as_str(), body), ("/api/vms/vm-bbb/clone", json!({ "name": "db-2" })));
 }
 
 #[test]
