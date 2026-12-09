@@ -51,11 +51,12 @@ else.
 > network as they are. Until the API has HTTPS, use the command line from
 > another machine only over a network you trust, or through an SSH tunnel:
 >
->     ssh -N -L 8765:10.0.0.250:8765 root@a-node &
->     caimanos --api http://127.0.0.1:8765 auth login
+>     ssh -N -L 8765:127.0.0.1:8765 root@a-node &
+>     caimanos --api http://127.0.0.1:8765 vm list
 >
-> Through a tunnel the API sees the request arrive from the node itself.
-> It still asks for the password, because `auth login` always does.
+> Through this tunnel the API sees the request arrive from the node
+> itself, so there is nothing to log in to: you are let in as on the node.
+> Being able to SSH to a node is being an administrator of the cluster.
 
 What must be open between your machine and the nodes: TCP 8765, and
 nothing else.
@@ -239,8 +240,8 @@ What has happened in the cluster, oldest first.
 
 The administrator names are `admin` and `root`; they need the
 administrator password. Any other name logs in without one and may only
-look. A token lasts a limited time (`auth whoami` shows until when);
-after that, log in again.
+look. A token lasts 24 hours (`auth whoami` shows until when); after
+that, log in again.
 
 A profile is an API and the token for it. One per cluster:
 
@@ -280,6 +281,11 @@ To give a program a token: log in once as a person, then
 or, with no person involved, send the password on standard input:
 
     printf '%s\n' "$PASSWORD" | caimanos auth login --password-stdin
+
+A token lasts 24 hours, so a program that runs for longer has to log in
+again when a command ends with code 4. There are no long-lived tokens or
+accounts for programs yet; the only credential is the administrator
+password.
 
 **Answers a program can read.** `-o json` and `-o yaml` print the API's
 answer whole, with no sentence before or after it. `-o value -c a,b`
