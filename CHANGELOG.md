@@ -43,8 +43,12 @@ What follows is on `main` and in no ISO yet.
 - Removed: the kernel module `caiman_net.ko` and the XDP code around it.
   It never worked. The figures the documents gave for it were never
   measured and are gone.
-- Measured for the first time: a machine receives at about 68 Mbit/s in
-  the lab. The cause is known and is the next thing to fix.
+- The virtio network card wakes on events and moves frames in batches.
+  It handed the guest one received frame per pass and then slept 100 µs,
+  which capped every machine at about 68 Mbit/s received. In the lab it
+  now receives at 2.5 to 4.4 Gbit/s inside a node and about 400 Mbit/s
+  between nodes through the tunnel. A received frame is no longer lost
+  when the guest has no buffer ready, and frames up to 64 KB pass.
 
 ### Command line
 

@@ -73,6 +73,9 @@ pub struct NetState {
 
     // Virtqueues: 0=RX, 1=TX
     pub queues: [Virtqueue; 2],
+    /// Written when the driver says it has put something in a queue; the
+    /// data plane sleeps on it.
+    kick: EventFd,
 }
 
 impl NetState {
@@ -85,7 +88,14 @@ impl NetState {
             status:              0,
             irq_status:          0,
             queues: [Virtqueue::new(256), Virtqueue::new(256)],
+            kick: EventFd::new(libc::EFD_NONBLOCK).expect("an eventfd for the network card"),
         }
+    }
+
+    /// A handle on the driver's notifications, for whoever passes them on
+    /// (the PCI transport) or waits for them (the data plane).
+    pub fn kick(&self) -> std::io::Result<EventFd> {
+        self.kick.try_clone()
     }
 
     /// Whether the driver has finished setting the device up (DRIVER_OK)
@@ -155,7 +165,7 @@ impl NetState {
             REG_QUEUE_AVAIL_HI  => self.queues[q].set_avail_ring(0, val),
             REG_QUEUE_USED_LO   => self.queues[q].set_used_ring(val, 0),
             REG_QUEUE_USED_HI   => self.queues[q].set_used_ring(0, val),
-            REG_QUEUE_NOTIFY    => {} // handled by kick eventfd
+            REG_QUEUE_NOTIFY    => { let _ = self.kick.write(1); }
             _ => {}
         }
     }
@@ -224,12 +234,13 @@ impl VirtioNet {
     ) -> Result<()> {
         let state   = Arc::clone(&self.state);
         let irqfd   = self.irqfd.try_clone().context("clone irqfd")?;
+        let kick    = self.state.lock().unwrap().kick().context("clone kick")?;
         let tap_name = tap_name.to_string();
 
         thread::Builder::new()
             .name("virtio-net-dp".into())
             .spawn(move || {
-                if let Err(e) = dataplane_loop(tap_name, state, irqfd, mem) {
+                if let Err(e) = dataplane_loop(tap_name, state, irqfd, kick, mem) {
                     warn!("virtio-net dataplane error: {e}");
                 }
             })
@@ -275,17 +286,87 @@ fn write_rx_frame(mem: &GuestMemory, chain: &[super::queue::Descriptor], frame: 
 
 // -- Data plane ------------------------------------------------------------
 
+/// The largest frame handled, with its header: what a guest can send with
+/// any MTU it may set.
+const FRAME_MAX: usize = 65550;
+/// Frames moved one way before looking the other way, so that neither
+/// direction starves the other.
+const BATCH: usize = 64;
+/// The longest the data plane sleeps with nothing to do. Nothing should
+/// need it: the driver's notification and the TAP wake it. It is there so
+/// that a wake-up missed for a reason not thought of costs a tenth of a
+/// second and not a hung network.
+const SAFETY_NET_MS: i32 = 100;
+
+/// Send what the guest has queued, at most `limit` frames, each handed to
+/// `out` without its virtio header. Returns how many buffers went back to
+/// the guest.
+fn send_queued(st: &mut NetState, mem: &GuestMemory, buf: &mut [u8], limit: usize, mut out: impl FnMut(&[u8])) -> usize {
+    let mut done = 0;
+    while done < limit {
+        let Some(head) = st.queues[1].next_avail(mem) else { break };
+        let chain = st.queues[1].read_chain(mem, head);
+        let mut total = 0usize;
+        let mut whole = true;
+        for desc in chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE == 0) {
+            let n = desc.len as usize;
+            match mem.read_slice(desc.addr, n) {
+                Ok(bytes) if total + n <= buf.len() => {
+                    buf[total..total + n].copy_from_slice(&bytes);
+                    total += n;
+                }
+                // Too long, or not in the guest's memory: half a frame is
+                // worse on the wire than none.
+                _ => whole = false,
+            }
+        }
+        if whole && total > NET_HDR_LEN {
+            out(&buf[NET_HDR_LEN..total]);
+        }
+        st.queues[1].add_used(mem, head, 0);
+        done += 1;
+    }
+    done
+}
+
+/// Give the guest one received frame. The caller has checked that the
+/// guest has a buffer waiting; without one the frame stays where it is.
+fn receive_one(st: &mut NetState, mem: &GuestMemory, frame: &[u8]) -> bool {
+    let Some(head) = st.queues[0].next_avail(mem) else { return false };
+    let chain = st.queues[0].read_chain(mem, head);
+    let written = write_rx_frame(mem, &chain, frame);
+    // Hand the buffer back even when the frame did not fit (length 0, the
+    // driver discards it); keeping it would leak one receive buffer per
+    // oversized frame.
+    st.queues[0].add_used(mem, head, written);
+    true
+}
+
+/// Sleep until the driver notifies, a frame arrives (looked for only when
+/// `frames_wanted`), or the safety net.
+fn wait_for_work(kick: &EventFd, tap_fd: std::os::unix::io::RawFd, frames_wanted: bool) {
+    use std::os::unix::io::AsRawFd;
+    let mut fds = [
+        libc::pollfd { fd: kick.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: tap_fd, events: libc::POLLIN, revents: 0 },
+    ];
+    let watched = if frames_wanted { 2 } else { 1 };
+    // SAFETY: `fds` is a valid array of `watched` entries for the call.
+    unsafe { libc::poll(fds.as_mut_ptr(), watched, SAFETY_NET_MS) };
+}
+
 fn dataplane_loop(
     tap_name: String,
     state:    Arc<Mutex<NetState>>,
     irqfd:    EventFd,
+    kick:     EventFd,
     mem:      Arc<GuestMemory>,
 ) -> Result<()> {
     let mut tap = Tap::new(&tap_name)?;
     tap.up()?;
 
-    let mut rx_buf = vec![0u8; 2048];
-    let mut tx_buf = vec![0u8; 2048];
+    let mut rx_buf = vec![0u8; FRAME_MAX];
+    let mut tx_buf = vec![0u8; FRAME_MAX];
 
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
 
@@ -297,52 +378,44 @@ fn dataplane_loop(
             std::thread::sleep(std::time::Duration::from_micros(500));
             continue;
         }
+        // Whatever notifications came are taken now, before looking: one
+        // that comes after this is seen by the next sleep.
+        let _ = kick.read();
 
-        // -- TX: drain guest TX queue -> TAP -------------------------------
-        {
+        let (interrupt, more, frames_wanted) = {
             let mut st = state.lock().unwrap();
-            while let Some(head) = st.queues[1].next_avail(&mem) {
-                let chain = st.queues[1].read_chain(&mem, head);
-                let mut total = 0usize;
-                for desc in &chain {
-                    if desc.flags & VIRTQ_DESC_F_WRITE == 0 {
-                        // guest-readable: copy data out
-                        let n = desc.len as usize;
-                        if total + n <= tx_buf.len() {
-                            if let Ok(bytes) = mem.read_slice(desc.addr, n) {
-                                tx_buf[total..total+n].copy_from_slice(&bytes);
-                                total += n;
-                            }
-                        }
-                    }
-                }
-                if total > 12 { // skip 12-byte virtio-net header
-                    let _ = tap.send(&tx_buf[12..total]);
-                    debug!("virtio-net TX: {} bytes", total - 12);
-                }
-                st.queues[1].add_used(&mem, head, total as u32);
+
+            // The guest's frames out to the TAP.
+            let sent = send_queued(&mut st, &mem, &mut tx_buf, BATCH, |frame| {
+                let _ = tap.send(frame);
+            });
+
+            // The TAP's frames in to the guest, for as long as the guest
+            // has somewhere to put them. A frame is not taken from the TAP
+            // without a buffer waiting for it: it would be lost.
+            let mut received = 0;
+            while received < BATCH && st.queues[0].has_avail(&mem) {
+                let Some(n) = tap.recv(&mut rx_buf) else { break };
+                receive_one(&mut st, &mem, &rx_buf[..n]);
+                received += 1;
             }
-        }
 
-        // -- RX: TAP -> guest RX queue --------------------------------------
-        if let Some(n) = tap.recv(&mut rx_buf) {
-            let mut st = state.lock().unwrap();
-            if let Some(head) = st.queues[0].next_avail(&mem) {
-                let chain = st.queues[0].read_chain(&mem, head);
-                let written = write_rx_frame(&mem, &chain, &rx_buf[..n]);
-                // Hand the buffer back even when the frame did not fit
-                // (length 0, the driver discards it); keeping it would leak
-                // one receive buffer per oversized frame.
-                st.queues[0].add_used(&mem, head, written);
+            // One interrupt for all of it, and only if the driver is not
+            // already at work on the queue that changed.
+            let interrupt = (sent > 0 && st.queues[1].wants_interrupt(&mem)) || (received > 0 && st.queues[0].wants_interrupt(&mem));
+            if interrupt {
                 st.irq_status |= 0x1;
-                drop(st);
-                let _ = irqfd.write(1); // inject RX interrupt
-                debug!("virtio-net RX: {} bytes -> guest ({} written)", n, written);
             }
+            debug!("virtio-net: {sent} sent, {received} received");
+            (interrupt, sent == BATCH || received == BATCH, st.queues[0].has_avail(&mem))
+        };
+        if interrupt {
+            let _ = irqfd.write(1);
         }
-
-        // Brief yield to avoid 100% CPU on empty queues
-        std::thread::sleep(std::time::Duration::from_micros(100));
+        // A full batch either way: there is probably more, so no sleep.
+        if !more {
+            wait_for_work(&kick, tap.as_raw_fd(), frames_wanted);
+        }
     }
 }
 
@@ -350,6 +423,7 @@ fn dataplane_loop(
 mod tests {
     use super::*;
     use crate::virtio::queue::Descriptor;
+    use crate::kvm::memory::GuestMemory;
 
     fn wbuf(addr: u64, len: u32) -> Descriptor {
         Descriptor { addr, len, flags: VIRTQ_DESC_F_WRITE, next: 0 }
@@ -364,7 +438,6 @@ mod tests {
     /// the guest had never given ("id 0 is not a head").
     #[test]
     fn a_queue_half_configured_is_not_looked_at() {
-        use crate::kvm::memory::GuestMemory;
         let mem = GuestMemory::alloc(8192, false).unwrap();
         let (desc, avail, used) = (0x1_0000_1000u64, 0x1_0000_3000u64, 0x1_0000_5000u64);
         // Where the low half of the available ring's address points, there
@@ -404,6 +477,143 @@ mod tests {
         st.set_status(0); // reset
         assert!(!st.driver_is_ready());
         assert!(!st.queues[1].ready);
+    }
+
+    /// A guest's memory with the card's two queues set up in it, the way a
+    /// driver leaves them at DRIVER_OK.
+    struct Guest {
+        mem: GuestMemory,
+        st: NetState,
+    }
+    const DESC: [u64; 2] = [0x10000, 0x20000];
+    const AVAIL: [u64; 2] = [0x11000, 0x21000];
+    const USED: [u64; 2] = [0x12000, 0x22000];
+
+    impl Guest {
+        fn new() -> Self {
+            let mem = GuestMemory::alloc(16, false).unwrap();
+            let mut st = NetState::new([2, 0, 0, 0, 0, 1]);
+            for q in 0..2 {
+                st.queues[q].desc_table = DESC[q];
+                st.queues[q].avail_ring = AVAIL[q];
+                st.queues[q].set_used_ring_addr(USED[q]);
+                st.queues[q].ready = true;
+            }
+            st.set_status(0x0F);
+            Guest { mem, st }
+        }
+
+        /// The driver puts buffer `n` of queue `q` in the available ring.
+        fn offer(&self, q: usize, n: u16, addr: u64, len: u32, writable: bool) {
+            let mut desc = Vec::new();
+            desc.extend_from_slice(&addr.to_le_bytes());
+            desc.extend_from_slice(&len.to_le_bytes());
+            desc.extend_from_slice(&(if writable { VIRTQ_DESC_F_WRITE } else { 0 }).to_le_bytes());
+            desc.extend_from_slice(&0u16.to_le_bytes());
+            self.mem.write_slice(&desc, DESC[q] + n as u64 * 16).unwrap();
+            self.mem.write_slice(&n.to_le_bytes(), AVAIL[q] + 4 + n as u64 * 2).unwrap();
+            self.mem.write_slice(&(n + 1).to_le_bytes(), AVAIL[q] + 2).unwrap();
+        }
+
+        /// A frame the guest wants sent: its header, then `payload`.
+        fn queue_frame(&self, n: u16, payload: &[u8]) {
+            let at = 0x100000 + n as u64 * 0x10000;
+            self.mem.write_slice(&[0u8; NET_HDR_LEN], at).unwrap();
+            self.mem.write_slice(payload, at + NET_HDR_LEN as u64).unwrap();
+            self.offer(1, n, at, (NET_HDR_LEN + payload.len()) as u32, false);
+        }
+
+        fn used(&self, q: usize) -> u16 {
+            u16::from_le_bytes(self.mem.read_slice(USED[q] + 2, 2).unwrap().try_into().unwrap())
+        }
+    }
+
+    #[test]
+    fn everything_the_guest_queued_goes_out_in_one_pass() {
+        let mut g = Guest::new();
+        for n in 0..5u16 {
+            g.queue_frame(n, &[n as u8 + 1; 100]);
+        }
+        let mut buf = vec![0u8; FRAME_MAX];
+        let mut out = Vec::new();
+        assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, BATCH, |f| out.push(f.to_vec())), 5);
+        assert_eq!(out.len(), 5);
+        assert_eq!(out[3], vec![4u8; 100]);
+        assert_eq!(g.used(1), 5, "every buffer went back to the guest");
+        // And no more than the batch at a time, so receiving gets its turn.
+        for n in 5..9u16 {
+            g.queue_frame(n, &[9; 64]);
+        }
+        assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, 3, |_| {}), 3);
+        assert!(g.st.queues[1].has_avail(&g.mem));
+    }
+
+    #[test]
+    fn a_frame_bigger_than_the_old_2048_bytes_goes_out_whole() {
+        let mut g = Guest::new();
+        let jumbo: Vec<u8> = (0..9000u32).map(|i| i as u8).collect();
+        g.queue_frame(0, &jumbo);
+        let mut buf = vec![0u8; FRAME_MAX];
+        let mut out = Vec::new();
+        send_queued(&mut g.st, &g.mem, &mut buf, BATCH, |f| out.push(f.to_vec()));
+        assert_eq!(out, [jumbo]);
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_whole_is_not_sent_in_part() {
+        let mut g = Guest::new();
+        g.queue_frame(0, &[7; 100]);
+        let mut small = vec![0u8; 64]; // stands for a frame longer than the buffer
+        let mut out = Vec::new();
+        assert_eq!(send_queued(&mut g.st, &g.mem, &mut small, BATCH, |f| out.push(f.to_vec())), 1);
+        assert!(out.is_empty());
+        assert_eq!(g.used(1), 1, "its buffer still goes back, or the guest runs out of them");
+    }
+
+    #[test]
+    fn frames_are_received_while_the_guest_has_buffers_and_not_one_more() {
+        let mut g = Guest::new();
+        for n in 0..3u16 {
+            g.offer(0, n, 0x200000 + n as u64 * 0x1000, 1526, true);
+        }
+        let mut given = 0;
+        while g.st.queues[0].has_avail(&g.mem) {
+            assert!(receive_one(&mut g.st, &g.mem, &[given as u8 + 1; 60]));
+            given += 1;
+        }
+        assert_eq!(given, 3);
+        assert_eq!(g.used(0), 3);
+        assert_eq!(g.mem.read_slice(0x202000 + NET_HDR_LEN as u64, 60).unwrap(), [3u8; 60]);
+        // With no buffer left the frame is not taken: it stays in the TAP.
+        assert!(!g.st.queues[0].has_avail(&g.mem));
+        assert!(!receive_one(&mut g.st, &g.mem, &[9; 60]));
+        assert_eq!(g.used(0), 3);
+    }
+
+    #[test]
+    fn the_guest_is_interrupted_only_when_it_asks_to_be() {
+        let g = Guest::new();
+        assert!(g.st.queues[0].wants_interrupt(&g.mem));
+        g.mem.write_slice(&1u16.to_le_bytes(), AVAIL[0]).unwrap(); // VRING_AVAIL_F_NO_INTERRUPT
+        assert!(!g.st.queues[0].wants_interrupt(&g.mem));
+        assert!(g.st.queues[1].wants_interrupt(&g.mem), "one queue's flag is not the other's");
+    }
+
+    #[test]
+    fn a_notification_from_the_guest_wakes_the_data_plane() {
+        use std::os::unix::io::AsRawFd;
+        let mut st = NetState::new([2, 0, 0, 0, 0, 1]);
+        let kick = st.kick().unwrap();
+        let waiting = |fd: i32| {
+            let mut p = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+            unsafe { libc::poll(p.as_mut_ptr(), 1, 0) }
+        };
+        assert_eq!(waiting(kick.as_raw_fd()), 0);
+        st.mmio_write(REG_QUEUE_NOTIFY, 1);
+        assert_eq!(waiting(kick.as_raw_fd()), 1);
+        // Taken once, it does not wake again.
+        kick.read().unwrap();
+        assert_eq!(waiting(kick.as_raw_fd()), 0);
     }
 
     #[test]
