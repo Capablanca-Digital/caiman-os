@@ -268,14 +268,18 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
     Ok(())
 }
 
-/// In a table a person reads, the node is its name, not its address.
+/// In a table a person reads, the node is its name, not its address. The
+/// API says where a machine is under `node`, or under `ownerAddr`.
 async fn by_node_name(run: &mut Run, rows: &mut [Value]) {
-    if run.out.format != crate::output::Format::Table || rows.iter().all(|vm| vm["node"].as_str().is_none_or(|n| !n.contains("://"))) {
+    fn place(vm: &Value) -> Option<&str> {
+        [&vm["node"], &vm["ownerAddr"]].into_iter().find_map(|v| v.as_str())
+    }
+    if run.out.format != crate::output::Format::Table || !rows.iter().any(|vm| place(vm).is_some_and(|n| n.contains("://"))) {
         return;
     }
     let (_, by_address) = super::cluster::names(run).await;
     for vm in rows {
-        let name = vm["node"].as_str().and_then(|url| by_address.get(super::cluster::host_of(url))).cloned();
+        let name = place(vm).and_then(|url| by_address.get(super::cluster::host_of(url))).cloned();
         if let Some(name) = name {
             vm["node"] = json!(name);
         }

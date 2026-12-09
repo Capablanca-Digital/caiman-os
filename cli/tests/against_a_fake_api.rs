@@ -27,7 +27,7 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
     fake.asked.lock().unwrap().push((method.to_string(), path.clone(), token.clone(), body.clone()));
     let vms = json!([
         { "id": "vm-aaa", "name": "web", "status": "ACTIVE", "ip": "10.101.0.2", "cpus": 2, "memMib": 2048, "node": "http://10.100.0.43:8765", "storage": "shared" },
-        { "id": "vm-bbb", "name": "db", "status": "SHUTOFF", "ip": "10.101.0.3", "cpus": 1, "memMib": 1024, "node": "nodo-2" },
+        { "id": "vm-bbb", "name": "db", "status": "SHUTOFF", "ip": "10.101.0.3", "cpus": 1, "memMib": 1024, "ownerAddr": "http://10.100.0.44:8765" },
         { "id": "vm-ccc", "name": "twin", "status": "ACTIVE" },
         { "id": "vm-ddd", "name": "twin", "status": "ACTIVE" },
     ]);
@@ -143,7 +143,7 @@ fn machines_are_listed_for_people_and_for_programs() {
     let json: Value = serde_json::from_str(&lab.run(&["vm", "list", "-o", "json"]).out).unwrap();
     assert_eq!(json.as_array().unwrap().len(), 4);
     assert_eq!(json[0]["node"], "http://10.100.0.43:8765");
-    assert!(!table.out.contains("http://"), "{}", table.out);
+    assert!(!table.out.contains("http://") && table.out.contains("nodo-2"), "{}", table.out);
     let nodes = lab.run(&["node", "list"]);
     assert!(nodes.out.contains("nodo-1") && nodes.out.contains("10.100.0.43"), "{}", nodes.out);
 
