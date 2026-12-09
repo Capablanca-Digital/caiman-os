@@ -1,0 +1,358 @@
+//! `caimanos vm …`
+
+use clap::{Args, Subcommand};
+use serde_json::{json, Map, Value};
+
+use crate::fail::{self, Done, Fail};
+use crate::output::Column;
+use crate::Run;
+
+const LIST: &[Column] = &[
+    ("id", &["id"]),
+    ("name", &["name"]),
+    ("status", &["status"]),
+    ("node", &["node", "ownerAddr"]),
+    ("ip", &["ip"]),
+    ("cpus", &["cpus"]),
+    ("memory mib", &["memMib"]),
+    ("network", &["network"]),
+    ("storage", &["storage"]),
+];
+const ONE: &[Column] = &[
+    ("id", &["id"]),
+    ("name", &["name"]),
+    ("status", &["status"]),
+    ("node", &["node", "ownerAddr"]),
+    ("ip", &["ip"]),
+    ("mac", &["mac"]),
+    ("network", &["network"]),
+    ("vlan", &["vlan"]),
+    ("cpus", &["cpus"]),
+    ("memory mib", &["memMib"]),
+    ("disk gib", &["diskSizeGib"]),
+    ("storage", &["storage"]),
+    ("firmware", &["firmware"]),
+    ("fault", &["fault", "error"]),
+];
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+pub enum Vm {
+    /// Every machine of the cluster.
+    #[command(visible_alias = "ls")]
+    List,
+    /// One machine, by id or by name.
+    Show { vm: String },
+    /// Make a machine and start it.
+    Create(Create),
+    /// Start a stopped machine.
+    Start { vm: String },
+    /// Ask the machine to shut down.
+    Stop { vm: String },
+    /// Stop it at once, as pulling the plug would.
+    Kill { vm: String },
+    /// Delete the machine and its disk.
+    #[command(visible_alias = "rm")]
+    Delete { vm: String },
+    /// Hand a stopped machine on shared storage to another node.
+    Move {
+        vm: String,
+        /// The node to move it to: its address or host name.
+        #[arg(long, value_name = "NODE")]
+        to: String,
+    },
+    /// What the machine has written to its console.
+    Log {
+        vm: String,
+        /// Only the last N lines.
+        #[arg(short = 'n', long, value_name = "N")]
+        lines: Option<usize>,
+    },
+    /// What has happened to this machine.
+    History {
+        vm: String,
+        #[arg(short = 'n', long, default_value_t = 50, value_name = "N")]
+        limit: usize,
+    },
+}
+
+#[derive(Args)]
+pub struct Create {
+    /// The machine's name.
+    pub name: String,
+    #[arg(long, default_value_t = 1)]
+    pub cpus: u8,
+    /// Memory: 1024 (MiB), 2G, 512M.
+    #[arg(long, default_value = "1024", value_name = "SIZE")]
+    pub memory: String,
+    /// The base image, by its file name in the node's image store.
+    #[arg(long, value_name = "FILE")]
+    pub image: Option<String>,
+    /// Grow the disk to this many GiB.
+    #[arg(long, value_name = "GIB")]
+    pub disk: Option<u64>,
+    /// A named network of the site. Without it: the internal network.
+    #[arg(long, value_name = "NAME")]
+    pub network: Option<String>,
+    /// A fixed address on that network.
+    #[arg(long, value_name = "ADDRESS")]
+    pub ip: Option<String>,
+    /// The node to make it on. Without it: the one that is asked.
+    #[arg(long, value_name = "NODE")]
+    pub node: Option<String>,
+    /// Where its disk goes: shared (the default when the node has the shared store) or local.
+    #[arg(long, value_name = "WHERE")]
+    pub storage: Option<String>,
+    /// A public key allowed to log in as root: the key itself or a file holding it. May be repeated.
+    #[arg(long = "ssh-key", value_name = "KEY|FILE")]
+    pub ssh_keys: Vec<String>,
+    /// A file holding the root password (a password on the command line would be seen by others).
+    #[arg(long, value_name = "FILE")]
+    pub root_password_file: Option<String>,
+    /// Boot through UEFI firmware from the image's own disk: "default", or a firmware file.
+    #[arg(long, value_name = "NAME", default_missing_value = "default", num_args = 0..=1)]
+    pub firmware: Option<String>,
+    /// virtio (the default) or nvme. Needs --firmware.
+    #[arg(long, value_name = "BUS")]
+    pub disk_bus: Option<String>,
+    /// virtio (the default) or e1000. Needs --firmware.
+    #[arg(long, value_name = "MODEL")]
+    pub net_model: Option<String>,
+    /// Let the machine run virtual machines of its own.
+    #[arg(long)]
+    pub nested: bool,
+}
+
+/// `1024`, `512M`, `2G` as MiB.
+pub fn mebibytes(text: &str) -> Result<u64, Fail> {
+    let t = text.trim();
+    let (number, times) = match t.chars().last().map(|c| c.to_ascii_lowercase()) {
+        Some('g') => (&t[..t.len() - 1], 1024),
+        Some('m') => (&t[..t.len() - 1], 1),
+        _ => (t, 1),
+    };
+    number.trim().parse::<u64>().ok().filter(|n| *n > 0).map(|n| n * times).ok_or_else(|| Fail::usage(format!("\"{text}\" is not a memory size (use 1024, 512M or 2G)")))
+}
+
+/// What `vm create` sends: only what was said, so the API's own defaults stand.
+pub fn request(c: &Create) -> Result<Value, Fail> {
+    let mut body = Map::new();
+    body.insert("name".into(), json!(c.name));
+    body.insert("cpus".into(), json!(c.cpus));
+    body.insert("memMib".into(), json!(mebibytes(&c.memory)?));
+    let mut put = |key: &str, value: Option<Value>| {
+        if let Some(value) = value {
+            body.insert(key.into(), value);
+        }
+    };
+    put("baseImage", c.image.as_ref().map(|v| json!(v)));
+    put("diskGib", c.disk.map(|v| json!(v)));
+    put("network", c.network.as_ref().map(|v| json!(v)));
+    put("ip", c.ip.as_ref().map(|v| json!(v)));
+    put("node", c.node.as_ref().map(|v| json!(v)));
+    put("storage", c.storage.as_ref().map(|v| json!(v)));
+    put("firmware", c.firmware.as_ref().map(|v| json!(v)));
+    put("diskBus", c.disk_bus.as_ref().map(|v| json!(v)));
+    put("netModel", c.net_model.as_ref().map(|v| json!(v)));
+    put("nestedVirt", c.nested.then_some(json!(true)));
+    if !c.ssh_keys.is_empty() {
+        let mut keys = Vec::new();
+        for given in &c.ssh_keys {
+            // A key reads "ssh-ed25519 AAAA… name"; anything else is a file.
+            if given.contains(' ') {
+                keys.push(given.trim().to_string());
+            } else {
+                let text = std::fs::read_to_string(given).map_err(|e| Fail::usage(format!("reading the key file {given}: {e}")))?;
+                keys.extend(text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string));
+            }
+        }
+        put("sshKeys", Some(json!(keys)));
+    }
+    if let Some(file) = &c.root_password_file {
+        let text = std::fs::read_to_string(file).map_err(|e| Fail::usage(format!("reading the password file {file}: {e}")))?;
+        put("rootPassword", Some(json!(text.trim_end_matches(['\n', '\r']))));
+    }
+    Ok(Value::Object(body))
+}
+
+/// The machine meant by an id or a name.
+pub async fn find(run: &mut Run, wanted: &str) -> Done<Value> {
+    let all = run.api.get("/api/vms").await?;
+    let all = all.as_array().cloned().unwrap_or_default();
+    if let Some(vm) = all.iter().find(|vm| vm["id"] == wanted) {
+        return Ok(vm.clone());
+    }
+    let named: Vec<&Value> = all.iter().filter(|vm| vm["name"] == wanted).collect();
+    match named.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(Fail::new(fail::NOT_FOUND, format!("there is no machine with the id or name \"{wanted}\""))),
+        many => Err(Fail::usage(format!(
+            "{} machines are named \"{wanted}\"; say which by its id: {}",
+            many.len(),
+            many.iter().filter_map(|vm| vm["id"].as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
+fn id_of(vm: &Value) -> String {
+    vm["id"].as_str().unwrap_or_default().to_string()
+}
+
+fn called(vm: &Value) -> String {
+    format!("{} ({})", vm["name"].as_str().unwrap_or("?"), id_of(vm))
+}
+
+pub async fn run(run: &mut Run, command: Vm) -> Done {
+    match command {
+        Vm::List => {
+            let all = run.api.get("/api/vms").await?;
+            let mut rows = all.as_array().cloned().unwrap_or_default();
+            by_node_name(run, &mut rows).await;
+            run.out.rows(&all, &rows, LIST);
+        }
+        Vm::Show { vm } => {
+            let vm = find(run, &vm).await?;
+            let mut shown = vec![vm.clone()];
+            by_node_name(run, &mut shown).await;
+            if run.out.format == crate::output::Format::Table {
+                run.out.one(&shown[0], ONE);
+            } else {
+                run.out.one(&vm, ONE);
+            }
+        }
+        Vm::Create(create) => {
+            let made = run.api.post("/api/vms", Some(request(&create)?)).await?;
+            run.out.say(format!("Created {}.", called(&made)));
+            run.out.one(&made, ONE);
+        }
+        Vm::Start { vm } => act(run, &vm, "start", "Started").await?,
+        Vm::Stop { vm } => act(run, &vm, "stop", "Asked to shut down").await?,
+        Vm::Kill { vm } => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("{} will be stopped at once, without shutting down.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            run.api.post(&format!("/api/vms/{}/force-stop", id_of(&found)), None).await?;
+            run.out.say(format!("Stopped {}.", called(&found)));
+        }
+        Vm::Delete { vm } => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("{} and its disk will be deleted. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
+            run.out.say(format!("Deleted {}.", called(&found)));
+        }
+        Vm::Move { vm, to } => {
+            let found = find(run, &vm).await?;
+            let moved = run.api.post(&format!("/api/vms/{}/move", id_of(&found)), Some(json!({ "node": to }))).await?;
+            run.out.say(format!("Moved {} to {to}.", called(&found)));
+            if !moved.is_null() && run.out.format != crate::output::Format::Table {
+                run.out.whatever(&moved);
+            }
+        }
+        Vm::Log { vm, lines } => {
+            let found = find(run, &vm).await?;
+            let log = run.api.get(&format!("/api/vms/{}/console", id_of(&found))).await?;
+            let all: Vec<String> = match &log {
+                Value::Array(items) => items.iter().map(|l| l.as_str().unwrap_or_default().to_string()).collect(),
+                Value::String(text) => text.lines().map(str::to_string).collect(),
+                other => other["lines"].as_array().map(|a| a.iter().map(|l| l.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default(),
+            };
+            let from = lines.map_or(0, |n| all.len().saturating_sub(n));
+            for line in &all[from..] {
+                run.out.plain(line);
+            }
+        }
+        Vm::History { vm, limit } => {
+            let found = find(run, &vm).await?;
+            super::events::show(run, Some(&id_of(&found)), limit).await?;
+        }
+    }
+    Ok(())
+}
+
+/// In a table a person reads, the node is its name, not its address. The
+/// API says where a machine is under `node`, or under `ownerAddr`.
+async fn by_node_name(run: &mut Run, rows: &mut [Value]) {
+    fn place(vm: &Value) -> Option<&str> {
+        [&vm["node"], &vm["ownerAddr"]].into_iter().find_map(|v| v.as_str())
+    }
+    if run.out.format != crate::output::Format::Table || !rows.iter().any(|vm| place(vm).is_some_and(|n| n.contains("://"))) {
+        return;
+    }
+    let (_, by_address) = super::cluster::names(run).await;
+    for vm in rows {
+        let name = place(vm).and_then(|url| by_address.get(super::cluster::host_of(url))).cloned();
+        if let Some(name) = name {
+            vm["node"] = json!(name);
+        }
+    }
+}
+
+async fn act(run: &mut Run, vm: &str, action: &str, done: &str) -> Done {
+    let found = find(run, vm).await?;
+    let after = run.api.post(&format!("/api/vms/{}/{action}", id_of(&found)), None).await?;
+    run.out.say(format!("{done} {}.", called(&found)));
+    if run.out.format != crate::output::Format::Table {
+        run.out.one(if after.is_object() { &after } else { &found }, ONE);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn create(args: &[&str]) -> Create {
+        let all = ["caimanos", "vm", "create"].iter().chain(args).copied();
+        match crate::Cli::parse_from(all).command {
+            crate::Command::Vm(Vm::Create(c)) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn memory_is_read_in_the_ways_people_write_it() {
+        assert_eq!(mebibytes("1024").unwrap(), 1024);
+        assert_eq!(mebibytes("512M").unwrap(), 512);
+        assert_eq!(mebibytes("2g").unwrap(), 2048);
+        for bad in ["", "0", "two", "-1G", "1.5G"] {
+            assert_eq!(mebibytes(bad).unwrap_err().code, fail::USAGE, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_what_was_said_is_sent() {
+        let body = request(&create(&["web"])).unwrap();
+        assert_eq!(body, json!({ "name": "web", "cpus": 1, "memMib": 1024 }));
+    }
+
+    #[test]
+    fn everything_said_is_sent_under_the_names_the_api_knows() {
+        let body = request(&create(&[
+            "web", "--cpus", "4", "--memory", "8G", "--image", "debian-12.img", "--disk", "40", "--network", "lab", "--ip", "10.0.0.9",
+            "--node", "nodo-2", "--storage", "local", "--firmware", "--nested", "--ssh-key", "ssh-ed25519 AAAA me@here",
+        ]))
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "name": "web", "cpus": 4, "memMib": 8192, "baseImage": "debian-12.img", "diskGib": 40, "network": "lab",
+                "ip": "10.0.0.9", "node": "nodo-2", "storage": "local", "firmware": "default", "nestedVirt": true,
+                "sshKeys": ["ssh-ed25519 AAAA me@here"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_key_can_come_from_a_file_and_so_must_a_password() {
+        let dir = std::env::temp_dir().join(format!("caimanos-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (keys, password) = (dir.join("keys.pub"), dir.join("pw"));
+        std::fs::write(&keys, "# mine\nssh-ed25519 AAAA one\n\nssh-rsa BBBB two\n").unwrap();
+        std::fs::write(&password, "s3cret words\n").unwrap();
+        let body = request(&create(&["web", "--ssh-key", keys.to_str().unwrap(), "--root-password-file", password.to_str().unwrap()])).unwrap();
+        assert_eq!(body["sshKeys"], json!(["ssh-ed25519 AAAA one", "ssh-rsa BBBB two"]));
+        assert_eq!(body["rootPassword"], "s3cret words");
+        assert_eq!(request(&create(&["web", "--ssh-key", "/no/such/file"])).unwrap_err().code, fail::USAGE);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

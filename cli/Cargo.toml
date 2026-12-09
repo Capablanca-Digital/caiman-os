@@ -1,32 +1,33 @@
 [package]
 name        = "caiman"
-version     = "1.0.0"
+version     = "1.5.0"
 edition     = "2021"
-description = "Caimanos CLI — manage VMs, DRS, storage and GPU"
+description = "Caimanos command line: everything the API does, for people and for other programs"
 license     = "Apache-2.0"
+
+# One program under two names: the brand's, and the short one.
+[[bin]]
+name = "caimanos"
+path = "src/main.rs"
 
 [[bin]]
 name = "caiman"
-path = "src/main.rs"
+path = "src/short.rs"
+
+[lib]
+name = "caimanos_cli"
+path = "src/lib.rs"
 
 [dependencies]
-clap         = { version = "4", features = ["derive", "env", "color", "wrap_help"] }
-tokio        = { version = "1", features = ["full"] }
-reqwest      = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-futures      = "0.3"
-comfy-table  = { version = "7", features = ["tty"] }
-colored      = "2"
-serde_json   = "1"
-serde_yaml   = "0.9"
-serde        = { version = "1", features = ["derive"] }
-config       = "0.14"
-dirs         = "5"
-anyhow       = "1"
-thiserror    = "1"
-tracing      = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-chrono       = { version = "0.4", features = ["serde"] }
-humantime    = "2"
-uuid         = { version = "1", features = ["v4"] }
-tokio-tungstenite = { version = "0.21", features = ["rustls-tls-native-roots"] }
-toml = "0.8"
+clap        = { version = "4", features = ["derive", "env", "wrap_help"] }
+tokio       = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+reqwest     = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+serde       = { version = "1", features = ["derive"] }
+serde_json  = "1"
+serde_yaml  = "0.9"
+comfy-table = "7"
+dirs        = "5"
+
+[dev-dependencies]
+axum  = { version = "0.7" }
+tokio = { version = "1", features = ["full"] }

@@ -1,0 +1,296 @@
+//! `caimanos cluster …`, `caimanos node …` and `caimanos ping`
+
+use clap::Subcommand;
+use serde_json::{json, Value};
+
+use crate::fail::{self, Done, Fail};
+use crate::output::{Column, Format};
+use crate::Run;
+
+const NODES: &[Column] = &[
+    ("name", &["name", "hostname"]),
+    ("status", &["status"]),
+    ("address", &["addr", "address"]),
+    ("cores", &["cpuCores", "cores", "cpu_cores"]),
+    ("cpu %", &["cpuUsagePct", "cpu", "cpu_usage_pct"]),
+    ("memory used mib", &["memUsedMib", "mem_used_mib"]),
+    ("memory mib", &["memTotalMib", "mem_total_mib"]),
+    ("machines", &["vmCount", "vm_count"]),
+    ("up secs", &["uptimeSecs", "uptime_secs"]),
+];
+const MEMBERS: &[Column] = &[
+    ("id", &["id"]),
+    ("name", &["name"]),
+    ("address", &["addr"]),
+    ("leader", &["leader"]),
+    ("votes", &["voter"]),
+    ("responding", &["responding"]),
+    ("maintenance", &["maintenance"]),
+    ("store silent secs", &["storeSilentSecs"]),
+];
+
+#[derive(Subcommand)]
+pub enum Node {
+    /// Every node, with what it is using.
+    #[command(visible_alias = "ls")]
+    List,
+    /// One node, by name or address.
+    Show { node: String },
+}
+
+#[derive(Subcommand)]
+pub enum Cluster {
+    /// The members: who leads, who answers, whether there is a majority.
+    Status,
+    /// Found a cluster on this node.
+    Init {
+        /// The address the other nodes will reach this one at.
+        #[arg(long, value_name = "ADDRESS")]
+        addr: String,
+    },
+    /// Join this node to a cluster, with a token from one of its members.
+    Join {
+        /// The address the other nodes will reach this one at.
+        #[arg(long, value_name = "ADDRESS")]
+        addr: String,
+        /// The token `cluster token` gave on a member.
+        #[arg(long, value_name = "TOKEN")]
+        token: String,
+    },
+    /// A token for one more node to join with. Good once, for an hour.
+    Token,
+    /// The address that follows the cluster's leader.
+    #[command(subcommand)]
+    Address(Address),
+    /// Whether members talk to each other over TLS.
+    #[command(subcommand)]
+    Secure(Secure),
+    /// How long before a silent node is given up for lost.
+    #[command(subcommand)]
+    Timing(Timing),
+    /// The shared store, as each node sees it.
+    Storage,
+    /// The machines' internal network between the nodes.
+    Network,
+}
+
+#[derive(Subcommand)]
+pub enum Address {
+    /// The address and which node holds it.
+    Show,
+    /// Give the cluster this address.
+    Set { address: String },
+    /// Take the address away.
+    Clear,
+}
+
+#[derive(Subcommand)]
+pub enum Secure {
+    /// How members talk to each other now.
+    Show,
+    /// Move the members to TLS. There is no going back from the command line.
+    Now,
+}
+
+#[derive(Subcommand)]
+pub enum Timing {
+    /// The profile in use, and any change under way.
+    Show,
+    /// Change the profile: patient, normal or fast.
+    Set { profile: String },
+}
+
+/// The members' names by id and by address, as far as the API can tell.
+/// Only for showing: a missing name is no reason to fail a command.
+pub async fn names(run: &mut Run) -> (std::collections::HashMap<u64, String>, std::collections::HashMap<String, String>) {
+    let (mut by_id, mut by_address) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    if let Ok(answer) = run.api.get("/api/cluster/overlay").await {
+        for node in answer["nodes"].as_array().into_iter().flatten() {
+            let Some(name) = node["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+            if let Some(id) = node["id"].as_u64() {
+                by_id.insert(id, name.to_string());
+            }
+            if let Some(address) = node["overlay"]["address"].as_str() {
+                by_address.insert(address.to_string(), name.to_string());
+            }
+        }
+    }
+    (by_id, by_address)
+}
+
+/// The host in `http://10.0.0.7:8765`.
+pub fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', ':']).next().unwrap_or(rest)
+}
+
+fn must_be_clustered(answer: &Value) -> Done {
+    if answer["clustered"] == false {
+        return Err(Fail::new(fail::NOT_NOW, "this node is not in a cluster (see: caimanos cluster init)"));
+    }
+    Ok(())
+}
+
+pub async fn run(run: &mut Run, command: Cluster) -> Done {
+    match command {
+        Cluster::Status => {
+            let answer = run.api.get("/api/cluster/members").await?;
+            must_be_clustered(&answer)?;
+            let status = &answer["status"];
+            let mut members = status["members"].as_array().cloned().unwrap_or_default();
+            if run.out.format == Format::Table {
+                let (by_id, _) = names(run).await;
+                for member in &mut members {
+                    if let (true, Some(name)) = (member["name"].is_null(), member["id"].as_u64().and_then(|id| by_id.get(&id))) {
+                        member["name"] = json!(name);
+                    }
+                }
+            }
+            let quorum = [&status["hasQuorum"], &status["has_quorum"]].into_iter().find(|v| !v.is_null()).and_then(Value::as_bool);
+            let silent = members.iter().filter(|m| m["responding"] == false).count();
+            run.out.say(match (quorum, silent) {
+                (Some(false), _) => "The cluster has NO majority: nothing can be changed until more members answer.".to_string(),
+                (_, 0) => format!("{} members, all answering.", members.len()),
+                (_, n) => format!("{} members, {n} not answering.", members.len()),
+            });
+            run.out.rows(&answer, &members, MEMBERS);
+        }
+        Cluster::Init { addr } => {
+            let made = run.api.post("/api/cluster/init", Some(json!({ "addr": addr }))).await?;
+            run.out.say("This node now leads a cluster of one. For another node to join it:");
+            show_token(run, &made);
+        }
+        Cluster::Join { addr, token } => {
+            let joined = run.api.post("/api/cluster/join", Some(json!({ "addr": addr, "joinToken": token }))).await?;
+            run.out.say("This node has joined the cluster.");
+            if run.out.format != Format::Table {
+                run.out.whatever(&joined);
+            }
+        }
+        Cluster::Token => {
+            let answer = run.api.get("/api/cluster/token").await?;
+            show_token(run, &answer);
+        }
+        Cluster::Address(Address::Show) => {
+            let answer = run.api.get("/api/cluster/address").await?;
+            must_be_clustered(&answer)?;
+            run.out.whatever(&answer);
+        }
+        Cluster::Address(Address::Set { address }) => {
+            let answer = run.api.put("/api/cluster/address", Some(json!({ "address": address }))).await?;
+            run.out.say(format!("The cluster's address is {address}. The leader takes it within seconds."));
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
+        }
+        Cluster::Address(Address::Clear) => {
+            run.confirm("The cluster will have no address of its own: whoever uses it loses the console until they use a node's.", "clear")?;
+            run.api.put("/api/cluster/address", Some(json!({ "address": null }))).await?;
+            run.out.say("The cluster has no address of its own now.");
+        }
+        Cluster::Secure(Secure::Show) => {
+            let answer = run.api.get("/api/cluster/security").await?;
+            must_be_clustered(&answer)?;
+            run.out.whatever(&answer);
+        }
+        Cluster::Secure(Secure::Now) => {
+            run.confirm("Members will talk to each other over TLS only. A member that is down now will need to be up to follow.", "secure")?;
+            let answer = run.api.put("/api/cluster/security", None).await?;
+            run.out.say("The change to TLS is under way. See it with: caimanos cluster secure show");
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
+        }
+        Cluster::Timing(Timing::Show) => {
+            let answer = run.api.get("/api/cluster/timing").await?;
+            must_be_clustered(&answer)?;
+            run.out.whatever(&answer);
+        }
+        Cluster::Timing(Timing::Set { profile }) => {
+            let profile = profile.to_lowercase();
+            if !["patient", "normal", "fast"].contains(&profile.as_str()) {
+                return Err(Fail::usage(format!("\"{profile}\" is not a profile: use patient, normal or fast")));
+            }
+            let answer = run.api.put("/api/cluster/timing", Some(json!({ "profile": profile }))).await?;
+            run.out.say(format!("Changing to {profile}. It takes effect when every member has confirmed; see: caimanos cluster timing show"));
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
+        }
+        Cluster::Storage => {
+            let answer = run.api.get("/api/cluster/storage").await?;
+            run.out.whatever(&answer);
+        }
+        Cluster::Network => {
+            let answer = run.api.get("/api/cluster/overlay").await?;
+            if run.out.format == Format::Table {
+                let head = json!({ "on": answer["on"], "network": answer["network"], "gateway": answer["gateway"], "guestMtu": answer["guest_mtu"], "encrypted": answer["encrypted"] });
+                run.out.whatever(&head);
+                let nodes = answer["nodes"].as_array().cloned().unwrap_or_default();
+                if !nodes.is_empty() {
+                    run.out.plain("");
+                    run.out.rows(&answer, &nodes, &[("node", &["name"]), ("reaches the others", &["overlay.state"]), ("from", &["overlay.address"]), ("why not", &["overlay.why"])]);
+                }
+            } else {
+                run.out.whatever(&answer);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn show_token(run: &mut Run, answer: &Value) {
+    if run.out.format != Format::Table {
+        return run.out.whatever(answer);
+    }
+    match answer["joinToken"].as_str() {
+        Some(token) => {
+            run.out.plain(token);
+            run.out.say("On the node that joins:  caimanos cluster join --addr <its address> --token <the line above>");
+        }
+        None => run.out.whatever(answer),
+    }
+}
+
+pub async fn node(run: &mut Run, command: Node) -> Done {
+    let all = run.api.get("/api/nodes").await?;
+    let mut rows = all.as_array().cloned().unwrap_or_default();
+    if run.out.format == Format::Table && rows.iter().any(|n| n["addr"].is_null() && n["address"].is_null()) {
+        let (_, by_address) = names(run).await;
+        for node in &mut rows {
+            let name = [&node["name"], &node["hostname"]].into_iter().find_map(|v| v.as_str()).unwrap_or_default().to_string();
+            if let Some((address, _)) = by_address.iter().find(|(_, n)| **n == name) {
+                node["address"] = json!(address);
+            }
+        }
+    }
+    match command {
+        Node::List => run.out.rows(&all, &rows, NODES),
+        Node::Show { node } => {
+            let found = rows
+                .iter()
+                .find(|n| ["name", "hostname", "addr", "address", "id"].iter().any(|k| n[*k] == node.as_str() || n[*k].as_u64().is_some_and(|id| id.to_string() == node)))
+                .ok_or_else(|| Fail::new(fail::NOT_FOUND, format!("there is no node called \"{node}\"")))?;
+            if run.out.format == Format::Table {
+                run.out.whatever(found);
+            } else {
+                run.out.one(found, NODES);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn ping(run: &mut Run) -> Done {
+    let started = std::time::Instant::now();
+    let answer = run.api.get("/health").await?;
+    let took = started.elapsed().as_millis();
+    run.out.say(format!("{} answers in {took} ms.", run.api.base));
+    let mut shown = answer.clone();
+    if let Some(fields) = shown.as_object_mut() {
+        fields.insert("api".into(), json!(run.api.base));
+        fields.insert("cli".into(), json!(env!("CARGO_PKG_VERSION")));
+    }
+    run.out.whatever(&shown);
+    Ok(())
+}
