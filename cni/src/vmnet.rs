@@ -2,7 +2,7 @@
 //!
 //! `10.100.0.0/24` unless `CAIMAN_VM_NET` names another /24. It has to be
 //! another one wherever the node's own network already is 10.100.0.0/24, a
-//! Caimán node running inside a Caimán virtual machine for instance: the
+//! Caimanos node running inside a Caimanos virtual machine for instance: the
 //! bridge would take the address of the node's own gateway. Every member of
 //! a cluster must use the same one, since machines' addresses come from the
 //! cluster's record. The node holds `.1`, machines get `.2` to `.254`.

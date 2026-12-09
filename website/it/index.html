@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Caimán OS: macchine virtuali su KVM, senza QEMU</title>
-<meta name="description" content="Caimán OS è una piattaforma di virtualizzazione open source scritta in Rust. Esegue le macchine virtuali direttamente su KVM, senza QEMU. Software in fase alfa, licenza Apache 2.0.">
-<meta property="og:title" content="Caimán OS: macchine virtuali su KVM, senza QEMU">
+<title>Caimanos: macchine virtuali su KVM, senza QEMU</title>
+<meta name="description" content="Caimanos è una piattaforma di virtualizzazione open source scritta in Rust. Esegue le macchine virtuali direttamente su KVM, senza QEMU. Software in fase alfa, licenza Apache 2.0.">
+<meta property="og:title" content="Caimanos: macchine virtuali su KVM, senza QEMU">
 <meta property="og:description" content="Una piattaforma di virtualizzazione open source scritta in Rust. Alfa. Questa pagina dice cosa funziona oggi e cosa no.">
 <meta property="og:image" content="https://caimanos.com/img/havana-night.webp">
 <meta property="og:type" content="website">
@@ -166,9 +166,9 @@ footer a:hover { color: var(--text); }
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="#top" aria-label="Caimán OS">
+    <a class="brand" href="#top" aria-label="Caimanos">
       <svg viewBox="0 0 32 24" width="37" height="28" fill="none" aria-hidden="true"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="var(--green)"/><circle cx="11.3" cy="12.1" r="2.25" fill="var(--bg)"/><ellipse cx="11.3" cy="12.1" rx=".65" ry="1.75" fill="var(--green)"/><path d="M6 20h20" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" opacity=".5"/></svg>
-      Caimán OS
+      Caimanos
     </a>
     <nav aria-label="Sezioni">
       <a href="#status">Stato</a>
@@ -195,7 +195,7 @@ footer a:hover { color: var(--text); }
   <div class="open wrap">
     <p class="alpha">Alfa. Per un laboratorio, non per la produzione.</p>
     <h1>Macchine virtuali su KVM, senza QEMU.</h1>
-    <p class="lead">Caimán OS è una piattaforma di virtualizzazione open source scritta in Rust. Il suo monitor di macchine virtuali parla direttamente con il kernel Linux, e sopra girano un’API e una console web. Questa pagina dice cosa funziona oggi e cosa no.</p>
+    <p class="lead">Caimanos è una piattaforma di virtualizzazione open source scritta in Rust. Il suo monitor di macchine virtuali parla direttamente con il kernel Linux, e sopra girano un’API e una console web. Questa pagina dice cosa funziona oggi e cosa no.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/Capablanca-Digital/caiman-os/releases/download/v1.4.1/caiman-os-1.4.1-x86_64.iso">Scarica la ISO <small>v1.4.1, 210 MB</small></a>
       <a class="btn" href="https://ui.caimanos.com">Apri la console dal vivo</a>
@@ -205,8 +205,8 @@ footer a:hover { color: var(--text); }
 
   <div class="shot wrap">
     <figure>
-      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, la console di Caimán OS: CPU e memoria del nodo, nove macchine virtuali di cui otto in esecuzione, e un elenco di ciò che non è ancora stato costruito.">
-      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, la console di Caimán OS: CPU e memoria del nodo, nove macchine virtuali di cui otto in esecuzione, e un elenco di ciò che non è ancora stato costruito.">
+      <img class="n" src="/img/havana-night.webp" width="2160" height="1350" alt="Havana, la console di Caimanos: CPU e memoria del nodo, nove macchine virtuali di cui otto in esecuzione, e un elenco di ciò che non è ancora stato costruito.">
+      <img class="l" src="/img/havana-light.webp" width="2160" height="1350" alt="Havana, la console di Caimanos: CPU e memoria del nodo, nove macchine virtuali di cui otto in esecuzione, e un elenco di ciò che non è ancora stato costruito.">
       <figcaption>Havana, la console web. Quella dal vivo è aperta a tutti in sola lettura: si può guardare un nodo vero, non modificarlo.</figcaption>
     </figure>
   </div>
@@ -296,7 +296,7 @@ footer a:hover { color: var(--text); }
         <li>
           <div>
             <h3>Scaricare e verificare la ISO</h3>
-            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimán OS v1.4.1</a>, 210 MB. Il suo SHA-256:</p>
+            <p><a href="https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1">Caimanos v1.4.1</a>, 210 MB. Il suo SHA-256:</p>
             <p class="sum">22badc5d79dd37d81bd8192039abf0743fa02276fe7470322da8876f5bccae8d</p>
           </div>
         </li>
@@ -324,7 +324,7 @@ footer a:hover { color: var(--text); }
         <div>
           <h3>Provato</h3>
           <ul>
-            <li>L’intero percorso dentro una macchina virtuale Caimán con UEFI: avvio, installazione, riavvio, console e API che rispondono.</li>
+            <li>L’intero percorso dentro una macchina virtuale Caimanos con UEFI: avvio, installazione, riavvio, console e API che rispondono.</li>
             <li>Una ISO prodotta dallo stesso processo che produce la versione pubblicata, scaricata e installata prima di contrassegnare la versione.</li>
           </ul>
         </div>
@@ -361,7 +361,7 @@ footer a:hover { color: var(--text); }
 
 <footer>
   <div class="wrap">
-    <p>Caimán OS è software libero con licenza Apache 2.0, senza edizione a pagamento. Realizzato da Capablanca Digital OÜ. Prende il nome dal coccodrillo cubano.</p>
+    <p>Caimanos è software libero con licenza Apache 2.0, senza edizione a pagamento. Realizzato da Capablanca Digital OÜ. Prende il nome dal coccodrillo cubano.</p>
     <a href="https://github.com/Capablanca-Digital/caiman-os">GitHub</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/releases">Versioni</a>
     <a href="https://github.com/Capablanca-Digital/caiman-os/issues">Segnalazioni</a>

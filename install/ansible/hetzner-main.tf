@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Terraform para Hetzner Robot (servidores dedicados)
+#  Caimanos — Terraform para Hetzner Robot (servidores dedicados)
 #  Hetzner Robot API = equivalente al iDRAC en Hetzner
 #  Permite: reinstalar SO, configurar boot, montar ISO, reboot
 # ═══════════════════════════════════════════════════════════════════════════
@@ -22,7 +22,7 @@ terraform {
 variable "hcloud_token"       { sensitive = true }
 variable "robot_user"         { description = "Hetzner Robot usuario" }
 variable "robot_pass"         { sensitive = true }
-variable "caiman_iso_url"     { description = "URL del ISO Caimán" }
+variable "caiman_iso_url"     { description = "URL del ISO Caimanos" }
 variable "ssh_public_key"     { description = "Tu SSH public key" }
 variable "node_count"         { default = 3 }
 
@@ -113,7 +113,7 @@ resource "null_resource" "caiman_dedicated" {
   provisioner "local-exec" {
     command = <<-CMD
       # Usar Robot API para activar el rescue system
-      # y luego instalar Caimán desde ahí
+      # y luego instalar Caimanos desde ahí
 
       SERVER_IP="${local.dedicated_servers[count.index].ip}"
       ROLE="${local.dedicated_servers[count.index].role}"
@@ -132,7 +132,7 @@ resource "null_resource" "caiman_dedicated" {
       # 3. Esperar ~60s y conectar al rescue system
       sleep 90
 
-      # 4. Desde el rescue system, instalar Caimán con installimage
+      # 4. Desde el rescue system, instalar Caimanos con installimage
       # O usar nuestro install.sh directamente
       ssh -o StrictHostKeyChecking=no root@$SERVER_IP \
         "curl -fsSL ${var.caiman_iso_url}/install.sh | bash -s -- \

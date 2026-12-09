@@ -12,7 +12,7 @@ PUSH="${2:-}"
 RUST_CRATES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-bts caiman-mcp)
 IMAGES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-mcp caiman-bts caiman-ui)
 
-echo -e "\n${BRT}🐊 Caimán OS — OCI Images v${VERSION}${NC}\n"
+echo -e "\n${BRT}🐊 Caimanos — OCI Images v${VERSION}${NC}\n"
 
 # ── Detectar gestor de paquetes ───────────────────────────────────────────
 if   command -v dnf  &>/dev/null; then PKG="dnf"

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Caiman OS installer.
+# Caimanos installer.
 #
 # Runs on the live system booted from the install media, which is a complete
-# Caiman OS node held in memory. Installing copies that running system to a
+# Caimanos node held in memory. Installing copies that running system to a
 # disk and makes the disk bootable; no network and no mounted media needed.
 set -uo pipefail
 
@@ -46,8 +46,8 @@ in_target() { chroot "$TARGET" "$@"; }
 [[ $EUID -eq 0 ]] || { say "The installer must run as root."; exit 1; }
 
 clear 2>/dev/null || true
-say "${B}Caiman OS $VERSION installer${N}"
-say "This erases one disk and installs a Caiman OS node on it."
+say "${B}Caimanos $VERSION installer${N}"
+say "This erases one disk and installs a Caimanos node on it."
 
 # ---------------------------------------------------------------------------
 step "This machine"
@@ -281,7 +281,7 @@ insmod part_gpt
 insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 
-menuentry "Caiman OS $VERSION" {
+menuentry "Caimanos $VERSION" {
     linux  /boot/vmlinuz-lts root=UUID=$ROOT_UUID rootfstype=ext4 modules=ext4 rw quiet ${CONSOLES:-console=tty0}
     initrd /boot/initramfs-lts
 }
@@ -303,7 +303,7 @@ ok "disk unmounted"
 
 # ---------------------------------------------------------------------------
 say
-say "${G}${B}Caiman OS $VERSION is installed on $DISK.${N}"
+say "${G}${B}Caimanos $VERSION is installed on $DISK.${N}"
 say
 say "   Remove the install media and restart."
 case $NET in

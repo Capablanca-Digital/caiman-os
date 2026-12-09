@@ -2,7 +2,7 @@
 name        = "caiman-vmm"
 version.workspace = true
 edition     = "2021"
-description = "Caimán OS — KVM VMM without QEMU"
+description = "Caimanos — KVM VMM without QEMU"
 license     = "Apache-2.0"
 
 [[bin]]

@@ -2,7 +2,7 @@
 //! must be able to run it.
 //!
 //! It is a directory, `/var/lib/caiman/shared`, that the administrator
-//! mounts from the same NFS export on every member. Caimán mounts nothing;
+//! mounts from the same NFS export on every member. Caimanos mounts nothing;
 //! it makes sure the directory is what it should be before trusting it. The
 //! first member to use the store leaves a mark in it, a file holding an
 //! identifier, and writes that identifier in the cluster's record. From

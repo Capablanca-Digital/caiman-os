@@ -38,7 +38,7 @@ export default function MicrosegPage() {
           <div className="flex-1 text-[10px] leading-relaxed">
             <div className="text-caiman-amber font-mono text-[11px] mb-1">XDP enforcement not yet active</div>
             <div className="text-caiman-dim">
-              Caimán's micro-segmentation enforces L3/L4 policies in XDP (kernel layer) at sub-10µs latency.
+              Caimanos's micro-segmentation enforces L3/L4 policies in XDP (kernel layer) at sub-10µs latency.
               The policy compiler (labels → BPF map entries) is implemented. The kernel module
               (<span className="text-caiman-text font-mono">caiman_net.ko</span>) is in development. Identities below
               are visible but no policies are currently enforced.

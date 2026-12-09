@@ -1,6 +1,6 @@
 #!ipxe
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — iPXE network boot
+#  Caimanos — iPXE network boot
 #  Host this file at your PXE server and point DHCP option 67 to it.
 #
 #  DHCP option 66 (next-server): <your-pxe-server-ip>
@@ -13,7 +13,7 @@
 set base-url http://${pxe-server}/caiman
 
 :menu
-menu Caiman OS v0.1.0 — Born in Cuba. Built for the cloud.
+menu Caimanos v0.1.0 — Born in Cuba. Built for the cloud.
 item --key c cp    Control plane node (first node)
 item --key w wk    Worker node
 item --key a aio   All-in-one (single node / dev)
@@ -22,7 +22,7 @@ item --key r reboot Reboot
 choose --timeout 30 --default cp target && goto ${target}
 
 :cp
-echo Booting Caiman OS — Control Plane...
+echo Booting Caimanos — Control Plane...
 kernel ${base-url}/vmlinuz \
   quiet \
   caiman.role=cp \
@@ -35,7 +35,7 @@ initrd ${base-url}/initrd.img
 boot
 
 :wk
-echo Booting Caiman OS — Worker Node...
+echo Booting Caimanos — Worker Node...
 echo Enter control-plane IP:
 read cp-ip
 echo Enter join token:
@@ -53,7 +53,7 @@ initrd ${base-url}/initrd.img
 boot
 
 :aio
-echo Booting Caiman OS — All-in-one...
+echo Booting Caimanos — All-in-one...
 kernel ${base-url}/vmlinuz \
   quiet \
   caiman.role=aio \

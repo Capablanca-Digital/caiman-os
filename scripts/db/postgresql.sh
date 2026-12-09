@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Postgresql Installer
+#  Caimanos — Postgresql Installer
 #  Production SQL database
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/db/postgresql.sh)
 #         bash <(curl -fsSL ...) --new-vm --name postgresql-01
@@ -21,12 +21,12 @@ APP_DESC="Production SQL database"
 show_help() {
   echo "Usage: bash postgresql.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: postgresql-01)"
   echo "  --cpus N          vCPUs (default: 2)"
   echo "  --mem MiB         RAM (default: 1024)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

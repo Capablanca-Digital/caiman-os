@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Shared Script Library
+#  Caimanos — Shared Script Library
 #  source this file in every script:
 #    source <(curl -fsSL https://scripts.caimanos.com/lib/caiman.func)
 # ============================================================
@@ -30,7 +30,7 @@ die()  { err "$*"; exit 1; }
 
 header() {
   echo
-  echo -e "${GRN}${BLD}  🐊  Caimán OS Script Installer${CLR}"
+  echo -e "${GRN}${BLD}  🐊  Caimanos Script Installer${CLR}"
   echo -e "${DIM}  ─────────────────────────────────────────${CLR}"
   echo -e "  ${BLD}$1${CLR}  ${DIM}· scripts.caimanos.com${CLR}"
   echo -e "${DIM}  ─────────────────────────────────────────${CLR}"
@@ -174,6 +174,6 @@ success() {
   [[ -n "$port" ]] && echo -e "  ${BLD}URL:${CLR}   http://${ip}:${port}"
   [[ -n "$extra" ]] && echo -e "$extra"
   echo
-  echo -e "  ${DIM}Managed by Caimán OS · scripts.caimanos.com${CLR}"
+  echo -e "  ${DIM}Managed by Caimanos · scripts.caimanos.com${CLR}"
   echo
 }

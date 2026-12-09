@@ -1,4 +1,4 @@
-# Caiman OS: busybox init hands everything to OpenRC.
+# Caimanos: busybox init hands everything to OpenRC.
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
 ::wait:/sbin/openrc default

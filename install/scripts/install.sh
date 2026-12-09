@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Production installer
+#  Caimanos — Production installer
 #  Named after the Cuban crocodile. Built for the cloud.
 #
 #  Usage (single command on a fresh server):
@@ -31,7 +31,7 @@ ok()   { echo -e "  ${GRN}✓${NC} $1"; }
 warn() { echo -e "  ${AMB}⚠${NC} $1"; }
 die()  { echo -e "  ${RED}✗${NC} $1"; exit 1; }
 
-echo -e "\n${BRT}🐊 Caimán OS v${CAIMAN_VERSION} — Production Installer${NC}"
+echo -e "\n${BRT}🐊 Caimanos v${CAIMAN_VERSION} — Production Installer${NC}"
 echo -e "${DIM}   Named after the Cuban crocodile. Built for the cloud.${NC}\n"
 
 # ── 0. Root check ─────────────────────────────────────────────────────────
@@ -170,7 +170,7 @@ else
 fi
 
 # ── 8. Pull OCI images ────────────────────────────────────────────────────
-step "Pulling Caimán OS images"
+step "Pulling Caimanos images"
 
 IMAGES=(caiman-api caiman-ui caiman-drs caiman-bts caiman-mcp)
 for img in "${IMAGES[@]}"; do
@@ -218,7 +218,7 @@ if [[ ! -f "$TEST_DISK" ]]; then
 fi
 
 # ── 11. Start the stack ───────────────────────────────────────────────────
-step "Starting Caimán OS stack"
+step "Starting Caimanos stack"
 
 cd "$INSTALL_DIR"
 if [[ -f "docker-compose.yml" ]]; then
@@ -239,7 +239,7 @@ fi
 # ── Done ─────────────────────────────────────────────────────────────────
 echo
 echo -e "${BRT}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${BRT}  🐊 Caimán OS v${CAIMAN_VERSION} installed!${NC}"
+echo -e "${BRT}  🐊 Caimanos v${CAIMAN_VERSION} installed!${NC}"
 echo
 echo -e "  ${GRN}Dashboard:${NC}    http://$(hostname -I | awk '{print $1}'):3000"
 echo -e "  ${GRN}API:${NC}          http://$(hostname -I | awk '{print $1}'):8765"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build the Caiman OS installer ISO.
+# Build the Caimanos installer ISO.
 #
 #   sudo iso/scripts/build-iso.sh [version]
 #
-# The ISO boots a complete Caiman OS node from RAM: an Alpine Linux system
-# with a bare-metal kernel, the Caiman binaries (static, so they run on
+# The ISO boots a complete Caimanos node from RAM: an Alpine Linux system
+# with a bare-metal kernel, the Caimanos binaries (static, so they run on
 # Alpine's musl), the dashboard, and the UEFI firmware VMs boot with. The
 # installer copies that same running system to a disk, so what is tested live
 # is what gets installed, and installing needs neither the ISO mounted nor a
@@ -76,7 +76,7 @@ rustup target list --installed 2>/dev/null | grep -qx "$TARGET" \
 ok "tools present, GRUB modules in $GRUB_LIB"
 
 # ---------------------------------------------------------------------------
-step "Building Caiman binaries (static, $TARGET)"
+step "Building Caimanos binaries (static, $TARGET)"
 
 # What a node needs to run VMs. The other workspace members are not part of
 # the installed system yet.
@@ -189,7 +189,7 @@ KVER=$(ls "$ROOTFS/lib/modules" | head -n1)
 ok "kernel $KVER"
 
 # ---------------------------------------------------------------------------
-step "Caiman system files"
+step "Caimanos system files"
 
 install -d "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/caiman" \
     "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks} \
@@ -208,15 +208,15 @@ chmod 755 "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/etc/init.d/caiman-*
 
 echo "$VERSION" > "$ROOTFS/etc/caiman/version"
 cat > "$ROOTFS/etc/os-release" <<EOF
-NAME="Caiman OS"
+NAME="Caimanos"
 ID=caiman
 ID_LIKE=alpine
 VERSION_ID=$VERSION
-PRETTY_NAME="Caiman OS $VERSION"
+PRETTY_NAME="Caimanos $VERSION"
 HOME_URL="https://caimanos.com"
 EOF
 echo "caiman-live" > "$ROOTFS/etc/hostname"
-printf 'Caiman OS %s (\\n) (\\l)\n\n' "$VERSION" > "$ROOTFS/etc/issue"
+printf 'Caimanos %s (\\n) (\\l)\n\n' "$VERSION" > "$ROOTFS/etc/issue"
 
 # The kernel runs /init from an initramfs; this one is the whole system.
 ln -sf /sbin/init "$ROOTFS/init"

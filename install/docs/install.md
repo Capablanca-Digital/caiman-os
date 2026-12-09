@@ -1,4 +1,4 @@
-# Caimán OS — Guía de instalación
+# Caimanos — Guía de instalación
 
 > Named after the Cuban crocodile. Built for the cloud.
 
@@ -14,7 +14,7 @@
 | Disco root | 40 GiB SSD | 240 GiB NVMe |
 | Disco datos | 100 GiB | 2–8 TiB NVMe |
 | NIC | 1 GbE | 10/25 GbE |
-| SO base | Ubuntu 22.04 / Debian 12 / bare metal | Bare metal (ISO Caimán) |
+| SO base | Ubuntu 22.04 / Debian 12 / bare metal | Bare metal (ISO Caimanos) |
 
 Las NICs `virtio_net` / `vmxnet3` funcionan en modo genérico con ~10% de penalización.
 
@@ -26,7 +26,7 @@ Esto da: etcd con quórum, VSAN FTT=1, DRS σ automático, sin SPOF.
 
 ---
 
-## Opción 1 — ISO Caimán (bare metal, recomendado)
+## Opción 1 — ISO Caimanos (bare metal, recomendado)
 
 ### Descargar
 ```bash
@@ -44,7 +44,7 @@ dd if=caiman.iso of=/dev/sdX bs=4M status=progress oflag=sync
 
 ### Boot desde USB
 1. Configurar BIOS/UEFI: boot order → USB primero
-2. Secure Boot: puede quedar activado; Caimán no carga módulos de kernel propios
+2. Secure Boot: puede quedar activado; Caimanos no carga módulos de kernel propios
 3. Seleccionar modo en el menú iPXE:
    - `Control plane` → primer nodo
    - `Worker node` → nodos adicionales
@@ -154,7 +154,7 @@ autoinstall ds=nocloud-net;s=http://<tu-servidor>:8080/
 6. Servicios        caiman-init · caiman-api (systemd)
 7. Control plane    kubeadm init · etcd · kube-apiserver (solo --role cp/aio)
    o Worker join    kubeadm join (solo --role worker)
-8. Stack Caimán    caiman-mcp DaemonSet · caiman-drs · microseg CRDs · monitoring
+8. Stack Caimanos    caiman-mcp DaemonSet · caiman-drs · microseg CRDs · monitoring
 9. Verificación    caiman cluster status · kubectl get nodes
 ```
 
@@ -222,7 +222,7 @@ kubectl logs -n caiman-system deploy/caiman-drs
 ## Upgrade
 
 ```bash
-# Upgrade de binarios Caimán (sin downtime en los VMs)
+# Upgrade de binarios Caimanos (sin downtime en los VMs)
 curl -fsSL https://install.caiman.io | sudo bash -s -- \
   --role $(cat /etc/caiman/role) \
   --skip-confirm

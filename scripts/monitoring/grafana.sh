@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Grafana Installer
+#  Caimanos — Grafana Installer
 #  Metrics dashboards
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/monitoring/grafana.sh)
 #         bash <(curl -fsSL ...) --new-vm --name grafana-01
@@ -21,12 +21,12 @@ APP_DESC="Metrics dashboards"
 show_help() {
   echo "Usage: bash grafana.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: grafana-01)"
   echo "  --cpus N          vCPUs (default: 2)"
   echo "  --mem MiB         RAM (default: 1024)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

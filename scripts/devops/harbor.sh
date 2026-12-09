@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Harbor Installer
+#  Caimanos — Harbor Installer
 #  Enterprise container registry
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/devops/harbor.sh)
 #         bash <(curl -fsSL ...) --new-vm --name harbor-01
@@ -21,12 +21,12 @@ APP_DESC="Enterprise container registry"
 show_help() {
   echo "Usage: bash harbor.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: harbor-01)"
   echo "  --cpus N          vCPUs (default: 4)"
   echo "  --mem MiB         RAM (default: 4096)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

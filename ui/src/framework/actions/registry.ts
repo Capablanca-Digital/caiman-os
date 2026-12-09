@@ -2,7 +2,7 @@
  * framework/actions/registry.ts
  *
  * The Action Registry is the single source of truth for every operation
- * the Caimán UI can execute. Each action is a pure descriptor — no logic,
+ * the Caimanos UI can execute. Each action is a pure descriptor — no logic,
  * no side effects. The ActionBus (bus/index.ts) is responsible for
  * dispatching, confirming, executing and tracking them.
  *

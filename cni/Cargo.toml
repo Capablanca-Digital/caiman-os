@@ -2,7 +2,7 @@
 name        = "caiman-cni"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — CNI plugin"
+description = "Caimanos — CNI plugin"
 license     = "Apache-2.0"
 
 [[bin]]

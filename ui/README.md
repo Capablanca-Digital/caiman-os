@@ -1,4 +1,4 @@
-# Caimán OS — Dashboard UI
+# Caimanos — Dashboard UI
 
 > Named after the Cuban crocodile. Built for the cloud. Better than Rancher. Better than vSphere.
 

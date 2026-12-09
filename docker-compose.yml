@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Production stack
+#  Caimanos — Production stack
 #  Usage: docker-compose up -d
 #  Dashboard: http://<host>:3000
 # ═══════════════════════════════════════════════════════════════════════════

@@ -1,4 +1,4 @@
-# Security Policy — Caimán OS
+# Security Policy — Caimanos
 
 ## Reportar vulnerabilidades
 

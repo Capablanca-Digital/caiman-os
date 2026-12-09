@@ -315,7 +315,7 @@ function StepImport({ source, vms, onDone }) {
             await new Promise(r => setTimeout(r, 150))
             updateJob(vm.id, {
               progress: p,
-              message: p < 25 ? 'Exporting disk image...' : p < 50 ? 'Converting to qcow2...' : p < 75 ? 'Transferring to node...' : 'Registering in Caiman...'
+              message: p < 25 ? 'Exporting disk image...' : p < 50 ? 'Converting to qcow2...' : p < 75 ? 'Transferring to node...' : 'Registering in Caimanos...'
             })
           }
           updateJob(vm.id, { status:'done', progress:100, message:'Import complete' })
@@ -387,7 +387,7 @@ export default function Import() {
           Import & Migrate
         </div>
         <div style={{ fontSize:12, color:C.dim }}>
-          Migrate VMs from VMware, Proxmox, AWS or KVM to Caiman OS
+          Migrate VMs from VMware, Proxmox, AWS or KVM to Caimanos
         </div>
       </div>
 

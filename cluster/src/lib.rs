@@ -1,4 +1,4 @@
-//! Cluster membership and replicated state for Caimán nodes.
+//! Cluster membership and replicated state for Caimanos nodes.
 //!
 //! Built on the `openraft` consensus library. What is ours: the storage
 //! ([`store`]), the transport ([`net`]) and the node's life in the cluster

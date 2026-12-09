@@ -2,7 +2,7 @@
 name        = "caiman-bts"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — Backup, Templates & Snapshots"
+description = "Caimanos — Backup, Templates & Snapshots"
 license     = "Apache-2.0"
 
 [[bin]]

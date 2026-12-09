@@ -83,7 +83,7 @@ ok "Firewall: HTTP + HTTPS"
 cd /root/caiman-os 2>/dev/null || cd /opt/caiman 2>/dev/null || true
 if [[ -f "docker-compose.yml" ]]; then
     docker compose up -d 2>/dev/null || docker-compose up -d
-    ok "Caimán stack running"
+    ok "Caimanos stack running"
 fi
 
 echo

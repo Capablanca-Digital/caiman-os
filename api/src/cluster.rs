@@ -1,4 +1,4 @@
-//! This node's place in a cluster of Caimán nodes.
+//! This node's place in a cluster of Caimanos nodes.
 //!
 //! A node is alone until an administrator founds a cluster on it
 //! (`caiman-api cluster init`) or joins it to one (`cluster join`). What it

@@ -134,7 +134,7 @@ sudo ./install/scripts/caiman-bmc-provision.sh \
   --iso-url   https://caimanos.com/caiman.iso
 ```
 
-This mounts the Caimán OS ISO via Virtual Media and boots the server remotely.
+This mounts the Caimanos ISO via Virtual Media and boots the server remotely.
 
 ---
 
@@ -165,7 +165,7 @@ open http://localhost:3000
 
 ## Firewall configuration
 
-Ports used by Caimán OS:
+Ports used by Caimanos:
 
 | Port | Service | Protocol | Description |
 |------|---------|----------|-------------|

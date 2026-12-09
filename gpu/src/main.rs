@@ -1,5 +1,5 @@
 //! caiman-gpu v0.8.0 — GPU daemon
-//! Manages NVIDIA GPU passthrough, MIG slices, and vGPU for Caimán VMs.
+//! Manages NVIDIA GPU passthrough, MIG slices, and vGPU for Caimanos VMs.
 //!
 //! Three modes:
 //!   passthrough  Full GPU via VFIO-PCI (best perf, exclusive)

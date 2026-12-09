@@ -28,7 +28,7 @@ RUN cargo build --release -p caiman-api
 # ── Runtime ────────────────────────────────────────────────────────────────
 FROM debian:bookworm-slim
 
-LABEL org.opencontainers.image.title="Caimán API (Railway Demo)"
+LABEL org.opencontainers.image.title="Caimanos API (Railway Demo)"
 LABEL org.opencontainers.image.source="https://github.com/teampmladv/caiman-os"
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \

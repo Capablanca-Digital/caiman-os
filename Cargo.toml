@@ -19,11 +19,11 @@ members = [
 [workspace.package]
 version     = "0.6.0"
 edition     = "2021"
-authors     = ["Caimán OS Contributors"]
+authors     = ["Caimanos Contributors"]
 license     = "Apache-2.0"
 repository  = "https://github.com/teampmladv/caiman-os"
 homepage    = "https://caiman.io"
-description = "Caimán OS — KVM hypervisor without QEMU. Named after the Cuban crocodile. Built for the cloud."
+description = "Caimanos — KVM hypervisor without QEMU. Named after the Cuban crocodile. Built for the cloud."
 
 [workspace.dependencies]
 tokio       = { version = "1", features = ["full"] }

@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════
-#  Caimán OS — Root Makefile
+#  Caimanos — Root Makefile
 #  Born in Cuba. Built for the cloud.
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -17,7 +17,7 @@ TICK := $(BRT)✓$(NC)
         publish push-images release
 
 help: ## Show this help
-	@echo -e "\n$(BRT)🐊 Caimán OS v$(CAIMAN_VERSION)$(NC)\n"
+	@echo -e "\n$(BRT)🐊 Caimanos v$(CAIMAN_VERSION)$(NC)\n"
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
 		| awk 'BEGIN{FS=":.*?## "}; {printf "  \033[38;2;76;175;80m%-22s\033[0m %s\n", $$1, $$2}'
 	@echo
@@ -59,7 +59,7 @@ setup: ## Download and configure Buildroot
 	@echo -e "$(TICK) Buildroot ready at /opt/buildroot"
 
 iso: ## Build bootable ISO
-	@echo -e "$(BRT)━━ Building Caimán OS ISO$(NC)"
+	@echo -e "$(BRT)━━ Building Caimanos ISO$(NC)"
 	$(MAKE) -C /opt/buildroot \
 		BR2_EXTERNAL=$(PWD)/buildroot/external \
 		caiman_defconfig
@@ -123,10 +123,10 @@ push-images: ## Build and push all OCI images
 
 # ── Kubernetes ─────────────────────────────────────────────────────────────
 
-deploy: ## Deploy Caimán stack to current kubectl context
+deploy: ## Deploy Caimanos stack to current kubectl context
 	kubectl apply -f k8s/
 
-undeploy: ## Remove Caimán stack from cluster
+undeploy: ## Remove Caimanos stack from cluster
 	kubectl delete -f k8s/ --ignore-not-found
 
 # ── Release ────────────────────────────────────────────────────────────────

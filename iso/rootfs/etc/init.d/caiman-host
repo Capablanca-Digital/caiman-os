@@ -1,7 +1,7 @@
 #!/sbin/openrc-run
 # Prepare the machine to run VMs: KVM for this CPU, tap devices, bridging.
 
-description="Caiman OS host preparation"
+description="Caimanos host preparation"
 
 depend() {
     after modules

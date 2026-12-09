@@ -18,7 +18,7 @@ reachable.
 ## What a node needs
 
 A bridge named `vmbr0` with the node's physical interface in it, and the
-node's own address on the bridge instead of on the interface. Caimán
+node's own address on the bridge instead of on the interface. Caimanos
 attaches machines to that bridge; it does not make it, because making it
 means moving the node's address while the node is running, and a mistake
 there cuts the node off.
@@ -44,7 +44,7 @@ hangs from has to carry those VLANs tagged.
 A bridge with another name: start the API with
 `CAIMAN_EXTERNAL_BRIDGE=name`.
 
-### A node that is itself a Caimán virtual machine
+### A node that is itself a Caimanos virtual machine
 
 Versions before the fix of 2026-12-07 could hang such a node at boot when
 it made the bridge then (`virtio_net virtio1: output.0:id 0 is not a
@@ -77,7 +77,7 @@ another of its machines has. The address reaches the guest through
 cloud-init, so the guest has to read it. A guest that does not, such as an
 imported Windows, asks DHCP or is set by hand.
 
-Caimán runs no DHCP on your networks.
+Caimanos runs no DHCP on your networks.
 
 ## When a machine changes node
 

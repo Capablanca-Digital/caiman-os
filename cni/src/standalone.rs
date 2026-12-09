@@ -1,4 +1,4 @@
-//! standalone.rs -- Caiman network setup for each VM
+//! standalone.rs -- Caimanos network setup for each VM
 //!
 //! Network modes:
 //!   nat    -- VM behind NAT, internet via masquerade (default)

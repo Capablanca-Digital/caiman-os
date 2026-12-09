@@ -52,7 +52,7 @@ export default function Login({ onLogin, notice = '' }) {
         <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
           <div style={{ fontSize: 40, marginBottom: 8 }}>🐊</div>
           <div style={{ fontFamily: 'Roboto, sans-serif', fontSize: 22, fontWeight: 700, color: '#fff' }}>
-            Caiman OS
+            Caimanos
           </div>
           <div style={{ color: 'var(--dim)', fontSize: 13, marginTop: 4 }}>
             Hypervisor Management Platform
@@ -91,7 +91,7 @@ export default function Login({ onLogin, notice = '' }) {
           </button>
         </form>
         <div style={{ textAlign: 'center', marginTop: 20, color: 'var(--line2)', fontSize: 12 }}>
-          Caiman OS v1.3.0 · Capablanca Digital
+          Caimanos v1.3.0 · Capablanca Digital
         </div>
       </div>
     </div>

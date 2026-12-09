@@ -92,7 +92,7 @@ export function useMockWebSocket() {
     const notifTimer = setInterval(() => {
       if (!running) return
       const [msg, level] = notifMsgs[notifIdx % notifMsgs.length]
-      addNotif(level, 'Caimán OS', msg)
+      addNotif(level, 'Caimanos', msg)
       notifIdx++
     }, 8000)
 

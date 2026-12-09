@@ -12,7 +12,7 @@ if grep -q 'caiman.mode=install' /proc/cmdline; then
     # installing knows which one they are looking at: every console offers
     # the installer, and it runs on the one where someone answers.
     echo
-    echo "Caiman OS $(cat /etc/caiman/version 2>/dev/null) installer"
+    echo "Caimanos $(cat /etc/caiman/version 2>/dev/null) installer"
     printf 'Press Enter to install from this console. '
     read -r _
     if mkdir "$LOCK" 2>/dev/null; then

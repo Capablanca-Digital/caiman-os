@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Caimán OS — Wireguard Installer
+#  Caimanos — Wireguard Installer
 #  Fast modern VPN
 #  Usage: bash <(curl -fsSL https://scripts.caimanos.com/security/wireguard.sh)
 #         bash <(curl -fsSL ...) --new-vm --name wireguard-01
@@ -21,12 +21,12 @@ APP_DESC="Fast modern VPN"
 show_help() {
   echo "Usage: bash wireguard.sh [OPTIONS]"
   echo ""
-  echo "  --new-vm          Create Caiman VM + install inside"
+  echo "  --new-vm          Create Caimanos VM + install inside"
   echo "  --existing        Install in current system (default)"
   echo "  --name NAME       VM name (default: wireguard-01)"
   echo "  --cpus N          vCPUs (default: 1)"
   echo "  --mem MiB         RAM (default: 256)"
-  echo "  --api URL         Caiman API URL"
+  echo "  --api URL         Caimanos API URL"
   echo "  -h, --help        Show help"
 }
 

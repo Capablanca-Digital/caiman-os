@@ -45,7 +45,7 @@ nfs-server:/export  /var/lib/caiman/shared  nfs4  hard,noatime,_netdev  0 0
 ```
 
 `hard` matters: with `soft` a slow server turns into write errors inside the
-guests. Caimán mounts nothing itself. The first node to use the store leaves
+guests. Caimanos mounts nothing itself. The first node to use the store leaves
 a mark in it; a node whose directory does not hold that mark is refused, so
 one that forgot to mount cannot put disks on its own drive under a path that
 says "shared". `GET /api/cluster/storage` on a node says whether it can use
@@ -106,7 +106,7 @@ Environment=RUST_LOG=info
 
 ## What happens when
 
-| What fails | What Caimán does | Measured |
+| What fails | What Caimanos does | Measured |
 |---|---|---|
 | A node loses power | Its machines from the store are given to the other nodes and started there. A machine being brought back shows as Recovering | Running again 55 s after the cut, with a 30 s lease; 107 s with the default 90 s |
 | A node loses the cluster's network but still reaches the store | Nothing. It shows as not responding and its machines as Unknown, and they go on running. Nobody takes them while the node still writes to the store | 90 s cut, same process before and after |

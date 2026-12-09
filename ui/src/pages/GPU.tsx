@@ -51,7 +51,7 @@ export default function GPUPage() {
               <Cpu size={28} className="text-caiman-dim mx-auto mb-3 opacity-40" />
               <div className="text-[11px] text-caiman-text mb-1">No GPUs detected</div>
               <div className="text-[9px] text-caiman-dim max-w-md mx-auto leading-relaxed">
-                Caimán detects NVIDIA, AMD, and Intel GPUs at boot. If a GPU is installed but not listed,
+                Caimanos detects NVIDIA, AMD, and Intel GPUs at boot. If a GPU is installed but not listed,
                 ensure it appears in <span className="font-mono text-caiman-text">lspci</span> and IOMMU is enabled.
               </div>
             </div>

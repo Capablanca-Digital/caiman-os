@@ -88,7 +88,7 @@ export default function LoginPage({ onSuccess }: Props) {
             <div className="absolute inset-0 rounded-full border border-caiman-green/30 animate-ping" />
           </motion.div>
           <div className="font-display text-[28px] text-[#e8f5e9] tracking-wide leading-none">
-            Caimán
+            Caimanos
           </div>
           <div className="text-[9px] text-caiman-dim tracking-[4px] mt-2">
             HAVANA · v0.1.0

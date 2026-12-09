@@ -2,7 +2,7 @@
 name        = "caiman-mcp"
 version     = "1.0.0"
 edition     = "2021"
-description = "Caimán OS — Model Context Protocol server"
+description = "Caimanos — Model Context Protocol server"
 license     = "Apache-2.0"
 
 [[bin]]
