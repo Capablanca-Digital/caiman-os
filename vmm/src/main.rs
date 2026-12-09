@@ -13,9 +13,7 @@ mod acpi;
 mod cmdline;
 mod console;
 mod device;
-mod ebpf;
 mod kvm;
-mod netlink_ctrl;
 mod seed;
 mod smbios;
 mod virtio;
@@ -582,9 +580,6 @@ async fn run(args: Args) -> Result<VmEnd> {
         None => vnet.start_dataplane(&args.tap, Arc::clone(&mem))?,
     }
 
-    // -- 8. XDP -----------------------------------------------------------
-    netlink_ctrl::vm_add(vm_num, &mac, &args.uplink).await.ok();
-
     // The VM ends at the first of: guest power-off, guest reset, or a vCPU
     // leaving its run loop. The other vCPUs may be parked inside KVM_RUN and
     // would never be joined; they go away with the process.
@@ -596,7 +591,6 @@ async fn run(args: Args) -> Result<VmEnd> {
     serial.lock().unwrap().flush();
 
     println!("-----------------------------------------------------");
-    netlink_ctrl::vm_del(vm_num).await.ok();
     if matches!(event, Some(device::platform::VmEvent::Reset)) && !args.no_reboot {
         // The supervisor starts the VM again; its state file stays.
         return Ok(VmEnd::Reset);

@@ -8,7 +8,7 @@ Enviar a: team@caimanos.com
 
 Incluir:
 - Descripción de la vulnerabilidad
-- Subsistema afectado (XDP, VMM, microseg, etc.)
+- Subsistema afectado (red, VMM, microseg, etc.)
 - Pasos para reproducir
 - Impacto potencial
 
@@ -16,7 +16,7 @@ Responderemos en **48 horas** con confirmación y plan de mitigación.
 
 ## Áreas de mayor riesgo
 
-- `microseg/` — políticas XDP que controlan todo el tráfico de red
+- `microseg/` — políticas que controlan todo el tráfico de red
 - `vmm/` — comunicación directa con `/dev/kvm`
 - `install/scripts/` — scripts ejecutados como root
 - `caiman-api/src/auth/` — autenticación JWT

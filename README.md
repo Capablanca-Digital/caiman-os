@@ -60,10 +60,9 @@ works today.
 | **caiman-gpu** | partial | VFIO passthrough flow present; NVIDIA MIG / vGPU code is skeleton |
 | **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
 | **caiman-bts** | scaffolding | Snapshot / backup / template REST routes defined; storage backend not implemented |
-| **caiman_net.ko** (XDP) | skeleton | Module structure in place; XDP program not finalized |
 | **HA / auto-failover** | works in a lab | The virtual machines of a node that dies, if their disks are on the shared store, start again on the other nodes by themselves. Every node writes a beat to the store; a node whose beat stands still for 45 s is no longer writing there and its machines are given to others. A node that cannot write its beat for 20 s kills its own machines, and a watchdog restarts a node whose API hangs. A node that only loses the cluster's network keeps its machines: nobody takes them while its beat goes on. Tested with three nested nodes on one NFS server: a power cut (the machine was running again 55 s later with the NFS server's lease set to 30 s, and 107 s later with its default of 90 s), loss of storage, a hung API, and a partition. **Not tested on physical servers.** The NFS server is a single point of failure, and members talk in clear. The cluster can have an address of its own that follows whichever node leads it, so the console stays reachable when a node dies, with one administrator password and one session for all nodes. The times are the default ones; the cluster can be set to act faster or to wait longer, and what it did and why can be read afterwards from any node (Activity, in Havana). A virtual machine can be put on one of the site's own networks, in a VLAN if wanted, so that it is reached from outside and keeps its address on whichever node runs it ([networks](docs/operations/networks.md)). How to set it up, and what happens when each thing fails: [docs/operations/cluster-ha.md](./docs/operations/cluster-ha.md). |
 | **Live migration < 200ms** | target | Goal — not measured yet |
-| **8us network latency** | target | Goal — not measured yet |
+| **Network speed of a machine** | not measured | The virtio card looks at its queues every 100 µs and copies each packet; no figure has been measured yet |
 
 works = functional today · partial = partially working · scaffolding = designed but not implemented · skeleton = stub · target = stated goal
 
@@ -94,7 +93,7 @@ published as features land and stabilize.
 |---|---|---|
 | VM boot time (Alpine, direct kernel) | < 500ms | ~1.3s in an earlier measurement; not re-measured on the current VMM |
 | VMM binary size | < 5 MB | 1.8 MB in earlier builds; current binary larger |
-| Network latency (XDP) | < 10us | Goal — XDP module not yet finalized |
+| Network latency of a machine | to be set | Not measured. The limit today is the virtio card in the monitor, not the host |
 | Live migration blackout | < 1s | Goal — pre-copy not yet implemented end-to-end |
 | Micro-segmentation overhead | < 10us | Goal — BPF program not yet attached |
 
@@ -191,7 +190,6 @@ Any other user name gets a read-only session: it can list, not change.
 | [bts/](./bts) | scaffolding | Backup + Templates + Snapshots |
 | [mcp/](./mcp) | stub | AI / MCP server |
 | [cli/](./cli) | partial | Terminal CLI |
-| [kernel/](./kernel) | skeleton | XDP module (caiman_net.ko) |
 | [firmware/](./firmware) | works | Build of the edk2 UEFI firmware guests boot with |
 | [iso/](./iso) | works | Installer ISO |
 
@@ -224,8 +222,9 @@ Windows Server 2025 boots and is usable over its serial management console.
 A graphical console, installation from an ISO and virtio drivers are open
 work, not scheduled yet.
 
-XDP networking, micro-segmentation enforcement, and MCP / AI integration are
-tracked but off the critical path.
+Micro-segmentation enforcement (eBPF on each machine's interface, loaded by
+the API, with no kernel module) and MCP / AI integration are tracked but off
+the critical path.
 
 - [ ] **v2.0** · First stable release · production claims with measured benchmarks
 

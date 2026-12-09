@@ -252,7 +252,11 @@ than migration and reliability for the environments Caimán targets first.
 These are real and wanted, but they do not gate the value sequence above and are
 not on the critical path:
 
-- **XDP networking** (`caiman_net.ko`) and **micro-segmentation** enforcement.
+- **Micro-segmentation enforcement**: eBPF on each machine's interface,
+  loaded by the API. There is no kernel module: the skeleton of one
+  (`caiman_net.ko`) never worked and was removed.
+- **Network speed of a machine**: measure it, then make the virtio card
+  event-driven and move it to `vhost-net`.
 - **MCP / AI integration** (MCP server + embedded assistant). Compelling, but it
   does not move migration or reliability forward, so it is deliberately not
   pulled ahead of the phases above.

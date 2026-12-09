@@ -13,15 +13,9 @@
 | RAM | 8 GiB | 64–256 GiB |
 | Disco root | 40 GiB SSD | 240 GiB NVMe |
 | Disco datos | 100 GiB | 2–8 TiB NVMe |
-| NIC | 1 GbE (XDP genérico) | 10/25 GbE (XDP nativo) |
+| NIC | 1 GbE | 10/25 GbE |
 | SO base | Ubuntu 22.04 / Debian 12 / bare metal | Bare metal (ISO Caimán) |
 
-### NICs con soporte XDP nativo (mejor rendimiento)
-```
-Intel:  i40e (X710), ice (E810), ixgbe (X550)
-Mellanox: mlx5_core (ConnectX-4/5/6)
-Netronome: nfp
-```
 Las NICs `virtio_net` / `vmxnet3` funcionan en modo genérico con ~10% de penalización.
 
 ### Cluster mínimo recomendado (producción)
@@ -50,7 +44,7 @@ dd if=caiman.iso of=/dev/sdX bs=4M status=progress oflag=sync
 
 ### Boot desde USB
 1. Configurar BIOS/UEFI: boot order → USB primero
-2. Secure Boot: **desactivar** (módulo kernel caiman_net no está firmado aún)
+2. Secure Boot: puede quedar activado; Caimán no carga módulos de kernel propios
 3. Seleccionar modo en el menú iPXE:
    - `Control plane` → primer nodo
    - `Worker node` → nodos adicionales
@@ -88,7 +82,7 @@ curl -fsSL https://install.caiman.io | sudo bash -s -- \
 --role         cp | worker | aio
 --join         IP del control plane  (required para --role worker)
 --token        Token de kubeadm join (required para --role worker)
---uplink       Interfaz de red para XDP (default: eth0)
+--uplink       Interfaz de red de salida (default: eth0)
 --pod-cidr     CIDR para pods (default: 10.244.0.0/16)
 --skip-confirm Saltar confirmaciones interactivas
 --dry-run      Imprimir pasos sin ejecutar
@@ -152,18 +146,16 @@ autoinstall ds=nocloud-net;s=http://<tu-servidor>:8080/
 ## Lo que instala el script
 
 ```
-1. Preflight        Verificar CPU VT-x, RAM, disco, NIC, drivers XDP
+1. Preflight        Verificar CPU VT-x, RAM, disco, NIC
 2. Sistema          swap off · kernel modules · sysctl · hugepages
 3. Containerd       runtime CRI para Kubernetes
 4. Kubernetes       kubelet · kubeadm · kubectl  v1.29
 5. Binarios         caiman-vmm · caiman-cni · caiman-mcp · caiman · caiman-livemig
-6. Kernel module    caiman_net.ko (compilado o descargado precompilado)
-7. XDP programs     xdp_microseg.o · xdp_vm_router.o → /usr/local/lib/caiman/
-8. Servicios        caiman-init · caiman-api (systemd)
-9. Control plane    kubeadm init · etcd · kube-apiserver (solo --role cp/aio)
+6. Servicios        caiman-init · caiman-api (systemd)
+7. Control plane    kubeadm init · etcd · kube-apiserver (solo --role cp/aio)
    o Worker join    kubeadm join (solo --role worker)
-10. Stack Caimán   caiman-mcp DaemonSet · caiman-drs · microseg CRDs · monitoring
-11. Verificación   caiman cluster status · kubectl get nodes
+8. Stack Caimán    caiman-mcp DaemonSet · caiman-drs · microseg CRDs · monitoring
+9. Verificación    caiman cluster status · kubectl get nodes
 ```
 
 Tiempo total: **8–15 minutos** por nodo (dependiendo de velocidad de disco y red).
@@ -208,13 +200,9 @@ tail -f /var/log/caiman-install.log
 # Estado de servicios
 systemctl status caiman-init caiman-api kubelet containerd
 
-# Verificar módulo kernel
-lsmod | grep caiman_net
-dmesg | grep caiman
-
-# Verificar XDP
-ip link show dev eth0 | grep xdp
-bpftool net show
+# Verificar la red de las máquinas
+ip -br link show caiman0
+bridge link show
 
 # Estado de etcd
 etcdctl --endpoints=localhost:2379 member list

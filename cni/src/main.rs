@@ -10,12 +10,10 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 mod bridge;
-mod bpf_maps;
 mod ipam;
 mod standalone;
 mod tap;
 mod vmnet;
-mod xdp;
 
 #[allow(non_snake_case)]
 #[derive(Deserialize, Default)]

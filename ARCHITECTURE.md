@@ -459,9 +459,9 @@ NVIDIA's licensed drivers and are not functional today.
 Status: partial (~286 lines).
 
 Translates label-selector policies (Kubernetes CRD style) into BPF map
-entries. The XDP enforcement program (kernel/caiman_net.ko) is in
-development. Today, identities are visible in the UI but policies are
-not enforced.
+entries. Nothing enforces them yet: the plan is an eBPF program on each
+machine's interface, loaded by the API. Today, identities are visible in
+the UI but policies are not enforced.
 
 ### 5.9 caiman-bts — backup, templates, snapshots
 
@@ -495,11 +495,15 @@ clients and the embedded UI.
 Status: partial. Rust binary "caiman" that calls caiman-api. Mirrors
 the UI functionality for scripting and headless use.
 
-### 5.12 caiman-kernel — XDP networking module
+### 5.12 Host networking — no kernel module
 
-Status: skeleton. Kernel module caiman_net.ko in C plus BPF programs
-in C, attached to the host physical NIC via XDP. Provides line-rate
-packet steering, identity tagging, and micro-segmentation enforcement.
+Status: removed. There was a skeleton of a kernel module (caiman_net.ko)
+meant to attach an XDP program to the host's card. It never worked and
+was taken out in December 2026. Machines are connected through the Linux
+bridge (NAT, VLANs, the VXLAN tunnel between nodes). Where eBPF is used
+it will be loaded by the API, which needs no module: nothing to build per
+kernel, nothing to sign for Secure Boot, and a fault in it cannot take
+the node down.
 
 ### 5.13 caiman-ui — web dashboard
 
@@ -790,9 +794,9 @@ leader triggers an election with sub-second convergence.
 
 ### 10.3 Cross-node networking
 
-VXLAN overlay between nodes, terminated on each host by the XDP
-program. VMs on different physical hosts see each other as if they
-were on the same L2 network.
+VXLAN tunnel between the nodes' bridges, made by the kernel's own VXLAN
+driver and kept by the API. Machines of the internal network on different
+nodes are on the same L2 network. See docs/operations/networks.md.
 
 ### 10.4 Cross-node storage
 
@@ -831,7 +835,7 @@ available on at least one remaining node.
 | JWT for auth | Stateless; standard; debuggable |
 | memberlist for gossip | Battle-tested (HashiCorp); decoupled from consensus |
 | raft-rs for consensus | Most mature Rust Raft; used in TiKV |
-| BPF / XDP for networking | Line-rate forwarding; user-defined logic in kernel |
+| Linux bridge and VXLAN for networking; eBPF for policy | What the kernel already does well is not rewritten; eBPF where the logic is ours |
 | Apache 2.0 license | Permissive; enterprise-friendly; community-friendly |
 
 ---

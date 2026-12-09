@@ -6,7 +6,7 @@ body:
     id: subsystem
     attributes:
       label: Subsistema afectado
-      options: [vmm, kernel/XDP, microseg, drs, storage, livemig, gpu, bts, ui, cli, install]
+      options: [vmm, network, microseg, drs, storage, livemig, gpu, bts, ui, cli, install]
     validations:
       required: true
   - type: textarea

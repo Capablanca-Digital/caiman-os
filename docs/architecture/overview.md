@@ -5,7 +5,7 @@
 Caimán OS is built around three core principles:
 
 1. **No QEMU** — Direct KVM ioctls in Rust. `caiman-vmm` is 1.8MB vs QEMU's 250MB.
-2. **XDP everywhere** — All networking goes through `caiman_net.ko`, an XDP program that achieves <8µs latency by bypassing the kernel network stack.
+2. **The kernel's own networking** — Machines are connected through the Linux bridge: NAT, VLANs and a VXLAN tunnel between nodes. There is no kernel module of Caimán's. No network latency figure has been measured yet.
 3. **API-first** — Everything is controlled via REST. The dashboard, CLI, and DRS scheduler all use the same API.
 
 ---
@@ -49,11 +49,11 @@ Caimán OS is built around three core principles:
 ┌───────▼────────────────────────────────────────────────────┐
 │  Linux kernel                                              │
 │  ┌────────────────────┐  ┌─────────────────────────────┐  │
-│  │  KVM subsystem     │  │  caiman_net.ko + XDP eBPF   │  │
+│  │  KVM subsystem     │  │  Linux bridge               │  │
 │  │  KVM_CREATE_VM     │  │                             │  │
-│  │  KVM_RUN           │  │  xdp_vm_router.o            │  │
-│  │  irqchip + PIT2    │  │  mac → ifindex map          │  │
-│  │  dirty page ring   │  │  micro-seg policy engine    │  │
+│  │  KVM_RUN           │  │  NAT, VLANs                 │  │
+│  │  irqchip + PIT2    │  │  VXLAN between nodes        │  │
+│  │  dirty page ring   │  │  (policy: not enforced yet) │  │
 │  └────────────────────┘  └─────────────────────────────┘  │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -124,23 +124,29 @@ caiman-vmm --kernel /boot/vmlinuz --mem-mib 512 --cpus 2
 
 ---
 
-## XDP networking (caiman_net.ko)
+## Networking
 
-The kernel module `caiman_net.ko` attaches an XDP program to the uplink interface. It maintains a BPF hash map (`mac_to_ifindex`) that routes packets directly to the TAP interface of the destination VM — bypassing the kernel bridge and achieving <8µs latency.
+Each machine has a TAP interface on a bridge of its node.
 
-```
-Incoming packet → NIC → XDP program
-                         │
-                         ├── lookup mac_to_ifindex[dst_mac]
-                         │
-                         ├── if found → XDP_REDIRECT to TAP fd
-                         │   (zero-copy, ~8µs)
-                         │
-                         └── if not found → XDP_PASS
-                             (normal kernel routing, ~100µs)
-```
+- **Internal network** (the default): the bridge `caiman0`, the node as
+  gateway, NAT to go out. In a cluster the nodes join their bridges with a
+  VXLAN tunnel, so it is one network for all of them.
+- **External networks**: a bridge of the site (`vmbr0`), with a VLAN per
+  network if wanted.
 
-Micro-segmentation policy is enforced at the same XDP hook, checking `policy_map[{src_vm, dst_vm}]` before redirect. Policy violations are counted in `deny_stats` and exposed via `/sys/module/caiman_net/stats/`.
+The packets of a machine pass through the virtio card that `caiman-vmm`
+emulates in its own process. That card is today what limits the speed of a
+machine's network, not the host: it looks at its queues every 100 µs and
+copies each packet. Making it event-driven and moving it to `vhost-net` is
+planned; no figure is claimed until it is measured.
+
+An earlier design had a kernel module (`caiman_net.ko`) attach an XDP
+program to the host's card, and this document gave 8 µs for it. That module
+never worked and the figure was never measured; both are gone.
+Micro-segmentation is not enforced yet. The plan is an eBPF program on each
+machine's interface, loaded by the API.
+
+See [docs/operations/networks.md](../operations/networks.md).
 
 ---
 
@@ -163,7 +169,6 @@ Phase 2: Stop-and-copy (VM paused, <200ms)
 Phase 3: Switchover
   ─ Destination starts vCPUs
   ─ Source sends gratuitous ARP
-  ─ Update caiman_net BPF mac_to_ifindex map
   ─ Delete source VM
 ```
 

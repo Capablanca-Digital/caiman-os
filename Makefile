@@ -13,7 +13,7 @@ NC   := \033[0m
 TICK := $(BRT)✓$(NC)
 
 .PHONY: all build iso qemu-test clean lint test docs help \
-        build-kernel build-ebpf build-rust build-kmod \
+        build-ebpf build-rust \
         publish push-images release
 
 help: ## Show this help
@@ -26,26 +26,15 @@ help: ## Show this help
 
 all: build ## Build everything (default)
 
-build: build-ebpf build-kmod build-rust ## Build all components
+build: build-ebpf build-rust ## Build all components
 
 build-ebpf: ## Compile XDP/eBPF programs (requires clang + BPF headers)
 	@echo -e "$(BRT)━━ Building eBPF programs$(NC)"
 	clang -O2 -g -target bpf \
 		-I/usr/include/$(ARCH)-linux-gnu \
-		-c kernel/ebpf/xdp_vm_router.c \
-		-o kernel/ebpf/xdp_vm_router.o
-	clang -O2 -g -target bpf \
-		-I/usr/include/$(ARCH)-linux-gnu \
 		-c microseg/ebpf/xdp_microseg.c \
 		-o microseg/ebpf/xdp_microseg.o
 	@echo -e "$(TICK) eBPF programs compiled"
-
-build-kmod: ## Build caiman_net kernel module
-	@echo -e "$(BRT)━━ Building kernel module$(NC)"
-	$(MAKE) -C /lib/modules/$(KERNEL_VER)/build \
-		M=$(PWD)/kernel/caiman_net \
-		modules
-	@echo -e "$(TICK) caiman_net.ko built"
 
 build-rust: ## Build all Rust crates
 	@echo -e "$(BRT)━━ Building Rust workspace$(NC)"
@@ -151,7 +140,5 @@ release: lint test build iso ## Full release build
 clean: ## Clean build artifacts
 	cargo clean
 	rm -f caiman.iso caiman.iso.sha256
-	rm -f kernel/ebpf/*.o microseg/ebpf/*.o
-	$(MAKE) -C /lib/modules/$(KERNEL_VER)/build \
-		M=$(PWD)/kernel/caiman_net clean 2>/dev/null || true
+	rm -f microseg/ebpf/*.o
 	cd ui && rm -rf dist node_modules
