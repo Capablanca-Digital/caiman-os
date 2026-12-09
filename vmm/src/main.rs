@@ -483,7 +483,8 @@ async fn run(args: Args) -> Result<VmEnd> {
     let vnet = if virtio_pci && e1000.is_none() {
         let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
         let net = VirtioNet::new(vm.vm_fd(), mac, Some(gsi))?;
-        let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), None)));
+        let kick = net.state.lock().unwrap().kick().context("clone net kick")?;
+        let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), Some(kick))));
         info!("virtio-net: at pci 00:{slot:02x}.0");
         net
     } else {

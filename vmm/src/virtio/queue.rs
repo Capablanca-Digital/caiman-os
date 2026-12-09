@@ -90,6 +90,22 @@ impl Virtqueue {
 
     // -- Descriptor iteration ----------------------------------------------
 
+    /// Whether the driver has put a buffer in the queue that has not been
+    /// taken yet. Looking does not take it.
+    pub fn has_avail(&self, mem: &GuestMemory) -> bool {
+        self.ready && self.read_avail_idx(mem).is_some_and(|idx| idx != self.last_avail_idx)
+    }
+
+    /// Whether the driver wants to be interrupted when buffers come back.
+    /// It says no (VRING_AVAIL_F_NO_INTERRUPT) while it is already at work
+    /// on the queue; it looks again by itself before it stops.
+    pub fn wants_interrupt(&self, mem: &GuestMemory) -> bool {
+        if self.avail_ring == 0 {
+            return true;
+        }
+        mem.read_slice(self.avail_ring, 2).map_or(true, |flags| flags[0] & 1 == 0)
+    }
+
     /// Returns the next available descriptor chain head, if any.
     pub fn next_avail(&mut self, mem: &GuestMemory) -> Option<u16> {
         // Not before the driver says the queue is set up. Its three
