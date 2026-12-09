@@ -189,7 +189,7 @@ Any other user name gets a read-only session: it can list, not change.
 | [microseg/](./microseg) | skeleton | Policy compiler; does not build |
 | [bts/](./bts) | scaffolding | Backup + Templates + Snapshots |
 | [mcp/](./mcp) | stub | AI / MCP server |
-| [cli/](./cli) | partial | Terminal CLI |
+| [cli/](./cli) | works | The `caimanos` command line: machines, nodes, cluster, networks, events. A client of the API, for people and for other programs. See [docs/operations/cli.md](./docs/operations/cli.md) |
 | [firmware/](./firmware) | works | Build of the edk2 UEFI firmware guests boot with |
 | [iso/](./iso) | works | Installer ISO |
 

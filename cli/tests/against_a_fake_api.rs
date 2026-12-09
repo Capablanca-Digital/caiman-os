@@ -1,0 +1,319 @@
+//! The program itself, run against an API that only remembers what it was
+//! asked and answers as the real one does.
+
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::Json;
+use serde_json::{json, Value};
+
+/// One request as the API saw it: method, path with query, token, body.
+type Asked = (String, String, String, Value);
+
+#[derive(Clone, Default)]
+struct Fake {
+    asked: Arc<Mutex<Vec<Asked>>>,
+    clustered: bool,
+}
+
+async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> axum::response::Response {
+    let token = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").trim_start_matches("Bearer ").to_string();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let path = uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
+    fake.asked.lock().unwrap().push((method.to_string(), path.clone(), token.clone(), body.clone()));
+    let vms = json!([
+        { "id": "vm-aaa", "name": "web", "status": "ACTIVE", "ip": "10.101.0.2", "cpus": 2, "memMib": 2048, "node": "nodo-1", "storage": "shared" },
+        { "id": "vm-bbb", "name": "db", "status": "SHUTOFF", "ip": "10.101.0.3", "cpus": 1, "memMib": 1024, "node": "nodo-2" },
+        { "id": "vm-ccc", "name": "twin", "status": "ACTIVE" },
+        { "id": "vm-ddd", "name": "twin", "status": "ACTIVE" },
+    ]);
+    let refuse = |code: StatusCode, why: &str| (code, Json(json!({ "error": why }))).into_response();
+    if path == "/auth/bootstrap" {
+        return Json(json!({ "token": "handed-out", "username": "admin", "role": "admin", "expires": "2030-01-01T00:00:00Z" })).into_response();
+    }
+    if path == "/auth/token" {
+        return match (body["username"].as_str(), body["password"].as_str()) {
+            (Some("admin"), Some("the right password")) => Json(json!({ "token": "logged-in", "username": "admin", "role": "admin", "expires": "2030-01-01T00:00:00Z" })).into_response(),
+            (Some("admin"), _) => refuse(StatusCode::UNAUTHORIZED, "Invalid credentials"),
+            (Some(other), _) => Json(json!({ "token": "looking", "username": other, "role": "viewer", "expires": "2030-01-01T00:00:00Z" })).into_response(),
+            _ => refuse(StatusCode::BAD_REQUEST, "no name"),
+        };
+    }
+    if token == "expired" {
+        return refuse(StatusCode::UNAUTHORIZED, "Invalid or expired token");
+    }
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/health") => Json(json!({ "status": "ok", "version": "1.5.0", "demo": false })).into_response(),
+        ("GET", "/api/vms") => Json(vms).into_response(),
+        ("POST", "/api/vms") => (StatusCode::CREATED, Json(json!({ "id": "vm-new", "name": body["name"], "status": "BOOTING", "ip": "10.101.0.9", "cpus": body["cpus"], "memMib": body["memMib"] }))).into_response(),
+        ("POST", "/api/vms/vm-aaa/stop") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "SHUTOFF" })).into_response(),
+        ("POST", "/api/vms/vm-bbb/start") => refuse(StatusCode::SERVICE_UNAVAILABLE, "the cluster has no majority: nothing can be changed"),
+        ("POST", "/api/vms/vm-bbb/move") => refuse(StatusCode::CONFLICT, "db is running; stop it first"),
+        ("DELETE", "/api/vms/vm-bbb") => StatusCode::NO_CONTENT.into_response(),
+        ("GET", "/api/vms/vm-aaa/console") => Json(json!(["one", "two", "three"])).into_response(),
+        ("GET", "/api/cluster/members") if !fake.clustered => Json(json!({ "clustered": false })).into_response(),
+        ("GET", "/api/cluster/members") => Json(json!({ "clustered": true, "status": { "id": 1, "has_quorum": true, "members": [
+            { "id": 1, "name": "nodo-1", "addr": "http://10.100.0.43:8765", "leader": true, "voter": true, "responding": true },
+            { "id": 2, "name": "nodo-2", "addr": "http://10.100.0.44:8765", "leader": false, "voter": true, "responding": false },
+        ] } })).into_response(),
+        ("GET", "/api/cluster/token") => Json(json!({ "joinToken": "caiman1.abc.def@10.100.0.43:8766", "goodFor": "one node, within the hour" })).into_response(),
+        ("PUT", "/api/cluster/timing") => Json(json!({ "profile": body["profile"] })).into_response(),
+        ("GET", "/api/networks") => Json(json!({ "bridge": "vmbr0", "networks": [{ "name": "lab", "vlan": null, "cidr": "10.100.0.0/24", "machines": 1, "nodes": ["nodo-1", "nodo-2"] }] })).into_response(),
+        ("POST", "/api/networks") => (StatusCode::CREATED, Json(json!({ "name": body["name"], "vlan": body["vlan"] }))).into_response(),
+        ("GET", p) if p.starts_with("/api/events") => Json(json!({ "unwritten": 0, "events": [
+            { "at": "2026-12-07T14:13:32Z", "node": "nodo-3", "level": "info", "vm": "vm-aaa", "vmName": "web", "text": "Running again on this node." },
+            { "at": "2026-12-07T14:12:32Z", "node": "nodo-1", "level": "warn", "vm": null, "text": "nodo-2 stopped responding." },
+        ] })).into_response(),
+        _ => refuse(StatusCode::NOT_FOUND, "no such route in the fake"),
+    }
+}
+
+struct Lab {
+    fake: Fake,
+    url: String,
+    config: std::path::PathBuf,
+}
+
+/// What a run printed and how it ended.
+struct Ran {
+    out: String,
+    err: String,
+    code: i32,
+}
+
+impl Lab {
+    fn new(clustered: bool) -> Self {
+        let fake = Fake { clustered, ..Fake::default() };
+        let (tell, told) = std::sync::mpsc::channel();
+        let served = fake.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tell.send(listener.local_addr().unwrap()).unwrap();
+                axum::serve(listener, axum::Router::new().fallback(answer).with_state(served)).await.unwrap();
+            });
+        });
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("caimanos-cli-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Lab { fake, url: format!("http://{}", told.recv().unwrap()), config: dir.join("config.json") }
+    }
+
+    fn run_with(&self, args: &[&str], stdin: Option<&str>, env: &[(&str, &str)]) -> Ran {
+        use std::io::Write;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_caimanos"));
+        command.args(args).env("CAIMANOS_API", &self.url).env("CAIMANOS_CONFIG", &self.config).env_remove("CAIMANOS_TOKEN").env_remove("CAIMANOS_PROFILE");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(stdin.unwrap_or("").as_bytes()).unwrap();
+        let done = child.wait_with_output().unwrap();
+        Ran { out: String::from_utf8_lossy(&done.stdout).into(), err: String::from_utf8_lossy(&done.stderr).into(), code: done.status.code().unwrap_or(-1) }
+    }
+
+    fn run(&self, args: &[&str]) -> Ran {
+        self.run_with(args, None, &[])
+    }
+
+    /// What the API was asked, leaving out the asking for a token.
+    fn asked(&self) -> Vec<Asked> {
+        self.fake.asked.lock().unwrap().iter().filter(|a| !a.1.starts_with("/auth/")).cloned().collect()
+    }
+}
+
+#[test]
+fn machines_are_listed_for_people_and_for_programs() {
+    let lab = Lab::new(true);
+    let table = lab.run(&["vm", "list"]);
+    assert_eq!(table.code, 0, "{}", table.err);
+    assert!(table.out.lines().next().unwrap().starts_with(" ID"), "{}", table.out);
+    assert!(table.out.contains("vm-aaa") && table.out.contains("nodo-1") && table.out.contains("2048"));
+
+    let json: Value = serde_json::from_str(&lab.run(&["vm", "list", "-o", "json"]).out).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 4);
+
+    // What a shell script wants: the ids, one a line, and nothing else.
+    assert_eq!(lab.run(&["vm", "list", "-o", "value", "-c", "id"]).out, "vm-aaa\nvm-bbb\nvm-ccc\nvm-ddd\n");
+    assert_eq!(lab.run(&["vm", "show", "db", "-o", "value", "-c", "ip,status"]).out, "10.101.0.3 SHUTOFF\n");
+}
+
+#[test]
+fn a_machine_is_meant_by_its_id_or_by_its_name() {
+    let lab = Lab::new(true);
+    assert!(lab.run(&["vm", "show", "web"]).out.contains("vm-aaa"));
+    assert!(lab.run(&["vm", "show", "vm-bbb"]).out.contains("db"));
+    let none = lab.run(&["vm", "show", "ghost"]);
+    assert_eq!((none.code, none.out.as_str()), (5, ""));
+    assert!(none.err.contains("no machine with the id or name \"ghost\""));
+    // Two machines of one name: the user is told to say which, and nothing is done.
+    let two = lab.run(&["vm", "stop", "twin"]);
+    assert_eq!(two.code, 2);
+    assert!(two.err.contains("vm-ccc, vm-ddd"));
+    assert!(lab.asked().iter().all(|a| a.0 == "GET"));
+}
+
+#[test]
+fn creating_sends_what_was_said_and_shows_what_was_made() {
+    let lab = Lab::new(true);
+    let made = lab.run(&["vm", "create", "api-1", "--cpus", "2", "--memory", "4G", "--network", "lab", "--firmware"]);
+    assert_eq!(made.code, 0, "{}", made.err);
+    assert!(made.out.contains("Created api-1 (vm-new)") && made.out.contains("10.101.0.9"));
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("POST", "/api/vms"));
+    assert_eq!(body, json!({ "name": "api-1", "cpus": 2, "memMib": 4096, "network": "lab", "firmware": "default" }));
+    // Asked for JSON, a program gets the machine and no sentence before it.
+    let json: Value = serde_json::from_str(&lab.run(&["vm", "create", "api-2", "-o", "json"]).out).unwrap();
+    assert_eq!(json["id"], "vm-new");
+}
+
+#[test]
+fn what_cannot_be_undone_needs_a_yes() {
+    let lab = Lab::new(true);
+    // No terminal and no --yes: refused before the API hears of it.
+    let refused = lab.run(&["vm", "delete", "db"]);
+    assert_eq!(refused.code, 2);
+    assert!(refused.err.contains("--yes"));
+    assert!(lab.asked().iter().all(|a| a.0 != "DELETE"));
+
+    let done = lab.run(&["vm", "delete", "db", "--yes"]);
+    assert_eq!(done.code, 0, "{}", done.err);
+    assert!(done.out.contains("Deleted db (vm-bbb)"));
+    assert!(lab.asked().iter().any(|a| a.0 == "DELETE" && a.1 == "/api/vms/vm-bbb"));
+}
+
+#[test]
+fn the_exit_code_says_what_kind_of_trouble_it_was() {
+    let lab = Lab::new(true);
+    let no_majority = lab.run(&["vm", "start", "db"]);
+    assert_eq!(no_majority.code, 6);
+    assert!(no_majority.err.contains("no majority"));
+    let conflict = lab.run(&["vm", "move", "db", "--to", "nodo-3"]);
+    assert_eq!(conflict.code, 6);
+    assert!(conflict.err.contains("stop it first"));
+
+    let nobody = lab.run_with(&["vm", "list"], None, &[("CAIMANOS_API", "http://127.0.0.1:1")]);
+    assert_eq!(nobody.code, 3);
+    assert!(nobody.err.contains("cannot reach the API at http://127.0.0.1:1"));
+
+    let expired = lab.run_with(&["vm", "list"], None, &[("CAIMANOS_TOKEN", "expired")]);
+    assert_eq!(expired.code, 4);
+    assert!(expired.err.contains("caimanos auth login"));
+
+    assert_eq!(lab.run(&["vm", "create", "x", "--memory", "lots"]).code, 2);
+    assert_eq!(lab.run(&["no-such-command"]).code, 2);
+    assert_eq!(lab.run(&["--help"]).code, 0);
+}
+
+#[test]
+fn with_no_token_one_is_asked_for_and_a_given_one_is_used_as_it_is() {
+    let lab = Lab::new(true);
+    lab.run(&["vm", "list"]);
+    assert_eq!(lab.asked()[0].2, "handed-out");
+    lab.run_with(&["vm", "list"], None, &[("CAIMANOS_TOKEN", "from-the-cmp")]);
+    assert_eq!(lab.asked()[1].2, "from-the-cmp");
+    lab.run(&["vm", "list", "--token", "on-the-line"]);
+    assert_eq!(lab.asked()[2].2, "on-the-line");
+}
+
+#[test]
+fn logging_in_keeps_the_token_for_the_next_commands() {
+    let lab = Lab::new(true);
+    let wrong = lab.run_with(&["auth", "login", "--password-stdin"], Some("a wrong password\n"), &[]);
+    assert_eq!(wrong.code, 4);
+    assert!(!lab.config.exists());
+
+    let right = lab.run_with(&["auth", "login", "--password-stdin"], Some("the right password\n"), &[]);
+    assert_eq!(right.code, 0, "{}", right.err);
+    assert!(right.out.contains("as admin (admin)"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&lab.config).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    lab.run(&["vm", "list"]);
+    assert_eq!(lab.asked().last().unwrap().2, "logged-in");
+    assert_eq!(lab.run(&["auth", "token"]).out, "logged-in\n");
+    assert!(lab.run(&["auth", "whoami"]).out.contains("admin"));
+
+    // The saved token is for that API: talking to another, it is not sent.
+    let other = Lab::new(true);
+    let elsewhere = lab.run_with(&["vm", "list"], None, &[("CAIMANOS_API", &other.url)]);
+    assert_eq!(elsewhere.code, 0);
+    assert_eq!(other.asked()[0].2, "handed-out");
+
+    lab.run(&["auth", "logout"]);
+    lab.run(&["vm", "list"]);
+    assert_eq!(lab.asked().last().unwrap().2, "handed-out");
+    assert_eq!(lab.run(&["auth", "token"]).code, 4);
+}
+
+#[test]
+fn any_other_name_logs_in_to_look_and_is_told_so() {
+    let lab = Lab::new(true);
+    let looked = lab.run_with(&["auth", "login", "--username", "ana", "--password-stdin"], Some("\n"), &[]);
+    assert_eq!(looked.code, 0);
+    assert!(looked.out.contains("read-only"));
+}
+
+#[test]
+fn the_cluster_is_shown_with_who_is_not_answering() {
+    let lab = Lab::new(true);
+    let status = lab.run(&["cluster", "status"]);
+    assert_eq!(status.code, 0, "{}", status.err);
+    assert!(status.out.starts_with("2 members, 1 not answering."));
+    assert!(status.out.contains("nodo-2") && status.out.contains("http://10.100.0.44:8765"));
+
+    let token = lab.run(&["cluster", "token"]);
+    assert!(token.out.starts_with("caiman1.abc.def@10.100.0.43:8766\n"));
+    assert_eq!(lab.run(&["cluster", "token", "-o", "value", "-c", "joinToken"]).out, "caiman1.abc.def@10.100.0.43:8766\n");
+
+    assert_eq!(lab.run(&["cluster", "timing", "set", "Fast"]).code, 0);
+    assert_eq!(lab.asked().last().unwrap().3, json!({ "profile": "fast" }));
+    assert_eq!(lab.run(&["cluster", "timing", "set", "instant"]).code, 2);
+
+    // A node alone is not an error to list, but there is no cluster to show.
+    let alone = Lab::new(false);
+    let none = alone.run(&["cluster", "status"]);
+    assert_eq!(none.code, 6);
+    assert!(none.err.contains("not in a cluster"));
+}
+
+#[test]
+fn networks_events_logs_and_ping() {
+    let lab = Lab::new(true);
+    assert!(lab.run(&["network", "list"]).out.contains("10.100.0.0/24"));
+    assert_eq!(lab.run(&["network", "create", "v20", "--vlan", "20"]).code, 0);
+    assert_eq!(lab.asked().last().unwrap().3, json!({ "name": "v20", "vlan": 20 }));
+
+    // Oldest first, whatever order the API gives them in.
+    let events = lab.run(&["events"]);
+    let (first, second) = (events.out.find("stopped responding").unwrap(), events.out.find("Running again").unwrap());
+    assert!(first < second, "{}", events.out);
+    lab.run(&["vm", "history", "web", "-n", "5"]);
+    assert_eq!(lab.asked().last().unwrap().1, "/api/events?limit=5&vm=vm-aaa");
+
+    assert_eq!(lab.run(&["vm", "log", "web", "-n", "2"]).out, "two\nthree\n");
+    let ping = lab.run(&["ping"]);
+    assert!(ping.out.contains("answers in") && ping.out.contains("1.5.0"));
+}
+
+#[test]
+fn profiles_say_which_api_and_the_short_name_is_the_same_program() {
+    let lab = Lab::new(true);
+    assert_eq!(lab.run_with(&["config", "set", &lab.url, "--name", "lab"], None, &[("CAIMANOS_API", "")]).code, 0);
+    assert_eq!(lab.run(&["config", "set", "10.0.0.1:8765"]).code, 2);
+    assert_eq!(lab.run(&["config", "use", "nowhere"]).code, 5);
+    assert!(lab.run(&["config", "list"]).out.contains("lab"));
+    // With the profile in use and no address given, that is the API talked to.
+    assert_eq!(lab.run(&["config", "use", "lab"]).code, 0);
+    assert_eq!(lab.run_with(&["ping"], None, &[("CAIMANOS_API", "")]).code, 0);
+
+    let short = Command::new(env!("CARGO_BIN_EXE_caiman")).args(["ping", "-o", "json"]).env("CAIMANOS_API", &lab.url).env("CAIMANOS_CONFIG", &lab.config).output().unwrap();
+    assert!(short.status.success());
+    assert_eq!(serde_json::from_slice::<Value>(&short.stdout).unwrap()["status"], "ok");
+}
