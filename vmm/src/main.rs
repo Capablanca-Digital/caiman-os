@@ -568,6 +568,12 @@ async fn run(args: Args) -> Result<VmEnd> {
     // Power-off, reset and vCPU exits are reported here by the vCPU threads.
     let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
     let platform = Arc::new(Platform::new(vm_events_tx));
+    {
+        let vm = Arc::clone(&vm);
+        platform.set_sci_line(Box::new(move |level| {
+            let _ = vm.vm_fd().set_irq_line(device::platform::SCI_IRQ as u32, level);
+        }));
+    }
 
     let halt = kvm::vcpu::Halt::new(&vm, args.cpus as usize);
     let machine = Arc::new(control::Machine {
