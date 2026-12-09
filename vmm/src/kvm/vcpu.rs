@@ -71,7 +71,9 @@ pub struct Halt {
     want: std::sync::atomic::AtomicBool,
     inner: Mutex<Parked>,
     changed: std::sync::Condvar,
-    threads: Mutex<Vec<libc::pthread_t>>,
+    /// The vCPU threads, as numbers: a thread's handle is a pointer in
+    /// some C libraries, and a pointer cannot be handed between threads.
+    threads: Mutex<Vec<usize>>,
     msr_indices: Vec<u32>,
     cpus: usize,
 }
@@ -135,7 +137,7 @@ impl Halt {
                 anyhow::bail!("only {parked} of {} vCPUs stopped within 10 s; the machine was left running", self.cpus);
             }
             for thread in self.threads.lock().unwrap().iter() {
-                unsafe { libc::pthread_kill(*thread, KICK_SIGNAL) };
+                unsafe { libc::pthread_kill(*thread as libc::pthread_t, KICK_SIGNAL) };
             }
             inner = self.changed.wait_timeout(inner, std::time::Duration::from_millis(2)).unwrap().0;
         }
@@ -159,7 +161,7 @@ impl Halt {
     }
 
     fn enlist(&self) {
-        self.threads.lock().unwrap().push(unsafe { libc::pthread_self() });
+        self.threads.lock().unwrap().push(unsafe { libc::pthread_self() } as usize);
     }
 
     /// Called by a vCPU thread that found `want` raised: wait here until
