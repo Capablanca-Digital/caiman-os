@@ -263,6 +263,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         net_mode: req.net_mode,
         nested_virt: None,
         disk_gib: None,
+        clone_of: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     let prepared = PreparedDisk { vm_id: vm_id.clone(), path: disk.to_string_lossy().into_owned() };

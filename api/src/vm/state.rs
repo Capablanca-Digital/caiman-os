@@ -228,6 +228,32 @@ impl VmState {
         Ok(())
     }
 
+    /// Copy another machine's disk into `dir`, for a clone. The source is
+    /// held for the length of the copy the way a monitor holds it, so it
+    /// cannot be started halfway through; one that is running is refused.
+    pub fn copy_disk_in(dir: &Path, source: &str) -> Result<String> {
+        use std::os::unix::io::AsRawFd;
+        // Opened for writing: a shared store only gives an exclusive hold
+        // on a file opened so.
+        let held = std::fs::OpenOptions::new().read(true).write(true).open(source)
+            .with_context(|| format!("opening the disk to copy, {source}"))?;
+        if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            anyhow::bail!("the disk to copy is in use: stop its machine first");
+        }
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let disk_path = dir.join("disk.img");
+        let status = std::process::Command::new("cp")
+            .args(["--reflink=auto", "--sparse=always", source, disk_path.to_str().unwrap()])
+            .status()
+            .context("running cp")?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&disk_path);
+            anyhow::bail!("copying {source} failed ({status})");
+        }
+        drop(held);
+        Ok(disk_path.to_str().unwrap().to_string())
+    }
+
     /// Create VM directory and clone base image
     pub fn create_disk(id: &str, base_image: &str) -> Result<String> {
         Self::create_disk_in(&Self::dir(id), base_image)
@@ -288,5 +314,30 @@ mod alive_tests {
         assert!(is_monitor(Some("caiman-vmm\n")));
         assert!(!is_monitor(Some("systemd-journal\n")), "the number was reused after a reboot");
         assert!(!is_monitor(None), "no such process");
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+    use std::os::unix::io::AsRawFd;
+
+    #[test]
+    fn a_disk_is_copied_whole_and_one_in_use_is_refused() {
+        let dir = std::env::temp_dir().join(format!("caimanos-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.img");
+        std::fs::write(&source, vec![7u8; 70_000]).unwrap();
+
+        let copy = VmState::copy_disk_in(&dir.join("new"), source.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), vec![7u8; 70_000]);
+
+        // Held as a running machine's monitor holds it.
+        let held = std::fs::OpenOptions::new().read(true).write(true).open(&source).unwrap();
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let refused = VmState::copy_disk_in(&dir.join("other"), source.to_str().unwrap()).unwrap_err();
+        assert!(refused.to_string().contains("in use"), "{refused}");
+        assert!(!dir.join("other").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

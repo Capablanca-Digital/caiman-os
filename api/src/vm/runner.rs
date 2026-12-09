@@ -234,6 +234,10 @@ pub struct CreateVmRequest {
     /// Grow the VM's disk to this many GiB after cloning it from the base
     /// image. Never shrinks it. 4096 at most.
     pub disk_gib:  Option<u64>,
+    /// A clone: the disk to copy instead of a base image. Set by this node
+    /// for a machine of its own; never read from a request.
+    #[serde(skip)]
+    pub clone_of:  Option<String>,
 }
 
 // ── CNI integration ───────────────────────────────────────────────────────
@@ -436,10 +440,16 @@ async fn spawn_reserved(
     let cloned = match prepared {
         Some(p) => Ok(p.path),
         None => {
-            let (home, id, base) = (home.clone(), id.clone(), base.clone());
-            tokio::task::spawn_blocking(move || match &home {
-                Some(store) => VmState::create_disk_in(&store.join(&id), &base),
-                None => VmState::create_disk(&id, &base),
+            let (home, id, base, clone_of) = (home.clone(), id.clone(), base.clone(), req.clone_of.clone());
+            tokio::task::spawn_blocking(move || {
+                let dir = match &home {
+                    Some(store) => store.join(&id),
+                    None => VmState::dir(&id),
+                };
+                match &clone_of {
+                    Some(source) => VmState::copy_disk_in(&dir, source),
+                    None => VmState::create_disk_in(&dir, &base),
+                }
             })
             .await
             .context("cloning the base image")?
@@ -897,12 +907,84 @@ async fn order(id: &str, line: &str, within: std::time::Duration) -> Result<Stri
     }
 }
 
+/// Whether a suspended machine is waiting to go on from where it was.
+pub fn is_suspended(id: &str) -> bool {
+    std::path::Path::new(&saved_path(id)).exists()
+}
+
+fn not_now(why: String) -> anyhow::Error {
+    crate::registry::Refusal::NotNow(why).into()
+}
+
+fn must_be_running(state: &VmState) -> Result<()> {
+    if !state.is_alive() {
+        return Err(not_now(format!("{} is not running", state.name)));
+    }
+    Ok(())
+}
+
+/// Ask the guest to shut down, as a finger on the power button does. The
+/// guest decides; when it has switched itself off the monitor ends and
+/// the machine shows as stopped. Nothing is ended here.
+pub async fn ask_to_shut_down(state: &VmState) -> Result<()> {
+    must_be_running(state)?;
+    if state.power_state == "Paused" {
+        return Err(not_now(format!("{} is paused and cannot hear the power button: continue it first", state.name)));
+    }
+    if !std::path::Path::new(&control_sock_path(&state.id)).exists() {
+        return Err(not_now(format!("{} was started by a version that cannot ask the guest to shut down: force stop it, and from its next start it can be asked", state.name)));
+    }
+    match order(&state.id, "powerdown", std::time::Duration::from_secs(5)).await?.as_str() {
+        "asked" => Ok(()),
+        _ => Err(not_now(format!("the system in {} is not listening for the power button (it is still starting, or it has no ACPI): wait, or force stop it", state.name))),
+    }
+}
+
+/// Hold a running machine where it is, in memory. Nothing is saved: a
+/// paused machine is lost if its node is.
+pub async fn pause_vm(state: &mut VmState) -> Result<()> {
+    must_be_running(state)?;
+    if state.power_state == "Paused" {
+        return Ok(());
+    }
+    order(&state.id, "pause", std::time::Duration::from_secs(30)).await?;
+    state.power_state = "Paused".to_string();
+    state.save()
+}
+
+/// Let a paused machine go on.
+pub async fn continue_vm(state: &mut VmState) -> Result<()> {
+    must_be_running(state)?;
+    order(&state.id, "resume", std::time::Duration::from_secs(30)).await?;
+    state.power_state = "Running".to_string();
+    state.save()
+}
+
+/// Wait for a machine's monitor to be gone, and a moment more for what
+/// follows its end here (the note of it, the record) to settle.
+pub async fn gone_within(id: &str, within: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + within;
+    loop {
+        match VmState::load(id) {
+            Ok(state) if state.is_alive() => {}
+            _ => break,
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    true
+}
+
 /// Suspend a VM to disk: its monitor writes everything it holds to a file
 /// and ends. Starting the VM again goes on from that file. If saving
 /// fails the VM goes on running, and the error says why.
 pub async fn suspend_vm(state: &mut VmState) -> Result<String> {
-    if !state.is_alive() {
-        anyhow::bail!("{} is not running", state.name);
+    must_be_running(state)?;
+    if state.power_state == "Paused" {
+        return Err(not_now(format!("{} is paused: continue it first", state.name)));
     }
     let saved = saved_path(&state.id);
     let said = order(&state.id, &format!("save {saved}"), std::time::Duration::from_secs(300)).await?;
