@@ -233,6 +233,9 @@ footer a:hover { color: var(--text); }
             <li><b>Una console che non cade insieme a un nodo</b><span>Non c’è un server di gestione da proteggere. Ogni nodo porta con sé la console, e il cluster ha un indirizzo proprio che segue il nodo che lo guida. In laboratorio, tolta la corrente a quel nodo, la console è tornata allo stesso indirizzo cinque secondi dopo, con la stessa sessione.</span></li>
             <li><b>Un registro di ciò che è successo</b><span>Il cluster annota quello che fa alle macchine virtuali e perché: uno spostamento, un nodo che smette di rispondere, una macchina riavviata altrove. Ogni nodo racconta la stessa storia, anche quello che era spento mentre accadeva.</span></li>
             <li><b>Traffico cifrato tra i nodi</b><span>I nodi si parlano su TLS, ciascuno con una chiave propria che non lascia mai il nodo. Il cluster conserva le loro impronte, quindi non c’è un’autorità di certificazione da custodire. Un nodo entra con un token che vale una volta sola, e un nodo rimosso viene rifiutato da quel momento.</span></li>
+            <li><b>Reti del sito, con VLAN</b><span>Una macchina virtuale può stare su una vostra rete, con l’etichetta VLAN se le usate, e con un indirizzo dal vostro DHCP oppure fisso. L’indirizzo resta lo stesso quando riparte su un altro nodo.</span></li>
+            <li><b>Una sola rete interna per tutto il cluster</b><span>Le macchine virtuali su nodi diversi si vedono sulla rete interna, e ognuna esce verso l’esterno dal nodo su cui si trova. Tra i nodi questo traffico non è cifrato.</span></li>
+            <li><b>Una riga di comando</b><span>Il comando <code>caimanos</code> fa quello che fa la console: macchine virtuali, nodi, cluster, reti ed eventi. Risponde in JSON e con codici di uscita su cui uno script può agire, così altri strumenti possono gestire un cluster attraverso di esso.</span></li>
           </ul>
         </div>
         <div>
@@ -244,6 +247,7 @@ footer a:hover { color: var(--text); }
             <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul suo nodo o su un export NFS. Niente snapshot e nessuno storage replicato proprio.</span></li>
             <li><b>Una console grafica</b><span>Ai sistemi ospiti si accede dalla console seriale o dalla rete. Anche a Windows, tramite la console di gestione che offre sulla porta seriale.</span></li>
             <li><b>Importazione dalla console</b><span>La pagina di importazione della console non è ancora collegata. Portare dentro una macchina virtuale è una chiamata all’API, e prima il suo disco va copiato a mano sul nodo.</span></li>
+            <li><b>Una scheda di rete veloce</b><span>Nel nostro laboratorio una macchina virtuale riceve a circa 70 Mbit/s. Il limite è la sua stessa scheda di rete, ancora semplice, e non l’hardware sottostante. Renderla veloce è il lavoro in corso.</span></li>
             <li><b>Misure di prestazioni</b><span>Nessuna pubblicata. Quando ci saranno, saranno misurate su questo codice e riproducibili.</span></li>
           </ul>
         </div>

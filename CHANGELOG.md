@@ -4,6 +4,61 @@ All notable changes to Caimán OS are documented here.
 
 ---
 
+## Unreleased, since 1.4.1
+
+Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
+What follows is on `main` and in no ISO yet.
+
+### The name
+
+- The product is written **Caimanos**: one word, no accent. Programs,
+  paths and variables keep their names (`caiman-api`, `/etc/caiman`,
+  `CAIMAN_*`).
+
+### Cluster and high availability
+
+- Three or more nodes keep one replicated record and carry on when one
+  stops. Every machine is seen and managed from any node.
+- Shared store (NFS): a machine's disk where any node can reach it; a
+  stopped machine moves to another node.
+- A node that dies: its machines on the shared store start again on the
+  other nodes by themselves. 55 s in the lab; about 35 s with the fast
+  timing profile.
+- A record of events, the same from every node. Timing profiles. An
+  address for the cluster that follows its leader. One administrator
+  password and one session for all nodes.
+- Members talk over TLS, each with its own key; a node joins with a token
+  good once. A member put out has its key taken from the record, with
+  retries, and the caller is told if that could not be done.
+
+### Network
+
+- Networks of the site: a machine on a bridge of the site, in a VLAN if
+  wanted, with the same address on whichever node runs it.
+- The internal network is one for the whole cluster: a VXLAN tunnel
+  between the nodes' bridges, the same gateway on every node, the tunnel's
+  port open to members only. New machines get an MTU of 1450.
+- Fixed: the virtio network card looked at its queues before the guest
+  had finished setting them up and could hang the guest's kernel at boot.
+- Removed: the kernel module `caiman_net.ko` and the XDP code around it.
+  It never worked. The figures the documents gave for it were never
+  measured and are gone.
+- Measured for the first time: a machine receives at about 68 Mbit/s in
+  the lab. The cause is known and is the next thing to fix.
+
+### Command line
+
+- `caimanos` (also installed as `caiman`), written again as a client of
+  the API: machines, nodes, cluster, networks, events, logging in,
+  profiles. JSON and YAML answers, bare values for scripts, an exit code
+  for each kind of failure. See `docs/operations/cli.md`.
+
+### Website
+
+- `website/deploy.sh` publishes the site and does nothing else.
+
+---
+
 ## [1.1.0] — 2026-05-01 — Bootable ISO
 
 ### 🐊 First bootable ISO release

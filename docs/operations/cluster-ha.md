@@ -8,6 +8,12 @@ dies start again on the others, and what to expect when things fail.
 > It has not been run on physical servers yet. The times below were measured
 > there.
 
+> The commands in this guide are written as `caiman-api cluster …`, which
+> is how the node's own program offers them. The command line `caimanos`
+> has the same ones (`caimanos cluster status`, `init`, `join`, `token`,
+> `address`, `secure`, `timing`) and works from another machine too. See
+> [cli.md](cli.md).
+
 ## What you need
 
 - Three nodes that can reach each other on the API port (8765). Two is not
