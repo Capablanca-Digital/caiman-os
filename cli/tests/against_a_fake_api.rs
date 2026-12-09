@@ -26,7 +26,7 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
     let path = uri.path_and_query().map(|p| p.to_string()).unwrap_or_default();
     fake.asked.lock().unwrap().push((method.to_string(), path.clone(), token.clone(), body.clone()));
     let vms = json!([
-        { "id": "vm-aaa", "name": "web", "status": "ACTIVE", "ip": "10.101.0.2", "cpus": 2, "memMib": 2048, "node": "nodo-1", "storage": "shared" },
+        { "id": "vm-aaa", "name": "web", "status": "ACTIVE", "ip": "10.101.0.2", "cpus": 2, "memMib": 2048, "node": "http://10.100.0.43:8765", "storage": "shared" },
         { "id": "vm-bbb", "name": "db", "status": "SHUTOFF", "ip": "10.101.0.3", "cpus": 1, "memMib": 1024, "node": "nodo-2" },
         { "id": "vm-ccc", "name": "twin", "status": "ACTIVE" },
         { "id": "vm-ddd", "name": "twin", "status": "ACTIVE" },
@@ -57,9 +57,14 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         ("GET", "/api/vms/vm-aaa/console") => Json(json!(["one", "two", "three"])).into_response(),
         ("GET", "/api/cluster/members") if !fake.clustered => Json(json!({ "clustered": false })).into_response(),
         ("GET", "/api/cluster/members") => Json(json!({ "clustered": true, "status": { "id": 1, "has_quorum": true, "members": [
-            { "id": 1, "name": "nodo-1", "addr": "http://10.100.0.43:8765", "leader": true, "voter": true, "responding": true },
-            { "id": 2, "name": "nodo-2", "addr": "http://10.100.0.44:8765", "leader": false, "voter": true, "responding": false },
+            { "id": 1, "addr": "http://10.100.0.43:8765", "leader": true, "voter": true, "responding": true },
+            { "id": 2, "addr": "http://10.100.0.44:8765", "leader": false, "voter": true, "responding": false },
         ] } })).into_response(),
+        ("GET", "/api/cluster/overlay") => Json(json!({ "on": true, "nodes": [
+            { "id": 1, "name": "nodo-1", "overlay": { "state": "up", "address": "10.100.0.43" } },
+            { "id": 2, "name": "nodo-2", "overlay": { "state": "up", "address": "10.100.0.44" } },
+        ] })).into_response(),
+        ("GET", "/api/nodes") => Json(json!([{ "hostname": "nodo-1", "status": "HEALTHY", "cpuCores": 4 }])).into_response(),
         ("GET", "/api/cluster/token") => Json(json!({ "joinToken": "caiman1.abc.def@10.100.0.43:8766", "goodFor": "one node, within the hour" })).into_response(),
         ("PUT", "/api/cluster/timing") => Json(json!({ "profile": body["profile"] })).into_response(),
         ("GET", "/api/networks") => Json(json!({ "bridge": "vmbr0", "networks": [{ "name": "lab", "vlan": null, "cidr": "10.100.0.0/24", "machines": 1, "nodes": ["nodo-1", "nodo-2"] }] })).into_response(),
@@ -134,8 +139,13 @@ fn machines_are_listed_for_people_and_for_programs() {
     assert!(table.out.lines().next().unwrap().starts_with(" ID"), "{}", table.out);
     assert!(table.out.contains("vm-aaa") && table.out.contains("nodo-1") && table.out.contains("2048"));
 
+    // A program gets what the API said, the node by its address included.
     let json: Value = serde_json::from_str(&lab.run(&["vm", "list", "-o", "json"]).out).unwrap();
     assert_eq!(json.as_array().unwrap().len(), 4);
+    assert_eq!(json[0]["node"], "http://10.100.0.43:8765");
+    assert!(!table.out.contains("http://"), "{}", table.out);
+    let nodes = lab.run(&["node", "list"]);
+    assert!(nodes.out.contains("nodo-1") && nodes.out.contains("10.100.0.43"), "{}", nodes.out);
 
     // What a shell script wants: the ids, one a line, and nothing else.
     assert_eq!(lab.run(&["vm", "list", "-o", "value", "-c", "id"]).out, "vm-aaa\nvm-bbb\nvm-ccc\nvm-ddd\n");
@@ -212,12 +222,14 @@ fn the_exit_code_says_what_kind_of_trouble_it_was() {
 #[test]
 fn with_no_token_one_is_asked_for_and_a_given_one_is_used_as_it_is() {
     let lab = Lab::new(true);
-    lab.run(&["vm", "list"]);
+    lab.run(&["vm", "list", "-o", "json"]);
     assert_eq!(lab.asked()[0].2, "handed-out");
-    lab.run_with(&["vm", "list"], None, &[("CAIMANOS_TOKEN", "from-the-cmp")]);
+    lab.run_with(&["vm", "list", "-o", "json"], None, &[("CAIMANOS_TOKEN", "from-the-cmp")]);
     assert_eq!(lab.asked()[1].2, "from-the-cmp");
-    lab.run(&["vm", "list", "--token", "on-the-line"]);
+    lab.run(&["vm", "list", "-o", "json", "--token", "on-the-line"]);
     assert_eq!(lab.asked()[2].2, "on-the-line");
+    // And a program is answered with one question to the API, not two.
+    assert_eq!(lab.asked().len(), 3);
 }
 
 #[test]
@@ -294,6 +306,7 @@ fn networks_events_logs_and_ping() {
     let events = lab.run(&["events"]);
     let (first, second) = (events.out.find("stopped responding").unwrap(), events.out.find("Running again").unwrap());
     assert!(first < second, "{}", events.out);
+    assert!(events.out.contains("2026-12-07 14:12:32 "), "{}", events.out);
     lab.run(&["vm", "history", "web", "-n", "5"]);
     assert_eq!(lab.asked().last().unwrap().1, "/api/events?limit=5&vm=vm-aaa");
 

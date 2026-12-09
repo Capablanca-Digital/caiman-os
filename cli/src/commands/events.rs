@@ -35,7 +35,15 @@ async fn fetch(run: &mut Run, vm: Option<&str>, limit: usize) -> Done<(Value, Ve
 }
 
 pub async fn show(run: &mut Run, vm: Option<&str>, limit: usize) -> Done {
-    let (answer, rows) = fetch(run, vm, limit).await?;
+    let (answer, mut rows) = fetch(run, vm, limit).await?;
+    if run.out.format == Format::Table {
+        // To the second, which is what a person reads: 2026-12-07 14:29:01
+        for row in &mut rows {
+            if let Some(short) = row["at"].as_str().and_then(|at| at.get(..19)).map(|at| at.replace('T', " ")) {
+                row["at"] = serde_json::json!(short);
+            }
+        }
+    }
     run.out.rows(&answer, &rows, LIST);
     Ok(())
 }

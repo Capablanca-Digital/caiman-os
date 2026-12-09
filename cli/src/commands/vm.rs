@@ -206,12 +206,19 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
     match command {
         Vm::List => {
             let all = run.api.get("/api/vms").await?;
-            let rows = all.as_array().cloned().unwrap_or_default();
+            let mut rows = all.as_array().cloned().unwrap_or_default();
+            by_node_name(run, &mut rows).await;
             run.out.rows(&all, &rows, LIST);
         }
         Vm::Show { vm } => {
             let vm = find(run, &vm).await?;
-            run.out.one(&vm, ONE);
+            let mut shown = vec![vm.clone()];
+            by_node_name(run, &mut shown).await;
+            if run.out.format == crate::output::Format::Table {
+                run.out.one(&shown[0], ONE);
+            } else {
+                run.out.one(&vm, ONE);
+            }
         }
         Vm::Create(create) => {
             let made = run.api.post("/api/vms", Some(request(&create)?)).await?;
@@ -259,6 +266,20 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
     }
     Ok(())
+}
+
+/// In a table a person reads, the node is its name, not its address.
+async fn by_node_name(run: &mut Run, rows: &mut [Value]) {
+    if run.out.format != crate::output::Format::Table || rows.iter().all(|vm| vm["node"].as_str().is_none_or(|n| !n.contains("://"))) {
+        return;
+    }
+    let (_, by_address) = super::cluster::names(run).await;
+    for vm in rows {
+        let name = vm["node"].as_str().and_then(|url| by_address.get(super::cluster::host_of(url))).cloned();
+        if let Some(name) = name {
+            vm["node"] = json!(name);
+        }
+    }
 }
 
 async fn act(run: &mut Run, vm: &str, action: &str, done: &str) -> Done {

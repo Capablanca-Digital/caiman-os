@@ -100,6 +100,30 @@ pub enum Timing {
     Set { profile: String },
 }
 
+/// The members' names by id and by address, as far as the API can tell.
+/// Only for showing: a missing name is no reason to fail a command.
+pub async fn names(run: &mut Run) -> (std::collections::HashMap<u64, String>, std::collections::HashMap<String, String>) {
+    let (mut by_id, mut by_address) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+    if let Ok(answer) = run.api.get("/api/cluster/overlay").await {
+        for node in answer["nodes"].as_array().into_iter().flatten() {
+            let Some(name) = node["name"].as_str().filter(|n| !n.is_empty()) else { continue };
+            if let Some(id) = node["id"].as_u64() {
+                by_id.insert(id, name.to_string());
+            }
+            if let Some(address) = node["overlay"]["address"].as_str() {
+                by_address.insert(address.to_string(), name.to_string());
+            }
+        }
+    }
+    (by_id, by_address)
+}
+
+/// The host in `http://10.0.0.7:8765`.
+pub fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', ':']).next().unwrap_or(rest)
+}
+
 fn must_be_clustered(answer: &Value) -> Done {
     if answer["clustered"] == false {
         return Err(Fail::new(fail::NOT_NOW, "this node is not in a cluster (see: caimanos cluster init)"));
@@ -113,7 +137,15 @@ pub async fn run(run: &mut Run, command: Cluster) -> Done {
             let answer = run.api.get("/api/cluster/members").await?;
             must_be_clustered(&answer)?;
             let status = &answer["status"];
-            let members = status["members"].as_array().cloned().unwrap_or_default();
+            let mut members = status["members"].as_array().cloned().unwrap_or_default();
+            if run.out.format == Format::Table {
+                let (by_id, _) = names(run).await;
+                for member in &mut members {
+                    if let (true, Some(name)) = (member["name"].is_null(), member["id"].as_u64().and_then(|id| by_id.get(&id))) {
+                        member["name"] = json!(name);
+                    }
+                }
+            }
             let quorum = [&status["hasQuorum"], &status["has_quorum"]].into_iter().find(|v| !v.is_null()).and_then(Value::as_bool);
             let silent = members.iter().filter(|m| m["responding"] == false).count();
             run.out.say(match (quorum, silent) {
@@ -222,7 +254,16 @@ fn show_token(run: &mut Run, answer: &Value) {
 
 pub async fn node(run: &mut Run, command: Node) -> Done {
     let all = run.api.get("/api/nodes").await?;
-    let rows = all.as_array().cloned().unwrap_or_default();
+    let mut rows = all.as_array().cloned().unwrap_or_default();
+    if run.out.format == Format::Table && rows.iter().any(|n| n["addr"].is_null() && n["address"].is_null()) {
+        let (_, by_address) = names(run).await;
+        for node in &mut rows {
+            let name = [&node["name"], &node["hostname"]].into_iter().find_map(|v| v.as_str()).unwrap_or_default().to_string();
+            if let Some((address, _)) = by_address.iter().find(|(_, n)| **n == name) {
+                node["address"] = json!(address);
+            }
+        }
+    }
     match command {
         Node::List => run.out.rows(&all, &rows, NODES),
         Node::Show { node } => {
