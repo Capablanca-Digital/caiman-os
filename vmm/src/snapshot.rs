@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, ensure, Context, Result};
-use kvm_bindings::{kvm_irqchip, kvm_msr_entry, Msrs, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE};
+use kvm_bindings::{kvm_irqchip, kvm_msr_entry, Msrs, KVM_CLOCK_REALTIME, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE};
 use kvm_ioctls::{VcpuFd, VmFd};
 use serde_json::{json, Value};
 
@@ -192,7 +192,10 @@ const CHIPS: [(&str, u32); 3] = [("pic_master", KVM_IRQCHIP_PIC_MASTER), ("pic_s
 pub fn save_machine(vm: &VmFd) -> Result<Value> {
     let mut saved = serde_json::Map::new();
     let mut clock = vm.get_clock().map_err(|e| anyhow::anyhow!("reading the machine's clock: {e}"))?;
-    clock.flags = 0; // what KVM reported about itself is not something to set back
+    // Of what KVM says about the clock, one thing is kept: the time on the
+    // wall at which it was read, when KVM gives it. With that, whoever
+    // restores can let the guest's clock make up the time it was away.
+    clock.flags &= KVM_CLOCK_REALTIME;
     saved.insert("clock".into(), hex_of(&clock));
     saved.insert("pit".into(), hex_of(&vm.get_pit2().map_err(|e| anyhow::anyhow!("reading the timer: {e}"))?));
     for (name, id) in CHIPS {
@@ -209,7 +212,16 @@ pub fn restore_machine(vm: &VmFd, saved: &Value) -> Result<()> {
         vm.set_irqchip(&chip).map_err(|e| anyhow::anyhow!("restoring the interrupt controller {name}: {e}"))?;
     }
     vm.set_pit2(&from_hex(&saved["pit"], "timer")?).map_err(|e| anyhow::anyhow!("restoring the timer: {e}"))?;
-    vm.set_clock(&from_hex(&saved["clock"], "clock")?).map_err(|e| anyhow::anyhow!("restoring the machine's clock: {e}"))?;
+    // With the time on the wall at saving, KVM moves the guest's clock on
+    // by however long it has been since: the guest comes back to the right
+    // time instead of to the moment it was saved. It takes the two hosts'
+    // clocks to agree, as it does for anything else between nodes. A
+    // kernel too old to know of this is given the clock as it was.
+    let mut clock: kvm_bindings::kvm_clock_data = from_hex(&saved["clock"], "clock")?;
+    if vm.set_clock(&clock).is_err() {
+        clock.flags = 0;
+        vm.set_clock(&clock).map_err(|e| anyhow::anyhow!("restoring the machine's clock: {e}"))?;
+    }
     Ok(())
 }
 

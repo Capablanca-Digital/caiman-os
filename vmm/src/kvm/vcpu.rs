@@ -195,7 +195,7 @@ impl Halt {
     }
 }
 
-pub struct Vcpu { id: u64, fd: VcpuFd, run: KvmRunPtr }
+pub struct Vcpu { id: u64, fd: VcpuFd, run: KvmRunPtr, resumed: bool }
 
 impl Vcpu {
     /// `saved`: the state of this vCPU in a saved machine, to go on from
@@ -217,13 +217,18 @@ impl Vcpu {
             }
             None => {}
         }
-        Ok(Self { id, fd, run })
+        Ok(Self { id, fd, run, resumed: saved.is_some() })
     }
     pub fn run(mut self, serial: Arc<Mutex<Serial>>, vnet: Arc<Mutex<NetState>>, vblk: Option<Arc<Mutex<BlkState>>>, blk_kick: Option<EventFd>, pci: Arc<Mutex<PciHostBridge>>, plat: Arc<Platform>, halt: Arc<Halt>) -> JoinHandle<()> {
         thread::Builder::new()
             .name(format!("vcpu-{}", self.id))
             .spawn(move || {
                 halt.enlist();
+                if self.resumed {
+                    // The guest was away and its clock has moved on: tell it,
+                    // so its watchdogs do not take the gap for a hang.
+                    let _ = self.fd.kvmclock_ctrl();
+                }
                 run_loop(self.id, &mut self.fd, &self.run, serial, vnet, vblk, blk_kick, pci, Arc::clone(&plat), &halt);
                 plat.notify(VmEvent::VcpuExit(self.id));
             })
