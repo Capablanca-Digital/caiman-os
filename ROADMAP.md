@@ -262,10 +262,13 @@ not on the critical path:
 - **Micro-segmentation enforcement**: eBPF on each machine's interface,
   loaded by the API. There is no kernel module: the skeleton of one
   (`caiman_net.ko`) never worked and was removed.
-- **Network speed of a machine**. Measured in the lab on 2026-12-09: a
-  VM receives at about 68 Mbit/s, because the virtio card hands over one
-  received frame per pass and then sleeps 100 µs. Next: make the card
-  event-driven and measure again; then `vhost-net` if it is still needed.
+- **Network speed of a machine**. The virtio card handed over one
+  received frame per pass and then slept 100 µs: 68 Mbit/s received,
+  whatever the hardware. It now wakes on events and works in batches: in
+  the lab 2.5 to 4.4 Gbit/s inside a node, about 400 Mbit/s between nodes
+  through the tunnel. Next, in this order: offloads for the guest
+  (checksum, segmentation, merged buffers), which is what the tunnel
+  lacks; then `vhost-net`; and figures from physical servers.
 - **Tokens for programs**. A token lasts 24 hours and the only credential
   is the administrator password. A tool that manages a cluster from
   outside needs long-lived tokens or accounts with limited rights.

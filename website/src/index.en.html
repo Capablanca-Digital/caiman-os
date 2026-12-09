@@ -247,7 +247,7 @@ footer a:hover { color: var(--text); }
             <li><b>Storage beyond a file</b><span>Each virtual machine has one disk, a file on its node or on an NFS export. No snapshots, and no replicated storage of its own.</span></li>
             <li><b>A graphical console</b><span>Guests are reached over the serial console or the network. Windows too, through the management console it offers on the serial port.</span></li>
             <li><b>Import from the console</b><span>The import page of the console is not connected yet. Bringing a virtual machine in is one call to the API, and its disk has to be copied to the node by hand first.</span></li>
-            <li><b>A fast network card</b><span>In our lab a virtual machine receives at about 70 Mbit/s. The limit is its own network card, still a simple one, and not the hardware underneath. Making it fast is the work in hand.</span></li>
+            <li><b>Network figures from real hardware</b><span>In our lab, where the nodes are themselves virtual machines, a virtual machine receives at several gigabits per second inside its node and at about 400 Mbit/s from another node. Nothing has been measured on physical servers yet.</span></li>
             <li><b>Benchmarks</b><span>None published. When there are, they will be measured on this code and reproducible.</span></li>
           </ul>
         </div>

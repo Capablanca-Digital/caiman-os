@@ -111,6 +111,39 @@ members come and go. There is nothing to set up.
 `GET /api/cluster/overlay` and the Networks page say which nodes the
 network reaches, and why not for one that it does not.
 
+## Speed and latency
+
+Measured in a lab where the nodes are themselves virtual machines, on
+2026-12-09, with `iperf3` and 300 pings per case. These are not figures
+for physical servers; they are what the same lab gave before and after
+the network card of the monitor was changed to wake on events.
+
+| | received before | received after | ping before | ping after |
+|---|---|---|---|---|
+| node to node | 70 Mbit/s | 890 to 4,100 Mbit/s | 0.47 ms | 0.14 ms |
+| machine to its node | 68 Mbit/s | 4,400 Mbit/s | 0.20 ms | 0.14 ms |
+| two machines on a node | 67 Mbit/s | 2,500 Mbit/s | 0.54 ms | 0.28 ms |
+| two machines on different nodes | 63 Mbit/s | 400 Mbit/s | 0.96 ms | 0.46 ms |
+
+The "ping after" column is with the host's processors kept from sleeping
+deeply. Left alone they give 0.25 ms and 0.54 ms for the two middle rows:
+an idle machine's network card now sleeps until there is something to do,
+the processor under it goes into a power-saving state, and coming out of
+that state costs about a tenth of a millisecond per wake-up.
+
+**If you need the lowest latency when idle** and accept the power it
+costs, keep the node's processors out of deep sleep states. Any one of:
+
+- the kernel parameter `processor.max_cstate=1` (or `intel_idle.max_cstate=1`);
+- a `tuned` profile such as `network-latency`;
+- a program that holds `/dev/cpu_dma_latency` open with the value 0.
+
+Under load it makes no difference: busy processors do not sleep.
+
+What limits speed now: the card offers the guest no offloads, so every
+packet is handled one at a time (this is what holds the tunnel at about
+400 Mbit/s), and each batch still wakes a thread of the monitor.
+
 ## Limits
 
 - One network card per machine.

@@ -247,7 +247,7 @@ footer a:hover { color: var(--text); }
             <li><b>Storage oltre il singolo file</b><span>Ogni macchina virtuale ha un solo disco, un file sul suo nodo o su un export NFS. Niente snapshot e nessuno storage replicato proprio.</span></li>
             <li><b>Una console grafica</b><span>Ai sistemi ospiti si accede dalla console seriale o dalla rete. Anche a Windows, tramite la console di gestione che offre sulla porta seriale.</span></li>
             <li><b>Importazione dalla console</b><span>La pagina di importazione della console non è ancora collegata. Portare dentro una macchina virtuale è una chiamata all’API, e prima il suo disco va copiato a mano sul nodo.</span></li>
-            <li><b>Una scheda di rete veloce</b><span>Nel nostro laboratorio una macchina virtuale riceve a circa 70 Mbit/s. Il limite è la sua stessa scheda di rete, ancora semplice, e non l’hardware sottostante. Renderla veloce è il lavoro in corso.</span></li>
+            <li><b>Misure di rete su hardware reale</b><span>Nel nostro laboratorio, dove i nodi sono a loro volta macchine virtuali, una macchina virtuale riceve a diversi gigabit al secondo dentro il suo nodo e a circa 400 Mbit/s da un altro nodo. Su server fisici non è ancora stato misurato nulla.</span></li>
             <li><b>Misure di prestazioni</b><span>Nessuna pubblicata. Quando ci saranno, saranno misurate su questo codice e riproducibili.</span></li>
           </ul>
         </div>
