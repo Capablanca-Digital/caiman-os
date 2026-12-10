@@ -754,6 +754,12 @@ async fn run(args: Args) -> Result<VmEnd> {
     }
 
     if arrival.is_some() {
+        if e1000.is_none() {
+            virtio::net::tell_presence();
+            if let Ok(kick) = vnet.state.lock().unwrap().kick() {
+                let _ = kick.write(1);
+            }
+        }
         halt.go();
     }
 

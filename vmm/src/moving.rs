@@ -129,7 +129,7 @@ enum Next {
 /// `best` is the least that has been left so far and `stalled` the rounds
 /// in a row that did not clearly improve on it; both are kept up here.
 fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stalled: &mut u32, options: &Options) -> Next {
-    if would_stop_ms <= options.downtime_ms {
+    if would_stop_ms <= options.aim_ms.min(options.downtime_ms) {
         return Next::Stop;
     }
     if pending < *best / 10 * 9 {
@@ -138,7 +138,15 @@ fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stall
         *stalled += 1;
     }
     if round > ROUNDS_MAX || *stalled >= STALLED_AFTER {
-        return if options.allow_stop { Next::StopAnyway } else { Next::GiveUp };
+        // As small as it is going to get. Good enough if it is within
+        // what was allowed, though it is not what was aimed for.
+        return if would_stop_ms <= options.downtime_ms {
+            Next::Stop
+        } else if options.allow_stop {
+            Next::StopAnyway
+        } else {
+            Next::GiveUp
+        };
     }
     Next::Again
 }
@@ -375,8 +383,11 @@ pub struct Options {
     pub verify: bool,
     /// Wait for `commit` or `abort` once the receiver is ready.
     pub hold: bool,
-    /// The longest the machine should be stopped, in milliseconds.
+    /// The longest the machine may be stopped, in milliseconds.
     pub downtime_ms: u64,
+    /// What is aimed for: rounds go on while they keep getting what is
+    /// left clearly smaller, down to this. Never more than `downtime_ms`.
+    pub aim_ms: u64,
     /// Finish even if that means stopping for longer.
     pub allow_stop: bool,
 }
@@ -579,6 +590,12 @@ fn copy_and_hand_over(
         round += 1;
     }
 
+    // What the guest has written to its disk goes to the disk itself now,
+    // while it still runs: after the stop only the last of it is left.
+    if let Some(disk) = &machine.disk {
+        disk.sync()?;
+    }
+
     // The stop. From here until the receiver is told to go, an error
     // means this machine goes on (see `send`).
     let stop = Instant::now();
@@ -706,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_machine_that_keeps_writing_is_left_where_it_is_unless_told_to_finish() {
-        let strict = Options { downtime_ms: 300, ..Default::default() };
+        let strict = Options { downtime_ms: 300, aim_ms: 300, ..Default::default() };
         let (mut best, mut stalled) = (u64::MAX, 0);
         // Getting smaller: go on. Small enough: stop.
         assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
@@ -727,9 +744,23 @@ mod tests {
         assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &strict), Next::GiveUp);
 
         // Told to finish whatever it takes, it stops there instead.
-        let lenient = Options { downtime_ms: 300, allow_stop: true, ..Default::default() };
+        let lenient = Options { downtime_ms: 300, aim_ms: 300, allow_stop: true, ..Default::default() };
         let (mut best, mut stalled) = (30_000, STALLED_AFTER - 1);
         assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &lenient), Next::StopAnyway);
+
+        // Aiming lower than what is allowed: rounds go on past the limit
+        // while they help, and when they stop helping what is within the
+        // limit is taken, though the aim was not reached.
+        let keen = Options { downtime_ms: 300, aim_ms: 20, ..Default::default() };
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(5_000, 200, 1, &mut best, &mut stalled, &keen), Next::Again);
+        assert_eq!(what_next(400, 15, 2, &mut best, &mut stalled, &keen), Next::Stop);
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(5_000, 200, 1, &mut best, &mut stalled, &keen), Next::Again);
+        for round in 2..=4 {
+            assert_eq!(what_next(5_000, 200, round, &mut best, &mut stalled, &keen), Next::Again);
+        }
+        assert_eq!(what_next(5_000, 200, 5, &mut best, &mut stalled, &keen), Next::Stop);
 
         // And a machine that improves a little for ever is not followed for ever.
         let (mut best, mut stalled) = (u64::MAX, 0);

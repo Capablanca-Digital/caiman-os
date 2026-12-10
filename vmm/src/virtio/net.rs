@@ -256,6 +256,36 @@ impl VirtioNet {
     }
 }
 
+/// How many more times the machine's presence is to be told to the network.
+static TELL_PRESENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A machine that has just come from another node says where it is, as
+/// if it had spoken itself: a frame with its address, to everyone, out of
+/// its own card. The bridge it is plugged into learns the port, the
+/// switches and the other nodes learn the way, and what is sent to it
+/// stops going to where it was. Said a few times, a tenth of a second
+/// apart, in case one is lost. A machine that says nothing of its own
+/// would otherwise not be found until it did.
+pub fn tell_presence() {
+    TELL_PRESENCE.store(4, std::sync::atomic::Ordering::Release);
+}
+
+/// A reverse-ARP request from `mac` to everyone: it asks for nothing
+/// anyone will answer, and every bridge that sees it notes where it came from.
+fn presence_frame(mac: [u8; 6]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(60);
+    f.extend_from_slice(&[0xff; 6]);
+    f.extend_from_slice(&mac);
+    f.extend_from_slice(&[0x80, 0x35]);
+    f.extend_from_slice(&[0x00, 0x01, 0x08, 0x00, 6, 4, 0x00, 0x03]);
+    f.extend_from_slice(&mac);
+    f.extend_from_slice(&[0; 4]);
+    f.extend_from_slice(&mac);
+    f.extend_from_slice(&[0; 4]);
+    f.resize(60, 0);
+    f
+}
+
 /// virtio-net header for VIRTIO_F_VERSION_1 without offloads: all zeros.
 const NET_HDR_LEN: usize = 12;
 
@@ -368,6 +398,7 @@ fn dataplane_loop(
     let mut rx_buf = vec![0u8; FRAME_MAX];
     let mut tx_buf = vec![0u8; FRAME_MAX];
     let gate = crate::snapshot::gate();
+    let mut told_at = std::time::Instant::now();
 
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
 
@@ -390,6 +421,18 @@ fn dataplane_loop(
         // Whatever notifications came are taken now, before looking: one
         // that comes after this is seen by the next sleep.
         let _ = kick.read();
+
+        {
+            use std::sync::atomic::Ordering::AcqRel;
+            let left = TELL_PRESENCE.load(std::sync::atomic::Ordering::Acquire);
+            // The first at once; the rest no closer than 80 ms apart.
+            if left > 0 && (left == 4 || told_at.elapsed() >= std::time::Duration::from_millis(80)) {
+                let mac = state.lock().unwrap().mac;
+                let _ = tap.send(&presence_frame(mac));
+                told_at = std::time::Instant::now();
+                let _ = TELL_PRESENCE.compare_exchange(left, left - 1, AcqRel, std::sync::atomic::Ordering::Acquire);
+            }
+        }
 
         let (interrupt, more, frames_wanted) = {
             let mut st = state.lock().unwrap();
@@ -556,6 +599,16 @@ mod tests {
         }
         assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, 3, |_| {}), 3);
         assert!(g.st.queues[1].has_avail(&g.mem));
+    }
+
+    #[test]
+    fn the_presence_frame_comes_from_the_machine_and_goes_to_everyone() {
+        let mac = [0x02, 0xca, 0xbc, 0xcb, 0xe6, 0x35];
+        let f = presence_frame(mac);
+        assert_eq!(f.len(), 60);
+        assert_eq!(&f[..6], &[0xff; 6]);
+        assert_eq!(&f[6..12], &mac);
+        assert_eq!(&f[12..14], &[0x80, 0x35]);
     }
 
     #[test]
