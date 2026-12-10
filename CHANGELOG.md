@@ -88,6 +88,21 @@ What follows is on `main` and in no ISO yet.
   every machine has one Actions menu. What cannot be done yet (moving a
   running machine, snapshots) is in the menu and says so.
 
+### Where machines go
+
+- A machine made without naming a node goes to the node that is left
+  with most room once it has it, by the memory and processors every
+  running machine was given, not by what they use this minute. So do
+  the machines of a node that is lost, which went to whoever had fewest
+  machines; one that fits on no node is not started, and Activity says
+  what it needs and what each node has left.
+- Images can be kept on the shared store, where every node finds them
+  (`caimanos image list`, `caimanos image share NAME`). A machine made
+  from one of those can go on any node; one made from an image only a
+  node has is made on that node.
+- `GET /api/cluster/placement` shows what each node has, what its
+  machines were given and what is left.
+
 ### Cluster and high availability
 
 - Three or more nodes keep one replicated record and carry on when one

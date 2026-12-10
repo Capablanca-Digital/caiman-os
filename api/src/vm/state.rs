@@ -264,7 +264,8 @@ impl VmState {
     pub fn create_disk_in(dir: &Path, base_image: &str) -> Result<String> {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let disk_path = dir.join("disk.img");
-        let base = PathBuf::from(BASE_IMAGES_DIR).join(base_image);
+        // The one on the shared store, if the cluster has it there.
+        let base = crate::images::file_of(base_image);
 
         // Try reflink (CoW) first, fall back to copy
         let status = std::process::Command::new("cp")

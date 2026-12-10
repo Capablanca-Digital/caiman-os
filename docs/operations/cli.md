@@ -130,7 +130,7 @@ API's defaults.
 |---|---|
 | `--cpus N` | Default 1 |
 | `--memory SIZE` | `1024` (MiB), `512M`, `4G`. Default 1024 |
-| `--image FILE` | The base image, by its file name in the node's image store (`/var/lib/caiman/base-images`) |
+| `--image FILE` | The base image, by its file name: one on the shared store (`caimanos image list`), or in the node's own image store (`/var/lib/caiman/base-images`) |
 | `--firmware` | Boot through UEFI from the image's own disk. What a cloud image such as Debian's needs |
 | `--disk GIB` | Grow the disk to this size |
 | `--network NAME` | A named network of the site. Without it, the internal network |
@@ -141,6 +141,20 @@ API's defaults.
 | `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
 | `--nested` | Let the machine run virtual machines of its own |
 | `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
+
+**Where a new machine goes.** With `--node`, there. Without it, in a
+cluster, on the node that is left with most room once it has the
+machine, counting the memory and processors every running machine was
+given. That needs the machine's disk to go to the shared store and its
+image to be there too, so that any node can make it:
+
+    caimanos image list                       # what is shared, and what only this node has
+    caimanos image share debian-12.img        # copy one of this node's to the shared store
+
+A machine made from an image only one node has is made on that node,
+and its history says so. If it fits on no node the command says what
+each node has left; `--node` makes it there all the same.
+
 
 **Start, stop, delete.**
 
