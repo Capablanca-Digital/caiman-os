@@ -363,7 +363,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if timing && moved["timeline"].is_object() {
                 let t = &moved["timeline"];
                 run.out.say(format!("  last pages sent with the machine stopped: {}; its state: {} bytes", t["lastPages"], t["stateBytes"]));
-                for (who, title) in [("sender", "the monitor that had it"), ("receiver", "the monitor that took it"), ("api", "this node's API")] {
+                for (who, title) in [("sender", "the monitor that had it"), ("receiver", "the monitor that took it"), ("api", "this node's API"), ("before", "before the stop")] {
                     let steps: Vec<String> = t[who].as_array().into_iter().flatten().map(|s| format!("{} {:.1} ms", s[0].as_str().unwrap_or("?"), s[1].as_f64().unwrap_or(0.0) / 1000.0)).collect();
                     run.out.say(format!("  {title}: {}", steps.join(", ")));
                 }
