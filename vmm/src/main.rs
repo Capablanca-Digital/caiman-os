@@ -18,6 +18,7 @@ mod kvm;
 mod seed;
 mod smbios;
 mod snapshot;
+mod moving;
 mod virtio;
 
 use device::serial::Serial;
@@ -119,6 +120,13 @@ struct Args {
     /// was saved: same memory, vCPUs, disks and cards.
     #[arg(long)]
     restore: Option<std::path::PathBuf>,
+
+    /// Wait on this Unix socket for a running machine to be moved here
+    /// from another monitor (its `migrate` order), and go on as that
+    /// machine. Every other option must be what that machine was started
+    /// with. See `moving.rs`.
+    #[arg(long, conflicts_with = "restore")]
+    incoming: Option<std::path::PathBuf>,
 }
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
@@ -215,16 +223,18 @@ extern "C" fn forward_signal(signal: libc::c_int) {
 /// that died with SIGKILL partway through the exec, depending on timing,
 /// with vCPU and device threads still alive. Here the worker ends like any
 /// other process and nothing of it is carried over.
-/// The command line without `--restore <file>` (or `--restore=<file>`).
+/// The command line without `--restore <file>` or `--incoming <socket>`
+/// (or their `=` forms): a guest that resets starts afresh, it does not
+/// go back to the moment it was saved or wait to arrive again.
 fn without_restore(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let mut kept = Vec::new();
     let mut skip_next = false;
     for arg in args {
         if skip_next {
             skip_next = false;
-        } else if arg == "--restore" {
+        } else if arg == "--restore" || arg == "--incoming" {
             skip_next = true;
-        } else if !arg.to_string_lossy().starts_with("--restore=") {
+        } else if !arg.to_string_lossy().starts_with("--restore=") && !arg.to_string_lossy().starts_with("--incoming=") {
             kept.push(arg);
         }
     }
@@ -378,7 +388,7 @@ fn main() -> Result<()> {
 /// The image is opened for writing although nothing is written through this
 /// handle: on NFS an exclusive lock is only granted on a file open for
 /// writing, and a shared store is where two nodes could reach one image.
-fn lock_disk(path: &str) -> Result<std::fs::File> {
+pub(crate) fn lock_disk(path: &str) -> Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let file = std::fs::OpenOptions::new().read(true).write(true).open(path)
         .with_context(|| format!("opening disk {path}"))?;
@@ -395,8 +405,10 @@ fn lock_disk(path: &str) -> Result<std::fs::File> {
 async fn run(args: Args) -> Result<VmEnd> {
     // Before anything is built: a second VM on the same image must not get
     // as far as touching it.
-    let _disk_lock = match &args.disk {
-        Some(path) => Some(lock_disk(path)?),
+    // A machine that is to arrive from another monitor finds its disk
+    // held by that one, which lets go when it hands the machine over.
+    let disk_hold = match &args.disk {
+        Some(path) => Some(Arc::new(control::DiskHold::new(path, args.incoming.is_none())?)),
         None => None,
     };
 
@@ -406,7 +418,7 @@ async fn run(args: Args) -> Result<VmEnd> {
 
     // Going on from a saved machine: the devices' workers start below and
     // must leave the queues alone until everything is back in place.
-    if args.restore.is_some() {
+    if args.restore.is_some() || args.incoming.is_some() {
         snapshot::freeze();
     }
 
@@ -542,7 +554,11 @@ async fn run(args: Args) -> Result<VmEnd> {
             let image = seed::build_from_dir(std::path::Path::new(dir))?;
             let _ = std::fs::create_dir_all("/var/run/caiman");
             let path = format!("/var/run/caiman/{}-seed.img", args.vm_id);
-            std::fs::write(&path, image).with_context(|| format!("writing {path}"))?;
+            // Under another name and moved into place: a monitor this
+            // machine is arriving from still reads the image it made.
+            let draft = format!("{path}.{}", std::process::id());
+            std::fs::write(&draft, image).with_context(|| format!("writing {draft}"))?;
+            std::fs::rename(&draft, &path).with_context(|| format!("writing {path}"))?;
             let blk = VirtioBlk::new(&path, true)?;
             let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
             blk.register_irq_pci(vm.vm_fd(), gsi)?;
@@ -592,6 +608,8 @@ async fn run(args: Args) -> Result<VmEnd> {
         } else {
             None
         },
+        disk: disk_hold.clone(),
+        moving: Mutex::new(None),
     });
     // A saved machine: its memory replaces what the start loaded, and its
     // state goes into the machine just built. The vCPUs take theirs below.
@@ -603,6 +621,31 @@ async fn run(args: Args) -> Result<VmEnd> {
             Some(state)
         }
         None => None,
+    };
+    // Or a machine that arrives from another monitor: the same, with its
+    // memory and state coming over a socket while it still runs there.
+    let mut arrival = None;
+    let saved = match &args.incoming {
+        Some(path) => {
+            let mut arrived = moving::receive(path, &mem, args.cpus, args.mem_mib)?;
+            let taken = (|| {
+                if let Some(disk) = &disk_hold {
+                    disk.take().context("the sender has not let go of the disk")?;
+                }
+                snapshot::note_time_away(&arrived.state);
+                machine.restore(&arrived.state).context("taking the state of the machine that arrived")
+            })();
+            if let Err(e) = taken {
+                arrived.refuse(&format!("{e:#}"));
+                return Err(e);
+            }
+            let state = arrived.state.take();
+            arrival = Some(arrived);
+            // Its vCPUs wait where they would begin until the sender says go.
+            halt.hold();
+            Some(state)
+        }
+        None => saved,
     };
     if let Some(path) = &args.control_sock {
         control::serve(path.clone(), Arc::clone(&machine))?;
@@ -671,6 +714,13 @@ async fn run(args: Args) -> Result<VmEnd> {
         None => vnet.start_dataplane(&args.tap, Arc::clone(&mem))?,
     }
 
+    // A machine that arrived is ready now, and stays as it is until the
+    // sender says to run: until then the sender may still take it back,
+    // and nothing here must have touched the disk or the network.
+    if let Some(arrival) = &mut arrival {
+        arrival.ready()?;
+        info!("the machine that arrived is this monitor's now");
+    }
     if saved.is_some() {
         // Everything is back: the workers may look at the queues again.
         // The driver's notifications and the interrupts that were on
@@ -693,6 +743,10 @@ async fn run(args: Args) -> Result<VmEnd> {
                 let _ = vnet.irqfd.write(1);
             }
         }
+    }
+
+    if arrival.is_some() {
+        halt.go();
     }
 
     // The VM ends at the first of: guest power-off, guest reset, or a vCPU
@@ -783,6 +837,7 @@ mod reset_tests {
         assert_eq!(without_restore(args(&["--disk", "d.img", "--restore", "/x/saved", "--cpus", "2"])), args(&["--disk", "d.img", "--cpus", "2"]));
         assert_eq!(without_restore(args(&["--restore=/x/saved", "--cpus", "2"])), args(&["--cpus", "2"]));
         assert_eq!(without_restore(args(&["--cpus", "2"])), args(&["--cpus", "2"]));
+        assert_eq!(without_restore(args(&["--incoming", "/x/in.sock", "--cpus", "2", "--incoming=/y"])), args(&["--cpus", "2"]));
     }
 
     #[test]
