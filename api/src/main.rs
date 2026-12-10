@@ -630,6 +630,47 @@ async fn move_here(id: &str, to: &str) -> axum::response::Response {
     }
 }
 
+/// Between members, for carrying a running machine from one to another:
+/// what this node can take, the saved machine as it comes, the order to
+/// go on from it, and the order to drop it.
+async fn fit_for_peers(headers: axum::http::HeaderMap) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(registry::fit_here()).into_response()
+}
+
+async fn vm_saved_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, body: axum::body::Body) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::receive_saved(&id, body).await {
+        Ok(came) => Json(came).into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_resume_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::resume_arrived(&id).await {
+        Ok(state) => {
+            events::note(events::Level::Info, Some((&id, &state.name)), "Arrived running from another node, and went on from where it was.");
+            ok(state).into_response()
+        }
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_discard_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    registry::discard_saved(&id).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn vm_move_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum::response::Response {
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
@@ -901,6 +942,10 @@ async fn main() {
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
+            .route("/cluster/fit", get(fit_for_peers))
+            .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))
+            .route("/cluster/vms/:id/resume", post(vm_resume_for_peers))
+            .route("/cluster/vms/:id/discard", post(vm_discard_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 

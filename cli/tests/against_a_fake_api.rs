@@ -56,6 +56,7 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         ("POST", "/api/vms/vm-aaa/pause") | ("POST", "/api/vms/vm-aaa/continue") | ("POST", "/api/vms/vm-aaa/reboot") | ("POST", "/api/vms/vm-aaa/reset") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "ACTIVE" })).into_response(),
         ("GET", "/api/vms/vm-aaa") => Json(json!({ "id": "vm-aaa", "name": "web", "status": "ACTIVE" })).into_response(),
         ("POST", "/api/vms/vm-bbb/start") => refuse(StatusCode::SERVICE_UNAVAILABLE, "the cluster has no majority: nothing can be changed"),
+        ("POST", "/api/vms/vm-aaa/move") => Json(json!({ "id": "vm-aaa", "name": "web", "node": "10.100.0.44", "carried": true, "awayMs": 7420 })).into_response(),
         ("POST", "/api/vms/vm-bbb/move") => refuse(StatusCode::CONFLICT, "db is running; stop it first"),
         ("DELETE", "/api/vms/vm-bbb") => StatusCode::NO_CONTENT.into_response(),
         ("GET", "/api/vms/vm-aaa/console") => Json(json!(["one", "two", "three"])).into_response(),
@@ -203,6 +204,14 @@ fn the_power_commands_ask_for_what_they_say() {
     let waited = lab.run(&["vm", "stop", "web", "--wait", "1"]);
     assert_eq!(waited.code, 6, "{}", waited.err);
     assert!(waited.err.contains("still running"));
+}
+
+#[test]
+fn a_running_machine_moved_says_how_long_it_was_away() {
+    let lab = Lab::new(true);
+    let moved = lab.run(&["vm", "move", "web", "--to", "nodo-2"]);
+    assert_eq!(moved.code, 0, "{}", moved.err);
+    assert!(moved.out.contains("Moved web (vm-aaa) to nodo-2 while running. It was away 7.4 s."), "{}", moved.out);
 }
 
 #[test]

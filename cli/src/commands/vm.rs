@@ -90,7 +90,9 @@ pub enum Vm {
     /// Delete the machine and its disk.
     #[command(visible_alias = "rm")]
     Delete { vm: String },
-    /// Hand a stopped machine on shared storage to another node.
+    /// Move a machine on shared storage to another node. A stopped one
+    /// arrives stopped. A running one stops for some seconds and goes on
+    /// there from where it was.
     Move {
         vm: String,
         /// The node to move it to: its address or host name.
@@ -327,7 +329,10 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         Vm::Move { vm, to } => {
             let found = find(run, &vm).await?;
             let moved = run.api.post(&format!("/api/vms/{}/move", id_of(&found)), Some(json!({ "node": to }))).await?;
-            run.out.say(format!("Moved {} to {to}.", called(&found)));
+            match moved["awayMs"].as_u64().filter(|_| moved["carried"] == json!(true)) {
+                Some(away) => run.out.say(format!("Moved {} to {to} while running. It was away {:.1} s.", called(&found), away as f64 / 1000.0)),
+                None => run.out.say(format!("Moved {} to {to}.", called(&found))),
+            }
             if !moved.is_null() && run.out.format != crate::output::Format::Table {
                 run.out.whatever(&moved);
             }

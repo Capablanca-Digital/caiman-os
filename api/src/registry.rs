@@ -561,7 +561,20 @@ pub async fn is_from_a_member(headers: &HeaderMap) -> bool {
 /// Move one of this node's machines to another member. Only a stopped
 /// machine whose disk is on the shared store can move: the move is a change
 /// of owner in the record, and the disk stays where it is.
-pub async fn move_away(id: &str, to: &str) -> Result<Value> {
+/// Where a machine of this node is to go, with everything that can be
+/// told beforehand already checked.
+struct Destination {
+    cluster: Cluster,
+    key: String,
+    /// The record as it is kept, for the conditional write.
+    current: Value,
+    old: VmRecord,
+    addr: String,
+    target: u64,
+    state: VmState,
+}
+
+async fn destination(id: &str, to: &str) -> Result<Destination> {
     let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
     let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
     let Some(cluster) = crate::cluster::current().await else {
@@ -600,9 +613,6 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
             state.name
         )));
     }
-    if state.is_alive() {
-        return Err(not_now(format!("{} is running; stop it before moving it", state.name)));
-    }
     // The other node must be there, and must see the same store. It is
     // asked directly: who is responding is something only the leader
     // knows, and this node need not be the leader.
@@ -621,11 +631,31 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
         let why = store["shared"]["reason"].as_str().unwrap_or("it did not say why");
         return Err(not_now(format!("the node at {addr} cannot use the shared store: {why}")));
     }
+    let target = target.id;
+    Ok(Destination { cluster, key, current, old, addr, target, state })
+}
 
+/// `POST /api/vms/:id/move`. A stopped machine changes hands and stays
+/// stopped. A running one is carried: suspended here, taken to the other
+/// node and resumed there, where it goes on from where it was.
+pub async fn move_away(id: &str, to: &str) -> Result<Value> {
+    let d = destination(id, to).await?;
+    if d.state.is_alive() {
+        return carry(d).await;
+    }
+    if crate::vm::runner::is_suspended(id) {
+        return Err(Refusal::NotNow(format!(
+            "{} is suspended, and what it holds in memory would be left behind: start it and move it running, or shut it down first",
+            d.state.name
+        ))
+        .into());
+    }
+    let Destination { cluster, key, current, old, addr, target, state } = d;
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
     // The change itself: one conditional write. From here on the machine is
     // the other node's, and this node refuses to start it.
     let mut new = old.clone();
-    new.owner = target.id;
+    new.owner = target;
     new.desired = Desired::Stopped;
     new.storage = state.storage.clone();
     new.definition = Some(definition_of(&state));
@@ -636,7 +666,7 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
         return Err(not_now(format!("the record of {id} changed meanwhile; try again")));
     }
     info!("cluster: {id} ({}) moved to {addr}", state.name);
-    note(Level::Info, Some((id, &state.name)), format!("Moved by an administrator to {}. Its disk stayed on the shared store.", node_name(&cluster, target.id).await));
+    note(Level::Info, Some((id, &state.name)), format!("Moved by an administrator to {}. Its disk stayed on the shared store.", node_name(&cluster, target).await));
 
     // What this node kept of it. The disk and the seed stay on the store.
     crate::vm::runner::cni_del(id).await;
@@ -648,8 +678,433 @@ pub async fn move_away(id: &str, to: &str) -> Result<Value> {
     }
     // Tell the other node now; it would notice by itself within seconds.
     let _ = relay(&addr, reqwest::Method::POST, &format!("/cluster/vms/{id}/arrive"), None).await;
-    Ok(json!({ "id": id, "name": state.name, "ownerId": target.id.to_string(), "ownerAddr": addr, "node": host_of(&addr) }))
+    Ok(json!({ "id": id, "name": state.name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr) }))
 }
+
+// ---- carrying a running machine to another member -----------------------------
+
+/// The format of a saved machine. Kept in step with the monitor's
+/// (`FORMAT` in `vmm/src/snapshot.rs`): two nodes that differ here cannot
+/// hand a running machine to each other.
+const SAVED_FORMAT: u64 = 1;
+/// How far apart the clocks of two nodes may be. The guest's clock is
+/// moved on by the time it was away, counted with one node's clock at one
+/// end and the other's at the other.
+const CLOCKS_WITHIN_MS: i64 = 2000;
+/// Memory a node keeps for itself beyond what the machine is given.
+const ROOM_TO_SPARE_MIB: u64 = 128;
+/// How long a saved machine may stop going out before the sending is
+/// given up. The machine is stopped all the while: a link that went dead
+/// must not keep it so.
+const STALLED_AFTER: Duration = Duration::from_secs(15);
+
+/// Machines this node is carrying to another right now. For the moment
+/// between the record changing and the other node confirming, this node
+/// holds a machine that is no longer its own, on purpose.
+fn in_hand() -> &'static std::sync::Mutex<BTreeSet<String>> {
+    static IN_HAND: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> = std::sync::OnceLock::new();
+    IN_HAND.get_or_init(Default::default)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The processor as a guest sees it through this node: its model and
+/// everything it can do. Two nodes with the same answer can run each
+/// other's machines without the guest noticing.
+fn cpu_of(cpuinfo: &str) -> (String, String) {
+    let first = cpuinfo.split("\n\n").next().unwrap_or("");
+    let field = |name: &str| {
+        first
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(key, _)| key.trim() == name).map(|(_, value)| value.trim().to_string()))
+            .unwrap_or_default()
+    };
+    let model = field("model name");
+    let mut flags: Vec<String> = field("flags").split_whitespace().map(str::to_string).collect();
+    flags.sort();
+    let signature = ring::digest::digest(&ring::digest::SHA256, format!("{model}\n{}", flags.join(" ")).as_bytes());
+    (model, hex(&signature.as_ref()[..8]))
+}
+
+fn mem_available_mib(meminfo: &str) -> u64 {
+    meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .map_or(0, |kib| kib / 1024)
+}
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+/// What this node says of itself to a member that wants to hand it a
+/// running machine.
+pub fn fit_here() -> Value {
+    let (model, signature) = cpu_of(&std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default());
+    json!({
+        "cpuModel": model,
+        "cpu": signature,
+        "memAvailableMib": mem_available_mib(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()),
+        "savedFormat": SAVED_FORMAT,
+        "nowMs": now_ms(),
+    })
+}
+
+/// Why a running machine of `mem_mib` cannot go from the node that says
+/// `mine` to the one that says `theirs`, if it cannot. `clock_gap_ms` is
+/// how far ahead their clock is of this one.
+fn unfit(mine: &Value, theirs: &Value, mem_mib: u64, clock_gap_ms: i64, there: &str) -> Option<String> {
+    let Some(their_format) = theirs["savedFormat"].as_u64() else {
+        return Some(format!("{there} runs a version that cannot take a running machine: update it, or stop the machine and move it stopped"));
+    };
+    if their_format != mine["savedFormat"].as_u64().unwrap_or(0) {
+        return Some(format!("{there} keeps suspended machines in another format (its {their_format}, this node's {}): the two nodes run different versions", mine["savedFormat"]));
+    }
+    if theirs["cpu"] != mine["cpu"] || theirs["cpu"].as_str().unwrap_or("").is_empty() {
+        return Some(format!(
+            "{there} has a different processor ({}) from this node ({}), and a running machine cannot change processor. Stop it and move it stopped",
+            theirs["cpuModel"].as_str().unwrap_or("unknown"),
+            mine["cpuModel"].as_str().unwrap_or("unknown"),
+        ));
+    }
+    let room = theirs["memAvailableMib"].as_u64().unwrap_or(0);
+    if room < mem_mib + ROOM_TO_SPARE_MIB {
+        return Some(format!("{there} has {room} MiB of memory free and the machine needs {mem_mib}"));
+    }
+    if clock_gap_ms.abs() > CLOCKS_WITHIN_MS {
+        return Some(format!(
+            "the clock of {there} is {:.1} s {} this node's, and the machine's own clock would jump by as much. Set the time on both nodes (NTP) and try again",
+            clock_gap_ms.abs() as f64 / 1000.0,
+            if clock_gap_ms > 0 { "ahead of" } else { "behind" },
+        ));
+    }
+    None
+}
+
+/// Identifiers are made here and are plain; one that is not is not used
+/// to name a file.
+fn plain_id(id: &str) -> bool {
+    id.len() <= 40 && id.strip_prefix("vm-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+fn arriving_path(id: &str) -> String {
+    format!("{}.arriving", crate::vm::runner::saved_path(id))
+}
+
+/// On the node a machine is being carried to: take its saved state as it
+/// comes and keep it aside. Says how much came and its checksum, for the
+/// sender to compare with what it sent.
+pub async fn receive_saved(id: &str, body: axum::body::Body) -> Result<Value> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if !plain_id(id) {
+        return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
+    }
+    let path = arriving_path(id);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        tokio::fs::create_dir_all(dir).await.with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let mut file = tokio::fs::File::create(&path).await.with_context(|| format!("creating {path}"))?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut bytes = 0u64;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                bail!("the saved machine stopped coming: {e}");
+            }
+        };
+        digest.update(&chunk);
+        bytes += chunk.len() as u64;
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&path).await;
+            bail!("writing {path}: {e}");
+        }
+    }
+    file.flush().await.with_context(|| format!("writing {path}"))?;
+    Ok(json!({ "bytes": bytes, "sha256": hex(digest.finish().as_ref()) }))
+}
+
+/// On the node a machine was being carried to: it is not coming after
+/// all. Nothing of it stays, unless it is this node's by the record.
+pub async fn discard_saved(id: &str) {
+    if !plain_id(id) {
+        return;
+    }
+    let _ = tokio::fs::remove_file(arriving_path(id)).await;
+    if VmState::load(id).is_err() {
+        let _ = tokio::fs::remove_dir(VmState::dir(id)).await;
+    }
+}
+
+/// On the node a machine was carried to, once the record says it is this
+/// node's: go on from the saved state that came. If that fails nothing of
+/// the machine stays here, and the node it came from takes it back.
+pub async fn resume_arrived(id: &str) -> Result<VmState> {
+    if !plain_id(id) {
+        return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
+    }
+    let arriving = arriving_path(id);
+    if !std::path::Path::new(&arriving).is_file() {
+        return Err(Refusal::NotNow(format!("no saved machine came for {id}")).into());
+    }
+    let resumed = async {
+        let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+        // The change was agreed by the cluster a moment ago, and this
+        // node's copy of the record may not have it yet: wait for it.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mine = loop {
+            match record(&cluster, id).await {
+                Some(r) if r.owner == cluster.id() => break r,
+                _ if std::time::Instant::now() >= until => bail!("the record does not give {id} to this node"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        arrive(&cluster, &mine).await?;
+        tokio::fs::rename(&arriving, crate::vm::runner::saved_path(id)).await.context("taking the saved machine")?;
+        crate::monitor::started_by_hand(id);
+        let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+        crate::vm::runner::restart_vm(id, &hostname).await
+    };
+    match resumed.await {
+        Ok(state) => Ok(state),
+        Err(e) => {
+            crate::vm::runner::cni_del(id).await;
+            let _ = VmState::forget_here(id);
+            Err(e)
+        }
+    }
+}
+
+/// Send this node's saved copy of a machine to another member, and make
+/// sure what arrived is what was sent.
+async fn send_saved(http: &reqwest::Client, at: &str, id: &str) -> Result<u64> {
+    use futures::StreamExt;
+    let path = crate::vm::runner::saved_path(id);
+    let file = tokio::fs::File::open(&path).await.with_context(|| format!("opening {path}"))?;
+    let bytes = file.metadata().await?.len();
+    let digest = std::sync::Arc::new(std::sync::Mutex::new(ring::digest::Context::new(&ring::digest::SHA256)));
+    let seen = std::sync::Arc::clone(&digest);
+    // When the last piece was taken to be sent, in milliseconds since the start.
+    let began = std::time::Instant::now();
+    let moved_at = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let moving = std::sync::Arc::clone(&moved_at);
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, 1 << 20).inspect(move |chunk| {
+        if let Ok(chunk) = chunk {
+            seen.lock().unwrap().update(chunk);
+            moving.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
+    });
+    let sending = http
+        .post(format!("{at}/cluster/vms/{id}/saved"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        .header(reqwest::header::CONTENT_LENGTH, bytes)
+        .timeout(Duration::from_secs(1800))
+        .body(reqwest::Body::wrap_stream(stream))
+        .send();
+    let stalled = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let quiet = began.elapsed().saturating_sub(Duration::from_millis(moved_at.load(Ordering::Relaxed)));
+            if quiet >= STALLED_AFTER {
+                break;
+            }
+        }
+    };
+    let answer = tokio::select! {
+        answer = sending => answer.context("sending the saved machine")?,
+        _ = stalled => bail!("nothing of the saved machine has gone out for {} s: the link to the other node is dead or far too slow", STALLED_AFTER.as_secs()),
+    };
+    let status = answer.status();
+    let got: Value = answer.json().await.unwrap_or_default();
+    if !status.is_success() {
+        bail!("the other node did not take the saved machine ({status}): {}", got["error"].as_str().unwrap_or("it did not say why"));
+    }
+    let sent = hex(digest.lock().unwrap().clone().finish().as_ref());
+    if got["bytes"].as_u64() != Some(bytes) || got["sha256"].as_str() != Some(sent.as_str()) {
+        bail!("what arrived at the other node is not what was sent ({} of {bytes} bytes)", got["bytes"]);
+    }
+    Ok(bytes)
+}
+
+/// Start a machine of this node again from its own saved copy.
+async fn go_on_here(cluster: &Cluster, id: &str) -> Result<()> {
+    want(cluster, id, Desired::Running).await?;
+    crate::monitor::started_by_hand(id);
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    crate::vm::runner::restart_vm(id, &hostname).await.map(|_| ())
+}
+
+/// Carry a running machine to another member: suspend it here, send what
+/// it held in memory, give it to the other node in the record, and have
+/// that node go on from where it was. Until the other node confirms,
+/// this node keeps its copy, and anything that fails before then ends
+/// with the machine running here again.
+async fn carry(d: Destination) -> Result<Value> {
+    let Destination { cluster, key, addr, target, mut state, .. } = d;
+    let id = state.id.clone();
+    let name = state.name.clone();
+    let there = node_name(&cluster, target).await;
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
+    if state.power_state == "Paused" {
+        return Err(not_now(format!("{name} is paused: continue it first")));
+    }
+
+    // Whether the other node can take it, asked before anything is touched.
+    let (http, at) = crate::cluster::to(&addr).await;
+    let (asked_at, asked) = (now_ms(), std::time::Instant::now());
+    let theirs = http
+        .get(format!("{at}/cluster/fit"))
+        .header(SECRET_HEADER, crate::cluster::secret())
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|_| Refusal::Silent { addr: addr.clone() })?
+        .json::<Value>()
+        .await
+        .unwrap_or_default();
+    // Their clock against this one's, at the middle of the question.
+    let clock_gap = theirs["nowMs"].as_i64().unwrap_or(0) - (asked_at + asked.elapsed().as_millis() as i64 / 2);
+    if let Some(why) = unfit(&fit_here(), &theirs, state.mem_mib, clock_gap, &there) {
+        return Err(not_now(format!("{name} cannot be moved while running: {why}")));
+    }
+
+    // Suspended first. One that cannot be goes on running, untouched.
+    want(&cluster, &id, Desired::Stopped).await?;
+    let away = std::time::Instant::now();
+    if let Err(e) = crate::vm::runner::suspend_vm(&mut state).await {
+        let _ = want(&cluster, &id, Desired::Running).await;
+        return Err(e.context(format!("{name} could not be suspended to be moved, and goes on running here")));
+    }
+    // From here the machine is stopped, and every way out starts it again.
+    in_hand().lock().unwrap().insert(id.clone());
+    let carried = carry_stopped(&cluster, &http, &at, &key, &id, target, &state).await;
+    in_hand().lock().unwrap().remove(&id);
+    let away_ms = away.elapsed().as_millis() as u64;
+
+    match carried {
+        Ok(Handed::Confirmed) => {
+            crate::vm::runner::cni_del(&id).await;
+            for log in ["log", "vmm.log"] {
+                let _ = std::fs::remove_file(format!("{}/{id}.{log}", crate::vm::state::STATE_DIR));
+            }
+            if let Err(e) = VmState::forget_here(&id) {
+                warn!("cluster: {id} was carried away, and its directory here could not be removed: {e:#}");
+            }
+            info!("cluster: {id} ({name}) carried to {addr} while running, away {away_ms} ms");
+            note(Level::Info, Some((&id, &name)), format!("Moved to {there} while running. It was away {:.1} s and went on from where it was.", away_ms as f64 / 1000.0));
+            Ok(json!({ "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr), "carried": true, "awayMs": away_ms }))
+        }
+        Ok(Handed::Unconfirmed) => {
+            // It is the other node's by the record, and this node cannot
+            // know whether it runs there. Not this node's to start.
+            crate::vm::runner::cni_del(&id).await;
+            let _ = VmState::forget_here(&id);
+            note(Level::Error, Some((&id, &name)), format!("Given to {there} while being moved running, and {there} did not confirm that it went on. Look at it there."));
+            Err(Refusal::Silent { addr }.into())
+        }
+        Err(why) => {
+            // Still this node's: it goes on here, from this node's copy.
+            let back = go_on_here(&cluster, &id).await;
+            let away_ms = away.elapsed().as_millis() as u64;
+            match back {
+                Ok(()) => {
+                    note(Level::Warn, Some((&id, &name)), format!("Could not be moved to {there} while running: {why:#}. It is running here again, after {:.1} s away.", away_ms as f64 / 1000.0));
+                    Err(not_now(format!("{name} could not be moved to {there}: {why:#}. It is running on this node again, after {:.1} s away", away_ms as f64 / 1000.0)))
+                }
+                Err(e) => {
+                    note(Level::Error, Some((&id, &name)), format!("Could not be moved to {there} while running ({why:#}), and could not be started here again ({e:#}). It is suspended on this node."));
+                    Err(why.context(format!("and {name} could not be started here again ({e:#}); it is suspended on this node, and starting it goes on from where it was")))
+                }
+            }
+        }
+    }
+}
+
+enum Handed {
+    /// The other node runs it.
+    Confirmed,
+    /// The record gives it to the other node, which did not answer.
+    Unconfirmed,
+}
+
+/// The part of `carry` with the machine stopped. An error means the
+/// machine is still this node's by the record, suspended, with its saved
+/// copy here.
+async fn carry_stopped(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState) -> Result<Handed> {
+    let secret = crate::cluster::secret();
+    let discard = || async {
+        let _ = http.post(format!("{at}/cluster/vms/{id}/discard")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(5)).send().await;
+    };
+
+    if let Err(e) = send_saved(http, at, id).await {
+        discard().await;
+        return Err(e);
+    }
+
+    // The change itself: one conditional write, on the record as it is now.
+    let given = async {
+        let current = cluster.get(key).await.context("the machine left the record meanwhile")?;
+        let old = parse(current.clone()).context("the record of the machine cannot be read")?;
+        let mut new = old.clone();
+        new.owner = target;
+        new.desired = Desired::Running;
+        new.storage = state.storage.clone();
+        new.definition = Some(definition_of(state));
+        let reply = cluster.write(Command::Swap { key: key.to_string(), expect: Some(current), value: Some(serde_json::to_value(&new)?) }).await?;
+        if !reply.applied {
+            bail!("the record of the machine changed meanwhile");
+        }
+        Ok((old, new))
+    };
+    let (old, new) = match given.await {
+        Ok(pair) => pair,
+        Err(e) => {
+            discard().await;
+            return Err(e);
+        }
+    };
+
+    // The other node goes on from what it was sent. Asked more than once:
+    // an answer lost on the way must not leave the machine waiting there.
+    let mut refused = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let answer = http.post(format!("{at}/cluster/vms/{id}/resume")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(120)).send().await;
+        match answer {
+            Ok(answer) if answer.status().is_success() => return Ok(Handed::Confirmed),
+            Ok(answer) => {
+                let status = answer.status();
+                let said: Value = answer.json().await.unwrap_or_default();
+                refused = Some(format!("{} ({status})", said["error"].as_str().unwrap_or("it did not say why")));
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    let Some(refused) = refused else { return Ok(Handed::Unconfirmed) };
+
+    // It said no, and kept nothing: the machine comes back to this node.
+    let mut back = old;
+    back.desired = Desired::Stopped;
+    let reply = cluster
+        .write(Command::Swap { key: key.to_string(), expect: Some(serde_json::to_value(&new)?), value: Some(serde_json::to_value(&back)?) })
+        .await?;
+    if !reply.applied {
+        return Ok(Handed::Unconfirmed);
+    }
+    bail!("the other node could not go on from where the machine was: {refused}")
+}
+
 
 /// A machine the record gives to this node and this node does not have:
 /// write down what it needs to run it, from the record alone. That is a
@@ -673,6 +1128,11 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
     };
     if !there {
         bail!("its disk {disk} is not there");
+    }
+    // Whatever a machine of this name once left suspended on this node is
+    // from another time: going on from it over today's disk would wreck it.
+    for stale in [crate::vm::runner::saved_path(&record.id), format!("{}.resuming", crate::vm::runner::saved_path(&record.id))] {
+        let _ = std::fs::remove_file(stale);
     }
     state.node_name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     state.uplink = crate::vm::runner::detect_uplink();
@@ -1160,6 +1620,10 @@ async fn let_go(cluster: &Cluster) {
         if record.owner == cluster.id() {
             continue;
         }
+        // Being carried to that node right now: held here until it confirms.
+        if in_hand().lock().unwrap().contains(&state.id) {
+            continue;
+        }
         if state.is_alive() {
             tracing::error!("cluster: {} ({}) runs here and belongs to another node now; killing it", state.id, state.name);
             note(
@@ -1431,5 +1895,62 @@ mod tests {
     fn a_member_is_named_by_its_host() {
         assert_eq!(host_of("http://10.100.0.43:8765"), "10.100.0.43");
         assert_eq!(host_of("https://node-1"), "node-1");
+    }
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    const CPUINFO: &str = "processor\t: 0\nmodel name\t: Intel(R) Xeon(R) E-2176G CPU @ 3.70GHz\nflags\t\t: fpu vme avx2 sse\n\nprocessor\t: 1\nmodel name\t: Other\nflags\t\t: fpu\n";
+
+    #[test]
+    fn the_processor_is_told_by_its_model_and_by_what_it_can_do() {
+        let (model, signature) = cpu_of(CPUINFO);
+        assert_eq!(model, "Intel(R) Xeon(R) E-2176G CPU @ 3.70GHz");
+        // The same capabilities in another order are the same processor.
+        assert_eq!(cpu_of(&CPUINFO.replace("fpu vme avx2 sse", "sse avx2 vme fpu")).1, signature);
+        // One capability less is another.
+        assert_ne!(cpu_of(&CPUINFO.replace(" avx2", "")).1, signature);
+        assert_eq!(mem_available_mib("MemTotal:  8140000 kB\nMemAvailable:    5570000 kB\n"), 5439);
+    }
+
+    #[test]
+    fn a_running_machine_only_goes_where_it_can_go_on() {
+        let node = |cpu: &str, free: u64, format: u64| json!({ "cpu": cpu, "cpuModel": "Xeon", "memAvailableMib": free, "savedFormat": format });
+        let mine = node("aa", 4000, 1);
+        assert_eq!(unfit(&mine, &node("aa", 4000, 1), 1024, 300, "nodo-2"), None);
+        assert!(unfit(&mine, &node("bb", 4000, 1), 1024, 0, "nodo-2").unwrap().contains("different processor"));
+        assert!(unfit(&mine, &node("aa", 1100, 1), 1024, 0, "nodo-2").unwrap().contains("1100 MiB"));
+        assert!(unfit(&mine, &node("aa", 4000, 2), 1024, 0, "nodo-2").unwrap().contains("another format"));
+        assert!(unfit(&mine, &node("aa", 4000, 1), 1024, 5200, "nodo-2").unwrap().contains("5.2 s ahead of"));
+        assert!(unfit(&mine, &node("aa", 4000, 1), 1024, -2500, "nodo-2").unwrap().contains("behind"));
+        // A node from before this existed answers nothing of the kind.
+        assert!(unfit(&mine, &json!({ "error": "not found" }), 1024, 0, "nodo-2").unwrap().contains("update it"));
+    }
+
+    #[test]
+    fn only_a_plain_identifier_names_a_file() {
+        assert!(plain_id("vm-524ce1ca"));
+        for bad in ["", "vm-", "../etc", "vm-../../x", "vm-a/b", "other-1"] {
+            assert!(!plain_id(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_comes_is_counted_and_summed_and_a_bad_name_writes_nothing() {
+        assert!(receive_saved("vm-../../tmp/x", axum::body::Body::from("abc")).await.is_err());
+        let id = format!("vm-test{}", std::process::id());
+        // Only where this test may write: on a machine without the state
+        // directory there is nothing to check.
+        if std::fs::create_dir_all(VmState::dir(&id)).is_err() {
+            return;
+        }
+        let came = receive_saved(&id, axum::body::Body::from(vec![5u8; 100_000])).await.unwrap();
+        assert_eq!(came["bytes"], 100_000);
+        assert_eq!(came["sha256"].as_str().unwrap(), hex(ring::digest::digest(&ring::digest::SHA256, &vec![5u8; 100_000]).as_ref()));
+        assert_eq!(std::fs::metadata(arriving_path(&id)).unwrap().len(), 100_000);
+        discard_saved(&id).await;
+        assert!(!VmState::dir(&id).exists());
     }
 }
