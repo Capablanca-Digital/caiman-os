@@ -113,6 +113,36 @@ fn join(into: &mut [Vec<u64>], more: &[Vec<u64>]) {
     }
 }
 
+/// What to do after a round, with `pending` pages changed since.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Little enough is left: stop the machine and send it.
+    Stop,
+    /// Send what changed and look again.
+    Again,
+    /// It is not getting smaller, and finishing was allowed whatever it takes.
+    StopAnyway,
+    /// It is not getting smaller: leave the machine running here.
+    GiveUp,
+}
+
+/// `best` is the least that has been left so far and `stalled` the rounds
+/// in a row that did not clearly improve on it; both are kept up here.
+fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stalled: &mut u32, options: &Options) -> Next {
+    if would_stop_ms <= options.downtime_ms {
+        return Next::Stop;
+    }
+    if pending < *best / 10 * 9 {
+        (*best, *stalled) = (pending, 0);
+    } else {
+        *stalled += 1;
+    }
+    if round > ROUNDS_MAX || *stalled >= STALLED_AFTER {
+        return if options.allow_stop { Next::StopAnyway } else { Next::GiveUp };
+    }
+    Next::Again
+}
+
 #[derive(Default, Clone, Copy)]
 struct Sent {
     pages: u64,
@@ -496,25 +526,19 @@ fn copy_and_hand_over(
             progress.pending_pages = pending;
             progress.would_stop_ms = would_stop_ms;
         }
-        if would_stop_ms <= options.downtime_ms {
-            break;
-        }
-        if pending < best / 10 * 9 {
-            (best, stalled) = (pending, 0);
-        } else {
-            stalled += 1;
-        }
-        if round > ROUNDS_MAX || stalled >= STALLED_AFTER {
-            if options.allow_stop {
+        match what_next(pending, would_stop_ms, round, &mut best, &mut stalled, options) {
+            Next::Stop => break,
+            Next::Again => {}
+            Next::StopAnyway => {
                 info!("moving: not getting smaller ({pending} pages left after {round} rounds); stopping for about {would_stop_ms} ms, as allowed");
                 break;
             }
-            bail!(
+            Next::GiveUp => bail!(
                 "the machine writes to memory faster than it can be sent: after {round} rounds {} MiB were still to go, which would stop it for about {:.1} s (allowed: {} ms). It was left running here",
                 pending * PAGE as u64 >> 20,
                 would_stop_ms as f64 / 1000.0,
                 options.downtime_ms
-            );
+            ),
         }
         round_of(out, round, Some(&left))?;
         round += 1;
@@ -625,6 +649,38 @@ mod tests {
         assert_ne!(sums(&a), sums(&b));
         carry(&wire, &b);
         assert_eq!(sums(&a), sums(&b));
+    }
+
+    #[test]
+    fn a_machine_that_keeps_writing_is_left_where_it_is_unless_told_to_finish() {
+        let strict = Options { downtime_ms: 300, ..Default::default() };
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        // Getting smaller: go on. Small enough: stop.
+        assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
+        assert_eq!(what_next(20_000, 800, 2, &mut best, &mut stalled, &strict), Next::Again);
+        assert_eq!(what_next(5_000, 200, 3, &mut best, &mut stalled, &strict), Next::Stop);
+
+        // The same amount left round after round: given up after four,
+        // and one clearly better round in between starts the count again.
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
+        for round in 2..=4 {
+            assert_eq!(what_next(49_000, 2_000, round, &mut best, &mut stalled, &strict), Next::Again, "round {round}");
+        }
+        assert_eq!(what_next(30_000, 1_200, 5, &mut best, &mut stalled, &strict), Next::Again);
+        for round in 6..=8 {
+            assert_eq!(what_next(30_000, 1_200, round, &mut best, &mut stalled, &strict), Next::Again, "round {round}");
+        }
+        assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &strict), Next::GiveUp);
+
+        // Told to finish whatever it takes, it stops there instead.
+        let lenient = Options { downtime_ms: 300, allow_stop: true, ..Default::default() };
+        let (mut best, mut stalled) = (30_000, STALLED_AFTER - 1);
+        assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &lenient), Next::StopAnyway);
+
+        // And a machine that improves a little for ever is not followed for ever.
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(1_000, 2_000, ROUNDS_MAX + 1, &mut best, &mut stalled, &strict), Next::GiveUp);
     }
 
     #[test]
