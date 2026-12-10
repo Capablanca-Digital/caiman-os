@@ -56,7 +56,7 @@ use tracing::{info, warn};
 use crate::control::Machine;
 use crate::device::platform::VmEvent;
 use crate::kvm::memory::{GuestMemory, PAGE};
-use crate::sealed::{Key, Opened, Sealed, Wire};
+use crate::sealed::{Behind, Key, Opened, Sealed, Wire};
 
 const MAGIC: &[u8; 16] = b"CAIMANOS-MOVING\n";
 /// The format of what goes over the wire. Kept apart from the format of
@@ -618,7 +618,7 @@ impl Progress {
 fn reach(target: &str, key: Option<&Key>) -> Result<(Wire, Out, Back)> {
     let Some(addr) = target.strip_prefix("tcp:") else {
         let stream = UnixStream::connect(target).with_context(|| format!("reaching the receiver on {target}"))?;
-        return Ok((Wire::Unix(stream.try_clone()?), Box::new(BufWriter::with_capacity(1 << 20, stream.try_clone()?)), Box::new(stream)));
+        return Ok((Wire::Unix(stream.try_clone()?), Box::new(Behind::new(Box::new(BufWriter::with_capacity(1 << 20, stream.try_clone()?)))), Box::new(stream)));
     };
     let key = key.context("to speak straight to the other monitor a key is needed (key=<64 hexadecimal digits>)")?;
     let addr: SocketAddr = addr.parse().with_context(|| format!("\"{addr}\" is not an address and a port"))?;
@@ -633,7 +633,9 @@ fn reach(target: &str, key: Option<&Key>) -> Result<(Wire, Out, Back)> {
     let mut ok = [0u8; 2];
     back.read_exact(&mut ok).context("the receiver did not take this move's key")?;
     ensure!(&ok == b"ok", "the receiver answered something else than that it is listening");
-    Ok((Wire::Tcp(stream), Box::new(out), Box::new(back)))
+    // From here what is sent is sealed and written by a thread of its
+    // own, while this one finds and packs the pages that come next.
+    Ok((Wire::Tcp(stream), Box::new(Behind::new(Box::new(out))), Box::new(back)))
 }
 
 pub struct Move {
