@@ -34,6 +34,7 @@ mod guard;
 mod monitor;
 mod networks;
 mod overlay;
+mod placement;
 mod registry;
 mod shared;
 mod timing;
@@ -145,6 +146,16 @@ async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response
         Err(e) => return refused(e),
     }
     create_here(req).await
+}
+
+/// `GET /api/cluster/placement`: what each node has, what its machines
+/// were given, and what is left: what is looked at to decide where a
+/// machine goes.
+async fn placement_h() -> axum::response::Response {
+    match registry::placement().await {
+        Some(picture) => Json(picture).into_response(),
+        None => err(StatusCode::CONFLICT, "this node is in no cluster").into_response(),
+    }
 }
 
 async fn create_here(req: CreateVmRequest) -> axum::response::Response {
@@ -996,6 +1007,7 @@ async fn main() {
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
+            .route("/api/cluster/placement",          get(placement_h))
             .route("/api/cluster/address",            get(address::get).put(address::put))
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/cluster/init",               post(cluster::init))

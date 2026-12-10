@@ -214,6 +214,13 @@ pub async fn run() {
                     if !name.is_empty() && cluster.get(&name_key(me)).await.and_then(|v| v.as_str().map(str::to_string)).as_deref() != Some(&name) {
                         let _ = cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await;
                     }
+                    // And what it has, for whoever decides where machines go.
+                    if let Some(has) = crate::placement::of_this_node() {
+                        let key = crate::placement::capacity_key(me);
+                        if cluster.get(&key).await != Some(json!(has)) {
+                            let _ = cluster.write(Command::Put { key, value: json!(has) }).await;
+                        }
+                    }
                     named = true;
                 }
                 if let Some(next) = setting.next {
