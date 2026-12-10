@@ -189,6 +189,12 @@ In the lab the stop is some tens of milliseconds, well under the 300 ms
 allowed by default: rounds go on while they keep making what is left
 smaller, and the limit is only what must not be passed.
 
+The machine's memory travels straight between the two nodes' monitors,
+on a TCP port the receiving node picks for that move alone, sealed with a
+key of its own. If a firewall between the nodes lets only the cluster's
+ports through, the move still works, through the APIs and slower;
+`--timing` says which way it went.
+
 If the command ends with an error because the node it was talking to
 stopped answering in the middle, look at `caimanos vm list` a few seconds
 later. The machine is running on one node or the other, and the record
