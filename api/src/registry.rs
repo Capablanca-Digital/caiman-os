@@ -2218,6 +2218,7 @@ async fn carry_live(d: Destination, how: &HowToMove) -> Result<Value> {
                 Ok(json!({
                     "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr),
                     "carried": true, "live": true, "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
+                    "timeline": went["timeline"],
                 }))
             } else {
                 note(Level::Error, Some((&id, &name)), format!("Handed to {there} while running, and {there} has not confirmed that it has it. Look at it there."));
@@ -2321,6 +2322,7 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
 
     // The machine is stopped, whole on both sides, and runs on neither.
     // The record changes hands, and only then is the other told to run.
+    let seen_ready = std::time::Instant::now();
     let (old, new) = match give(cluster, key, target, state).await {
         Ok(pair) => pair,
         Err(e) => {
@@ -2328,6 +2330,7 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
             return Err(e);
         }
     };
+    let record_us = seen_ready.elapsed().as_micros() as u64;
     // This node's monitor ends once it has handed the machine over: an
     // end that was asked for, not a machine that fell.
     crate::monitor::on_purpose(id);
@@ -2344,6 +2347,7 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         }
         return Err(e.context("the monitor could not be told to let the machine go"));
     }
+    let told_us = seen_ready.elapsed().as_micros() as u64 - record_us;
     // How it went, while the monitor is still there to say.
     let mut went = ready;
     for _ in 0..10 {
@@ -2359,6 +2363,10 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // This program's part of the stop: changing the record and saying
+    // so. What it cannot see is how long the monitor had been ready
+    // before it was asked: up to the 100 ms between two questions.
+    went["timeline"]["api"] = json!([["change the record", record_us], ["tell the monitor", told_us]]);
     Ok(went)
 }
 

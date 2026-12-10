@@ -113,6 +113,9 @@ pub enum Vm {
         /// there. Slower; for testing.
         #[arg(long)]
         verify: bool,
+        /// Say where the time the machine was stopped went.
+        #[arg(long)]
+        timing: bool,
     },
     /// What the machine has written to its console.
     Log {
@@ -341,7 +344,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
         }
-        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify } => {
+        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing } => {
             let found = find(run, &vm).await?;
             let mut body = json!({ "node": to, "allowStop": allow_stop, "withStop": with_stop, "verify": verify });
             if let Some(ms) = downtime {
@@ -356,6 +359,14 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 )),
                 Some(away) => run.out.say(format!("Moved {} to {to} while running. It was away {:.1} s.", called(&found), away as f64 / 1000.0)),
                 None => run.out.say(format!("Moved {} to {to}.", called(&found))),
+            }
+            if timing && moved["timeline"].is_object() {
+                let t = &moved["timeline"];
+                run.out.say(format!("  last pages sent with the machine stopped: {}; its state: {} bytes", t["lastPages"], t["stateBytes"]));
+                for (who, title) in [("sender", "the monitor that had it"), ("receiver", "the monitor that took it"), ("api", "this node's API")] {
+                    let steps: Vec<String> = t[who].as_array().into_iter().flatten().map(|s| format!("{} {:.1} ms", s[0].as_str().unwrap_or("?"), s[1].as_f64().unwrap_or(0.0) / 1000.0)).collect();
+                    run.out.say(format!("  {title}: {}", steps.join(", ")));
+                }
             }
             if !moved.is_null() && run.out.format != crate::output::Format::Table {
                 run.out.whatever(&moved);
