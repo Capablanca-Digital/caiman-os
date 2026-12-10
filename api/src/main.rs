@@ -484,6 +484,17 @@ async fn suspend_vm_h(Path(id): Path<String>) -> axum::response::Response {
 }
 
 async fn suspend_here(id: &str) -> axum::response::Response {
+    // To the end, whoever asked or not: between the monitor writing the
+    // machine out and its being noted as suspended, a caller that goes
+    // away must not leave a machine that looks running and is stopped.
+    let id = id.to_string();
+    match tokio::spawn(async move { suspend_to_the_end(&id).await }).await {
+        Ok(answer) => answer,
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("suspending ended badly: {e}")).into_response(),
+    }
+}
+
+async fn suspend_to_the_end(id: &str) -> axum::response::Response {
     // For the cluster a suspended machine is a stopped one: nobody starts
     // it until asked.
     if let Err(e) = on_this_node(id, Some(registry::Desired::Stopped)).await {
