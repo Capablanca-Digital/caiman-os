@@ -658,7 +658,7 @@ pub fn announce(state: &VmState) {
 
 /// Restart an existing VM using its saved state (same id, disk, tap, mac)
 pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
-    start_monitor(id, node_name, None).await
+    start_monitor(id, node_name, None, None).await
 }
 
 /// The socket on which a monitor started to receive this machine waits.
@@ -669,11 +669,19 @@ pub fn incoming_sock_path(id: &str) -> String {
 /// Start a monitor that waits for this machine to arrive, running, from
 /// the node that has it (see `registry::live`). Nothing is announced to
 /// the network: the machine is not here until it has been handed over.
-pub async fn await_vm(id: &str, node_name: &str) -> Result<VmState> {
-    start_monitor(id, node_name, Some(incoming_sock_path(id))).await
+/// With `direct` (an address of this node and the key of the move) the
+/// monitor also waits on a port of that address for the machine to come
+/// straight from the other monitor.
+pub async fn await_vm(id: &str, node_name: &str, direct: Option<(std::net::IpAddr, String)>) -> Result<VmState> {
+    start_monitor(id, node_name, Some(incoming_sock_path(id)), direct).await
 }
 
-async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>) -> Result<VmState> {
+/// Where a waiting monitor says which port it listens on.
+pub fn incoming_port_path(id: &str) -> String {
+    format!("{}.port", incoming_sock_path(id))
+}
+
+async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, direct: Option<(std::net::IpAddr, String)>) -> Result<VmState> {
     let mut state = VmState::load(id)?;
 
     // Check not already running
@@ -760,7 +768,13 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>) -> R
     // start does not go back to this moment a second time.
     let resuming = if let Some(socket) = &incoming {
         let _ = std::fs::remove_file(socket);
+        let _ = std::fs::remove_file(incoming_port_path(id));
         cmd.arg("--incoming").arg(socket);
+        if let Some((ip, key)) = &direct {
+            // The key in the environment, not among the arguments, which
+            // anybody on the node can read.
+            cmd.arg("--incoming-direct").arg(ip.to_string()).env("CAIMAN_MOVE_KEY", key);
+        }
         None
     } else {
         let (saved, taken) = (saved_path(id), format!("{}.resuming", saved_path(id)));

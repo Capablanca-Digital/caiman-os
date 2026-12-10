@@ -24,3 +24,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = "1"
 chrono     = { version = "0.4", features = ["serde"] }
 hostname   = "0.4"
+ring       = "0.17"   # sealing what two monitors say across the network

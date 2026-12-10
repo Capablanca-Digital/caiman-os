@@ -367,6 +367,25 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     let steps: Vec<String> = t[who].as_array().into_iter().flatten().map(|s| format!("{} {:.1} ms", s[0].as_str().unwrap_or("?"), s[1].as_f64().unwrap_or(0.0) / 1000.0)).collect();
                     run.out.say(format!("  {title}: {}", steps.join(", ")));
                 }
+                if let Some(direct) = moved["direct"].as_bool() {
+                    run.out.say(format!("  its memory went {}", if direct { "straight from one monitor to the other" } else { "through the two nodes' APIs" }));
+                }
+                let (out, into) = (&t["copy"]["sending"], &t["copy"]["arriving"]);
+                if let (Some(mib), Some(ms)) = (out["mib"].as_u64(), out["ms"].as_u64()) {
+                    run.out.say(format!(
+                        "  the first copy: {mib} MiB in {:.1} s ({} MiB/s); the sender spent {} ms reading memory and {} ms handing it over",
+                        ms as f64 / 1000.0,
+                        mib * 1000 / ms.max(1),
+                        out["lookingAtMemoryMs"],
+                        out["handingOverMs"]
+                    ));
+                }
+                if into.is_object() {
+                    run.out.say(format!(
+                        "  all that arrived: {} MiB; the receiver spent {} ms waiting for it and {} ms putting it in place",
+                        into["mib"], into["waitingForPagesMs"], into["puttingInPlaceMs"]
+                    ));
+                }
             }
             if !moved.is_null() && run.out.format != crate::output::Format::Table {
                 run.out.whatever(&moved);

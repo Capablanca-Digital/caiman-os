@@ -11,8 +11,9 @@
 //! says it is ready, is told to go, and runs. Until it is told to go the
 //! sender can take the machine back and go on as if nothing had happened.
 //!
-//! The two speak over one Unix socket. Who carries those bytes between
-//! two nodes is not this file's business.
+//! The two speak over one Unix socket, and then who carries those bytes
+//! between two nodes is not this file's business; or straight to each
+//! other over TCP, sealed with a key made for this move (`sealed.rs`).
 //!
 //! On the wire, after a greeting, one message after another:
 //!
@@ -36,7 +37,9 @@
 //! and the machine goes on here; if it cannot for longer than a receiver
 //! waits for its GO, the receiver is running it.
 
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,6 +54,7 @@ use tracing::{info, warn};
 use crate::control::Machine;
 use crate::device::platform::VmEvent;
 use crate::kvm::memory::{GuestMemory, PAGE};
+use crate::sealed::{Key, Opened, Sealed, Wire};
 
 const MAGIC: &[u8; 16] = b"CAIMANOS-MOVING\n";
 /// The format of what goes over the wire. Kept apart from the format of
@@ -84,18 +88,31 @@ const DISK_TELLS_WITHIN: Duration = Duration::from_secs(15);
 const DECIDED_WITHIN: Duration = Duration::from_secs(8);
 /// A round this small says little about how fast the link is.
 const ENOUGH_TO_MEASURE: u64 = 4 << 20;
+/// What two monitors that speak straight to each other say first, sealed:
+/// one that can say it has the key of this move.
+const HELLO: &[u8; 16] = b"CAIMANOS-DIRECT\n";
+/// How long one that connected has to say it.
+const SAYS_HELLO_WITHIN: Duration = Duration::from_secs(5);
+/// Straight across the network nobody else watches the link: a sender
+/// that cannot hand over a byte for this long, or a receiver that hears
+/// nothing for this long, takes the other for gone.
+const LINK_QUIET: Duration = Duration::from_secs(20);
+const SENDER_QUIET: Duration = Duration::from_secs(60);
 
-fn put(out: &mut impl Write, word: u64) -> std::io::Result<()> {
+type Out = Box<dyn Write + Send>;
+type Back = Box<dyn Read + Send>;
+
+fn put(out: &mut (impl Write + ?Sized), word: u64) -> std::io::Result<()> {
     out.write_all(&word.to_le_bytes())
 }
 
-fn take(input: &mut impl Read) -> Result<u64> {
+fn take(input: &mut (impl Read + ?Sized)) -> Result<u64> {
     let mut word = [0u8; 8];
     input.read_exact(&mut word).context("the other side went away")?;
     Ok(u64::from_le_bytes(word))
 }
 
-fn take_text(input: &mut impl Read, most: u64) -> Result<Vec<u8>> {
+fn take_text(input: &mut (impl Read + ?Sized), most: u64) -> Result<Vec<u8>> {
     let len = take(input)?;
     ensure!(len <= most, "a message of {len} bytes is not one of ours");
     let mut text = vec![0u8; len as usize];
@@ -176,13 +193,22 @@ fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stall
 struct Sent {
     pages: u64,
     bytes: u64,
+    /// Microseconds spent handing bytes to whatever carries them: when
+    /// that is most of a round, the way across is what holds it back.
+    writing_us: u64,
 }
+
+/// On the receiving side: microseconds spent waiting for pages to come,
+/// and putting them in place. One arrival per monitor, so one count.
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+static PLACED_US: AtomicU64 = AtomicU64::new(0);
+static ARRIVED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Send pages of memory: those with their bit set in `which`, or all of
 /// them. The first time round the receiver's memory is all zeros, so
 /// pages of zeros need not be sent (`skip_zeros`); later a page that has
 /// become zeros must be said to be.
-fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, gone: &AtomicU64) -> Result<Sent> {
+fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, gone: &AtomicU64) -> Result<Sent> {
     let mut sent = Sent::default();
     for (index, (guest_addr, bytes)) in mem.regions().enumerate() {
         let pages = bytes.len() / PAGE;
@@ -207,7 +233,9 @@ fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]
             put(out, guest_addr + (start * PAGE) as u64)?;
             put(out, len as u64)?;
             if !zeros {
+                let began = Instant::now();
                 out.write_all(&bytes[start * PAGE..page * PAGE])?;
+                sent.writing_us += began.elapsed().as_micros() as u64;
                 sent.bytes += len as u64;
                 gone.fetch_add(len as u64, Ordering::Relaxed);
             }
@@ -228,7 +256,7 @@ enum Told {
 }
 
 /// Take one message and act on it.
-fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> Result<Told> {
+fn take_message(input: &mut (impl Read + ?Sized), mem: &GuestMemory, buf: &mut Vec<u8>) -> Result<Told> {
     let mut tag = [0u8; 1];
     input.read_exact(&mut tag).context("the other side went away")?;
     match tag[0] {
@@ -237,8 +265,13 @@ fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> 
             ensure!(len > 0 && len % PAGE == 0 && len <= RUN_MAX * PAGE && addr % PAGE as u64 == 0, "pages at {addr:#x} for {len} bytes are not a run of whole pages");
             if tag[0] == PAGES {
                 buf.resize(len, 0);
+                let began = Instant::now();
                 input.read_exact(buf).context("the other side went away in the middle of a page")?;
+                let came = Instant::now();
                 mem.write_slice(buf, addr)?;
+                WAITED_US.fetch_add(came.duration_since(began).as_micros() as u64, Ordering::Relaxed);
+                PLACED_US.fetch_add(came.elapsed().as_micros() as u64, Ordering::Relaxed);
+                ARRIVED_BYTES.fetch_add(len as u64, Ordering::Relaxed);
             } else {
                 mem.zero_range(addr, len)?;
             }
@@ -268,7 +301,9 @@ fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> 
 /// A machine that has arrived whole and has not run yet.
 pub struct Arrival {
     pub state: Value,
-    stream: UnixStream,
+    wire: Wire,
+    out: Out,
+    back: Back,
     /// When the state arrived, and what has been done since and when:
     /// told to the sender with "ready", so that it can say where the
     /// time the machine was stopped went.
@@ -279,19 +314,45 @@ pub struct Arrival {
 /// Wait on `path` for a machine to be sent, and take it: its memory goes
 /// into `mem`, its state is returned. The machine built here must have
 /// the shape of the one that comes.
-pub fn receive(path: &Path, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<Arrival> {
+/// Where a machine may also arrive straight from the other monitor:
+/// an address of this node to listen on, and the key of the move.
+pub struct Direct {
+    pub ip: IpAddr,
+    pub key: Key,
+}
+
+/// Wait for a machine to arrive: on the Unix socket `path`, and, with
+/// `direct`, on a TCP port of this node, whose number is left in
+/// `<path>.port` for whoever tells the sender where to come.
+pub fn receive(path: &Path, direct: Option<&Direct>, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<Arrival> {
     let _ = std::fs::remove_file(path);
+    let port_file = format!("{}.port", path.display());
+    let _ = std::fs::remove_file(&port_file);
     let listener = UnixListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
-    info!("waiting on {} for a machine to arrive", path.display());
-    let (stream, _) = listener.accept().context("waiting for the machine to arrive")?;
+    let across = match direct {
+        Some(direct) => {
+            let across = TcpListener::bind(SocketAddr::new(direct.ip, 0)).with_context(|| format!("listening on {}", direct.ip))?;
+            let port = across.local_addr()?.port();
+            let unfinished = format!("{port_file}.new");
+            std::fs::write(&unfinished, port.to_string()).and_then(|()| std::fs::rename(&unfinished, &port_file)).context("saying which port to come to")?;
+            info!("waiting on {} and on {}:{port} for a machine to arrive", path.display(), direct.ip);
+            Some((across, &direct.key))
+        }
+        None => {
+            info!("waiting on {} for a machine to arrive", path.display());
+            None
+        }
+    };
+    let (wire, out, mut back) = whoever_comes(&listener, across)?;
     let _ = std::fs::remove_file(path);
-    let mut arrival = Arrival { state: Value::Null, stream: stream.try_clone()?, arrived: Instant::now(), marks: Vec::new() };
-    let mut input = std::io::BufReader::with_capacity(1 << 20, stream);
-    match take_machine(&mut input, mem, cpus, mem_mib) {
+    let _ = std::fs::remove_file(&port_file);
+    let taken = take_machine(&mut *back, mem, cpus, mem_mib);
+    let mut arrival = Arrival { state: Value::Null, wire, out, back, arrived: Instant::now(), marks: Vec::new() };
+    match taken {
         Ok((state, arrived)) => {
             arrival.state = state;
             arrival.arrived = arrived;
@@ -305,8 +366,55 @@ pub fn receive(path: &Path, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result
     }
 }
 
+/// The first to come, by either way. One that comes across the network
+/// must show that it has the key before anything it says is listened to;
+/// one that cannot is turned away, and the wait goes on.
+fn whoever_comes(local: &UnixListener, across: Option<(TcpListener, &Key)>) -> Result<(Wire, Out, Back)> {
+    loop {
+        let mut fds = vec![libc::pollfd { fd: local.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        if let Some((across, _)) = &across {
+            fds.push(libc::pollfd { fd: across.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        }
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e).context("waiting for the machine to arrive");
+        }
+        if fds[0].revents != 0 {
+            let (stream, _) = local.accept().context("waiting for the machine to arrive")?;
+            let back = BufReader::with_capacity(1 << 20, stream.try_clone()?);
+            return Ok((Wire::Unix(stream.try_clone()?), Box::new(stream), Box::new(back)));
+        }
+        let Some((across, key)) = &across else { continue };
+        let Ok((stream, from)) = across.accept() else { continue };
+        let greeted = (|| -> Result<(Wire, Out, Back)> {
+            stream.set_nodelay(true)?;
+            stream.set_read_timeout(Some(SAYS_HELLO_WITHIN))?;
+            stream.set_write_timeout(Some(LINK_QUIET))?;
+            let mut back = Opened::new(BufReader::with_capacity(1 << 20, stream.try_clone()?), key, 0);
+            let mut out = Sealed::new(stream.try_clone()?, key, 1);
+            let mut hello = [0u8; 16];
+            back.read_exact(&mut hello)?;
+            ensure!(&hello == HELLO, "it did not say what a sender says first");
+            out.write_all(b"ok")?;
+            out.flush()?;
+            stream.set_read_timeout(Some(SENDER_QUIET))?;
+            Ok((Wire::Tcp(stream), Box::new(out), Box::new(back)))
+        })();
+        match greeted {
+            Ok(talking) => {
+                info!("the machine comes straight from {from}");
+                return Ok(talking);
+            }
+            Err(e) => warn!("{from} came to the port a machine is awaited on and was turned away: {e:#}"),
+        }
+    }
+}
+
 /// Returns the state and the moment it had arrived whole.
-fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<(Value, Instant)> {
+fn take_machine(input: &mut (impl Read + ?Sized), mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<(Value, Instant)> {
     let mut magic = [0u8; 16];
     input.read_exact(&mut magic).context("the other side went away")?;
     ensure!(&magic == MAGIC, "what is arriving is not a machine being moved");
@@ -353,24 +461,32 @@ impl Arrival {
     /// to. An error means the sender kept it: nothing here must run.
     pub fn ready(&mut self) -> Result<()> {
         self.mark("ready");
-        let took = self.took().to_string();
-        self.stream.write_all(&[1])?;
-        put(&mut self.stream, took.len() as u64)?;
-        self.stream.write_all(took.as_bytes())?;
-        self.stream.flush()?;
+        let took = json!({
+            "steps": self.took(),
+            "copy": {
+                "mib": ARRIVED_BYTES.load(Ordering::Relaxed) >> 20,
+                "waitingForPagesMs": WAITED_US.load(Ordering::Relaxed) / 1000,
+                "puttingInPlaceMs": PLACED_US.load(Ordering::Relaxed) / 1000,
+            },
+        })
+        .to_string();
+        self.out.write_all(&[1])?;
+        put(&mut *self.out, took.len() as u64)?;
+        self.out.write_all(took.as_bytes())?;
+        self.out.flush()?;
         // Not for ever: a sender that is gone without a word must not
         // leave this monitor holding the disk.
-        self.stream.set_read_timeout(Some(WAITS_FOR_GO))?;
+        self.wire.set_read_timeout(Some(WAITS_FOR_GO))?;
         let mut tag = [0u8; 1];
-        self.stream.read_exact(&mut tag).context("the sender went away, or said nothing for too long, before saying to run")?;
+        self.back.read_exact(&mut tag).context("the sender went away, or said nothing for too long, before saying to run")?;
         match tag[0] {
             GO => {
                 // Heard. The sender lets go of the machine on this word.
-                let _ = self.stream.write_all(&[1]);
-                let _ = self.stream.flush();
+                let _ = self.out.write_all(&[1]);
+                let _ = self.out.flush();
                 Ok(())
             }
-            ABORT => bail!("the sender kept the machine: {}", String::from_utf8_lossy(&take_text(&mut self.stream, 1 << 16).unwrap_or_default())),
+            ABORT => bail!("the sender kept the machine: {}", String::from_utf8_lossy(&take_text(&mut *self.back, 1 << 16).unwrap_or_default())),
             other => bail!("expected to be told to run, and got a message of kind {other}"),
         }
     }
@@ -397,10 +513,10 @@ impl Arrival {
 
     /// Tell the sender this machine cannot take over, and why.
     pub fn refuse(&mut self, why: &str) {
-        let _ = self.stream.write_all(&[0]);
-        let _ = put(&mut self.stream, why.len() as u64);
-        let _ = self.stream.write_all(why.as_bytes());
-        let _ = self.stream.flush();
+        let _ = self.out.write_all(&[0]);
+        let _ = put(&mut *self.out, why.len() as u64);
+        let _ = self.out.write_all(why.as_bytes());
+        let _ = self.out.flush();
     }
 }
 
@@ -440,6 +556,8 @@ pub struct Progress {
     /// Where the time the machine was stopped went: steps in order, each
     /// with its microseconds, and the receiver's own account.
     pub timeline: Value,
+    /// Whether the two monitors speak straight to each other.
+    pub direct: bool,
 }
 
 impl Progress {
@@ -447,13 +565,38 @@ impl Progress {
         json!({
             "phase": self.phase, "round": self.round, "pendingPages": self.pending_pages, "sentMib": self.sent_mib,
             "mibPerS": self.mib_per_s, "wouldStopMs": self.would_stop_ms, "stoppedMs": self.stopped_ms,
-            "seconds": self.seconds, "error": self.error, "timeline": self.timeline,
+            "seconds": self.seconds, "error": self.error, "timeline": self.timeline, "direct": self.direct,
         })
     }
 }
 
 /// A move under way, or over.
+/// How to reach the monitor that waits for the machine: its Unix socket,
+/// or `tcp:<address>:<port>` with the key of the move.
+fn reach(target: &str, key: Option<&Key>) -> Result<(Wire, Out, Back)> {
+    let Some(addr) = target.strip_prefix("tcp:") else {
+        let stream = UnixStream::connect(target).with_context(|| format!("reaching the receiver on {target}"))?;
+        return Ok((Wire::Unix(stream.try_clone()?), Box::new(BufWriter::with_capacity(1 << 20, stream.try_clone()?)), Box::new(stream)));
+    };
+    let key = key.context("to speak straight to the other monitor a key is needed (key=<64 hexadecimal digits>)")?;
+    let addr: SocketAddr = addr.parse().with_context(|| format!("\"{addr}\" is not an address and a port"))?;
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).with_context(|| format!("reaching the receiver on {addr}"))?;
+    stream.set_nodelay(true)?;
+    stream.set_write_timeout(Some(LINK_QUIET))?;
+    stream.set_read_timeout(Some(SAYS_HELLO_WITHIN))?;
+    let mut out = Sealed::new(stream.try_clone()?, key, 0);
+    let mut back = Opened::new(stream.try_clone()?, key, 1);
+    out.write_all(HELLO)?;
+    out.flush()?;
+    let mut ok = [0u8; 2];
+    back.read_exact(&mut ok).context("the receiver did not take this move's key")?;
+    ensure!(&ok == b"ok", "the receiver answered something else than that it is listening");
+    Ok((Wire::Tcp(stream), Box::new(out), Box::new(back)))
+}
+
 pub struct Move {
+    /// The socket under the conversation, to be able to end it.
+    wire: Wire,
     progress: Arc<Mutex<Progress>>,
     /// Bytes of memory sent so far, counted as they go: a round can be
     /// long, and whoever watches must see it move.
@@ -472,6 +615,15 @@ impl Move {
         matches!(self.progress().phase, "done" | "failed")
     }
 
+    /// End the conversation with the receiver, whatever it is doing: the
+    /// move fails at once and the machine goes on here. Not once it has
+    /// been handed over.
+    pub fn cut(&self) {
+        if !matches!(self.progress().phase, "handing" | "done" | "failed") {
+            self.wire.cut();
+        }
+    }
+
     /// With `hold`: let the receiver run (`true`) or keep the machine.
     pub fn decide(&self, go: bool) -> Result<()> {
         let decide = self.decide.lock().unwrap().take().context("there is nothing to decide")?;
@@ -479,19 +631,20 @@ impl Move {
     }
 }
 
-/// Start moving `machine` to the monitor listening on `path`. Comes back
+/// Start moving `machine` to the monitor waiting at `target`. Comes back
 /// once the two are talking; the move goes on in its own thread.
-pub fn start(machine: Arc<Machine>, path: &Path, options: Options) -> Result<Arc<Move>> {
-    let stream = UnixStream::connect(path).with_context(|| format!("reaching the receiver on {}", path.display()))?;
-    let progress = Arc::new(Mutex::new(Progress { phase: "copying", ..Default::default() }));
+pub fn start(machine: Arc<Machine>, target: &str, key: Option<&Key>, options: Options) -> Result<Arc<Move>> {
+    let (wire, out, back) = reach(target, key)?;
+    let direct = wire.is_direct();
+    let progress = Arc::new(Mutex::new(Progress { phase: "copying", direct, ..Default::default() }));
     let (decide, decided) = std::sync::mpsc::channel();
     let gone = Arc::new(AtomicU64::new(0));
-    let moving = Arc::new(Move { progress: Arc::clone(&progress), gone: Arc::clone(&gone), decide: Mutex::new(Some(decide)) });
+    let moving = Arc::new(Move { wire: wire.try_clone()?, progress: Arc::clone(&progress), gone: Arc::clone(&gone), decide: Mutex::new(Some(decide)) });
     std::thread::Builder::new()
         .name("moving".into())
         .spawn(move || {
             let started = Instant::now();
-            let ended = send(&machine, stream, &options, &progress, &gone, decided, started);
+            let ended = send(&machine, wire, out, back, &options, &progress, &gone, decided, started);
             let mut progress = progress.lock().unwrap();
             progress.seconds = started.elapsed().as_secs();
             match ended {
@@ -510,11 +663,10 @@ pub fn start(machine: Arc<Machine>, path: &Path, options: Options) -> Result<Arc
     Ok(moving)
 }
 
-fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mutex<Progress>, gone: &AtomicU64, decided: Receiver<bool>, started: Instant) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn send(machine: &Machine, wire: Wire, mut out: Out, mut back: Back, options: &Options, progress: &Mutex<Progress>, gone: &AtomicU64, decided: Receiver<bool>, started: Instant) -> Result<()> {
     let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
-    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
-    let mut back = stream.try_clone()?;
-    let mut out = BufWriter::with_capacity(1 << 20, stream);
+    wire.set_read_timeout(Some(Duration::from_secs(120)))?;
 
     let greeting = serde_json::to_vec(&json!({ "cpus": machine.cpus, "mem_mib": machine.mem_mib, "sent_by": env!("CARGO_PKG_VERSION") }))?;
     out.write_all(MAGIC)?;
@@ -524,14 +676,14 @@ fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mut
 
     mem.follow(vm, true)?;
     let mut stopped = false;
-    let ended = copy_and_hand_over(machine, &mut out, &mut back, options, progress, gone, &decided, started, &mut stopped);
+    let ended = copy_and_hand_over(machine, &wire, &mut *out, &mut *back, options, progress, gone, &decided, started, &mut stopped);
     if let Err(e) = &ended {
         // The receiver is told, so that it ends and lets go of whatever
         // it took; then this machine goes on where it is.
         let why = format!("{e:#}");
         let _ = out.write_all(&[ABORT]).and_then(|()| put(&mut out, why.len() as u64)).and_then(|()| out.write_all(why.as_bytes())).and_then(|()| out.flush());
         drop(out);
-        let _ = back.shutdown(std::net::Shutdown::Both);
+        wire.cut();
         if stopped {
             if let Some(disk) = &machine.disk {
                 // The receiver may be a moment in letting go of the disk.
@@ -556,8 +708,9 @@ fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mut
 #[allow(clippy::too_many_arguments)]
 fn copy_and_hand_over(
     machine: &Machine,
-    out: &mut BufWriter<UnixStream>,
-    back: &mut UnixStream,
+    wire: &Wire,
+    out: &mut dyn Write,
+    back: &mut dyn Read,
     options: &Options,
     progress: &Mutex<Progress>,
     gone: &AtomicU64,
@@ -568,7 +721,7 @@ fn copy_and_hand_over(
     let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
     // Bytes a second, by the last round big enough to tell.
     let rate = std::cell::Cell::new(0u64);
-    let round_of = |out: &mut BufWriter<UnixStream>, round: u64, which: Option<&[Vec<u64>]>| -> Result<Sent> {
+    let round_of = |out: &mut dyn Write, round: u64, which: Option<&[Vec<u64>]>| -> Result<Sent> {
         let began = Instant::now();
         let sent = send_pages(out, mem, which, round == 0, gone)?;
         out.write_all(&[ROUND])?;
@@ -585,8 +738,17 @@ fn copy_and_hand_over(
         Ok(sent)
     };
 
-    // All of it, with the machine running.
-    round_of(out, 0, None)?;
+    // All of it, with the machine running. Where its time went is kept:
+    // it is nearly the whole of a move.
+    let began = Instant::now();
+    let first = round_of(out, 0, None)?;
+    let first_ms = began.elapsed().as_millis() as u64;
+    let copy = json!({
+        "mib": first.bytes >> 20,
+        "ms": first_ms,
+        "handingOverMs": first.writing_us / 1000,
+        "lookingAtMemoryMs": first_ms.saturating_sub(first.writing_us / 1000),
+    });
 
     // What changed meanwhile, again and again, until little enough is left.
     let (mut best, mut stalled) = (u64::MAX, 0u32);
@@ -675,7 +837,9 @@ fn copy_and_hand_over(
     let said = String::from_utf8_lossy(&take_text(back, 1 << 16)?).into_owned();
     ensure!(ready[0] == 1, "the receiver could not take the machine: {said}");
     step("wait for the receiver");
-    let receiver: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
+    // One that says where its copying went says it beside its steps.
+    let said: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
+    let (receiver, arriving) = if said.is_object() { (said["steps"].clone(), said["copy"].clone()) } else { (said, Value::Null) };
     progress.lock().unwrap().phase = "ready";
 
     if options.hold {
@@ -692,7 +856,7 @@ fn copy_and_hand_over(
     // How long it was stopped, if this is where it started to run again.
     let stopped_for = stop.elapsed();
     // Was it heard? Until that is known the machine is nobody's to run.
-    back.set_read_timeout(Some(HEARD_WITHIN))?;
+    wire.set_read_timeout(Some(HEARD_WITHIN))?;
     let mut heard = [0u8; 1];
     if back.read_exact(&mut heard).is_err() {
         progress.lock().unwrap().phase = "handing";
@@ -721,7 +885,7 @@ fn copy_and_hand_over(
     {
         let mut progress = progress.lock().unwrap();
         progress.stopped_ms = stopped_for.as_millis() as u64;
-        progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver });
+        progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver, "copy": { "sending": copy, "arriving": arriving } });
         progress.phase = "done";
     }
     let _ = mem.follow(vm, false);
@@ -849,7 +1013,14 @@ mod tests {
 
     #[test]
     fn a_receiver_told_to_run_says_it_heard_and_one_told_nothing_does_not_run() {
-        let arrival = |stream: UnixStream| Arrival { state: Value::Null, stream, arrived: Instant::now(), marks: Vec::new() };
+        let arrival = |stream: UnixStream| Arrival {
+            state: Value::Null,
+            wire: Wire::Unix(stream.try_clone().unwrap()),
+            out: Box::new(stream.try_clone().unwrap()),
+            back: Box::new(stream),
+            arrived: Instant::now(),
+            marks: Vec::new(),
+        };
         // Told to go: it answers ready, then that it heard.
         let (mine, mut theirs) = UnixStream::pair().unwrap();
         let waiting = std::thread::spawn(move || arrival(mine).ready());
@@ -875,6 +1046,37 @@ mod tests {
         put(&mut theirs, 2).unwrap();
         theirs.write_all(b"no").unwrap();
         assert!(waiting.join().unwrap().unwrap_err().to_string().contains("kept the machine"));
+    }
+
+    #[test]
+    fn straight_across_only_one_with_the_key_of_the_move_is_listened_to() {
+        let (key, other) = ([3u8; 32], [4u8; 32]);
+        let path = std::env::temp_dir().join(format!("caiman-direct-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let local = UnixListener::bind(&path).unwrap();
+        let across = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("tcp:{}", across.local_addr().unwrap());
+        let waiting = std::thread::spawn(move || {
+            let (wire, mut out, mut back) = whoever_comes(&local, Some((across, &key))).unwrap();
+            let mut said = [0u8; 5];
+            back.read_exact(&mut said).unwrap();
+            out.write_all(b"heard").unwrap();
+            out.flush().unwrap();
+            (wire.is_direct(), said)
+        });
+        // One that has no key, one with another key, one that says nothing sealed.
+        assert!(reach(&target, None).is_err());
+        assert!(reach(&target, Some(&other)).is_err());
+        TcpStream::connect(&target[4..]).unwrap().write_all(&[0u8; 64]).unwrap();
+        // And the one that has it.
+        let (_wire, mut out, mut back) = reach(&target, Some(&key)).unwrap();
+        out.write_all(b"pages").unwrap();
+        out.flush().unwrap();
+        let mut answer = [0u8; 5];
+        back.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"heard");
+        assert_eq!(waiting.join().unwrap(), (true, *b"pages"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

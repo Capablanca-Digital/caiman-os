@@ -39,6 +39,13 @@ What follows is on `main` and in no ISO yet.
   between nodes; none or one ping lost of one sent every 10 ms; about
   750 MiB moved in 2 to 12 s. Memory and disk checked by the guest
   through every move, none corrupt. Not measured on physical servers.
+- The memory goes straight from one monitor to the other, over a TCP
+  port open only for that move and sealed (AES-256-GCM) with a key made
+  for it; the two nodes' APIs arrange the move and decide, and carry
+  none of it. In the same lab that took an idle machine's move from 2.4
+  to 1.9 s (about 415 MiB/s on a link that gives 480) and the APIs from
+  most of a processor each to none. Where the monitors cannot reach each
+  other this way the memory goes through the APIs, as it did.
 - The two nodes are compared first (same processor, free memory,
   version, clocks within two seconds). Anything that fails before the
   other node is told to run leaves the machine running where it was: a
