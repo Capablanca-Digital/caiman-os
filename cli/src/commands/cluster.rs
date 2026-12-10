@@ -298,7 +298,11 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.say(format!("Emptying {node}: {} of its {} machines are to go to other nodes; {} stay.", plan["toMove"], plan["machines"], plan["stay"]));
             }
             let mut how = run.api.get(&format!("/api/nodes/{node}/drain")).await?;
-            while !*status && !*no_wait && how["state"] == json!("draining") {
+            // Asked of another node than the one being emptied, the answer
+            // can be a moment behind: begun is not "in service".
+            let mut early = 0;
+            while !*status && !*no_wait && (how["state"] == json!("draining") || (how["state"] == json!("in service") && early < 5)) {
+                early += 1;
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 how = run.api.get(&format!("/api/nodes/{node}/drain")).await?;
             }

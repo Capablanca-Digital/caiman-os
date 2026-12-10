@@ -109,6 +109,15 @@ pub async fn begin_here() -> Result<Value> {
         RUNNING.store(false, Ordering::Release);
         return Err(e.context("noting in the record that the node is being emptied"));
     }
+    // Written is not yet read: this node's copy of the record has the
+    // change a moment later, and whoever asks how it stands right after
+    // being told it began must not hear that the node is in service.
+    for _ in 0..100 {
+        if is_out(&cluster, me).await {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let stay = mine.iter().filter(|r| fate(r.storage.as_deref(), crate::vm::runner::is_suspended(&r.id)) != Fate::Goes).count();
     note(Level::Info, None, format!("This node is being emptied: {} of its {} machines are to go to other nodes, and nothing new is put on it.", mine.len() - stay, mine.len()));
     tokio::spawn(async move {
