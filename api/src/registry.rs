@@ -1972,6 +1972,12 @@ pub async fn expect(id: &str, expected: Expect) -> Result<()> {
         return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
     }
     let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    if record(&cluster, id).await.is_some_and(|r| r.owner == cluster.id()) {
+        return Err(Refusal::NotNow(format!("{id} is this node's already")).into());
+    }
+    // What was built for an earlier try that never finished, and that
+    // nobody came to call off, gives way to this one.
+    stop_expecting(id).await;
     if VmState::load(id).is_ok() {
         return Err(Refusal::NotNow(format!("this node already has a machine {id}")).into());
     }
@@ -2322,7 +2328,11 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
             return Err(e);
         }
     };
+    // This node's monitor ends once it has handed the machine over: an
+    // end that was asked for, not a machine that fell.
+    crate::monitor::on_purpose(id);
     if let Err(e) = crate::vm::runner::order(id, "migrate-commit", Duration::from_secs(5)).await {
+        crate::monitor::started_by_hand(id);
         // Not told to go: the machine is still this node's to run.
         let mut back = old;
         back.desired = Desired::Running;
