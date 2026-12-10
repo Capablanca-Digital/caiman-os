@@ -24,7 +24,17 @@
 //!   GO                     the machine is the receiver's: run it
 //!   ABORT len text         the sender keeps the machine
 //!
-//! and back, once, after STATE: a byte (1 ready, 0 not) and a text.
+//! and back, after STATE: a byte (1 ready, 0 not) and a text; and after
+//! GO, a byte to say it was heard.
+//!
+//! That last byte is what makes sure the machine ends up somewhere. A GO
+//! that never arrives leaves a receiver that ends without running; a
+//! sender that took its own GO for delivered would end too, and the
+//! machine would run nowhere. So a sender that hears nothing back finds
+//! out from the disk, which the receiver holds from the moment it is
+//! ready until it ends: if the disk can be taken, the receiver is gone
+//! and the machine goes on here; if it cannot for longer than a receiver
+//! waits for its GO, the receiver is running it.
 
 use std::io::{BufWriter, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -61,6 +71,17 @@ const RUN_MAX: usize = 256;
 const ROUNDS_MAX: u64 = 40;
 /// Rounds in a row without what is left getting clearly smaller.
 const STALLED_AFTER: u32 = 4;
+/// How long a receiver that is ready waits to be told to run before it
+/// ends, letting go of the disk.
+const WAITS_FOR_GO: Duration = Duration::from_secs(10);
+/// How long a sender waits for the word that its GO was heard.
+const HEARD_WITHIN: Duration = Duration::from_secs(2);
+/// And how long it then goes on trying the disk before taking the
+/// receiver to be running the machine: longer than `WAITS_FOR_GO`.
+const DISK_TELLS_WITHIN: Duration = Duration::from_secs(15);
+/// How long a sender told to hold waits for the decision: less than a
+/// receiver waits for its GO.
+const DECIDED_WITHIN: Duration = Duration::from_secs(8);
 /// A round this small says little about how fast the link is.
 const ENOUGH_TO_MEASURE: u64 = 4 << 20;
 
@@ -337,10 +358,18 @@ impl Arrival {
         put(&mut self.stream, took.len() as u64)?;
         self.stream.write_all(took.as_bytes())?;
         self.stream.flush()?;
+        // Not for ever: a sender that is gone without a word must not
+        // leave this monitor holding the disk.
+        self.stream.set_read_timeout(Some(WAITS_FOR_GO))?;
         let mut tag = [0u8; 1];
-        self.stream.read_exact(&mut tag).context("the sender went away before saying to run")?;
+        self.stream.read_exact(&mut tag).context("the sender went away, or said nothing for too long, before saying to run")?;
         match tag[0] {
-            GO => Ok(()),
+            GO => {
+                // Heard. The sender lets go of the machine on this word.
+                let _ = self.stream.write_all(&[1]);
+                let _ = self.stream.flush();
+                Ok(())
+            }
             ABORT => bail!("the sender kept the machine: {}", String::from_utf8_lossy(&take_text(&mut self.stream, 1 << 16).unwrap_or_default())),
             other => bail!("expected to be told to run, and got a message of kind {other}"),
         }
@@ -650,21 +679,48 @@ fn copy_and_hand_over(
     progress.lock().unwrap().phase = "ready";
 
     if options.hold {
-        match decided.recv_timeout(Duration::from_secs(60)) {
+        match decided.recv_timeout(DECIDED_WITHIN) {
             Ok(true) => {}
             Ok(false) => bail!("given up as asked, with the receiver ready"),
-            Err(_) => bail!("nobody said whether to go ahead within a minute of the receiver being ready"),
+            Err(_) => bail!("nobody said whether to go ahead within {} s of the receiver being ready", DECIDED_WITHIN.as_secs()),
         }
     }
     step("wait to be told to go");
     out.write_all(&[GO])?;
     out.flush().context("telling the receiver to run")?;
     step("say go");
+    // How long it was stopped, if this is where it started to run again.
+    let stopped_for = stop.elapsed();
+    // Was it heard? Until that is known the machine is nobody's to run.
+    back.set_read_timeout(Some(HEARD_WITHIN))?;
+    let mut heard = [0u8; 1];
+    if back.read_exact(&mut heard).is_err() {
+        progress.lock().unwrap().phase = "handing";
+        warn!("moving: told the receiver to run and heard nothing back; asking the disk who has the machine");
+        match &machine.disk {
+            Some(disk) => {
+                let until = Instant::now() + DISK_TELLS_WITHIN;
+                loop {
+                    if disk.take().is_ok() {
+                        bail!("the receiver ended without running the machine (the word to run did not reach it)");
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                warn!("moving: the receiver holds the disk after {} s: it is running the machine", DISK_TELLS_WITHIN.as_secs());
+            }
+            // Without a disk there is nothing to ask. The word was sent.
+            None => warn!("moving: no disk to tell by; taking the machine to be running on the receiver"),
+        }
+    }
+    step("hear that it runs");
     // From here the machine is the receiver's, whatever happens next.
     *stopped = false;
     {
         let mut progress = progress.lock().unwrap();
-        progress.stopped_ms = stop.elapsed().as_millis() as u64;
+        progress.stopped_ms = stopped_for.as_millis() as u64;
         progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver });
         progress.phase = "done";
     }
@@ -789,6 +845,36 @@ mod tests {
             assert!(take_message(&mut &wire[..], &mem, &mut buf).is_err(), "{addr:#x} {len}");
         }
         assert!(take_message(&mut &[99u8][..], &mem, &mut buf).is_err());
+    }
+
+    #[test]
+    fn a_receiver_told_to_run_says_it_heard_and_one_told_nothing_does_not_run() {
+        let arrival = |stream: UnixStream| Arrival { state: Value::Null, stream, arrived: Instant::now(), marks: Vec::new() };
+        // Told to go: it answers ready, then that it heard.
+        let (mine, mut theirs) = UnixStream::pair().unwrap();
+        let waiting = std::thread::spawn(move || arrival(mine).ready());
+        let mut ready = [0u8; 1];
+        theirs.read_exact(&mut ready).unwrap();
+        take_text(&mut theirs, 1 << 16).unwrap();
+        theirs.write_all(&[GO]).unwrap();
+        let mut heard = [0u8; 1];
+        theirs.read_exact(&mut heard).unwrap();
+        assert_eq!((ready[0], heard[0]), (1, 1));
+        assert!(waiting.join().unwrap().is_ok());
+
+        // The sender goes away without a word: it must not run.
+        let (mine, theirs) = UnixStream::pair().unwrap();
+        let waiting = std::thread::spawn(move || arrival(mine).ready());
+        drop(theirs);
+        assert!(waiting.join().unwrap().is_err());
+
+        // Told the sender keeps it: nor then.
+        let (mine, mut theirs) = UnixStream::pair().unwrap();
+        let waiting = std::thread::spawn(move || arrival(mine).ready());
+        theirs.write_all(&[ABORT]).unwrap();
+        put(&mut theirs, 2).unwrap();
+        theirs.write_all(b"no").unwrap();
+        assert!(waiting.join().unwrap().unwrap_err().to_string().contains("kept the machine"));
     }
 
     #[test]

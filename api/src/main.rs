@@ -699,6 +699,16 @@ async fn vm_conduit_out_for_peers(headers: axum::http::HeaderMap, Path(id): Path
     }
 }
 
+/// Whether a machine runs on this node right now, for a member that was
+/// moving it here and has to know.
+async fn vm_here_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let state = registry::presence(&id).await;
+    Json(serde_json::json!({ "state": state, "running": state == "running" })).into_response()
+}
+
 async fn vm_landed_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
@@ -998,6 +1008,7 @@ async fn main() {
             .route("/cluster/vms/:id/expect", post(vm_expect_for_peers))
             .route("/cluster/vms/:id/conduit", post(vm_conduit_in_for_peers).get(vm_conduit_out_for_peers))
             .route("/cluster/vms/:id/landed", post(vm_landed_for_peers))
+            .route("/cluster/vms/:id/here", get(vm_here_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 

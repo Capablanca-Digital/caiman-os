@@ -362,6 +362,29 @@ fn release_watchdog() {
     }
 }
 
+/// Once in the life of this program, the first time it has nothing to
+/// guard: stop a watchdog that an earlier run of it left counting.
+///
+/// A run that ended without saying goodbye (it crashed, it was killed)
+/// left the watchdog counting, which is the point: a node whose guard is
+/// gone must not go on running machines from the store. The run that
+/// follows takes the watchdog again if there are such machines. If there
+/// are none (the last one was moved away just before), nobody took it,
+/// and the node restarted half a minute later with nothing on it that
+/// called for that, taking its other machines down. Seen in the lab.
+fn calm_a_watchdog_left_counting() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let Some(device) = watchdog_device() else { return };
+    // Opening it takes it; the letter V and closing give it back stopped.
+    if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&device) {
+        let _ = file.write_all(b"V");
+        info!("guard: nothing from the shared store runs here; a watchdog left counting by an earlier run, if any, is stopped");
+    }
+}
+
 // ---- maintenance ----------------------------------------------------------------------
 
 fn maintenance_key(id: u64) -> String {
@@ -446,6 +469,7 @@ pub async fn run() {
         match verdict(running.len(), since_beat, crate::timing::now().own_limit) {
             Verdict::Idle => {
                 release_watchdog();
+                calm_a_watchdog_left_counting();
                 said_kill = false;
             }
             Verdict::Guarding => {
