@@ -15,7 +15,7 @@
 //! A node that is in no cluster uses none of this: its `state.json` files
 //! are the whole truth, as before.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -1381,10 +1381,52 @@ async fn node_name(cluster: &Cluster, id: u64) -> String {
 
 use crate::events::{note, Level};
 
-/// Among the members that can take a machine, the one with the fewest.
-/// `load` is how many machines each already has by the record.
-pub fn choose(candidates: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
-    candidates.iter().copied().min_by_key(|id| (load.get(id).copied().unwrap_or(0), *id))
+use crate::placement::{Capacity, Chosen, Limits, Load, Unfit, Wanted};
+
+/// What every node has, as each said, and what it holds by the record:
+/// the machines that are meant to be running, with what they were given.
+async fn picture(cluster: &Cluster, all: &[(Value, VmRecord)]) -> (BTreeMap<u64, Capacity>, BTreeMap<u64, Load>) {
+    let mut capacity = BTreeMap::new();
+    for member in cluster.status().members {
+        if let Some(has) = cluster.get(&crate::placement::capacity_key(member.id)).await.and_then(|v| serde_json::from_value(v).ok()) {
+            capacity.insert(member.id, has);
+        }
+    }
+    (capacity, held(all.iter().map(|(_, r)| r)))
+}
+
+/// The same, for a person to read: node by node.
+pub async fn placement() -> Option<Value> {
+    let cluster = crate::cluster::current().await?;
+    let all = stored(&cluster).await;
+    let (capacity, load) = picture(&cluster, &all).await;
+    let limits = Limits::default();
+    let mut nodes = Vec::new();
+    for member in cluster.status().members {
+        let holds = load.get(&member.id).cloned().unwrap_or_default();
+        let mut node = json!({
+            "id": member.id.to_string(), "name": node_name(&cluster, member.id).await,
+            "machines": holds.machines, "vcpusGiven": holds.vcpus, "memGivenMib": holds.mem_mib,
+        });
+        if let Some(has) = capacity.get(&member.id) {
+            let for_machines = has.mem_mib.saturating_sub(crate::placement::kept_by_the_node(has.mem_mib)) * limits.memory_pct as u64 / 100;
+            node["cores"] = json!(has.cores);
+            node["memMib"] = json!(has.mem_mib);
+            node["memForMachinesMib"] = json!(for_machines);
+            node["memLeftMib"] = json!(for_machines.saturating_sub(holds.mem_mib));
+            node["vcpusMost"] = json!(has.cores * limits.vcpus_per_core);
+        }
+        nodes.push(node);
+    }
+    Some(json!({ "limits": limits, "nodes": nodes }))
+}
+
+fn held<'a>(records: impl Iterator<Item = &'a VmRecord>) -> BTreeMap<u64, Load> {
+    let mut load = BTreeMap::new();
+    for r in records.filter(|r| r.desired == Desired::Running) {
+        crate::placement::put(&mut load, r.owner, r.cpus as u32, r.mem_mib, None);
+    }
+    load
 }
 
 /// The record of a machine taken from its lost owner and given to `target`.
@@ -1399,10 +1441,14 @@ fn given(old: &VmRecord, target: u64) -> VmRecord {
 /// Where a machine of a lost node goes. One that was being moved goes to
 /// the member it was being moved to, if that one can take it: it may be
 /// running there already.
-fn taker(old: &VmRecord, able: &[u64], load: &HashMap<u64, usize>) -> Option<u64> {
+///
+/// Any other goes to the node that is left with most room once it has
+/// it, and to none if it fits on none: a machine put where there is no
+/// memory for it takes down the ones that were there.
+fn taker(old: &VmRecord, able: &[u64], capacity: &BTreeMap<u64, Capacity>, load: &BTreeMap<u64, Load>) -> Result<Chosen, Vec<(u64, Unfit)>> {
     match old.moving_to {
-        Some(there) if able.contains(&there) => Some(there),
-        _ => choose(able, load),
+        Some(there) if able.contains(&there) => Ok(Chosen { node: there, not_apart: false }),
+        _ => crate::placement::place(&Wanted { vcpus: old.cpus as u32, mem_mib: old.mem_mib, ..Default::default() }, able, capacity, load, &Limits::default(), false),
     }
 }
 
@@ -1437,10 +1483,7 @@ async fn take_over(cluster: &Cluster) {
         return;
     }
     let all = stored(cluster).await;
-    let mut load: HashMap<u64, usize> = HashMap::new();
-    for (_, r) in &all {
-        *load.entry(r.owner).or_default() += 1;
-    }
+    let (capacity, mut load) = picture(cluster, &all).await;
     let mut able: Vec<u64> = Vec::new();
     for m in &status.members {
         // Who is responding is the leader's to know; another member can
@@ -1469,20 +1512,29 @@ async fn take_over(cluster: &Cluster) {
                 None => able.clone(),
             },
         };
-        let Some(target) = taker(&old, &able, &load) else {
-            warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
-            if no_taker().lock().unwrap().insert(old.id.clone()) {
-                note(
-                    Level::Error,
-                    Some((&old.id, &old.name)),
-                    format!("{} is lost and no other node can take this machine: none is both responding and writing to the shared store.", node_name(cluster, lost).await),
-                );
+        let target = match taker(&old, &able, &capacity, &load) {
+            Ok(chosen) => chosen.node,
+            Err(why_not) => {
+                warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
+                if no_taker().lock().unwrap().insert(old.id.clone()) {
+                    let why = if why_not.is_empty() {
+                        "none is both responding and writing to the shared store".to_string()
+                    } else {
+                        let mut names = BTreeMap::new();
+                        for (node, _) in &why_not {
+                            names.insert(*node, node_name(cluster, *node).await);
+                        }
+                        format!("it needs {} MiB and {} processors, and none has room ({})", old.mem_mib, old.cpus, crate::placement::said(&why_not, |id| names.get(&id).cloned().unwrap_or_else(|| id.to_string())))
+                    };
+                    note(Level::Error, Some((&old.id, &old.name)), format!("{} is lost and no other node can take this machine: {why}.", node_name(cluster, lost).await));
+                }
+                continue;
             }
-            continue;
         };
         match replace(cluster, was, &given(&old, target)).await {
             Ok(true) => {
-                *load.entry(target).or_default() += 1;
+                crate::placement::put(&mut load, target, old.cpus as u32, old.mem_mib, None);
+                no_taker().lock().unwrap().remove(&old.id);
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
                 note(
                     Level::Warn,
@@ -1790,15 +1842,24 @@ mod tests {
 
     #[test]
     fn a_machine_being_moved_when_its_node_was_lost_goes_where_it_was_going() {
-        let load = HashMap::from([(1u64, 0usize), (2, 5), (3, 1)]);
+        let capacity: BTreeMap<u64, Capacity> = [1, 2, 3].into_iter().map(|id| (id, Capacity { cores: 4, mem_mib: 8192 })).collect();
+        let mut load = BTreeMap::new();
+        crate::placement::put(&mut load, 2, 8, 5120, None);
+        crate::placement::put(&mut load, 3, 1, 1024, None);
         let mut r = rec("vm-a", 9, None);
-        // Not being moved: to whoever has the fewest.
-        assert_eq!(taker(&r, &[1, 2, 3], &load), Some(1));
-        // Being moved to 2, which can take it: there, though it has the most.
+        let to = |r: &VmRecord, able: &[u64]| taker(r, able, &capacity, &load).map(|chosen| chosen.node);
+        // Not being moved: to whoever is left with most room.
+        assert_eq!(to(&r, &[1, 2, 3]), Ok(1));
+        // Being moved to 2, which can take it: there, though it is the fullest.
         r.moving_to = Some(2);
-        assert_eq!(taker(&r, &[1, 2, 3], &load), Some(2));
+        assert_eq!(to(&r, &[1, 2, 3]), Ok(2));
         // To one that cannot: to another, as any machine.
-        assert_eq!(taker(&r, &[1, 3], &load), Some(1));
+        assert_eq!(to(&r, &[1, 3]), Ok(1));
+        // And one that fits nowhere goes nowhere, and why is known.
+        r.moving_to = None;
+        r.mem_mib = 4096;
+        assert_eq!(to(&r, &[2]), Err(vec![(2, Unfit::Memory { free_mib: 2048 })]));
+        r.mem_mib = 1024;
         // And once given, it is no longer on its way anywhere.
         let new = given(&r, 2);
         assert_eq!((new.owner, new.taken_from, new.moving_to), (2, Some(9), None));
@@ -1947,12 +2008,13 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_machine_goes_to_the_member_with_the_fewest() {
-        let load = HashMap::from([(1u64, 4usize), (2, 1), (3, 1)]);
-        assert_eq!(choose(&[1, 2, 3], &load), Some(2), "fewest, and the lower number on a tie");
-        assert_eq!(choose(&[1, 3], &load), Some(3));
-        assert_eq!(choose(&[1, 9], &load), Some(9), "a member with none yet");
-        assert_eq!(choose(&[], &load), None);
+    fn what_a_node_holds_is_what_its_running_machines_were_given() {
+        let mut stopped = rec("vm-b", 1, None);
+        stopped.desired = Desired::Stopped;
+        let (a, c) = (rec("vm-a", 1, None), rec("vm-c", 2, None));
+        let load = held([&a, &stopped, &c].into_iter());
+        assert_eq!((load[&1].machines, load[&1].vcpus, load[&1].mem_mib), (1, a.cpus as u32, a.mem_mib));
+        assert_eq!(load[&2].machines, 1);
     }
 
     #[test]
