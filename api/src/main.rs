@@ -674,7 +674,8 @@ async fn vm_expect_for_peers(headers: axum::http::HeaderMap, Path(id): Path<Stri
         return StatusCode::FORBIDDEN.into_response();
     }
     match registry::expect(&id, expected).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Some(direct)) => Json(json!({ "direct": direct })).into_response(),
         Err(e) => refused(e),
     }
 }
@@ -693,7 +694,7 @@ async fn vm_conduit_out_for_peers(headers: axum::http::HeaderMap, Path(id): Path
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match registry::conduit_out(&id) {
+    match registry::conduit_out(&id).await {
         Ok(body) => axum::response::Response::new(body),
         Err(e) => refused(e),
     }

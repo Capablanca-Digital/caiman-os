@@ -14,6 +14,7 @@
 //!   migrate-status  how that is going, as JSON
 //!   migrate-wait    the same, answered when the receiver is ready or the
 //!                   move is over
+//!   migrate-cut     end the move now; the machine goes on here
 //!   migrate-commit  with `hold`: let the receiver run
 //!   migrate-abort   with `hold`: keep the machine here
 //!
@@ -168,7 +169,9 @@ impl Machine {
         self.moving.lock().unwrap().as_ref().is_some_and(|m| !m.is_over())
     }
 
-    fn obey(self: &Arc<Self>, line: &str) -> Result<String> {
+    /// `caller_gone` says whether whoever gave the order is still there
+    /// to hear the answer.
+    fn obey(self: &Arc<Self>, line: &str, caller_gone: &dyn Fn() -> bool) -> Result<String> {
         let (order, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(o, r)| (o, r.trim()));
         if matches!(order, "pause" | "resume" | "save" | "migrate") {
             ensure!(!self.being_moved(), "the machine is being moved to another monitor; wait for that, or `migrate-abort`");
@@ -176,23 +179,25 @@ impl Machine {
         match order {
             "migrate" => {
                 let mut words = rest.split_whitespace();
-                let socket = words.next().context("migrate where? give the receiver's socket")?;
+                let target = words.next().context("migrate where? give the receiver's socket, or tcp:<address>:<port> and key=<key>")?;
+                let mut key = None;
                 let mut options = crate::moving::Options { downtime_ms: 300, aim_ms: 20, ..Default::default() };
                 for word in words {
                     match word.split_once('=') {
                         Some(("downtime", ms)) => options.downtime_ms = ms.parse().context("downtime is a number of milliseconds")?,
                         Some(("aim", ms)) => options.aim_ms = ms.parse().context("aim is a number of milliseconds")?,
+                        Some(("key", hex)) => key = Some(crate::sealed::key_from(hex).context("a key is 64 hexadecimal digits")?),
                         None if word == "verify" => options.verify = true,
                         None if word == "hold" => options.hold = true,
                         None if word == "allow-stop" => options.allow_stop = true,
-                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>, aim=<ms>)"),
+                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>, aim=<ms>, key=<key>)"),
                     }
                 }
                 if let Some(why) = &self.cannot_save {
                     anyhow::bail!("{why}");
                 }
                 self.pci.lock().unwrap().saved()?;
-                let moving = crate::moving::start(Arc::clone(self), Path::new(socket), options)?;
+                let moving = crate::moving::start(Arc::clone(self), target, key.as_ref(), options)?;
                 *self.moving.lock().unwrap() = Some(moving);
                 Ok("started".into())
             }
@@ -204,13 +209,31 @@ impl Machine {
                 // Answers the moment the move needs a decision or is over,
                 // not the next time somebody thinks to ask.
                 let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
+                // Whoever waits here is who runs the move. If it goes
+                // away before the move needs it, nobody is left to say
+                // go: the move ends now, with the machine still running,
+                // and not later with it stopped and waiting.
+                let mut looked = std::time::Instant::now();
                 loop {
                     let progress = moving.progress();
                     if matches!(progress.phase, "ready" | "done" | "failed") {
                         return Ok(progress.as_json().to_string());
                     }
+                    if looked.elapsed() >= std::time::Duration::from_millis(50) {
+                        looked = std::time::Instant::now();
+                        if caller_gone() {
+                            tracing::warn!("whoever was running the move went away: ending it");
+                            moving.cut();
+                            anyhow::bail!("nobody is waiting for this move any more");
+                        }
+                    }
                     std::thread::sleep(std::time::Duration::from_micros(500));
                 }
+            }
+            "migrate-cut" => {
+                let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
+                moving.cut();
+                Ok("cut".into())
             }
             "migrate-commit" | "migrate-abort" => {
                 let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
@@ -237,7 +260,7 @@ impl Machine {
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
         }
     }
 }
@@ -262,8 +285,14 @@ pub fn serve(path: PathBuf, machine: Arc<Machine>) -> Result<()> {
                 let _ = std::thread::Builder::new().name("control-caller".into()).spawn(move || {
                     let Ok(reading) = stream.try_clone() else { return };
                     let mut stream = stream;
+                    // Gone: the other end closed, or went away altogether.
+                    let fd = std::os::fd::AsRawFd::as_raw_fd(&stream);
+                    let caller_gone = move || {
+                        let mut fds = [libc::pollfd { fd, events: libc::POLLRDHUP, revents: 0 }];
+                        unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) > 0 && fds[0].revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0 }
+                    };
                     for line in BufReader::new(reading).lines().map_while(std::result::Result::ok) {
-                        let answer = match machine.obey(&line) {
+                        let answer = match machine.obey(&line, &caller_gone) {
                             Ok(said) => format!("ok {said}\n"),
                             Err(e) => format!("error: {e:#}\n"),
                         };

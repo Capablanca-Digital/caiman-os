@@ -19,6 +19,7 @@ mod seed;
 mod smbios;
 mod snapshot;
 mod moving;
+mod sealed;
 mod virtio;
 
 use device::serial::Serial;
@@ -127,6 +128,13 @@ struct Args {
     /// with. See `moving.rs`.
     #[arg(long, conflicts_with = "restore")]
     incoming: Option<std::path::PathBuf>,
+
+    /// With `--incoming`: also wait on a TCP port of this address for the
+    /// machine to come straight from the other monitor, sealed with the
+    /// key in the environment variable CAIMAN_MOVE_KEY. The port chosen
+    /// is written to `<socket>.port`.
+    #[arg(long, requires = "incoming")]
+    incoming_direct: Option<std::net::IpAddr>,
 }
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
@@ -232,9 +240,9 @@ fn without_restore(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     for arg in args {
         if skip_next {
             skip_next = false;
-        } else if arg == "--restore" || arg == "--incoming" {
+        } else if arg == "--restore" || arg == "--incoming" || arg == "--incoming-direct" {
             skip_next = true;
-        } else if !arg.to_string_lossy().starts_with("--restore=") && !arg.to_string_lossy().starts_with("--incoming=") {
+        } else if !["--restore=", "--incoming=", "--incoming-direct="].iter().any(|form| arg.to_string_lossy().starts_with(form)) {
             kept.push(arg);
         }
     }
@@ -627,7 +635,14 @@ async fn run(args: Args) -> Result<VmEnd> {
     let mut arrival = None;
     let saved = match &args.incoming {
         Some(path) => {
-            let mut arrived = moving::receive(path, &mem, args.cpus, args.mem_mib)?;
+            let direct = match args.incoming_direct {
+                Some(ip) => {
+                    let key = std::env::var("CAIMAN_MOVE_KEY").ok().and_then(|hex| sealed::key_from(&hex)).context("--incoming-direct needs the key of the move in CAIMAN_MOVE_KEY (64 hexadecimal digits)")?;
+                    Some(moving::Direct { ip, key })
+                }
+                None => None,
+            };
+            let mut arrived = moving::receive(path, direct.as_ref(), &mem, args.cpus, args.mem_mib)?;
             let taken = (|| {
                 if let Some(disk) = &disk_hold {
                     disk.take().context("the sender has not let go of the disk")?;
@@ -851,7 +866,7 @@ mod reset_tests {
         assert_eq!(without_restore(args(&["--disk", "d.img", "--restore", "/x/saved", "--cpus", "2"])), args(&["--disk", "d.img", "--cpus", "2"]));
         assert_eq!(without_restore(args(&["--restore=/x/saved", "--cpus", "2"])), args(&["--cpus", "2"]));
         assert_eq!(without_restore(args(&["--cpus", "2"])), args(&["--cpus", "2"]));
-        assert_eq!(without_restore(args(&["--incoming", "/x/in.sock", "--cpus", "2", "--incoming=/y"])), args(&["--cpus", "2"]));
+        assert_eq!(without_restore(args(&["--incoming", "/x/in.sock", "--incoming-direct", "10.0.0.1", "--cpus", "2", "--incoming=/y", "--incoming-direct=::1"])), args(&["--cpus", "2"]));
     }
 
     #[test]

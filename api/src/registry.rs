@@ -2009,6 +2009,27 @@ struct Waiting {
     arrival: u64,
     to_monitor: Option<tokio::net::unix::OwnedWriteHalf>,
     from_monitor: Option<tokio::net::unix::OwnedReadHalf>,
+    /// A monitor that also waits for the machine to come straight to it
+    /// is not connected to until somebody asks to go through this node
+    /// after all: once, whoever asks first.
+    late: Option<std::sync::Arc<tokio::sync::OnceCell<()>>>,
+}
+
+/// Connect to the waiting monitor of `id`, if that was left for later.
+async fn reach_the_waiting_monitor(id: &str) {
+    let Some(late) = waiting().lock().unwrap().get(id).and_then(|w| w.late.clone()) else { return };
+    late.get_or_init(|| async {
+        match tokio::net::UnixStream::connect(crate::vm::runner::incoming_sock_path(id)).await {
+            Ok(stream) => {
+                let (from_monitor, to_monitor) = stream.into_split();
+                if let Some(w) = waiting().lock().unwrap().get_mut(id) {
+                    (w.to_monitor, w.from_monitor) = (Some(to_monitor), Some(from_monitor));
+                }
+            }
+            Err(e) => warn!("cluster: the monitor that waits for {id} could not be reached: {e}"),
+        }
+    })
+    .await;
 }
 
 /// Whether the arrival of `id` numbered `arrival` is still the one this
@@ -2033,12 +2054,20 @@ pub struct Expect {
     /// The machine as its owner describes it.
     definition: Value,
     ip: Option<String>,
+    /// The key of this move, from a sender whose monitor can speak
+    /// straight to the one that waits here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// On the node a machine is to arrive at: build it, start a monitor that
 /// waits for it, and hold the socket to that monitor. The machine is not
 /// this node's yet, and nothing of it is announced.
-pub async fn expect(id: &str, expected: Expect) -> Result<()> {
+///
+/// Given the key of the move, the monitor also waits on a port of this
+/// node's address for the machine to come straight from the other
+/// monitor, and that address and port are what comes back.
+pub async fn expect(id: &str, expected: Expect) -> Result<Option<String>> {
     if !plain_id(id) {
         return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
     }
@@ -2066,12 +2095,25 @@ pub async fn expect(id: &str, expected: Expect) -> Result<()> {
         state.ip = expected.ip;
         state.pid = None;
         state.save()?;
-        crate::vm::runner::await_vm(id, &hostname).await?;
+        // Straight to the monitor only where this node is known to the
+        // others by an address, which is where the monitor can listen.
+        let direct = expected.key.clone().and_then(|key| Some((host_of(cluster.addr()).parse::<std::net::IpAddr>().ok()?, key)));
+        crate::vm::runner::await_vm(id, &hostname, direct.clone()).await?;
         // The monitor listens once it has built the machine.
         let socket = crate::vm::runner::incoming_sock_path(id);
         let until = std::time::Instant::now() + Duration::from_secs(20);
+        static ARRIVALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let stream = loop {
-            if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
+            if let Some((ip, _)) = &direct {
+                // It says which port it took; nobody connects to it here
+                // unless the sender ends up coming through this node.
+                if let Some(port) = std::fs::read_to_string(crate::vm::runner::incoming_port_path(id)).ok().and_then(|p| p.trim().parse::<u16>().ok()) {
+                    let arrival = ARRIVALS.fetch_add(1, Ordering::Relaxed);
+                    let late = Some(std::sync::Arc::new(tokio::sync::OnceCell::new()));
+                    waiting().lock().unwrap().insert(id.to_string(), Waiting { arrival, to_monitor: None, from_monitor: None, late });
+                    return Ok((arrival, Some(std::net::SocketAddr::new(*ip, port).to_string())));
+                }
+            } else if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
                 break stream;
             }
             if !VmState::load(id).is_ok_and(|s| s.is_alive()) || std::time::Instant::now() >= until {
@@ -2082,13 +2124,12 @@ pub async fn expect(id: &str, expected: Expect) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let (from_monitor, to_monitor) = stream.into_split();
-        static ARRIVALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let arrival = ARRIVALS.fetch_add(1, Ordering::Relaxed);
-        waiting().lock().unwrap().insert(id.to_string(), Waiting { arrival, to_monitor: Some(to_monitor), from_monitor: Some(from_monitor) });
-        Ok(arrival)
+        waiting().lock().unwrap().insert(id.to_string(), Waiting { arrival, to_monitor: Some(to_monitor), from_monitor: Some(from_monitor), late: None });
+        Ok((arrival, None))
     };
-    let arrival = match prepared.await {
-        Ok(arrival) => arrival,
+    let (arrival, direct) = match prepared.await {
+        Ok(ready) => ready,
         Err(e) => {
             stop_expecting(id).await;
             return Err(e);
@@ -2103,7 +2144,7 @@ pub async fn expect(id: &str, expected: Expect) -> Result<()> {
             stop_expecting(&id).await;
         }
     });
-    Ok(())
+    Ok(direct)
 }
 
 /// On the node a machine was to arrive at: it is not coming. Its monitor
@@ -2148,6 +2189,7 @@ pub async fn stop_expecting(id: &str) {
 pub async fn conduit_in(id: &str, body: axum::body::Body) -> Result<()> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
+    reach_the_waiting_monitor(id).await;
     let (arrival, mut to_monitor) = waiting()
         .lock()
         .unwrap()
@@ -2183,7 +2225,8 @@ pub async fn conduit_in(id: &str, body: axum::body::Body) -> Result<()> {
 }
 
 /// And what the waiting monitor answers goes back.
-pub fn conduit_out(id: &str) -> Result<axum::body::Body> {
+pub async fn conduit_out(id: &str) -> Result<axum::body::Body> {
+    reach_the_waiting_monitor(id).await;
     let from_monitor = waiting().lock().unwrap().get_mut(id).and_then(|w| w.from_monitor.take()).context("no machine of that name is expected here")?;
     Ok(axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(from_monitor)))
 }
@@ -2449,7 +2492,11 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
 
     // The other node builds the machine and waits for it.
     let record_ip = record(&cluster, &id).await.and_then(|r| r.ip);
-    let expected = Expect { definition: definition_of(&state), ip: record_ip };
+    // A key for this move alone, for the two monitors to speak straight
+    // to each other: it goes to the other node inside the members' TLS,
+    // and to this node's monitor over its own socket.
+    let move_key = fresh_key();
+    let expected = Expect { definition: definition_of(&state), ip: record_ip, key: move_key.clone() };
     let answer = http
         .post(format!("{at}/cluster/vms/{id}/expect"))
         .header(SECRET_HEADER, &secret)
@@ -2462,12 +2509,18 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
         let said: Value = answer.json().await.unwrap_or_default();
         return Err(not_now(format!("{there} could not get ready to receive {name}: {}. It goes on running here", said["error"].as_str().unwrap_or("it did not say why"))));
     }
+    // A node that can take it straight says where; one that says nothing
+    // takes it through the two APIs, as before.
+    let direct = match (answer.status() == reqwest::StatusCode::OK, move_key) {
+        (true, Some(key)) => answer.json::<Value>().await.ok().and_then(|said| Some((said["direct"].as_str()?.to_string(), key))),
+        _ => None,
+    };
     let give_up_there = || async {
         let _ = http.post(format!("{at}/cluster/vms/{id}/discard")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(10)).send().await;
     };
 
     in_hand().lock().unwrap().insert(id.clone());
-    let moved = send_live(&cluster, &http, &at, &key, &id, target, &state, how, by_intent).await;
+    let moved = send_live(&cluster, &http, &at, &key, &id, target, &state, how, by_intent, direct).await;
     let outcome = match moved {
         Ok(went) if by_intent => {
             // The machine runs there, told to before the record said it
@@ -2508,7 +2561,7 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
                 note(Level::Info, Some((&id, &name)), format!("Moved to {there} while running. It was stopped for {stopped_ms} ms; the move took {seconds:.1} s and sent {} MiB.", went["sentMib"]));
                 Ok(json!({
                     "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr),
-                    "carried": true, "live": true, "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
+                    "carried": true, "live": true, "direct": went["direct"], "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
                     "timeline": went["timeline"],
                 }))
             } else {
@@ -2546,7 +2599,7 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
                 note(Level::Info, Some((&id, &name)), format!("Moved to {there} while running. It was stopped for {stopped_ms} ms; the move took {seconds:.1} s and sent {} MiB.", went["sentMib"]));
                 Ok(json!({
                     "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr),
-                    "carried": true, "live": true, "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
+                    "carried": true, "live": true, "direct": went["direct"], "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
                     "timeline": went["timeline"],
                 }))
             } else {
@@ -2573,7 +2626,17 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
 /// machine running there. An error means the machine runs here, this
 /// node's by the record. Returns the monitor's last account of the move.
 #[allow(clippy::too_many_arguments)]
-async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState, how: &HowToMove, by_intent: bool) -> Result<Value> {
+/// Thirty-two bytes nobody could guess, as hexadecimal digits. None if
+/// the system gives none, and then the move goes the way it always did.
+fn fresh_key() -> Option<String> {
+    use std::io::Read;
+    let mut key = [0u8; 32];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).ok()?;
+    Some(key.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState, how: &HowToMove, by_intent: bool, direct: Option<(String, String)>) -> Result<Value> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
     let secret = crate::cluster::secret();
@@ -2589,50 +2652,75 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
     }
     let noted_us = noting.elapsed().as_micros() as u64;
 
-    let socket = moving_sock_path(id);
-    let _ = std::fs::remove_file(&socket);
-    let listener = tokio::net::UnixListener::bind(&socket).with_context(|| format!("listening on {socket}"))?;
     let limit = how.downtime_ms.unwrap_or(300);
-    let mut order = format!("migrate {socket} hold downtime={limit} aim={}", how.aim_ms.unwrap_or(20).min(limit));
+    let mut options = format!("hold downtime={limit} aim={}", how.aim_ms.unwrap_or(20).min(limit));
     if how.verify {
-        order.push_str(" verify");
+        options.push_str(" verify");
     }
     if how.allow_stop {
-        order.push_str(" allow-stop");
+        options.push_str(" allow-stop");
     }
-    crate::vm::runner::order(id, &order, Duration::from_secs(10)).await?;
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.context("the monitor did not come to send the machine")??;
-    let _ = std::fs::remove_file(&socket);
-    let (from_monitor, mut to_monitor) = stream.into_split();
 
-    let up = {
-        let request = http
-            .post(format!("{at}/cluster/vms/{id}/conduit"))
-            .header(SECRET_HEADER, &secret)
-            .timeout(Duration::from_secs(4 * 3600))
-            .body(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(from_monitor, 1 << 20)));
-        tokio::spawn(async move {
-            let _ = request.send().await;
-        })
-    };
-    let down = {
-        let request = http.get(format!("{at}/cluster/vms/{id}/conduit")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(4 * 3600));
-        tokio::spawn(async move {
-            let Ok(answer) = request.send().await else { return };
-            let mut back = answer.bytes_stream();
-            while let Some(Ok(chunk)) = back.next().await {
-                if to_monitor.write_all(&chunk).await.is_err() {
-                    break;
+    // Straight from this node's monitor to the other, if both can: the
+    // memory then passes through neither API. A monitor that cannot (one
+    // started by an earlier version, a port that is closed) says so at
+    // once, with nothing sent, and the move goes through the two APIs.
+    let mut straight = false;
+    if let Some((addr, move_key)) = &direct {
+        match crate::vm::runner::order(id, &format!("migrate tcp:{addr} key={move_key} {options}"), Duration::from_secs(15)).await {
+            Ok(_) => straight = true,
+            Err(e) => warn!("cluster: {id} does not go straight to the monitor on {addr} ({e:#}); through the two nodes' APIs instead"),
+        }
+    }
+    let conduit = if straight {
+        None
+    } else {
+        let socket = moving_sock_path(id);
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).with_context(|| format!("listening on {socket}"))?;
+        crate::vm::runner::order(id, &format!("migrate {socket} {options}"), Duration::from_secs(10)).await?;
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.context("the monitor did not come to send the machine")??;
+        let _ = std::fs::remove_file(&socket);
+        let (from_monitor, mut to_monitor) = stream.into_split();
+        let up = {
+            let request = http
+                .post(format!("{at}/cluster/vms/{id}/conduit"))
+                .header(SECRET_HEADER, &secret)
+                .timeout(Duration::from_secs(4 * 3600))
+                .body(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(from_monitor, 1 << 20)));
+            tokio::spawn(async move {
+                let _ = request.send().await;
+            })
+        };
+        let down = {
+            let request = http.get(format!("{at}/cluster/vms/{id}/conduit")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(4 * 3600));
+            tokio::spawn(async move {
+                let Ok(answer) = request.send().await else { return };
+                let mut back = answer.bytes_stream();
+                while let Some(Ok(chunk)) = back.next().await {
+                    if to_monitor.write_all(&chunk).await.is_err() {
+                        break;
+                    }
                 }
-            }
-            let _ = to_monitor.shutdown().await;
-        })
+                let _ = to_monitor.shutdown().await;
+            })
+        };
+        Some((up, down))
     };
-    // Cutting the two is how a move is called off: the monitor finds
-    // nobody at the other end and goes on with the machine.
-    let cut = || {
-        up.abort();
-        down.abort();
+    // How a move is called off: the monitor finds nobody at the other
+    // end and goes on with the machine. Through the APIs, by cutting the
+    // two requests; straight, by telling the monitor to hang up.
+    let cut = || match &conduit {
+        Some((up, down)) => {
+            up.abort();
+            down.abort();
+        }
+        None => {
+            let id = id.to_string();
+            tokio::spawn(async move {
+                let _ = crate::vm::runner::order(&id, "migrate-cut", Duration::from_secs(5)).await;
+            });
+        }
     };
 
     // Until the other monitor has the machine whole and says it is ready.
@@ -2826,7 +2914,7 @@ mod carry_tests {
     #[test]
     fn what_watches_one_arrival_does_not_act_on_the_next() {
         let id = "vm-arrivals-test";
-        let entry = |arrival| Waiting { arrival, to_monitor: None, from_monitor: None };
+        let entry = |arrival| Waiting { arrival, to_monitor: None, from_monitor: None, late: None };
         waiting().lock().unwrap().insert(id.to_string(), entry(7));
         assert!(still_waiting_for(id, 7));
         // It landed, went away, and is arriving again.

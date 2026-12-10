@@ -367,6 +367,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     let steps: Vec<String> = t[who].as_array().into_iter().flatten().map(|s| format!("{} {:.1} ms", s[0].as_str().unwrap_or("?"), s[1].as_f64().unwrap_or(0.0) / 1000.0)).collect();
                     run.out.say(format!("  {title}: {}", steps.join(", ")));
                 }
+                if let Some(direct) = moved["direct"].as_bool() {
+                    run.out.say(format!("  its memory went {}", if direct { "straight from one monitor to the other" } else { "through the two nodes' APIs" }));
+                }
                 let (out, into) = (&t["copy"]["sending"], &t["copy"]["arriving"]);
                 if let (Some(mib), Some(ms)) = (out["mib"].as_u64(), out["ms"].as_u64()) {
                     run.out.say(format!(
