@@ -853,12 +853,17 @@ pub async fn resume_arrived(id: &str) -> Result<VmState> {
     }
     let resumed = async {
         let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
-        match record(&cluster, id).await {
-            Some(r) if r.owner == cluster.id() => {
-                arrive(&cluster, &r).await?;
+        // The change was agreed by the cluster a moment ago, and this
+        // node's copy of the record may not have it yet: wait for it.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mine = loop {
+            match record(&cluster, id).await {
+                Some(r) if r.owner == cluster.id() => break r,
+                _ if std::time::Instant::now() >= until => bail!("the record does not give {id} to this node"),
+                _ => tokio::time::sleep(Duration::from_millis(50)).await,
             }
-            _ => bail!("the record does not give {id} to this node"),
-        }
+        };
+        arrive(&cluster, &mine).await?;
         tokio::fs::rename(&arriving, crate::vm::runner::saved_path(id)).await.context("taking the saved machine")?;
         crate::monitor::started_by_hand(id);
         let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
