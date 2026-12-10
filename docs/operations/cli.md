@@ -174,11 +174,20 @@ question.
 
     caimanos vm move web-1 --to nodo-2
 
-A stopped machine arrives stopped. A running one is suspended, taken to
-the other node with what it holds in memory, and goes on there from where
-it was: its programs keep running and its address is the same. It is away
-for some seconds, and the command says how many. This is not yet a move
-without stopping.
+A stopped machine arrives stopped. A running one keeps running: its
+memory is copied to the other node while it works, then what changed
+meanwhile, and it is stopped only for the last of it, a fraction of a
+second. Its programs, its address and its open connections go with it.
+The command says how long it was stopped and how long the move took.
+
+    caimanos vm move web-1 --to nodo-2 --downtime 500   # may stop for up to 500 ms
+    caimanos vm move web-1 --to nodo-2 --allow-stop     # finish whatever it takes
+
+A machine that writes to memory faster than it can be sent never gets to
+"little enough left". The move is then given up and the machine goes on
+where it was, with a message saying how long a stop it would have taken;
+`--allow-stop` finishes anyway. `--with-stop` moves it the older way:
+suspended, sent and resumed, stopped for some seconds.
 
 Before anything is touched the two nodes are compared: same processor,
 enough free memory on the other, same version, and clocks within two

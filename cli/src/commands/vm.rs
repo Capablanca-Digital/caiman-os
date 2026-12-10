@@ -91,13 +91,28 @@ pub enum Vm {
     #[command(visible_alias = "rm")]
     Delete { vm: String },
     /// Move a machine on shared storage to another node. A stopped one
-    /// arrives stopped. A running one stops for some seconds and goes on
-    /// there from where it was.
+    /// arrives stopped. A running one keeps running while it is copied
+    /// and stops only for a moment at the end.
     Move {
         vm: String,
         /// The node to move it to: its address or host name.
         #[arg(long, value_name = "NODE")]
         to: String,
+        /// The longest a running machine should be stopped, in
+        /// milliseconds (300 unless said).
+        #[arg(long, value_name = "MS")]
+        downtime: Option<u64>,
+        /// Finish even if the machine writes to memory too fast to be
+        /// moved within that: it is stopped for as long as it takes.
+        #[arg(long)]
+        allow_stop: bool,
+        /// Suspend it, send it and resume it instead: stopped for seconds.
+        #[arg(long, conflicts_with = "allow_stop")]
+        with_stop: bool,
+        /// Compare every page of memory on arrival before it may run
+        /// there. Slower; for testing.
+        #[arg(long)]
+        verify: bool,
     },
     /// What the machine has written to its console.
     Log {
@@ -326,10 +341,19 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
         }
-        Vm::Move { vm, to } => {
+        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify } => {
             let found = find(run, &vm).await?;
-            let moved = run.api.post(&format!("/api/vms/{}/move", id_of(&found)), Some(json!({ "node": to }))).await?;
+            let mut body = json!({ "node": to, "allowStop": allow_stop, "withStop": with_stop, "verify": verify });
+            if let Some(ms) = downtime {
+                body["downtimeMs"] = json!(ms);
+            }
+            let moved = run.api.post(&format!("/api/vms/{}/move", id_of(&found)), Some(body)).await?;
             match moved["awayMs"].as_u64().filter(|_| moved["carried"] == json!(true)) {
+                Some(away) if moved["live"] == json!(true) => run.out.say(format!(
+                    "Moved {} to {to} while running. It was stopped for {away} ms; the move took {:.1} s.",
+                    called(&found),
+                    moved["seconds"].as_f64().unwrap_or(0.0)
+                )),
                 Some(away) => run.out.say(format!("Moved {} to {to} while running. It was away {:.1} s.", called(&found), away as f64 / 1000.0)),
                 None => run.out.say(format!("Moved {} to {to}.", called(&found))),
             }

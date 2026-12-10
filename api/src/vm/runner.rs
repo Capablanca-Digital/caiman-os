@@ -646,8 +646,34 @@ async fn spawn_reserved(
 }
 
 
+/// Tell the network where a machine is now: the site's switches for one
+/// of an external network, the other nodes for one of the internal one.
+pub fn announce(state: &VmState) {
+    if state.network.is_some() {
+        crate::networks::announce(&state.mac, state.vlan);
+    } else {
+        crate::overlay::announce(&state.mac);
+    }
+}
+
 /// Restart an existing VM using its saved state (same id, disk, tap, mac)
 pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
+    start_monitor(id, node_name, None).await
+}
+
+/// The socket on which a monitor started to receive this machine waits.
+pub fn incoming_sock_path(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/incoming.sock")
+}
+
+/// Start a monitor that waits for this machine to arrive, running, from
+/// the node that has it (see `registry::live`). Nothing is announced to
+/// the network: the machine is not here until it has been handed over.
+pub async fn await_vm(id: &str, node_name: &str) -> Result<VmState> {
+    start_monitor(id, node_name, Some(incoming_sock_path(id))).await
+}
+
+async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>) -> Result<VmState> {
     let mut state = VmState::load(id)?;
 
     // Check not already running
@@ -732,7 +758,11 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     // A suspended machine goes on from where it was. The file is set
     // aside under another name first: whatever happens next, a later
     // start does not go back to this moment a second time.
-    let resuming = {
+    let resuming = if let Some(socket) = &incoming {
+        let _ = std::fs::remove_file(socket);
+        cmd.arg("--incoming").arg(socket);
+        None
+    } else {
         let (saved, taken) = (saved_path(id), format!("{}.resuming", saved_path(id)));
         match tokio::fs::rename(&saved, &taken).await {
             Ok(()) => {
@@ -762,12 +792,8 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
             let _ = tokio::fs::remove_file(&taken).await;
         });
     }
-    if state.network.is_some() {
-        // It may have come from another node: the site's switches are told.
-        crate::networks::announce(&state.mac, state.vlan);
-    } else {
-        // And so are the other nodes, for a machine of the internal network.
-        crate::overlay::announce(&state.mac);
+    if incoming.is_none() {
+        announce(&state);
     }
 
     state.status      = VmStatus::Active;
@@ -781,6 +807,11 @@ pub async fn restart_vm(id: &str, node_name: &str) -> Result<VmState> {
     state.save()?;
 
     crate::monitor::starting(id.as_ref());
+    if incoming.is_some() {
+        // A monitor that waits and is not given the machine ends: that is
+        // not a machine that fell and must be started again.
+        crate::monitor::on_purpose(id);
+    }
     crate::guard::starting(id.as_ref());
     // Reap the child to avoid zombies and reconcile state on exit.
     let reap_id = id.to_string();
@@ -887,7 +918,7 @@ pub fn saved_path(id: &str) -> String {
 
 /// Give the VMM one order and take its answer, which is `ok …` or
 /// `error: …`.
-async fn order(id: &str, line: &str, within: std::time::Duration) -> Result<String> {
+pub async fn order(id: &str, line: &str, within: std::time::Duration) -> Result<String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let path = control_sock_path(id);
     let stream = tokio::net::UnixStream::connect(&path).await.map_err(|_| {

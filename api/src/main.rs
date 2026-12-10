@@ -612,6 +612,9 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
 struct MoveRequest {
     /// The member to move the machine to: its address or the host in it.
     node: String,
+    /// For a running machine: how to move it.
+    #[serde(flatten)]
+    how: registry::HowToMove,
 }
 
 /// `POST /api/vms/:id/move`: hand a stopped machine to another member.
@@ -620,11 +623,11 @@ async fn move_vm_h(Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum
     if let Some(answer) = registry::pass_on_with(&id, "move", serde_json::to_value(&req).ok()).await {
         return answer;
     }
-    move_here(&id, &req.node).await
+    move_here(&id, &req.node, &req.how).await
 }
 
-async fn move_here(id: &str, to: &str) -> axum::response::Response {
-    match registry::move_away(id, to).await {
+async fn move_here(id: &str, to: &str, how: &registry::HowToMove) -> axum::response::Response {
+    match registry::move_away(id, to, how).await {
         Ok(moved) => ok(moved).into_response(),
         Err(e) => refused(e),
     }
@@ -663,6 +666,52 @@ async fn vm_resume_for_peers(headers: axum::http::HeaderMap, Path(id): Path<Stri
     }
 }
 
+/// And for moving one without stopping it: get ready to receive it, the
+/// two directions of what its monitors say to each other, and the word
+/// that it has landed.
+async fn vm_expect_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(expected): Json<registry::Expect>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::expect(&id, expected).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_conduit_in_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, body: axum::body::Body) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::conduit_in(&id, body).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_conduit_out_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::conduit_out(&id) {
+        Ok(body) => axum::response::Response::new(body),
+        Err(e) => refused(e),
+    }
+}
+
+async fn vm_landed_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match registry::landed(&id).await {
+        Ok(state) => {
+            events::note(events::Level::Info, Some((&id, &state.name)), "Arrived from another node without stopping, and runs here now.");
+            ok(state).into_response()
+        }
+        Err(e) => refused(e),
+    }
+}
+
 async fn vm_discard_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
@@ -675,7 +724,7 @@ async fn vm_move_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    move_here(&id, &req.node).await
+    move_here(&id, &req.node, &req.how).await
 }
 
 /// Whether this member can use the shared store, for a member about to
@@ -946,6 +995,9 @@ async fn main() {
             .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))
             .route("/cluster/vms/:id/resume", post(vm_resume_for_peers))
             .route("/cluster/vms/:id/discard", post(vm_discard_for_peers))
+            .route("/cluster/vms/:id/expect", post(vm_expect_for_peers))
+            .route("/cluster/vms/:id/conduit", post(vm_conduit_in_for_peers).get(vm_conduit_out_for_peers))
+            .route("/cluster/vms/:id/landed", post(vm_landed_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 
