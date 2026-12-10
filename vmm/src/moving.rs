@@ -29,6 +29,7 @@
 use std::io::{BufWriter, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -112,6 +113,36 @@ fn join(into: &mut [Vec<u64>], more: &[Vec<u64>]) {
     }
 }
 
+/// What to do after a round, with `pending` pages changed since.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Little enough is left: stop the machine and send it.
+    Stop,
+    /// Send what changed and look again.
+    Again,
+    /// It is not getting smaller, and finishing was allowed whatever it takes.
+    StopAnyway,
+    /// It is not getting smaller: leave the machine running here.
+    GiveUp,
+}
+
+/// `best` is the least that has been left so far and `stalled` the rounds
+/// in a row that did not clearly improve on it; both are kept up here.
+fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stalled: &mut u32, options: &Options) -> Next {
+    if would_stop_ms <= options.downtime_ms {
+        return Next::Stop;
+    }
+    if pending < *best / 10 * 9 {
+        (*best, *stalled) = (pending, 0);
+    } else {
+        *stalled += 1;
+    }
+    if round > ROUNDS_MAX || *stalled >= STALLED_AFTER {
+        return if options.allow_stop { Next::StopAnyway } else { Next::GiveUp };
+    }
+    Next::Again
+}
+
 #[derive(Default, Clone, Copy)]
 struct Sent {
     pages: u64,
@@ -122,7 +153,7 @@ struct Sent {
 /// them. The first time round the receiver's memory is all zeros, so
 /// pages of zeros need not be sent (`skip_zeros`); later a page that has
 /// become zeros must be said to be.
-fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool) -> Result<Sent> {
+fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, gone: &AtomicU64) -> Result<Sent> {
     let mut sent = Sent::default();
     for (index, (guest_addr, bytes)) in mem.regions().enumerate() {
         let pages = bytes.len() / PAGE;
@@ -149,6 +180,7 @@ fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]
             if !zeros {
                 out.write_all(&bytes[start * PAGE..page * PAGE])?;
                 sent.bytes += len as u64;
+                gone.fetch_add(len as u64, Ordering::Relaxed);
             }
             sent.pages += (page - start) as u64;
         }
@@ -348,12 +380,17 @@ impl Progress {
 /// A move under way, or over.
 pub struct Move {
     progress: Arc<Mutex<Progress>>,
+    /// Bytes of memory sent so far, counted as they go: a round can be
+    /// long, and whoever watches must see it move.
+    gone: Arc<AtomicU64>,
     decide: Mutex<Option<Sender<bool>>>,
 }
 
 impl Move {
     pub fn progress(&self) -> Progress {
-        self.progress.lock().unwrap().clone()
+        let mut progress = self.progress.lock().unwrap().clone();
+        progress.sent_mib = self.gone.load(Ordering::Relaxed) >> 20;
+        progress
     }
 
     pub fn is_over(&self) -> bool {
@@ -373,18 +410,19 @@ pub fn start(machine: Arc<Machine>, path: &Path, options: Options) -> Result<Arc
     let stream = UnixStream::connect(path).with_context(|| format!("reaching the receiver on {}", path.display()))?;
     let progress = Arc::new(Mutex::new(Progress { phase: "copying", ..Default::default() }));
     let (decide, decided) = std::sync::mpsc::channel();
-    let moving = Arc::new(Move { progress: Arc::clone(&progress), decide: Mutex::new(Some(decide)) });
+    let gone = Arc::new(AtomicU64::new(0));
+    let moving = Arc::new(Move { progress: Arc::clone(&progress), gone: Arc::clone(&gone), decide: Mutex::new(Some(decide)) });
     std::thread::Builder::new()
         .name("moving".into())
         .spawn(move || {
             let started = Instant::now();
-            let ended = send(&machine, stream, &options, &progress, decided, started);
+            let ended = send(&machine, stream, &options, &progress, &gone, decided, started);
             let mut progress = progress.lock().unwrap();
             progress.seconds = started.elapsed().as_secs();
             match ended {
                 Ok(()) => {
                     progress.phase = "done";
-                    info!("moved away: stopped for {} ms, {} MiB sent in {} s", progress.stopped_ms, progress.sent_mib, progress.seconds);
+                    info!("moved away: stopped for {} ms, {} MiB sent in {} s", progress.stopped_ms, gone.load(Ordering::Relaxed) >> 20, progress.seconds);
                 }
                 Err(e) => {
                     warn!("not moved, and going on here: {e:#}");
@@ -397,7 +435,7 @@ pub fn start(machine: Arc<Machine>, path: &Path, options: Options) -> Result<Arc
     Ok(moving)
 }
 
-fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mutex<Progress>, decided: Receiver<bool>, started: Instant) -> Result<()> {
+fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mutex<Progress>, gone: &AtomicU64, decided: Receiver<bool>, started: Instant) -> Result<()> {
     let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     let mut back = stream.try_clone()?;
@@ -411,7 +449,7 @@ fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mut
 
     mem.follow(vm, true)?;
     let mut stopped = false;
-    let ended = copy_and_hand_over(machine, &mut out, &mut back, options, progress, &decided, started, &mut stopped);
+    let ended = copy_and_hand_over(machine, &mut out, &mut back, options, progress, gone, &decided, started, &mut stopped);
     if let Err(e) = &ended {
         // The receiver is told, so that it ends and lets go of whatever
         // it took; then this machine goes on where it is.
@@ -447,28 +485,26 @@ fn copy_and_hand_over(
     back: &mut UnixStream,
     options: &Options,
     progress: &Mutex<Progress>,
+    gone: &AtomicU64,
     decided: &Receiver<bool>,
     started: Instant,
     stopped: &mut bool,
 ) -> Result<()> {
     let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
-    let total = std::cell::Cell::new(0u64);
     // Bytes a second, by the last round big enough to tell.
     let rate = std::cell::Cell::new(0u64);
     let round_of = |out: &mut BufWriter<UnixStream>, round: u64, which: Option<&[Vec<u64>]>| -> Result<Sent> {
         let began = Instant::now();
-        let sent = send_pages(out, mem, which, round == 0)?;
+        let sent = send_pages(out, mem, which, round == 0, gone)?;
         out.write_all(&[ROUND])?;
         put(out, round)?;
         put(out, sent.pages)?;
         out.flush().context("sending to the receiver")?;
-        total.set(total.get() + sent.bytes);
         if sent.bytes >= ENOUGH_TO_MEASURE || rate.get() == 0 {
             rate.set((sent.bytes.max(PAGE as u64) as u128 * 1_000_000 / began.elapsed().as_micros().max(1)) as u64);
         }
         let mut progress = progress.lock().unwrap();
         progress.round = round;
-        progress.sent_mib = total.get() >> 20;
         progress.mib_per_s = rate.get() >> 20;
         progress.seconds = started.elapsed().as_secs();
         Ok(sent)
@@ -490,25 +526,19 @@ fn copy_and_hand_over(
             progress.pending_pages = pending;
             progress.would_stop_ms = would_stop_ms;
         }
-        if would_stop_ms <= options.downtime_ms {
-            break;
-        }
-        if pending < best / 10 * 9 {
-            (best, stalled) = (pending, 0);
-        } else {
-            stalled += 1;
-        }
-        if round > ROUNDS_MAX || stalled >= STALLED_AFTER {
-            if options.allow_stop {
+        match what_next(pending, would_stop_ms, round, &mut best, &mut stalled, options) {
+            Next::Stop => break,
+            Next::Again => {}
+            Next::StopAnyway => {
                 info!("moving: not getting smaller ({pending} pages left after {round} rounds); stopping for about {would_stop_ms} ms, as allowed");
                 break;
             }
-            bail!(
+            Next::GiveUp => bail!(
                 "the machine writes to memory faster than it can be sent: after {round} rounds {} MiB were still to go, which would stop it for about {:.1} s (allowed: {} ms). It was left running here",
                 pending * PAGE as u64 >> 20,
                 would_stop_ms as f64 / 1000.0,
                 options.downtime_ms
-            );
+            ),
         }
         round_of(out, round, Some(&left))?;
         round += 1;
@@ -563,8 +593,15 @@ fn copy_and_hand_over(
     out.flush().context("telling the receiver to run")?;
     // From here the machine is the receiver's, whatever happens next.
     *stopped = false;
-    progress.lock().unwrap().stopped_ms = stop.elapsed().as_millis() as u64;
+    {
+        let mut progress = progress.lock().unwrap();
+        progress.stopped_ms = stop.elapsed().as_millis() as u64;
+        progress.phase = "done";
+    }
     let _ = mem.follow(vm, false);
+    // The machine runs elsewhere already. This monitor stays a moment
+    // longer, for whoever asked to be able to read how it went.
+    std::thread::sleep(Duration::from_millis(500));
     machine.platform.notify(VmEvent::PowerOff);
     Ok(())
 }
@@ -595,7 +632,7 @@ mod tests {
 
         // The first time: everything that is not zeros.
         let mut wire = Vec::new();
-        let sent = send_pages(&mut wire, &a, None, true).unwrap();
+        let sent = send_pages(&mut wire, &a, None, true, &AtomicU64::new(0)).unwrap();
         assert_eq!(sent.pages, 3 + 300 + 1);
         carry(&wire, &b);
         assert_eq!(sums(&a), sums(&b));
@@ -607,11 +644,43 @@ mod tests {
         which[0][0] |= 1 << 3;
         which[1][0] |= 1 << 41;
         let mut wire = Vec::new();
-        let sent = send_pages(&mut wire, &a, Some(&which), false).unwrap();
+        let sent = send_pages(&mut wire, &a, Some(&which), false, &AtomicU64::new(0)).unwrap();
         assert_eq!((sent.pages, sent.bytes), (2, PAGE as u64));
         assert_ne!(sums(&a), sums(&b));
         carry(&wire, &b);
         assert_eq!(sums(&a), sums(&b));
+    }
+
+    #[test]
+    fn a_machine_that_keeps_writing_is_left_where_it_is_unless_told_to_finish() {
+        let strict = Options { downtime_ms: 300, ..Default::default() };
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        // Getting smaller: go on. Small enough: stop.
+        assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
+        assert_eq!(what_next(20_000, 800, 2, &mut best, &mut stalled, &strict), Next::Again);
+        assert_eq!(what_next(5_000, 200, 3, &mut best, &mut stalled, &strict), Next::Stop);
+
+        // The same amount left round after round: given up after four,
+        // and one clearly better round in between starts the count again.
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
+        for round in 2..=4 {
+            assert_eq!(what_next(49_000, 2_000, round, &mut best, &mut stalled, &strict), Next::Again, "round {round}");
+        }
+        assert_eq!(what_next(30_000, 1_200, 5, &mut best, &mut stalled, &strict), Next::Again);
+        for round in 6..=8 {
+            assert_eq!(what_next(30_000, 1_200, round, &mut best, &mut stalled, &strict), Next::Again, "round {round}");
+        }
+        assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &strict), Next::GiveUp);
+
+        // Told to finish whatever it takes, it stops there instead.
+        let lenient = Options { downtime_ms: 300, allow_stop: true, ..Default::default() };
+        let (mut best, mut stalled) = (30_000, STALLED_AFTER - 1);
+        assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &lenient), Next::StopAnyway);
+
+        // And a machine that improves a little for ever is not followed for ever.
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(1_000, 2_000, ROUNDS_MAX + 1, &mut best, &mut stalled, &strict), Next::GiveUp);
     }
 
     #[test]

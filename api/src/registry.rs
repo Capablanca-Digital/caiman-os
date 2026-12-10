@@ -638,10 +638,10 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
 /// `POST /api/vms/:id/move`. A stopped machine changes hands and stays
 /// stopped. A running one is carried: suspended here, taken to the other
 /// node and resumed there, where it goes on from where it was.
-pub async fn move_away(id: &str, to: &str) -> Result<Value> {
+pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
     let d = destination(id, to).await?;
     if d.state.is_alive() {
-        return carry(d).await;
+        return carry(d, how).await;
     }
     if crate::vm::runner::is_suspended(id) {
         return Err(Refusal::NotNow(format!(
@@ -749,6 +749,8 @@ pub fn fit_here() -> Value {
         "cpu": signature,
         "memAvailableMib": mem_available_mib(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()),
         "savedFormat": SAVED_FORMAT,
+        // This node can receive a machine without it being stopped.
+        "live": true,
         "nowMs": now_ms(),
     })
 }
@@ -838,6 +840,7 @@ pub async fn discard_saved(id: &str) {
     if !plain_id(id) {
         return;
     }
+    stop_expecting(id).await;
     let _ = tokio::fs::remove_file(arriving_path(id)).await;
     if VmState::load(id).is_err() {
         let _ = tokio::fs::remove_dir(VmState::dir(id)).await;
@@ -947,13 +950,11 @@ async fn go_on_here(cluster: &Cluster, id: &str) -> Result<()> {
 /// that node go on from where it was. Until the other node confirms,
 /// this node keeps its copy, and anything that fails before then ends
 /// with the machine running here again.
-async fn carry(d: Destination) -> Result<Value> {
-    let Destination { cluster, key, addr, target, mut state, .. } = d;
-    let id = state.id.clone();
-    let name = state.name.clone();
-    let there = node_name(&cluster, target).await;
+async fn carry(d: Destination, how: &HowToMove) -> Result<Value> {
+    let (id, name, addr) = (d.state.id.clone(), d.state.name.clone(), d.addr.clone());
+    let there = node_name(&d.cluster, d.target).await;
     let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
-    if state.power_state == "Paused" {
+    if d.state.power_state == "Paused" {
         return Err(not_now(format!("{name} is paused: continue it first")));
     }
 
@@ -972,9 +973,23 @@ async fn carry(d: Destination) -> Result<Value> {
         .unwrap_or_default();
     // Their clock against this one's, at the middle of the question.
     let clock_gap = theirs["nowMs"].as_i64().unwrap_or(0) - (asked_at + asked.elapsed().as_millis() as i64 / 2);
-    if let Some(why) = unfit(&fit_here(), &theirs, state.mem_mib, clock_gap, &there) {
+    if let Some(why) = unfit(&fit_here(), &theirs, d.state.mem_mib, clock_gap, &there) {
         return Err(not_now(format!("{name} cannot be moved while running: {why}")));
     }
+
+    // Without stopping it, when both ends know how. A machine started by
+    // a monitor from before, or a node that has not been updated, is
+    // moved the earlier way: suspended, sent and resumed.
+    if !how.with_stop {
+        if !can_be_sent(&id).await {
+            info!("cluster: {id} runs on a monitor that cannot send it while running; moving it with a stop");
+        } else if theirs["live"] != json!(true) {
+            info!("cluster: {addr} cannot receive a running machine; moving {id} with a stop");
+        } else {
+            return carry_live(d, how).await;
+        }
+    }
+    let Destination { cluster, key, target, mut state, .. } = d;
 
     // Suspended first. One that cannot be goes on running, untouched.
     want(&cluster, &id, Desired::Stopped).await?;
@@ -1896,6 +1911,455 @@ mod tests {
         assert_eq!(host_of("http://10.100.0.43:8765"), "10.100.0.43");
         assert_eq!(host_of("https://node-1"), "node-1");
     }
+}
+
+// ---- moving a running machine without stopping it -----------------------------
+//
+// The machine's monitor sends it to a monitor waiting on the other node
+// (`vmm/src/moving.rs`). The two speak over one Unix socket each; this
+// program carries the bytes between the two nodes on the members'
+// channel, and changes the record at the one moment that matters: when
+// the other monitor has the machine whole and has not yet run it.
+
+/// How to move a running machine.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HowToMove {
+    /// Finish even if the machine has to be stopped for longer than asked.
+    pub allow_stop: bool,
+    /// Check every page on arrival before the machine may run there.
+    pub verify: bool,
+    /// The longest the machine should be stopped, in milliseconds.
+    pub downtime_ms: Option<u64>,
+    /// Suspend, send and resume instead (the way before this one): the
+    /// machine stops for seconds.
+    pub with_stop: bool,
+}
+
+/// Nothing new from the monitor for this long, and the move is given up.
+const QUIET_TOO_LONG: Duration = Duration::from_secs(20);
+
+/// The two ends of the socket to a waiting monitor, until the node that
+/// sends the machine comes for them.
+struct Waiting {
+    to_monitor: Option<tokio::net::unix::OwnedWriteHalf>,
+    from_monitor: Option<tokio::net::unix::OwnedReadHalf>,
+}
+
+/// Machines this node is waiting to receive.
+fn waiting() -> &'static std::sync::Mutex<HashMap<String, Waiting>> {
+    static WAITING: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Waiting>>> = std::sync::OnceLock::new();
+    WAITING.get_or_init(Default::default)
+}
+
+fn moving_sock_path(id: &str) -> String {
+    format!("/var/lib/caiman/vms/{id}/moving.sock")
+}
+
+/// What the node that has the machine tells the one that is to receive it.
+#[derive(Deserialize, Serialize)]
+pub struct Expect {
+    /// The machine as its owner describes it.
+    definition: Value,
+    ip: Option<String>,
+}
+
+/// On the node a machine is to arrive at: build it, start a monitor that
+/// waits for it, and hold the socket to that monitor. The machine is not
+/// this node's yet, and nothing of it is announced.
+pub async fn expect(id: &str, expected: Expect) -> Result<()> {
+    if !plain_id(id) {
+        return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
+    }
+    let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    if record(&cluster, id).await.is_some_and(|r| r.owner == cluster.id()) {
+        return Err(Refusal::NotNow(format!("{id} is this node's already")).into());
+    }
+    // What was built for an earlier try that never finished, and that
+    // nobody came to call off, gives way to this one.
+    stop_expecting(id).await;
+    if VmState::load(id).is_ok() {
+        return Err(Refusal::NotNow(format!("this node already has a machine {id}")).into());
+    }
+    crate::shared::ready(&cluster).await.context("this node cannot use the shared store")?;
+    let mut state: VmState = serde_json::from_value(expected.definition).context("the description of the machine cannot be read")?;
+    if !state.disk_path.as_deref().is_some_and(crate::shared::holds) {
+        bail!("its disk is not on the shared store");
+    }
+    in_hand().lock().unwrap().insert(id.to_string());
+    let prepared = async {
+        let _ = std::fs::remove_dir_all(VmState::dir(id));
+        let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+        state.node_name = hostname.clone();
+        state.uplink = crate::vm::runner::detect_uplink();
+        state.ip = expected.ip;
+        state.pid = None;
+        state.save()?;
+        crate::vm::runner::await_vm(id, &hostname).await?;
+        // The monitor listens once it has built the machine.
+        let socket = crate::vm::runner::incoming_sock_path(id);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let stream = loop {
+            if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
+                break stream;
+            }
+            if !VmState::load(id).is_ok_and(|s| s.is_alive()) || std::time::Instant::now() >= until {
+                let log = std::fs::read_to_string(format!("{}/{id}.vmm.log", crate::vm::state::STATE_DIR)).unwrap_or_default();
+                let why = log.lines().rev().find(|l| l.contains("Error") || l.contains("error")).unwrap_or("its log says nothing").to_string();
+                bail!("the monitor that was to receive the machine did not get to wait for it: {why}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let (from_monitor, to_monitor) = stream.into_split();
+        waiting().lock().unwrap().insert(id.to_string(), Waiting { to_monitor: Some(to_monitor), from_monitor: Some(from_monitor) });
+        Ok(())
+    };
+    if let Err(e) = prepared.await {
+        stop_expecting(id).await;
+        return Err(e);
+    }
+    // A sender that never comes, or goes away, must not leave this here.
+    let id = id.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        if waiting().lock().unwrap().contains_key(&id) {
+            warn!("cluster: {id} was to arrive an hour ago and has not: no longer expected");
+            stop_expecting(&id).await;
+        }
+    });
+    Ok(())
+}
+
+/// On the node a machine was to arrive at: it is not coming. Its monitor
+/// is ended and nothing of it stays.
+pub async fn stop_expecting(id: &str) {
+    if !plain_id(id) {
+        return;
+    }
+    let was_expected = waiting().lock().unwrap().remove(id).is_some() | in_hand().lock().unwrap().contains(id);
+    if !was_expected {
+        return;
+    }
+    // Only what was built to receive it: a machine the record gives to
+    // this node is this node's, and is left alone.
+    let mine = match crate::cluster::current().await {
+        Some(cluster) => record(&cluster, id).await.is_some_and(|r| r.owner == cluster.id()),
+        None => false,
+    };
+    if !mine {
+        if let Ok(mut state) = VmState::load(id) {
+            let _ = crate::vm::runner::kill_vm(&mut state);
+        }
+        crate::vm::runner::cni_del(id).await;
+        let _ = VmState::forget_here(id);
+    }
+    in_hand().lock().unwrap().remove(id);
+}
+
+/// On the node a machine is arriving at: what the sending monitor says
+/// goes to the waiting one, for as long as it comes.
+pub async fn conduit_in(id: &str, body: axum::body::Body) -> Result<()> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let mut to_monitor = waiting().lock().unwrap().get_mut(id).and_then(|w| w.to_monitor.take()).context("no machine of that name is expected here")?;
+    let mut stream = body.into_data_stream();
+    let mut carried = Ok(());
+    while let Some(chunk) = stream.next().await {
+        let wrote = match chunk {
+            Ok(chunk) => to_monitor.write_all(&chunk).await.map_err(anyhow::Error::from),
+            Err(e) => Err(anyhow::anyhow!("the sending node went away: {e}")),
+        };
+        if let Err(e) = wrote {
+            carried = Err(e);
+            break;
+        }
+    }
+    let _ = to_monitor.shutdown().await;
+    // The sender says the machine has landed right after it is done. If
+    // it does not, it is gone, and so is what was built for it here.
+    let id = id.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        if waiting().lock().unwrap().contains_key(&id) {
+            warn!("cluster: {id} stopped arriving and nobody said it had landed: no longer expected");
+            stop_expecting(&id).await;
+        }
+    });
+    carried
+}
+
+/// And what the waiting monitor answers goes back.
+pub fn conduit_out(id: &str) -> Result<axum::body::Body> {
+    let from_monitor = waiting().lock().unwrap().get_mut(id).and_then(|w| w.from_monitor.take()).context("no machine of that name is expected here")?;
+    Ok(axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(from_monitor)))
+}
+
+/// On the node a machine has arrived at and runs: it is this node's by
+/// the record now, and the network is told where it is.
+pub async fn landed(id: &str) -> Result<VmState> {
+    if !plain_id(id) {
+        return Err(Refusal::Invalid(format!("\"{id}\" is not a machine's identifier")).into());
+    }
+    let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match record(&cluster, id).await {
+            Some(r) if r.owner == cluster.id() => break,
+            _ if std::time::Instant::now() >= until => bail!("the record does not give {id} to this node"),
+            _ => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+    let state = VmState::load(id).with_context(|| format!("{id} is not on this node"))?;
+    if !state.is_alive() {
+        bail!("the monitor that received {} is not running", state.name);
+    }
+    crate::vm::runner::announce(&state);
+    waiting().lock().unwrap().remove(id);
+    in_hand().lock().unwrap().remove(id);
+    // From now on it is a machine like any other: one that falls is started again.
+    crate::monitor::started_by_hand(id);
+    Ok(state)
+}
+
+/// How the monitor says a move is going.
+async fn move_status(id: &str) -> Result<Value> {
+    let said = crate::vm::runner::order(id, "migrate-status", Duration::from_secs(5)).await?;
+    serde_json::from_str(&said).context("the monitor's account of the move cannot be read")
+}
+
+/// Whether this machine's monitor knows how to send it to another.
+async fn can_be_sent(id: &str) -> bool {
+    // One that knows answers with an account, or that none was asked for.
+    match crate::vm::runner::order(id, "migrate-status", Duration::from_secs(5)).await {
+        Ok(_) => true,
+        Err(e) => format!("{e:#}").contains("no move has been asked"),
+    }
+}
+
+/// Give a machine of this node to another in the record: one conditional
+/// write, on the record as it is now. Returns it as it was and as it is.
+async fn give(cluster: &Cluster, key: &str, target: u64, state: &VmState) -> Result<(VmRecord, VmRecord)> {
+    let current = cluster.get(key).await.context("the machine left the record meanwhile")?;
+    let old = parse(current.clone()).context("the record of the machine cannot be read")?;
+    let mut new = old.clone();
+    new.owner = target;
+    new.desired = Desired::Running;
+    new.storage = state.storage.clone();
+    new.definition = Some(definition_of(state));
+    let reply = cluster.write(Command::Swap { key: key.to_string(), expect: Some(current), value: Some(serde_json::to_value(&new)?) }).await?;
+    if !reply.applied {
+        bail!("the record of the machine changed meanwhile");
+    }
+    Ok((old, new))
+}
+
+/// Move a running machine to another member without stopping it for
+/// longer than its last pages take. Anything that fails before the other
+/// monitor is told to run leaves the machine running here.
+async fn carry_live(d: Destination, how: &HowToMove) -> Result<Value> {
+    let Destination { cluster, key, addr, target, state, .. } = d;
+    let id = state.id.clone();
+    let name = state.name.clone();
+    let there = node_name(&cluster, target).await;
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
+    let secret = crate::cluster::secret();
+    let (http, at) = crate::cluster::to(&addr).await;
+    let started = std::time::Instant::now();
+
+    // The other node builds the machine and waits for it.
+    let record_ip = record(&cluster, &id).await.and_then(|r| r.ip);
+    let expected = Expect { definition: definition_of(&state), ip: record_ip };
+    let answer = http
+        .post(format!("{at}/cluster/vms/{id}/expect"))
+        .header(SECRET_HEADER, &secret)
+        .timeout(Duration::from_secs(60))
+        .json(&expected)
+        .send()
+        .await
+        .map_err(|_| Refusal::Silent { addr: addr.clone() })?;
+    if !answer.status().is_success() {
+        let said: Value = answer.json().await.unwrap_or_default();
+        return Err(not_now(format!("{there} could not get ready to receive {name}: {}. It goes on running here", said["error"].as_str().unwrap_or("it did not say why"))));
+    }
+    let give_up_there = || async {
+        let _ = http.post(format!("{at}/cluster/vms/{id}/discard")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(10)).send().await;
+    };
+
+    in_hand().lock().unwrap().insert(id.clone());
+    let moved = send_live(&cluster, &http, &at, &key, &id, target, &state, how).await;
+    let outcome = match moved {
+        Ok(went) => {
+            // The machine runs there. The node is told it is its own now.
+            let mut confirmed = false;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                let landed = http.post(format!("{at}/cluster/vms/{id}/landed")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(20)).send().await;
+                if landed.is_ok_and(|a| a.status().is_success()) {
+                    confirmed = true;
+                    break;
+                }
+            }
+            // This node's monitor ends by itself once it has handed the machine over.
+            crate::vm::runner::gone_within(&id, Duration::from_secs(10)).await;
+            crate::vm::runner::cni_del(&id).await;
+            for log in ["log", "vmm.log"] {
+                let _ = std::fs::remove_file(format!("{}/{id}.{log}", crate::vm::state::STATE_DIR));
+            }
+            if let Err(e) = VmState::forget_here(&id) {
+                warn!("cluster: {id} was moved away, and its directory here could not be removed: {e:#}");
+            }
+            let stopped_ms = went["stoppedMs"].as_u64().unwrap_or(0);
+            let seconds = started.elapsed().as_secs_f64();
+            if confirmed {
+                info!("cluster: {id} ({name}) moved to {addr} without stopping: {stopped_ms} ms, {seconds:.1} s in all");
+                note(Level::Info, Some((&id, &name)), format!("Moved to {there} while running. It was stopped for {stopped_ms} ms; the move took {seconds:.1} s and sent {} MiB.", went["sentMib"]));
+                Ok(json!({
+                    "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr),
+                    "carried": true, "live": true, "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
+                }))
+            } else {
+                note(Level::Error, Some((&id, &name)), format!("Handed to {there} while running, and {there} has not confirmed that it has it. Look at it there."));
+                Err(Refusal::Silent { addr: addr.clone() }.into())
+            }
+        }
+        Err(why) => {
+            give_up_there().await;
+            note(Level::Warn, Some((&id, &name)), format!("Could not be moved to {there} while running: {why:#}. It goes on running here."));
+            Err(not_now(format!("{name} could not be moved to {there}: {why:#}. It goes on running on this node")))
+        }
+    };
+    in_hand().lock().unwrap().remove(&id);
+    outcome
+}
+
+/// The part of `carry_live` between the other node being ready and the
+/// machine running there. An error means the machine runs here, this
+/// node's by the record. Returns the monitor's last account of the move.
+#[allow(clippy::too_many_arguments)]
+async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState, how: &HowToMove) -> Result<Value> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let secret = crate::cluster::secret();
+
+    // This node's end: the monitor connects here, and what it says goes
+    // to the other node, and back.
+    let socket = moving_sock_path(id);
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).with_context(|| format!("listening on {socket}"))?;
+    let mut order = format!("migrate {socket} hold downtime={}", how.downtime_ms.unwrap_or(300));
+    if how.verify {
+        order.push_str(" verify");
+    }
+    if how.allow_stop {
+        order.push_str(" allow-stop");
+    }
+    crate::vm::runner::order(id, &order, Duration::from_secs(10)).await?;
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.context("the monitor did not come to send the machine")??;
+    let _ = std::fs::remove_file(&socket);
+    let (from_monitor, mut to_monitor) = stream.into_split();
+
+    let up = {
+        let request = http
+            .post(format!("{at}/cluster/vms/{id}/conduit"))
+            .header(SECRET_HEADER, &secret)
+            .timeout(Duration::from_secs(4 * 3600))
+            .body(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(from_monitor, 1 << 20)));
+        tokio::spawn(async move {
+            let _ = request.send().await;
+        })
+    };
+    let down = {
+        let request = http.get(format!("{at}/cluster/vms/{id}/conduit")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(4 * 3600));
+        tokio::spawn(async move {
+            let Ok(answer) = request.send().await else { return };
+            let mut back = answer.bytes_stream();
+            while let Some(Ok(chunk)) = back.next().await {
+                if to_monitor.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            let _ = to_monitor.shutdown().await;
+        })
+    };
+    // Cutting the two is how a move is called off: the monitor finds
+    // nobody at the other end and goes on with the machine.
+    let cut = || {
+        up.abort();
+        down.abort();
+    };
+
+    // Until the other monitor has the machine whole and says it is ready.
+    let (mut last, mut last_change) = (Value::Null, std::time::Instant::now());
+    let ready = loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let now = match move_status(id).await {
+            Ok(now) => now,
+            Err(e) => {
+                cut();
+                return Err(e.context("the monitor stopped answering in the middle of the move"));
+            }
+        };
+        match now["phase"].as_str() {
+            Some("ready") => break now,
+            Some("failed") => {
+                cut();
+                bail!("{}", now["error"].as_str().unwrap_or("the monitor did not say why"));
+            }
+            _ => {}
+        }
+        // "seconds" moves by itself; the rest only when something does.
+        let what = |v: &Value| (v["phase"].clone(), v["round"].clone(), v["sentMib"].clone(), v["pendingPages"].clone());
+        if what(&now) != what(&last) {
+            (last, last_change) = (now, std::time::Instant::now());
+        } else if last_change.elapsed() >= QUIET_TOO_LONG {
+            cut();
+            bail!("nothing has moved for {} s: the link to the other node is dead or far too slow", QUIET_TOO_LONG.as_secs());
+        }
+    };
+
+    // The machine is stopped, whole on both sides, and runs on neither.
+    // The record changes hands, and only then is the other told to run.
+    let (old, new) = match give(cluster, key, target, state).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = crate::vm::runner::order(id, "migrate-abort", Duration::from_secs(5)).await;
+            return Err(e);
+        }
+    };
+    // This node's monitor ends once it has handed the machine over: an
+    // end that was asked for, not a machine that fell.
+    crate::monitor::on_purpose(id);
+    if let Err(e) = crate::vm::runner::order(id, "migrate-commit", Duration::from_secs(5)).await {
+        crate::monitor::started_by_hand(id);
+        // Not told to go: the machine is still this node's to run.
+        let mut back = old;
+        back.desired = Desired::Running;
+        let undone = cluster.write(Command::Swap { key: key.to_string(), expect: Some(serde_json::to_value(&new)?), value: Some(serde_json::to_value(&back)?) }).await;
+        let _ = crate::vm::runner::order(id, "migrate-abort", Duration::from_secs(5)).await;
+        cut();
+        if !undone.is_ok_and(|r| r.applied) {
+            warn!("cluster: {id} stayed here and the record still gives it to another node");
+        }
+        return Err(e.context("the monitor could not be told to let the machine go"));
+    }
+    // How it went, while the monitor is still there to say.
+    let mut went = ready;
+    for _ in 0..10 {
+        match move_status(id).await {
+            Ok(now) => {
+                let done = now["phase"] == json!("done");
+                went = now;
+                if done {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(went)
 }
 
 #[cfg(test)]
