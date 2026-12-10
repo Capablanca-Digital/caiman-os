@@ -26,6 +26,7 @@ mod auth;
 mod cluster;
 mod dhcp;
 mod drain;
+mod drs;
 mod import;
 mod vm;
 mod node;
@@ -161,6 +162,24 @@ async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response
         }
     }
     create_here(req).await
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct RulesRequest {
+    /// A group whose machines are kept on different nodes. Empty: none.
+    apart: Option<String>,
+    /// The only nodes it may be on, by name. Empty: any.
+    nodes: Option<Vec<String>>,
+}
+
+/// `PUT /api/vms/:id/placement`: the rules of where a machine may be.
+/// What is named changes; the rest stays.
+async fn vm_rules(Path(id): Path<String>, Json(req): Json<RulesRequest>) -> axum::response::Response {
+    match registry::set_rules(&id, req.apart, req.nodes).await {
+        Ok(now) => Json(now).into_response(),
+        Err(e) => refused(e),
+    }
 }
 
 /// `GET /api/cluster/placement`: what each node has, what its machines
@@ -1033,6 +1052,9 @@ async fn main() {
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
             .route("/api/cluster/placement",          get(placement_h))
+            .route("/api/drs",                        get(drs::get).put(drs::put))
+            .route("/api/drs/apply",                  post(drs::apply))
+            .route("/api/vms/:id/placement",          axum::routing::put(vm_rules))
             .route("/api/images",                     get(images::list))
             .route("/api/images/:name/share",         post(images::share))
             .route("/api/cluster/address",            get(address::get).put(address::put))

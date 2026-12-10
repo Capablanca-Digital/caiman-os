@@ -1,0 +1,161 @@
+import { useEffect, useState } from 'react'
+import { useApp, clusterFetch } from '../store.jsx'
+import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+
+// Evening the nodes out: how full each node is by what its machines were
+// given, and the moves that would bring the fullest and the emptiest
+// closer. Nothing moves until somebody here says so.
+
+export default function Balance() {
+  const { isLive, showToast } = useApp()
+  const [got, setGot] = useState(null)
+  const [busy, setBusy] = useState('')
+  const cluster = getActiveCluster()
+  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+
+  const ask = async () => { const d = await clusterFetch('/api/drs'); if (d) setGot(d) }
+  useEffect(() => {
+    if (!isLive) return
+    ask()
+    const timer = setInterval(ask, 5000)
+    return () => clearInterval(timer)
+  }, [isLive])
+
+  const call = async (what, method, path, body, done) => {
+    setBusy(what)
+    try {
+      const res = await fetch(`${cluster.url}${path}`, {
+        method, headers: { Authorization: `Bearer ${cluster.token}`, 'content-type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      const said = await res.json().catch(() => ({}))
+      showToast(res.ok ? done(said) : (said.error || 'It could not be done'))
+    } catch { showToast('The node did not answer') }
+    setBusy('')
+    ask()
+  }
+  const moved = (said) => {
+    const n = said.moved?.length || 0
+    if (said.stopped) return `${n} moved. Stopped there: ${said.stopped}`
+    return n === 0 ? 'No move was advised, so nothing was moved' : n === 1 ? `Moved ${said.moved[0].name} to ${said.moved[0].to}` : `Moved ${n} machines`
+  }
+
+  if (!isLive) return <div className="bl"><style>{CSS}</style><header className="bl-head"><h1>DRS</h1><p>No node connected.</p></header></div>
+  if (got && !got.clustered) return <div className="bl"><style>{CSS}</style><header className="bl-head"><h1>DRS</h1><p>This node is not part of a cluster, so there is nothing to even out.</p></header></div>
+  if (!got) return <div className="bl"><style>{CSS}</style><header className="bl-head"><h1>DRS</h1><p>Asking the cluster.</p></header></div>
+
+  const on = got.mode !== 'off'
+  const advice = got.advice || []
+  return (
+    <div className="bl">
+      <style>{CSS}</style>
+      <header className="bl-head">
+        <h1>DRS</h1>
+        <p>
+          {got.apartPct == null
+            ? 'The nodes have not said what they have yet.'
+            : <>The fullest and the emptiest node are <strong>{got.apartPct} %</strong> of a node apart. Moves are advised above {got.withinPct} %.</>}
+        </p>
+      </header>
+
+      <div className="bl-panel">
+        <table>
+          <thead><tr><th>Node</th><th>Given to its machines</th><th className="num">Machines</th><th className="num">Memory</th><th className="num">Processors</th></tr></thead>
+          <tbody>
+            {got.nodes.map(n => (
+              <tr key={n.id}>
+                <td><strong>{n.name}</strong>{!n.takesMachines && <span>takes no machines now</span>}</td>
+                <td>{n.fullPct == null ? <i>has not said what it has</i> : (
+                  <div className="bl-meter"><div className="bl-track"><div style={{ width: `${Math.min(100, n.fullPct)}%` }} className={n.fullPct > 85 ? 'hot' : ''} /></div><b>{n.fullPct} %</b></div>
+                )}</td>
+                <td className="num">{n.machines}</td>
+                <td className="num">{(n.memGivenMib / 1024).toFixed(1)}{n.memMib ? ` of ${(n.memMib / 1024).toFixed(1)}` : ''} GiB</td>
+                <td className="num">{n.vcpusGiven}{n.cores ? ` on ${n.cores}` : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="bl-note">A node counts as full by what its running machines were given, not by what they use this minute. Up to {got.memoryPct} % of a node's memory is promised, and {got.vcpusPerCore} processors of machines for each of the node.</p>
+
+      <section className="bl-advice">
+        <h2>{!on ? 'Advice is off' : advice.length === 0 ? 'No move is advised' : advice.length === 1 ? 'One move is advised' : `${advice.length} moves are advised`}</h2>
+        {!on && <p>Nothing is worked out while it is off.</p>}
+        {on && advice.length === 0 && <p>The nodes are close enough, or no machine that can be moved without stopping would bring them closer.</p>}
+        {on && advice.length > 0 && (
+          <>
+            <ol>
+              {advice.map((a, i) => (
+                <li key={a.id}>
+                  <span>Move <strong>{a.name}</strong> from {a.from} to {a.to}</span>
+                  <em>{a.apartBeforePct} % apart, then {a.apartAfterPct} %</em>
+                  {admin && i === 0 && <button type="button" className="bl-go" disabled={!!busy} onClick={() => call('one', 'POST', '/api/drs/apply', { all: false }, moved)}>{busy === 'one' ? 'Moving' : 'Move it'}</button>}
+                </li>
+              ))}
+            </ol>
+            <p>Each machine keeps running while it moves. They are done in this order, one at a time, and worked out again before each.</p>
+            {admin && advice.length > 1 && <button type="button" className="bl-btn" disabled={!!busy} onClick={() => call('all', 'POST', '/api/drs/apply', { all: true }, moved)}>{busy === 'all' ? 'Moving' : `Move all ${advice.length}`}</button>}
+          </>
+        )}
+      </section>
+
+      {admin && (
+        <section className="bl-set">
+          <h2>Advice</h2>
+          <div role="radiogroup" aria-label="Advice">
+            <button type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} disabled={!!busy} onClick={() => !on && call('mode', 'PUT', '/api/drs', { mode: 'recommend' }, () => 'Moves are advised again')}>
+              <strong>Advise moves</strong><span>Say which moves would even the nodes out. Nothing moves until you say so.</span>
+            </button>
+            <button type="button" role="radio" aria-checked={!on} className={!on ? 'on' : ''} disabled={!!busy} onClick={() => on && call('mode', 'PUT', '/api/drs', { mode: 'off' }, () => 'No moves are advised from now on')}>
+              <strong>Off</strong><span>Advise nothing. Machines are still placed where there is most room when they are made.</span>
+            </button>
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}
+
+const CSS = `
+.bl { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
+  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+.bl h1, .bl h2, .bl p, .bl ol { margin: 0; }
+.bl-head { margin-bottom: 16px; }
+.bl-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+.bl-head p { color: var(--dim); font-size: 14.5px; }
+.bl-head strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.bl-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.bl table { width: 100%; border-collapse: collapse; }
+.bl th { text-align: left; font-size: 13.5px; font-weight: 700; color: var(--dim); padding: 12px 16px; white-space: nowrap; }
+.bl td { padding: 12px 16px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+.bl .num { text-align: right; font-variant-numeric: tabular-nums; }
+.bl td strong { display: block; font-weight: 700; }
+.bl td span { color: var(--dim); font-size: 13.5px; }
+.bl td i { color: var(--faint); font-style: normal; }
+.bl-meter { display: grid; grid-template-columns: minmax(120px, 280px) auto; column-gap: 12px; align-items: center; }
+.bl-track { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.bl-track div { height: 100%; background: var(--green); border-radius: 4px; }
+.bl-track div.hot { background: var(--red); }
+.bl-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.bl-note { color: var(--dim); font-size: 14px; max-width: 86ch; margin-top: 10px !important; }
+.bl-advice, .bl-set { margin-top: 28px; max-width: 86ch; }
+.bl h2 { font-size: 19px; font-weight: 700; margin-bottom: 6px; }
+.bl-advice > p { color: var(--dim); }
+.bl-advice ol { list-style: none; padding: 0; margin: 10px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; counter-reset: move; }
+.bl-advice li { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-top: 1px solid var(--line); counter-increment: move; }
+.bl-advice li:first-child { border-top: 0; }
+.bl-advice li::before { content: counter(move); color: var(--dim); font-variant-numeric: tabular-nums; min-width: 1.2em; }
+.bl-advice li span { flex: 1; }
+.bl-advice li em { font-style: normal; color: var(--dim); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bl-go { font: inherit; font-size: 14px; font-weight: 700; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 8px; padding: 4px 14px; cursor: pointer; }
+.bl-btn { font: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 12px; margin-top: 10px; cursor: pointer; }
+.bl-btn:hover:not(:disabled) { border-color: var(--green); }
+.bl-go:focus-visible, .bl-btn:focus-visible, .bl-set button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.bl-go:disabled, .bl-btn:disabled { opacity: 0.6; cursor: default; }
+.bl-set div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.bl-set button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+.bl-set button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
+.bl-set button strong { font-size: 16px; }
+.bl-set button span { color: var(--dim); font-size: 14px; }
+@media (max-width: 720px) { .bl { padding: 16px; } .bl-set div { grid-template-columns: 1fr; } .bl-advice li { flex-wrap: wrap; } }
+`

@@ -67,6 +67,9 @@ pub enum Command {
     /// Networks machines can be connected to.
     #[command(subcommand)]
     Network(commands::network::Network),
+    /// Evening the nodes out: how full each is, and which moves would help.
+    #[command(subcommand)]
+    Drs(commands::drs::Drs),
     /// The images machines are made from.
     #[command(subcommand)]
     Image(commands::image::Image),
@@ -138,6 +141,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
         Command::Image(c) => commands::image::run(&mut run, c).await,
+        Command::Drs(c) => commands::drs::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
         Command::Config(c) => commands::auth::config(&mut run, c).await,
