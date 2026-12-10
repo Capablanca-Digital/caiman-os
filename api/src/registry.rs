@@ -2004,8 +2004,17 @@ const QUIET_TOO_LONG: Duration = Duration::from_secs(20);
 /// The two ends of the socket to a waiting monitor, until the node that
 /// sends the machine comes for them.
 struct Waiting {
+    /// Which arrival this is. A machine can arrive at a node more than
+    /// once, and what watches over one arrival must not act on the next.
+    arrival: u64,
     to_monitor: Option<tokio::net::unix::OwnedWriteHalf>,
     from_monitor: Option<tokio::net::unix::OwnedReadHalf>,
+}
+
+/// Whether the arrival of `id` numbered `arrival` is still the one this
+/// node is waiting for.
+fn still_waiting_for(id: &str, arrival: u64) -> bool {
+    waiting().lock().unwrap().get(id).is_some_and(|w| w.arrival == arrival)
 }
 
 /// Machines this node is waiting to receive.
@@ -2073,18 +2082,23 @@ pub async fn expect(id: &str, expected: Expect) -> Result<()> {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let (from_monitor, to_monitor) = stream.into_split();
-        waiting().lock().unwrap().insert(id.to_string(), Waiting { to_monitor: Some(to_monitor), from_monitor: Some(from_monitor) });
-        Ok(())
+        static ARRIVALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let arrival = ARRIVALS.fetch_add(1, Ordering::Relaxed);
+        waiting().lock().unwrap().insert(id.to_string(), Waiting { arrival, to_monitor: Some(to_monitor), from_monitor: Some(from_monitor) });
+        Ok(arrival)
     };
-    if let Err(e) = prepared.await {
-        stop_expecting(id).await;
-        return Err(e);
-    }
+    let arrival = match prepared.await {
+        Ok(arrival) => arrival,
+        Err(e) => {
+            stop_expecting(id).await;
+            return Err(e);
+        }
+    };
     // A sender that never comes, or goes away, must not leave this here.
     let id = id.to_string();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(3600)).await;
-        if waiting().lock().unwrap().contains_key(&id) {
+        if still_waiting_for(&id, arrival) {
             warn!("cluster: {id} was to arrive an hour ago and has not: no longer expected");
             stop_expecting(&id).await;
         }
@@ -2134,7 +2148,12 @@ pub async fn stop_expecting(id: &str) {
 pub async fn conduit_in(id: &str, body: axum::body::Body) -> Result<()> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
-    let mut to_monitor = waiting().lock().unwrap().get_mut(id).and_then(|w| w.to_monitor.take()).context("no machine of that name is expected here")?;
+    let (arrival, mut to_monitor) = waiting()
+        .lock()
+        .unwrap()
+        .get_mut(id)
+        .and_then(|w| w.to_monitor.take().map(|to| (w.arrival, to)))
+        .context("no machine of that name is expected here")?;
     let mut stream = body.into_data_stream();
     let mut carried = Ok(());
     while let Some(chunk) = stream.next().await {
@@ -2153,7 +2172,9 @@ pub async fn conduit_in(id: &str, body: axum::body::Body) -> Result<()> {
     let id = id.to_string();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
-        if waiting().lock().unwrap().contains_key(&id) {
+        // This arrival, not a later one of the same machine: one that
+        // came, left and is coming back is not this one's to drop.
+        if still_waiting_for(&id, arrival) {
             warn!("cluster: {id} stopped arriving and nobody said it had landed: no longer expected");
             stop_expecting(&id).await;
         }
@@ -2800,6 +2821,21 @@ mod carry_tests {
         assert!(unfit(&mine, &node("aa", 4000, 1), 1024, -2500, "nodo-2").unwrap().contains("behind"));
         // A node from before this existed answers nothing of the kind.
         assert!(unfit(&mine, &json!({ "error": "not found" }), 1024, 0, "nodo-2").unwrap().contains("update it"));
+    }
+
+    #[test]
+    fn what_watches_one_arrival_does_not_act_on_the_next() {
+        let id = "vm-arrivals-test";
+        let entry = |arrival| Waiting { arrival, to_monitor: None, from_monitor: None };
+        waiting().lock().unwrap().insert(id.to_string(), entry(7));
+        assert!(still_waiting_for(id, 7));
+        // It landed, went away, and is arriving again.
+        waiting().lock().unwrap().remove(id);
+        assert!(!still_waiting_for(id, 7));
+        waiting().lock().unwrap().insert(id.to_string(), entry(8));
+        assert!(!still_waiting_for(id, 7), "the first arrival's watch must leave the second alone");
+        assert!(still_waiting_for(id, 8));
+        waiting().lock().unwrap().remove(id);
     }
 
     #[test]
