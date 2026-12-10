@@ -764,6 +764,8 @@ pub fn fit_here() -> Value {
         "live": true,
         // and be told to run it before the record says it is its own.
         "intent": true,
+        // Its monitor takes pages packed in these ways.
+        "packs": ["lz4"],
         "nowMs": now_ms(),
     })
 }
@@ -999,7 +1001,8 @@ async fn carry(d: Destination, how: &HowToMove) -> Result<Value> {
         } else if theirs["live"] != json!(true) {
             info!("cluster: {addr} cannot receive a running machine; moving {id} with a stop");
         } else {
-            return carry_live(d, how, theirs["intent"] == json!(true)).await;
+            let pack = !how.no_compress && theirs["packs"].as_array().is_some_and(|ways| ways.contains(&json!("lz4")));
+            return carry_live(d, how, theirs["intent"] == json!(true), pack).await;
         }
     }
     let Destination { cluster, key, target, mut state, .. } = d;
@@ -1996,6 +1999,8 @@ pub struct HowToMove {
     /// Suspend, send and resume instead (the way before this one): the
     /// machine stops for seconds.
     pub with_stop: bool,
+    /// Send the memory as it is, not packed.
+    pub no_compress: bool,
 }
 
 /// Nothing new from the monitor for this long, and the move is given up.
@@ -2480,7 +2485,7 @@ async fn settle_moves(cluster: &Cluster) {
 /// Move a running machine to another member without stopping it for
 /// longer than its last pages take. Anything that fails before the other
 /// monitor is told to run leaves the machine running here.
-async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<Value> {
+async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool, pack: bool) -> Result<Value> {
     let Destination { cluster, key, addr, target, state, .. } = d;
     let id = state.id.clone();
     let name = state.name.clone();
@@ -2520,7 +2525,7 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
     };
 
     in_hand().lock().unwrap().insert(id.clone());
-    let moved = send_live(&cluster, &http, &at, &key, &id, target, &state, how, by_intent, direct).await;
+    let moved = send_live(&cluster, &http, &at, &key, &id, target, &state, how, by_intent, direct, pack).await;
     let outcome = match moved {
         Ok(went) if by_intent => {
             // The machine runs there, told to before the record said it
@@ -2636,7 +2641,7 @@ fn fresh_key() -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState, how: &HowToMove, by_intent: bool, direct: Option<(String, String)>) -> Result<Value> {
+async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &str, id: &str, target: u64, state: &VmState, how: &HowToMove, by_intent: bool, direct: Option<(String, String)>, pack: bool) -> Result<Value> {
     use futures::StreamExt;
     use tokio::io::AsyncWriteExt;
     let secret = crate::cluster::secret();
@@ -2665,9 +2670,20 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
     // memory then passes through neither API. A monitor that cannot (one
     // started by an earlier version, a port that is closed) says so at
     // once, with nothing sent, and the move goes through the two APIs.
+    //
+    // Packed, if the other node's monitor takes pages packed and this
+    // one knows how to pack them: one that does not says so the same
+    // way, and is asked again without.
     let mut straight = false;
+    let mut packing = if pack { " pack" } else { "" };
     if let Some((addr, move_key)) = &direct {
-        match crate::vm::runner::order(id, &format!("migrate tcp:{addr} key={move_key} {options}"), Duration::from_secs(15)).await {
+        let mut asked = crate::vm::runner::order(id, &format!("migrate tcp:{addr} key={move_key} {options}{packing}"), Duration::from_secs(15)).await;
+        if pack && asked.as_ref().is_err_and(|e| format!("{e:#}").contains("unknown option \"pack\"")) {
+            // A monitor that goes straight and does not pack.
+            packing = "";
+            asked = crate::vm::runner::order(id, &format!("migrate tcp:{addr} key={move_key} {options}"), Duration::from_secs(15)).await;
+        }
+        match asked {
             Ok(_) => straight = true,
             Err(e) => warn!("cluster: {id} does not go straight to the monitor on {addr} ({e:#}); through the two nodes' APIs instead"),
         }
@@ -2678,7 +2694,10 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         let socket = moving_sock_path(id);
         let _ = std::fs::remove_file(&socket);
         let listener = tokio::net::UnixListener::bind(&socket).with_context(|| format!("listening on {socket}"))?;
-        crate::vm::runner::order(id, &format!("migrate {socket} {options}"), Duration::from_secs(10)).await?;
+        if crate::vm::runner::order(id, &format!("migrate {socket} {options}{packing}"), Duration::from_secs(10)).await.is_err() {
+            packing = "";
+            crate::vm::runner::order(id, &format!("migrate {socket} {options}"), Duration::from_secs(10)).await?;
+        }
         let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.context("the monitor did not come to send the machine")??;
         let _ = std::fs::remove_file(&socket);
         let (from_monitor, mut to_monitor) = stream.into_split();

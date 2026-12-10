@@ -8,7 +8,7 @@
 //!   resume          let it go on
 //!   save <file>     stop it and write it to <file>; it stays stopped
 //!   quit            end the machine, as a power-off would
-//!   migrate <socket> [verify] [hold] [allow-stop] [downtime=<ms>] [aim=<ms>]
+//!   migrate <socket> [verify] [hold] [allow-stop] [pack] [downtime=<ms>] [aim=<ms>]
 //!                   move it, running, to the monitor waiting on <socket>
 //!                   (see `moving.rs`); answers once the two are talking
 //!   migrate-status  how that is going, as JSON
@@ -190,7 +190,8 @@ impl Machine {
                         None if word == "verify" => options.verify = true,
                         None if word == "hold" => options.hold = true,
                         None if word == "allow-stop" => options.allow_stop = true,
-                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>, aim=<ms>, key=<key>)"),
+                        None if word == "pack" => options.pack = true,
+                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, pack, downtime=<ms>, aim=<ms>, key=<key>)"),
                     }
                 }
                 if let Some(why) = &self.cannot_save {

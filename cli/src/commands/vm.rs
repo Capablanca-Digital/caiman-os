@@ -116,6 +116,10 @@ pub enum Vm {
         /// Say where the time the machine was stopped went.
         #[arg(long)]
         timing: bool,
+        /// Send its memory as it is, not packed: spares the node it is
+        /// on a processor for the seconds of the move, and sends more.
+        #[arg(long)]
+        no_compress: bool,
     },
     /// What the machine has written to its console.
     Log {
@@ -344,9 +348,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
         }
-        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing } => {
+        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing, no_compress } => {
             let found = find(run, &vm).await?;
-            let mut body = json!({ "node": to, "allowStop": allow_stop, "withStop": with_stop, "verify": verify });
+            let mut body = json!({ "node": to, "allowStop": allow_stop, "withStop": with_stop, "verify": verify, "noCompress": no_compress });
             if let Some(ms) = downtime {
                 body["downtimeMs"] = json!(ms);
             }
@@ -379,6 +383,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                         out["lookingAtMemoryMs"],
                         out["handingOverMs"]
                     ));
+                    if let Some(wire) = out["wireMib"].as_u64().filter(|wire| *wire < mib) {
+                        run.out.say(format!("  packed on the way: {wire} MiB went for those {mib}, and packing them took {} ms", out["packingMs"]));
+                    }
                 }
                 if into.is_object() {
                     run.out.say(format!(

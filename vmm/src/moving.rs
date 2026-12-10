@@ -19,6 +19,8 @@
 //!
 //!   PAGES addr len bytes   a run of pages
 //!   ZEROS addr len         a run of pages that are all zeros
+//!   PACKED addr len n bytes a run of pages, packed (lz4) into n bytes;
+//!                          only to a receiver known to take them
 //!   ROUND n pages          the end of a round, for the log
 //!   SUMS  count sums       a checksum of every page (only when verifying)
 //!   STATE len json         the machine is stopped; this is the rest of it
@@ -68,6 +70,7 @@ const SUMS: u8 = 4;
 const STATE: u8 = 5;
 const GO: u8 = 6;
 const ABORT: u8 = 7;
+const PACKED: u8 = 8;
 
 /// The most pages in one message.
 const RUN_MAX: usize = 256;
@@ -196,6 +199,10 @@ struct Sent {
     /// Microseconds spent handing bytes to whatever carries them: when
     /// that is most of a round, the way across is what holds it back.
     writing_us: u64,
+    /// Bytes as they went: fewer than `bytes` when pages were packed.
+    wire: u64,
+    /// Microseconds spent packing them.
+    packing_us: u64,
 }
 
 /// On the receiving side: microseconds spent waiting for pages to come,
@@ -208,8 +215,13 @@ static ARRIVED_BYTES: AtomicU64 = AtomicU64::new(0);
 /// them. The first time round the receiver's memory is all zeros, so
 /// pages of zeros need not be sent (`skip_zeros`); later a page that has
 /// become zeros must be said to be.
-fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, gone: &AtomicU64) -> Result<Sent> {
+///
+/// With `pack`, each run is packed, and goes packed if that saves a
+/// tenth or more: what does not pack (what is already packed, or
+/// encrypted) costs the try and nothing else.
+fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, pack: bool, gone: &AtomicU64) -> Result<Sent> {
     let mut sent = Sent::default();
+    let mut packed = if pack { vec![0u8; lz4_flex::block::get_maximum_output_size(RUN_MAX * PAGE)] } else { Vec::new() };
     for (index, (guest_addr, bytes)) in mem.regions().enumerate() {
         let pages = bytes.len() / PAGE;
         let wanted = |page: usize| which.is_none_or(|bits| bits[index][page / 64] >> (page % 64) & 1 == 1);
@@ -229,15 +241,29 @@ fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<
                 continue;
             }
             let len = (page - start) * PAGE;
-            out.write_all(&[if zeros { ZEROS } else { PAGES }])?;
+            let run = &bytes[start * PAGE..page * PAGE];
+            let smaller = if pack && !zeros {
+                let began = Instant::now();
+                let size = lz4_flex::block::compress_into(run, &mut packed).unwrap_or(usize::MAX);
+                sent.packing_us += began.elapsed().as_micros() as u64;
+                (size <= len - len / 10).then_some(&packed[..size])
+            } else {
+                None
+            };
+            out.write_all(&[if zeros { ZEROS } else if smaller.is_some() { PACKED } else { PAGES }])?;
             put(out, guest_addr + (start * PAGE) as u64)?;
             put(out, len as u64)?;
             if !zeros {
+                let going = smaller.unwrap_or(run);
                 let began = Instant::now();
-                out.write_all(&bytes[start * PAGE..page * PAGE])?;
+                if smaller.is_some() {
+                    put(out, going.len() as u64)?;
+                }
+                out.write_all(going)?;
                 sent.writing_us += began.elapsed().as_micros() as u64;
                 sent.bytes += len as u64;
-                gone.fetch_add(len as u64, Ordering::Relaxed);
+                sent.wire += going.len() as u64;
+                gone.fetch_add(going.len() as u64, Ordering::Relaxed);
             }
             sent.pages += (page - start) as u64;
         }
@@ -260,10 +286,24 @@ fn take_message(input: &mut (impl Read + ?Sized), mem: &GuestMemory, buf: &mut V
     let mut tag = [0u8; 1];
     input.read_exact(&mut tag).context("the other side went away")?;
     match tag[0] {
-        PAGES | ZEROS => {
+        PAGES | ZEROS | PACKED => {
             let (addr, len) = (take(input)?, take(input)? as usize);
             ensure!(len > 0 && len % PAGE == 0 && len <= RUN_MAX * PAGE && addr % PAGE as u64 == 0, "pages at {addr:#x} for {len} bytes are not a run of whole pages");
-            if tag[0] == PAGES {
+            if tag[0] == PACKED {
+                let size = take(input)? as usize;
+                ensure!(size > 0 && size <= len, "{size} bytes are not {len} bytes of pages packed");
+                let began = Instant::now();
+                let mut packed = vec![0u8; size];
+                input.read_exact(&mut packed).context("the other side went away in the middle of a page")?;
+                let came = Instant::now();
+                buf.resize(len, 0);
+                let unpacked = lz4_flex::block::decompress_into(&packed, buf).map_err(|e| anyhow::anyhow!("pages at {addr:#x} arrived packed and do not unpack: {e}"))?;
+                ensure!(unpacked == len, "pages at {addr:#x} unpack to {unpacked} bytes, not the {len} they were said to be");
+                mem.write_slice(buf, addr)?;
+                WAITED_US.fetch_add(came.duration_since(began).as_micros() as u64, Ordering::Relaxed);
+                PLACED_US.fetch_add(came.elapsed().as_micros() as u64, Ordering::Relaxed);
+                ARRIVED_BYTES.fetch_add(len as u64, Ordering::Relaxed);
+            } else if tag[0] == PAGES {
                 buf.resize(len, 0);
                 let began = Instant::now();
                 input.read_exact(buf).context("the other side went away in the middle of a page")?;
@@ -535,6 +575,8 @@ pub struct Options {
     pub aim_ms: u64,
     /// Finish even if that means stopping for longer.
     pub allow_stop: bool,
+    /// Pack pages on their way. Only for a receiver known to take them.
+    pub pack: bool,
 }
 
 /// How a move is going, for whoever asks.
@@ -723,7 +765,7 @@ fn copy_and_hand_over(
     let rate = std::cell::Cell::new(0u64);
     let round_of = |out: &mut dyn Write, round: u64, which: Option<&[Vec<u64>]>| -> Result<Sent> {
         let began = Instant::now();
-        let sent = send_pages(out, mem, which, round == 0, gone)?;
+        let sent = send_pages(out, mem, which, round == 0, options.pack, gone)?;
         out.write_all(&[ROUND])?;
         put(out, round)?;
         put(out, sent.pages)?;
@@ -745,9 +787,11 @@ fn copy_and_hand_over(
     let first_ms = began.elapsed().as_millis() as u64;
     let copy = json!({
         "mib": first.bytes >> 20,
+        "wireMib": first.wire >> 20,
+        "packingMs": first.packing_us / 1000,
         "ms": first_ms,
         "handingOverMs": first.writing_us / 1000,
-        "lookingAtMemoryMs": first_ms.saturating_sub(first.writing_us / 1000),
+        "lookingAtMemoryMs": first_ms.saturating_sub((first.writing_us + first.packing_us) / 1000),
     });
 
     // What changed meanwhile, again and again, until little enough is left.
@@ -922,7 +966,7 @@ mod tests {
 
         // The first time: everything that is not zeros.
         let mut wire = Vec::new();
-        let sent = send_pages(&mut wire, &a, None, true, &AtomicU64::new(0)).unwrap();
+        let sent = send_pages(&mut wire, &a, None, true, false, &AtomicU64::new(0)).unwrap();
         assert_eq!(sent.pages, 3 + 300 + 1);
         carry(&wire, &b);
         assert_eq!(sums(&a), sums(&b));
@@ -934,7 +978,7 @@ mod tests {
         which[0][0] |= 1 << 3;
         which[1][0] |= 1 << 41;
         let mut wire = Vec::new();
-        let sent = send_pages(&mut wire, &a, Some(&which), false, &AtomicU64::new(0)).unwrap();
+        let sent = send_pages(&mut wire, &a, Some(&which), false, false, &AtomicU64::new(0)).unwrap();
         assert_eq!((sent.pages, sent.bytes), (2, PAGE as u64));
         assert_ne!(sums(&a), sums(&b));
         carry(&wire, &b);
@@ -1046,6 +1090,45 @@ mod tests {
         put(&mut theirs, 2).unwrap();
         theirs.write_all(b"no").unwrap();
         assert!(waiting.join().unwrap().unwrap_err().to_string().contains("kept the machine"));
+    }
+
+    #[test]
+    fn pages_that_pack_go_packed_and_arrive_the_same_and_those_that_do_not_go_as_they_are() {
+        let (a, b) = (GuestMemory::alloc(8, false).unwrap(), GuestMemory::alloc(8, false).unwrap());
+        // Text-like pages, which pack, and noise, which does not.
+        let text: Vec<u8> = (0..200 * PAGE).map(|i| b"the quick brown fox "[i % 20]).collect();
+        a.write_slice(&text, 0x10_0000).unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let noise: Vec<u8> = (0..64 * PAGE)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        a.write_slice(&noise, 0x40_0000).unwrap();
+
+        let mut wire = Vec::new();
+        let sent = send_pages(&mut wire, &a, None, true, true, &AtomicU64::new(0)).unwrap();
+        assert_eq!(sent.pages, 264);
+        assert!(sent.wire < sent.bytes / 2, "{} of {}", sent.wire, sent.bytes);
+        // The noise went whole: it is all there, unpacked.
+        assert!(wire.windows(noise.len()).any(|w| w == &noise[..]));
+        assert!(wire.contains(&PACKED) && (wire.len() as u64) < sent.bytes / 2);
+        carry(&wire, &b);
+        assert_eq!(sums(&a), sums(&b));
+
+        // What says it is packed and is not, or unpacks to another size, is refused.
+        let mut buf = Vec::new();
+        for (len, packed) in [(PAGE as u64, vec![0xffu8; 40]), (2 * PAGE as u64, lz4_flex::block::compress(&vec![5u8; PAGE]))] {
+            let mut wire = vec![PACKED];
+            wire.extend(0x1000u64.to_le_bytes());
+            wire.extend(len.to_le_bytes());
+            wire.extend((packed.len() as u64).to_le_bytes());
+            wire.extend(&packed);
+            assert!(take_message(&mut &wire[..], &b, &mut buf).is_err());
+        }
     }
 
     #[test]
