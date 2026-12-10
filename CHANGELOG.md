@@ -27,16 +27,35 @@ What follows is on `main` and in no ISO yet.
   second and a half for 780 MiB in the lab) and the file sits beside
   the machine's disk.
 
-### Moving a running machine
+### Live migration
 
 - `caimanos vm move NAME --to NODE` on a running machine of the shared
-  store: it is suspended, taken to the other node over the members'
-  encrypted channel with what it holds in memory, and goes on there
-  from where it was. It is away for some seconds; this is not yet a
-  move without stopping.
-- The two nodes are compared first (processor, free memory, version,
-  clocks). A move that fails on the way ends with the machine running
-  where it was.
+  store moves it without stopping it. Its memory is copied to the other
+  node while it works, then what changed meanwhile, round after round,
+  and it is stopped only for the last of it. Its programs, its address
+  and its open connections go with it.
+- Measured in a lab (three nested nodes on one NFS server, a 2 vCPU / 1 GiB Debian guest, 2026-12-10): stopped
+  for 7 to 16 ms, and 37 to 55 ms under load over the slowest link
+  between nodes; none or one ping lost of one sent every 10 ms; about
+  750 MiB moved in 2 to 12 s. Memory and disk checked by the guest
+  through every move, none corrupt. Not measured on physical servers.
+- The two nodes are compared first (same processor, free memory,
+  version, clocks within two seconds). Anything that fails before the
+  other node is told to run leaves the machine running where it was: a
+  node that cannot get ready, a link that goes quiet for 20 s, a machine
+  that writes to memory faster than it can be sent.
+- The hand-over is acknowledged. If the word to run does not reach the
+  other node, the machine goes on where it was, whole. If the API ends
+  in the middle, the record is put right when it comes back, and the
+  machine is not restarted. Both provoked in the lab.
+- `--downtime MS` sets the longest stop allowed (300 unless said),
+  `--allow-stop` finishes whatever it takes, `--verify` compares every
+  page of memory on arrival, `--timing` says where the stop went, and
+  `--with-stop` suspends, sends and resumes instead (some seconds).
+- Limits: machines of the shared store with virtio disk and network,
+  one at a time, between nodes with the same processor. A machine that
+  does not converge was not produced in the lab; that path is tested
+  only on its own.
 
 ### What can be done with a machine
 

@@ -182,6 +182,17 @@ The command says how long it was stopped and how long the move took.
 
     caimanos vm move web-1 --to nodo-2 --downtime 500   # may stop for up to 500 ms
     caimanos vm move web-1 --to nodo-2 --allow-stop     # finish whatever it takes
+    caimanos vm move web-1 --to nodo-2 --timing         # say where the stop went
+    caimanos vm move web-1 --to nodo-2 --verify         # compare every page on arrival
+
+In the lab the stop is some tens of milliseconds, well under the 300 ms
+allowed by default: rounds go on while they keep making what is left
+smaller, and the limit is only what must not be passed.
+
+If the command ends with an error because the node it was talking to
+stopped answering in the middle, look at `caimanos vm list` a few seconds
+later. The machine is running on one node or the other, and the record
+is put right by itself.
 
 A machine that writes to memory faster than it can be sent never gets to
 "little enough left". The move is then given up and the machine goes on
