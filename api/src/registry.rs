@@ -693,6 +693,10 @@ const SAVED_FORMAT: u64 = 1;
 const CLOCKS_WITHIN_MS: i64 = 2000;
 /// Memory a node keeps for itself beyond what the machine is given.
 const ROOM_TO_SPARE_MIB: u64 = 128;
+/// How long a saved machine may stop going out before the sending is
+/// given up. The machine is stopped all the while: a link that went dead
+/// must not keep it so.
+const STALLED_AFTER: Duration = Duration::from_secs(15);
 
 /// Machines this node is carrying to another right now. For the moment
 /// between the record changing and the other node confirming, this node
@@ -888,20 +892,36 @@ async fn send_saved(http: &reqwest::Client, at: &str, id: &str) -> Result<u64> {
     let bytes = file.metadata().await?.len();
     let digest = std::sync::Arc::new(std::sync::Mutex::new(ring::digest::Context::new(&ring::digest::SHA256)));
     let seen = std::sync::Arc::clone(&digest);
+    // When the last piece was taken to be sent, in milliseconds since the start.
+    let began = std::time::Instant::now();
+    let moved_at = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let moving = std::sync::Arc::clone(&moved_at);
     let stream = tokio_util::io::ReaderStream::with_capacity(file, 1 << 20).inspect(move |chunk| {
         if let Ok(chunk) = chunk {
             seen.lock().unwrap().update(chunk);
+            moving.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
     });
-    let answer = http
+    let sending = http
         .post(format!("{at}/cluster/vms/{id}/saved"))
         .header(SECRET_HEADER, crate::cluster::secret())
         .header(reqwest::header::CONTENT_LENGTH, bytes)
         .timeout(Duration::from_secs(1800))
         .body(reqwest::Body::wrap_stream(stream))
-        .send()
-        .await
-        .context("sending the saved machine")?;
+        .send();
+    let stalled = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let quiet = began.elapsed().saturating_sub(Duration::from_millis(moved_at.load(Ordering::Relaxed)));
+            if quiet >= STALLED_AFTER {
+                break;
+            }
+        }
+    };
+    let answer = tokio::select! {
+        answer = sending => answer.context("sending the saved machine")?,
+        _ = stalled => bail!("nothing of the saved machine has gone out for {} s: the link to the other node is dead or far too slow", STALLED_AFTER.as_secs()),
+    };
     let status = answer.status();
     let got: Value = answer.json().await.unwrap_or_default();
     if !status.is_success() {
