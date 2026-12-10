@@ -184,6 +184,7 @@ The command says how long it was stopped and how long the move took.
     caimanos vm move web-1 --to nodo-2 --allow-stop     # finish whatever it takes
     caimanos vm move web-1 --to nodo-2 --timing         # say where the stop went
     caimanos vm move web-1 --to nodo-2 --verify         # compare every page on arrival
+    caimanos vm move web-1 --to nodo-2 --no-compress    # send its memory as it is
 
 In the lab the stop is some tens of milliseconds, well under the 300 ms
 allowed by default: rounds go on while they keep making what is left
@@ -194,6 +195,11 @@ on a TCP port the receiving node picks for that move alone, sealed with a
 key of its own. If a firewall between the nodes lets only the cluster's
 ports through, the move still works, through the APIs and slower;
 `--timing` says which way it went.
+
+Memory is packed on its way (lz4) wherever that makes it smaller, which
+takes one processor of the node the machine is on while it is copied.
+What does not pack, such as data that is already compressed or
+encrypted, goes as it is. `--no-compress` turns the packing off.
 
 If the command ends with an error because the node it was talking to
 stopped answering in the middle, look at `caimanos vm list` a few seconds

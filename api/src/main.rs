@@ -627,9 +627,15 @@ async fn move_vm_h(Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum
 }
 
 async fn move_here(id: &str, to: &str, how: &registry::HowToMove) -> axum::response::Response {
-    match registry::move_away(id, to, how).await {
-        Ok(moved) => ok(moved).into_response(),
-        Err(e) => refused(e),
+    // In a task of its own, to the end: whoever asked may stop listening
+    // (another node that asked for it and lost the link, a client that
+    // gave up), and a move left in the middle with nobody running it is
+    // a machine noted as going somewhere that nobody is taking there.
+    let (id, to, how) = (id.to_string(), to.to_string(), how.clone());
+    match tokio::spawn(async move { registry::move_away(&id, &to, &how).await }).await {
+        Ok(Ok(moved)) => ok(moved).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the move ended badly: {e}")).into_response(),
     }
 }
 

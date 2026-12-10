@@ -154,6 +154,91 @@ impl<R: Read> Read for Opened<R> {
     }
 }
 
+/// A writer whose writing is done by a thread of its own: whoever writes
+/// here goes on with the next thing (finding and packing the next pages)
+/// while what it wrote is sealed and sent. `flush` comes back when all of
+/// it has gone, or says why it did not.
+pub struct Behind {
+    jobs: std::sync::mpsc::SyncSender<Job>,
+    buf: Vec<u8>,
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+enum Job {
+    Bytes(Vec<u8>),
+    Flush(std::sync::mpsc::SyncSender<std::io::Result<()>>),
+}
+
+/// How much is handed to the thread at once, and how many such may wait.
+const HANDED: usize = 256 << 10;
+const WAITING: usize = 16;
+
+impl Behind {
+    pub fn new(mut inner: Box<dyn Write + Send>) -> Self {
+        use std::sync::atomic::Ordering;
+        let (jobs, todo) = std::sync::mpsc::sync_channel::<Job>(WAITING);
+        let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = std::sync::Arc::clone(&broken);
+        let again = |e: &std::io::Error| std::io::Error::new(e.kind(), e.to_string());
+        let _ = std::thread::Builder::new().name("moving-out".into()).spawn(move || {
+            let mut failed: Option<std::io::Error> = None;
+            for job in todo {
+                match job {
+                    Job::Bytes(bytes) => {
+                        if failed.is_none() {
+                            if let Err(e) = inner.write_all(&bytes) {
+                                told.store(true, Ordering::Release);
+                                failed = Some(e);
+                            }
+                        }
+                    }
+                    Job::Flush(done) => {
+                        let flushed = match &failed {
+                            Some(e) => Err(again(e)),
+                            None => inner.flush(),
+                        };
+                        if let (Err(e), None) = (&flushed, &failed) {
+                            told.store(true, Ordering::Release);
+                            failed = Some(again(e));
+                        }
+                        let _ = done.send(flushed);
+                    }
+                }
+            }
+        });
+        Self { jobs, buf: Vec::with_capacity(HANDED), broken }
+    }
+
+    fn hand_over(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let bytes = std::mem::replace(&mut self.buf, Vec::with_capacity(HANDED));
+        self.jobs.send(Job::Bytes(bytes)).map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+impl Write for Behind {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        // Not the reason, which `flush` gives: only that going on is no use.
+        if self.broken.load(std::sync::atomic::Ordering::Acquire) {
+            return self.flush().and(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))).map(|()| 0);
+        }
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= HANDED {
+            self.hand_over()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.hand_over()?;
+        let (done, flushed) = std::sync::mpsc::sync_channel(1);
+        self.jobs.send(Job::Flush(done)).map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        flushed.recv().map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?
+    }
+}
+
 /// The socket under a conversation between two monitors, of either kind.
 pub enum Wire {
     Unix(UnixStream),
@@ -255,6 +340,32 @@ mod tests {
         assert!(!opens(&wire[first..], &KEY, 0));
         // A length nobody would send.
         assert!(!opens(&[0xff, 0xff, 0xff, 0x7f, 1, 2, 3], &KEY, 0));
+    }
+
+    #[test]
+    fn what_is_written_behind_arrives_whole_and_in_order_and_a_failure_is_told() {
+        let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+        let mut out = Behind::new(Box::new(Sealed::new(ours.try_clone().unwrap(), &KEY, 0)));
+        let reading = std::thread::spawn(move || {
+            let mut got = vec![0u8; 5 + 3 * HANDED + 3];
+            Opened::new(&mut theirs, &KEY, 0).read_exact(&mut got).unwrap();
+            (got, theirs)
+        });
+        out.write_all(b"hello").unwrap();
+        out.write_all(&vec![9u8; 3 * HANDED]).unwrap();
+        out.write_all(b"bye").unwrap();
+        out.flush().unwrap();
+        let (got, theirs) = reading.join().unwrap();
+        assert_eq!((&got[..5], &got[got.len() - 3..]), (&b"hello"[..], &b"bye"[..]));
+        assert!(got[5..got.len() - 3].iter().all(|b| *b == 9));
+
+        // The other end goes away: whoever writes finds out, with the reason.
+        drop(theirs);
+        ours.shutdown(std::net::Shutdown::Both).unwrap();
+        let _ = ours.write(b"x");
+        let ended = (0..64).try_for_each(|_| out.write_all(&vec![1u8; HANDED])).and_then(|()| out.flush());
+        assert!(ended.is_err());
+        assert!(out.write_all(b"more").is_err());
     }
 
     #[test]

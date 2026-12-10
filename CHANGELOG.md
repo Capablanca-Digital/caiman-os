@@ -46,6 +46,11 @@ What follows is on `main` and in no ISO yet.
   to 1.9 s (about 415 MiB/s on a link that gives 480) and the APIs from
   most of a processor each to none. Where the monitors cannot reach each
   other this way the memory goes through the APIs, as it did.
+- Pages are packed (lz4) on their way when that makes them a tenth
+  smaller or more, and go as they are when it does not. The memory of
+  a freshly started Debian packs to under half. `--no-compress` sends
+  it as it is and spares the sending node a processor for the seconds
+  of the move.
 - The two nodes are compared first (same processor, free memory,
   version, clocks within two seconds). Anything that fails before the
   other node is told to run leaves the machine running where it was: a
