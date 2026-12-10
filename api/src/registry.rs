@@ -2310,7 +2310,9 @@ async fn settle(cluster: &Cluster, record: &VmRecord) -> Settled {
                 let _ = crate::vm::runner::order(id, "migrate-abort", Duration::from_secs(3)).await;
                 return Settled::NotYet;
             }
-            Some("copying") | Some("stopped") => return Settled::NotYet,
+            // In the middle of it, or told the other to run and finding
+            // out whether it did: the monitor will say which way it went.
+            Some("copying") | Some("stopped") | Some("handing") => return Settled::NotYet,
             _ => {}
         }
         return match intend(cluster, &key, None).await {
@@ -2450,14 +2452,33 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
             // The machine runs there, told to before the record said it
             // was theirs. The record is made to say so now: the same
             // way as if this program had been restarted at this point.
-            let mut confirmed = false;
-            for _ in 0..20 {
+            let (mut confirmed, mut stayed) = (false, false);
+            for _ in 0..80 {
                 let Some(now) = record(&cluster, &id).await else { break };
-                if now.owner != cluster.id() || settle(&cluster, &now).await == Settled::Moved {
+                if now.owner != cluster.id() {
                     confirmed = true;
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                match settle(&cluster, &now).await {
+                    Settled::Moved => {
+                        confirmed = true;
+                        break;
+                    }
+                    // The word to run never reached the other monitor, and
+                    // this node's took the machine back.
+                    Settled::Stays => {
+                        stayed = true;
+                        break;
+                    }
+                    Settled::NotYet => tokio::time::sleep(Duration::from_millis(250)).await,
+                }
+            }
+            if stayed {
+                give_up_there().await;
+                crate::monitor::started_by_hand(&id);
+                in_hand().lock().unwrap().remove(&id);
+                note(Level::Warn, Some((&id, &name)), format!("Could not be handed to {there}: the word to run did not reach it. It goes on running here."));
+                return Err(not_now(format!("{name} could not be handed to {there}: the word to run did not reach it. It goes on running on this node")));
             }
             let stopped_ms = went["stoppedMs"].as_u64().unwrap_or(0);
             let seconds = started.elapsed().as_secs_f64();
@@ -2694,6 +2715,12 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
                 Err(_) => break,
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // For the lab: this program ending here, with the machine running
+        // on the other node and the record not yet saying so.
+        if std::fs::remove_file("/run/caiman-test-end-after-done").is_ok() {
+            warn!("ending here, as the test file asked");
+            std::process::exit(86);
         }
         went["timeline"]["api"] = json!([["tell the monitor", told_us]]);
         went["timeline"]["before"] = json!([["note the move in the record", noted_us]]);
