@@ -14,7 +14,7 @@
 > **Project status: Alpha.** Latest build: [v1.4.1](https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1).
 > A version tag is a build, not a maturity level (see [ROADMAP.md](./ROADMAP.md)).
 > The VMM, REST API, and UI are functional and run real VMs without QEMU.
-> Higher-level subsystems (distributed storage, live migration, DRS, GPU,
+> Higher-level subsystems (distributed storage, DRS, GPU,
 > micro-segmentation, backup) are in active development — most exist today
 > as designed scaffolding (types, REST routes, algorithm sketches) and need
 > further implementation before reaching the performance targets below.
@@ -47,9 +47,9 @@ works today.
 | **cloud-init** | works | Host name, network and credentials handed to the guest on a seed disk. |
 | **DHCP on the node's bridge** | works | A guest that does not read cloud-init gets the address reserved for it, the one the console shows. Unknown MACs get no answer. |
 | **caiman-api** (REST + JWT + WebSocket) | works | VM lifecycle: create / start / stop / delete / console. Imports a qcow2 or raw disk as a new VM. Founds or joins a cluster (`caiman-api cluster init | join | status`). In a cluster any node answers for every virtual machine and passes a change, or a console, on to the node that runs it. Serves the console itself at `http://<node>:8765/`. Administrator password required to change anything; other logins are read-only. |
-| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state and what each is doing on the shared store. In a cluster: the node of each virtual machine, a choice of node when creating one, and moving a stopped one to another node. The import page is not connected to the API yet. No TLS yet. |
+| **caiman-ui** (React dashboard) | works | Havana: virtual machines with a serial console you can type into, and the nodes of the cluster with their state and what each is doing on the shared store. In a cluster: the node of each virtual machine, a choice of node when creating one, and moving one to another node, running or stopped. Every machine has one Actions menu: shut down, restart, pause, suspend to disk, move, clone, change processors and memory. The import page is not connected to the API yet. No TLS yet. |
 | **caiman-cluster** | works | Three or more nodes keep one replicated record (Raft, through the `openraft` library) and carry on when a minority stops. Members are told apart as active or not responding. Every virtual machine is in that record: its description, the node that owns it, whether it should be running, and an address that is unique in the cluster. Tested with three nodes in a lab. Members talk to each other over TLS on a port of their own, each known by a key that never leaves it; the record holds their fingerprints, and a node joins with a token good once. |
-| **Shared store** | works | An NFS export the administrator mounts on every node at `/var/lib/caiman/shared`. A new virtual machine's disk goes there, and a stopped virtual machine can be moved to another node. A node uses the directory only if it holds the cluster's mark, so one that forgot to mount is refused. Tested on NFS 4.2 in a lab. |
+| **Shared store** | works | An NFS export the administrator mounts on every node at `/var/lib/caiman/shared`. A new virtual machine's disk goes there, and a virtual machine can be moved to another node, running or stopped. A node uses the directory only if it holds the cluster's mark, so one that forgot to mount is refused. Tested on NFS 4.2 in a lab. |
 | **Networks** (`caiman-cni`, API) | works | Per-VM TAP on a bridge. **Internal network**, the default: NAT to the node's uplink, an address fixed per VM; in a cluster the nodes join their bridges with a VXLAN tunnel, so it is one network for all of them, with the same gateway on every node (not encrypted between nodes). **Networks of the site**: a VM on a bridge of the site, with a VLAN if wanted, its address from the site's DHCP or fixed, the same on whichever node runs it. See [docs/operations/networks.md](./docs/operations/networks.md). |
 | **caimanos** (command line) | works | Machines, nodes, the cluster, networks, events, logging in and profiles for several clusters. A client of the API: JSON or YAML answers, bare values for scripts, an exit code for each kind of failure, so other tools can manage a cluster through it. See [docs/operations/cli.md](./docs/operations/cli.md). |
 | **Installer ISO** | works | Installs a node on a blank disk. Tested inside a caiman-vmm VM with UEFI; not yet on physical hardware or in BIOS mode. |
@@ -57,12 +57,12 @@ works today.
 | **Import: from the console** | partial | The console discovers virtual machines on Proxmox, vSphere, oVirt, Nutanix and Oracle through their APIs, but its import page does not call the API yet: the transfer it shows is not real. The API does import a disk copied to the node (`POST /api/imports`). |
 | **caiman-drs** | scaffolding | sigma-balancer algorithm + Kubernetes extender protocol in place; needs multi-node testing |
 | **caiman-storage** | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented |
-| **caiman-livemig** | scaffolding | Pre-copy protocol designed; dirty-page tracking and full transfer not yet implemented |
+| **Live migration** (`caiman-vmm`, API) | works in a lab | A running virtual machine of the shared store moves to another node without being stopped: its memory is copied while it works, then what changed, and it stops only for the last of it. Measured with three nested nodes on one NFS server, a 2 vCPU / 1 GiB Debian guest, 2026-12-10: stopped for 7 to 16 ms, 37 to 55 ms under load over the slowest link; none or one ping lost of one every 10 ms; open connections survive. The hand-over is acknowledged, and a move that fails leaves the machine running where it was. Same processor on both nodes, virtio devices, one machine at a time. **Not measured on physical servers**, where every figure will differ. The `livemig/` directory is an earlier skeleton and is not what does this. See [docs/operations/cli.md](./docs/operations/cli.md). |
 | **caiman-gpu** | partial | VFIO passthrough flow present; NVIDIA MIG / vGPU code is skeleton |
 | **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
 | **caiman-bts** | scaffolding | Snapshot / backup / template REST routes defined; storage backend not implemented |
 | **HA / auto-failover** | works in a lab | The virtual machines of a node that dies, if their disks are on the shared store, start again on the other nodes by themselves. Every node writes a beat to the store; a node whose beat stands still for 45 s is no longer writing there and its machines are given to others. A node that cannot write its beat for 20 s kills its own machines, and a watchdog restarts a node whose API hangs. A node that only loses the cluster's network keeps its machines: nobody takes them while its beat goes on. Tested with three nested nodes on one NFS server: a power cut (the machine was running again 55 s later with the NFS server's lease set to 30 s, and 107 s later with its default of 90 s), loss of storage, a hung API, and a partition. **Not tested on physical servers.** The NFS server is a single point of failure, and members talk in clear. The cluster can have an address of its own that follows whichever node leads it, so the console stays reachable when a node dies, with one administrator password and one session for all nodes. The times are the default ones; the cluster can be set to act faster or to wait longer, and what it did and why can be read afterwards from any node (Activity, in Havana). A virtual machine can be put on one of the site's own networks, in a VLAN if wanted, so that it is reached from outside and keeps its address on whichever node runs it ([networks](docs/operations/networks.md)). How to set it up, and what happens when each thing fails: [docs/operations/cluster-ha.md](./docs/operations/cluster-ha.md). |
-| **Live migration < 200ms** | target | Goal — not measured yet |
+| **Suspend to disk** | works in a lab | A running machine is written to disk, memory and all, and goes on later from where it was. |
 | **Network speed of a machine** | measured in a lab | The virtio card wakes on events and moves frames in batches. In the lab (nested nodes, 2026-12-09) a VM receives at 2.5 to 4.4 Gbit/s inside its node and at about 400 Mbit/s from a VM on another node through the tunnel; a ping between two VMs on a node takes 0.28 ms with the host's processors kept awake, 0.54 ms with them left to sleep. Before, everything received at 68 Mbit/s. Not measured on physical servers. The card offers the guest no offloads yet, and `vhost-net` is not used. See [docs/operations/networks.md](./docs/operations/networks.md#speed-and-latency). |
 
 works = functional today · partial = partially working · scaffolding = designed but not implemented · skeleton = stub · target = stated goal
@@ -95,7 +95,7 @@ published as features land and stabilize.
 | VM boot time (Alpine, direct kernel) | < 500ms | ~1.3s in an earlier measurement; not re-measured on the current VMM |
 | VMM binary size | < 5 MB | 1.8 MB in earlier builds; current binary larger |
 | Network of a machine | to be set on physical servers | Lab figures above. What limits it now: one packet at a time (no offloads) and a wake-up of the card's thread per batch |
-| Live migration blackout | < 1s | Goal — pre-copy not yet implemented end-to-end |
+| Live migration blackout | < 1s | 7 to 55 ms in a nested lab (see above). To be measured on physical servers |
 | Micro-segmentation overhead | < 10us | Goal — BPF program not yet attached |
 
 Please do not quote these as benchmarks — they are stated design goals.
@@ -111,7 +111,7 @@ battle-tested, and have ecosystems we do not have yet.
 |---|---|---|---|---|---|
 | Stability | alpha | GA, ~15 years | GA, ~20 years | GA, ~10 years | GA, ~3 years |
 | Distributed storage | planned | external Ceph | vSAN | DSF | Longhorn |
-| Live migration | planned | yes | yes (vMotion) | yes | yes |
+| Live migration | lab only, on NFS | yes | yes (vMotion) | yes | yes |
 | HA / auto-failover | lab only, on NFS | yes | yes | yes | yes |
 | Backup / DR | planned | PBS | SRM | Mine | external |
 | GPU MIG / vGPU | partial | passthrough | yes | yes | passthrough |
@@ -185,7 +185,7 @@ Any other user name gets a read-only session: it can list, not change.
 | [cni/](./cni) | works | NAT + bridge networking |
 | [drs/](./drs) | scaffolding | DRS scheduler (k8s extender) |
 | [storage/](./storage) | scaffolding | VSAN + vVols (designed, not implemented) |
-| [livemig/](./livemig) | scaffolding | Pre-copy live migration (designed) |
+| [livemig/](./livemig) | superseded | An earlier skeleton. Live migration is in `vmm/src/moving.rs` and the API |
 | [gpu/](./gpu) | partial | VFIO passthrough; MIG / vGPU stubs |
 | [microseg/](./microseg) | skeleton | Policy compiler; does not build |
 | [bts/](./bts) | scaffolding | Backup + Templates + Snapshots |
@@ -215,7 +215,7 @@ source of truth. Summary below.
 - [ ] **Phase 1** · Solidify the single-node core — more than one disk per VM, boot latency, LVM thin-pool storage with snapshots, the ISO on physical hardware
 - [ ] **Phase 2** · Caimanos Bridge — cold import for Proxmox / libvirt. The converter and the API entry point are done; what is left is the console and fetching the disk from the source
 - [ ] **Phase 3** · Caimanos Bridge — cold import for vSphere, then Nutanix / OpenStack / Harvester
-- [ ] **Phase 4** · In progress. Cluster and HA / auto-failover are done and tested in a lab on shared NFS storage; next physical hardware, then distributed storage, live migration and DRS
+- [ ] **Phase 4** · In progress. Cluster and HA / auto-failover are done and tested in a lab on shared NFS storage; live migration works in the lab; next physical hardware, placement and DRS, then distributed storage
 - [ ] **Phase 5** · Sovereign runtime — identity (SPID / CIE / eIDAS), audit logging, portability
 - [ ] **Phase 6** · Self-service deploy (PaaS)
 

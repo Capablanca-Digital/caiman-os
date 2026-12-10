@@ -382,10 +382,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
       { label: 'Suspend to disk', hint: 'Saves it as it is and frees its memory', off: !on ? notOn : paused && 'Continue it first', run: () => run('suspend') },
     ]],
     ['Move and copy', [
-      { label: 'Move to another node', hint: on ? 'Stops for some seconds and goes on there' : 'It arrives stopped; start it there',
+      { label: 'Move to another node', hint: on ? 'It keeps running while it moves' : 'It arrives stopped; start it there',
         off: members.length < 2 ? 'This node is in no cluster' : !shared ? 'Only for machines on the shared store' : paused ? 'Continue it first' : suspended ? whileSuspended : elsewhere.length === 0 && 'No other node is responding',
         run: () => ask('move') },
-      { label: 'Move without stopping', off: 'Not available yet', run: () => {} },
       { label: 'Clone', hint: 'A new machine with a copy of its disk', off: on ? notOff : suspended && whileSuspended, run: () => ask('clone') },
       { label: 'Take a snapshot', off: 'Not available yet', run: () => {} },
     ]],
@@ -458,7 +457,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
             </select>
           </label>
           <p className="vm-note">{on
-            ? 'It stops for some seconds, goes with what it holds in memory, and goes on there from where it was. Its disk stays on the shared store. If the other node cannot take it, it goes on here.'
+            ? 'It keeps running while its memory is copied to the other node, and stops only for a moment at the end. Its address and its open connections go with it, and its disk stays on the shared store. If the other node cannot take it, it goes on here.'
             : 'Its disk stays on the shared store. It arrives stopped; start it there.'}</p>
           <div>
             <button className="vm-btn primary" onClick={() => run('move')} disabled={busy || elsewhere.length === 0}>{busy ? 'Moving' : 'Move'}</button>
@@ -600,7 +599,7 @@ export default function VMs() {
     try {
       if (type === 'move') {
         const moved = await apiCall('POST', `/api/vms/${vm.id}/move`, { node: more })
-        showToast(`${vm.name} moved to ${members.find(m => m.addr === more)?.name || hostOf(more)}${moved?.carried ? `, away ${(moved.awayMs / 1000).toFixed(1)} s` : ''}`)
+        showToast(`${vm.name} moved to ${members.find(m => m.addr === more)?.name || hostOf(more)}${moved?.live ? `, stopped for ${moved.awayMs} ms` : moved?.carried ? `, away ${(moved.awayMs / 1000).toFixed(1)} s` : ''}`)
       } else if (type === 'clone') {
         const made = await apiCall('POST', `/api/vms/${vm.id}/clone`, more)
         showToast(`${vm.name} cloned as ${made?.name || more.name}`)

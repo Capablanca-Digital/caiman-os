@@ -40,14 +40,15 @@ real state, and dates are directional, not commitments.
 | DHCP on the node's bridge, with the address reserved for each VM | works |
 | caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, administrator and read-only roles | works |
 | Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
-| Shared store — an NFS export mounted on every node; a stopped VM moves to another node | works in a lab, NFS 4.2 |
+| Shared store — an NFS export mounted on every node; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
+| Live migration — a running VM of the shared store moves to another node, stopped for some tens of milliseconds | works in a lab with three nested nodes; not measured on physical servers |
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
 | Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
 | Import — the API takes a qcow2 or raw disk copied to the node and creates the VM | works |
 | Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console's import page does not call the API yet) |
-| Distributed storage, live migration, DRS, micro-seg | scaffolding / skeleton |
+| Distributed storage, DRS, micro-seg | scaffolding / skeleton |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
@@ -212,8 +213,13 @@ on live migration.
 - [ ] Start order; a node in maintenance that dies.
 - [ ] Put an existing local VM on the shared store.
 - [ ] Caimanos Storage — distributed block storage (vSAN-style).
-- [ ] Live migration end-to-end (pre-copy; dirty-page tracking; sub-second
-      blackout target, to be *measured*).
+- [x] Live migration end-to-end (pre-copy; dirty-page tracking). Measured in
+      the nested lab: stopped for 7 to 16 ms, 37 to 55 ms under load over
+      the slowest link. Machines of the shared store, same processor on
+      both nodes, one at a time.
+- [ ] Live migration: measure on physical servers; use the whole link
+      (today about a quarter of it); several machines at once; empty a node;
+      machines on a local disk; nodes with different processors.
 - [ ] DRS active across nodes.
 
 **Outcome:** Caimanos graduates from "single-node, good for pilots and smaller
