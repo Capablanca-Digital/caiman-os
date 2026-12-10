@@ -602,6 +602,9 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
     };
     let target = members.iter().find(|m| m.addr == addr).expect("named from this list");
 
+    if let Some(there) = old.moving_to {
+        return Err(not_now(format!("{} is being moved to {} right now; wait for that to end", old.name, node_name(&cluster, there).await)));
+    }
     let state = VmState::load(id).with_context(|| format!("{id} is not on this node"))?;
     if let Some(name) = &state.network {
         if let Some(network) = crate::networks::find(name).await {
@@ -2227,7 +2230,22 @@ async fn give(cluster: &Cluster, key: &str, target: u64, state: &VmState) -> Res
 /// processors are going. A monitor still waiting to receive it, or one
 /// holding it stopped, is not that.
 pub async fn runs_here(id: &str) -> bool {
-    VmState::load(id).is_ok_and(|s| s.is_alive()) && crate::vm::runner::order(id, "status", Duration::from_secs(3)).await.is_ok_and(|said| said == "running")
+    presence(id).await == "running"
+}
+
+/// What there is of a machine on this node: "running"; "arriving" when a
+/// monitor is here for it and its processors are not going (it waits to
+/// receive the machine, or has it and has not yet been told to run, or
+/// was told a moment ago); "absent" when there is no monitor for it.
+/// Only "absent" says the machine is not here and is not about to be.
+pub async fn presence(id: &str) -> &'static str {
+    if !VmState::load(id).is_ok_and(|s| s.is_alive()) {
+        return "absent";
+    }
+    match crate::vm::runner::order(id, "status", Duration::from_secs(3)).await {
+        Ok(said) if said == "running" => "running",
+        _ => "arriving",
+    }
 }
 
 /// Note in the record that a machine of this node is being moved to
@@ -2311,12 +2329,15 @@ async fn settle(cluster: &Cluster, record: &VmRecord) -> Settled {
     let (http, at) = crate::cluster::to(&addr).await;
     let secret = crate::cluster::secret();
     let answer = http.get(format!("{at}/cluster/vms/{id}/here")).header(SECRET_HEADER, &secret).timeout(Duration::from_secs(5)).send().await;
-    let runs_there = match answer {
-        Ok(answer) if answer.status().is_success() => answer.json::<Value>().await.ok().and_then(|v| v["running"].as_bool()),
+    let there_it_is = match answer {
+        Ok(answer) if answer.status().is_success() => answer.json::<Value>().await.ok().and_then(|v| v["state"].as_str().map(str::to_string)),
         _ => None,
     };
-    match runs_there {
-        Some(true) => {
+    match there_it_is.as_deref() {
+        // A monitor is there for it and has not started it: told to run a
+        // moment ago and not yet running, or still waiting. Not an answer.
+        Some("arriving") => Settled::NotYet,
+        Some("running") => {
             // It is theirs. The record says so, and they are told.
             let given = async {
                 let current = cluster.get(&key).await.context("the machine left the record")?;
@@ -2345,9 +2366,12 @@ async fn settle(cluster: &Cluster, record: &VmRecord) -> Settled {
             let _ = VmState::forget_here(id);
             Settled::Moved
         }
-        // It answers, and the machine does not run there: nor here. It is
-        // this node's still, and is started again.
-        Some(false) => restart_what_stayed(cluster, &key, record).await,
+        // It answers that there is nothing of the machine there: nor is
+        // it here. It is this node's still, and is started again.
+        Some("absent") => restart_what_stayed(cluster, &key, record).await,
+        // An answer that is none of those is from a version that says
+        // it another way: not acted on.
+        Some(_) => Settled::NotYet,
         // No answer. A member gone from the store has killed whatever it
         // ran from it, or is dead; one that still writes there may be
         // running the machine, and is waited for.
@@ -2362,7 +2386,7 @@ async fn restart_what_stayed(cluster: &Cluster, key: &str, record: &VmRecord) ->
     if intend(cluster, key, None).await.is_err() {
         return Settled::NotYet;
     }
-    if record.desired == Desired::Running && VmState::load(&record.id).is_ok() {
+    if record.desired == Desired::Running && VmState::load(&record.id).is_ok_and(|s| !s.is_alive()) {
         let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
         match crate::vm::runner::restart_vm(&record.id, &hostname).await {
             Ok(_) => note(Level::Warn, Some((&record.id, &record.name)), "Was being moved to another node and ended up running on neither. Started again here."),
@@ -2448,7 +2472,7 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool) -> Result<
             } else {
                 // Left marked as being moved: looked at again every few seconds.
                 note(Level::Error, Some((&id, &name)), format!("Handed to {there} while running, and the record could not be made to say so yet. This node keeps trying."));
-                Err(Refusal::Silent { addr: addr.clone() }.into())
+                Err(not_now(format!("{name} was handed to {there} and runs there, but the record does not say so yet. This node keeps trying; look again in a moment")))
             }
         }
         Ok(went) => {

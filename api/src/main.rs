@@ -705,7 +705,8 @@ async fn vm_here_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    Json(serde_json::json!({ "running": registry::runs_here(&id).await })).into_response()
+    let state = registry::presence(&id).await;
+    Json(serde_json::json!({ "state": state, "running": state == "running" })).into_response()
 }
 
 async fn vm_landed_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>) -> axum::response::Response {
