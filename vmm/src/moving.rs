@@ -176,7 +176,16 @@ fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stall
 struct Sent {
     pages: u64,
     bytes: u64,
+    /// Microseconds spent handing bytes to whatever carries them: when
+    /// that is most of a round, the way across is what holds it back.
+    writing_us: u64,
 }
+
+/// On the receiving side: microseconds spent waiting for pages to come,
+/// and putting them in place. One arrival per monitor, so one count.
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+static PLACED_US: AtomicU64 = AtomicU64::new(0);
+static ARRIVED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Send pages of memory: those with their bit set in `which`, or all of
 /// them. The first time round the receiver's memory is all zeros, so
@@ -207,7 +216,9 @@ fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]
             put(out, guest_addr + (start * PAGE) as u64)?;
             put(out, len as u64)?;
             if !zeros {
+                let began = Instant::now();
                 out.write_all(&bytes[start * PAGE..page * PAGE])?;
+                sent.writing_us += began.elapsed().as_micros() as u64;
                 sent.bytes += len as u64;
                 gone.fetch_add(len as u64, Ordering::Relaxed);
             }
@@ -237,8 +248,13 @@ fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> 
             ensure!(len > 0 && len % PAGE == 0 && len <= RUN_MAX * PAGE && addr % PAGE as u64 == 0, "pages at {addr:#x} for {len} bytes are not a run of whole pages");
             if tag[0] == PAGES {
                 buf.resize(len, 0);
+                let began = Instant::now();
                 input.read_exact(buf).context("the other side went away in the middle of a page")?;
+                let came = Instant::now();
                 mem.write_slice(buf, addr)?;
+                WAITED_US.fetch_add(came.duration_since(began).as_micros() as u64, Ordering::Relaxed);
+                PLACED_US.fetch_add(came.elapsed().as_micros() as u64, Ordering::Relaxed);
+                ARRIVED_BYTES.fetch_add(len as u64, Ordering::Relaxed);
             } else {
                 mem.zero_range(addr, len)?;
             }
@@ -353,7 +369,15 @@ impl Arrival {
     /// to. An error means the sender kept it: nothing here must run.
     pub fn ready(&mut self) -> Result<()> {
         self.mark("ready");
-        let took = self.took().to_string();
+        let took = json!({
+            "steps": self.took(),
+            "copy": {
+                "mib": ARRIVED_BYTES.load(Ordering::Relaxed) >> 20,
+                "waitingForPagesMs": WAITED_US.load(Ordering::Relaxed) / 1000,
+                "puttingInPlaceMs": PLACED_US.load(Ordering::Relaxed) / 1000,
+            },
+        })
+        .to_string();
         self.stream.write_all(&[1])?;
         put(&mut self.stream, took.len() as u64)?;
         self.stream.write_all(took.as_bytes())?;
@@ -585,8 +609,17 @@ fn copy_and_hand_over(
         Ok(sent)
     };
 
-    // All of it, with the machine running.
-    round_of(out, 0, None)?;
+    // All of it, with the machine running. Where its time went is kept:
+    // it is nearly the whole of a move.
+    let began = Instant::now();
+    let first = round_of(out, 0, None)?;
+    let first_ms = began.elapsed().as_millis() as u64;
+    let copy = json!({
+        "mib": first.bytes >> 20,
+        "ms": first_ms,
+        "handingOverMs": first.writing_us / 1000,
+        "lookingAtMemoryMs": first_ms.saturating_sub(first.writing_us / 1000),
+    });
 
     // What changed meanwhile, again and again, until little enough is left.
     let (mut best, mut stalled) = (u64::MAX, 0u32);
@@ -675,7 +708,9 @@ fn copy_and_hand_over(
     let said = String::from_utf8_lossy(&take_text(back, 1 << 16)?).into_owned();
     ensure!(ready[0] == 1, "the receiver could not take the machine: {said}");
     step("wait for the receiver");
-    let receiver: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
+    // One that says where its copying went says it beside its steps.
+    let said: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
+    let (receiver, arriving) = if said.is_object() { (said["steps"].clone(), said["copy"].clone()) } else { (said, Value::Null) };
     progress.lock().unwrap().phase = "ready";
 
     if options.hold {
@@ -721,7 +756,7 @@ fn copy_and_hand_over(
     {
         let mut progress = progress.lock().unwrap();
         progress.stopped_ms = stopped_for.as_millis() as u64;
-        progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver });
+        progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver, "copy": { "sending": copy, "arriving": arriving } });
         progress.phase = "done";
     }
     let _ = mem.follow(vm, false);
