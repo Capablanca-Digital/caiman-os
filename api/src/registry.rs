@@ -1929,8 +1929,11 @@ pub struct HowToMove {
     pub allow_stop: bool,
     /// Check every page on arrival before the machine may run there.
     pub verify: bool,
-    /// The longest the machine should be stopped, in milliseconds.
+    /// The longest the machine may be stopped, in milliseconds.
     pub downtime_ms: Option<u64>,
+    /// What is aimed for, in milliseconds: rounds go on while they help,
+    /// down to this.
+    pub aim_ms: Option<u64>,
     /// Suspend, send and resume instead (the way before this one): the
     /// machine stops for seconds.
     pub with_stop: bool,
@@ -2218,6 +2221,7 @@ async fn carry_live(d: Destination, how: &HowToMove) -> Result<Value> {
                 Ok(json!({
                     "id": id, "name": name, "ownerId": target.to_string(), "ownerAddr": addr, "node": host_of(&addr),
                     "carried": true, "live": true, "awayMs": stopped_ms, "seconds": seconds, "sentMib": went["sentMib"], "rounds": went["round"],
+                    "timeline": went["timeline"],
                 }))
             } else {
                 note(Level::Error, Some((&id, &name)), format!("Handed to {there} while running, and {there} has not confirmed that it has it. Look at it there."));
@@ -2248,7 +2252,8 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
     let socket = moving_sock_path(id);
     let _ = std::fs::remove_file(&socket);
     let listener = tokio::net::UnixListener::bind(&socket).with_context(|| format!("listening on {socket}"))?;
-    let mut order = format!("migrate {socket} hold downtime={}", how.downtime_ms.unwrap_or(300));
+    let limit = how.downtime_ms.unwrap_or(300);
+    let mut order = format!("migrate {socket} hold downtime={limit} aim={}", how.aim_ms.unwrap_or(20).min(limit));
     if how.verify {
         order.push_str(" verify");
     }
@@ -2291,19 +2296,44 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
     };
 
     // Until the other monitor has the machine whole and says it is ready.
+    // One caller waits for that word, and has it the moment it is said:
+    // the machine is stopped by then, and every millisecond here is one
+    // it is stopped. Another keeps looking, to see that the move moves.
+    let mut word = {
+        let id = id.to_string();
+        tokio::spawn(async move {
+            let said = crate::vm::runner::order(&id, "migrate-wait", Duration::from_secs(4 * 3600)).await?;
+            serde_json::from_str::<Value>(&said).context("the monitor's account of the move cannot be read")
+        })
+    };
     let (mut last, mut last_change) = (Value::Null, std::time::Instant::now());
+    let mut look = tokio::time::interval(Duration::from_millis(500));
     let ready = loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = match move_status(id).await {
-            Ok(now) => now,
-            Err(e) => {
-                cut();
-                return Err(e.context("the monitor stopped answering in the middle of the move"));
-            }
+        let now = tokio::select! {
+            said = &mut word => match said {
+                Ok(Ok(now)) => now,
+                Ok(Err(e)) => {
+                    cut();
+                    return Err(e.context("the monitor stopped answering in the middle of the move"));
+                }
+                Err(_) => {
+                    cut();
+                    bail!("the wait for the monitor was lost");
+                }
+            },
+            _ = look.tick() => match move_status(id).await {
+                Ok(now) => now,
+                Err(e) => {
+                    word.abort();
+                    cut();
+                    return Err(e.context("the monitor stopped answering in the middle of the move"));
+                }
+            },
         };
         match now["phase"].as_str() {
             Some("ready") => break now,
             Some("failed") => {
+                word.abort();
                 cut();
                 bail!("{}", now["error"].as_str().unwrap_or("the monitor did not say why"));
             }
@@ -2314,13 +2344,16 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         if what(&now) != what(&last) {
             (last, last_change) = (now, std::time::Instant::now());
         } else if last_change.elapsed() >= QUIET_TOO_LONG {
+            word.abort();
             cut();
             bail!("nothing has moved for {} s: the link to the other node is dead or far too slow", QUIET_TOO_LONG.as_secs());
         }
     };
+    word.abort();
 
     // The machine is stopped, whole on both sides, and runs on neither.
     // The record changes hands, and only then is the other told to run.
+    let seen_ready = std::time::Instant::now();
     let (old, new) = match give(cluster, key, target, state).await {
         Ok(pair) => pair,
         Err(e) => {
@@ -2328,6 +2361,7 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
             return Err(e);
         }
     };
+    let record_us = seen_ready.elapsed().as_micros() as u64;
     // This node's monitor ends once it has handed the machine over: an
     // end that was asked for, not a machine that fell.
     crate::monitor::on_purpose(id);
@@ -2344,6 +2378,7 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         }
         return Err(e.context("the monitor could not be told to let the machine go"));
     }
+    let told_us = seen_ready.elapsed().as_micros() as u64 - record_us;
     // How it went, while the monitor is still there to say.
     let mut went = ready;
     for _ in 0..10 {
@@ -2359,6 +2394,8 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // This program's part of the stop: changing the record and saying so.
+    went["timeline"]["api"] = json!([["change the record", record_us], ["tell the monitor", told_us]]);
     Ok(went)
 }
 

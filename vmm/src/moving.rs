@@ -129,7 +129,7 @@ enum Next {
 /// `best` is the least that has been left so far and `stalled` the rounds
 /// in a row that did not clearly improve on it; both are kept up here.
 fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stalled: &mut u32, options: &Options) -> Next {
-    if would_stop_ms <= options.downtime_ms {
+    if would_stop_ms <= options.aim_ms.min(options.downtime_ms) {
         return Next::Stop;
     }
     if pending < *best / 10 * 9 {
@@ -138,7 +138,15 @@ fn what_next(pending: u64, would_stop_ms: u64, round: u64, best: &mut u64, stall
         *stalled += 1;
     }
     if round > ROUNDS_MAX || *stalled >= STALLED_AFTER {
-        return if options.allow_stop { Next::StopAnyway } else { Next::GiveUp };
+        // As small as it is going to get. Good enough if it is within
+        // what was allowed, though it is not what was aimed for.
+        return if would_stop_ms <= options.downtime_ms {
+            Next::Stop
+        } else if options.allow_stop {
+            Next::StopAnyway
+        } else {
+            Next::GiveUp
+        };
     }
     Next::Again
 }
@@ -240,6 +248,11 @@ fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> 
 pub struct Arrival {
     pub state: Value,
     stream: UnixStream,
+    /// When the state arrived, and what has been done since and when:
+    /// told to the sender with "ready", so that it can say where the
+    /// time the machine was stopped went.
+    arrived: Instant,
+    marks: Vec<(&'static str, Instant)>,
 }
 
 /// Wait on `path` for a machine to be sent, and take it: its memory goes
@@ -255,11 +268,13 @@ pub fn receive(path: &Path, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result
     info!("waiting on {} for a machine to arrive", path.display());
     let (stream, _) = listener.accept().context("waiting for the machine to arrive")?;
     let _ = std::fs::remove_file(path);
-    let mut arrival = Arrival { state: Value::Null, stream: stream.try_clone()? };
+    let mut arrival = Arrival { state: Value::Null, stream: stream.try_clone()?, arrived: Instant::now(), marks: Vec::new() };
     let mut input = std::io::BufReader::with_capacity(1 << 20, stream);
     match take_machine(&mut input, mem, cpus, mem_mib) {
-        Ok(state) => {
+        Ok((state, arrived)) => {
             arrival.state = state;
+            arrival.arrived = arrived;
+            arrival.mark("checked");
             Ok(arrival)
         }
         Err(e) => {
@@ -269,7 +284,8 @@ pub fn receive(path: &Path, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result
     }
 }
 
-fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<Value> {
+/// Returns the state and the moment it had arrived whole.
+fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<(Value, Instant)> {
     let mut magic = [0u8; 16];
     input.read_exact(&mut magic).context("the other side went away")?;
     ensure!(&magic == MAGIC, "what is arriving is not a machine being moved");
@@ -296,6 +312,7 @@ fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64
             Told::Go => bail!("told to run before the machine had arrived"),
         }
     };
+    let arrived = Instant::now();
     info!("arrived whole in {} ms", started.elapsed().as_millis());
     if let Some(theirs) = theirs {
         let wrong = differing(mem, &theirs, &sums(mem));
@@ -307,15 +324,18 @@ fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64
         );
         info!("every page checked against the sender's: all {} the same", theirs.len());
     }
-    Ok(state)
+    Ok((state, arrived))
 }
 
 impl Arrival {
     /// Tell the sender this machine is ready to run, and wait to be told
     /// to. An error means the sender kept it: nothing here must run.
     pub fn ready(&mut self) -> Result<()> {
+        self.mark("ready");
+        let took = self.took().to_string();
         self.stream.write_all(&[1])?;
-        put(&mut self.stream, 0)?;
+        put(&mut self.stream, took.len() as u64)?;
+        self.stream.write_all(took.as_bytes())?;
         self.stream.flush()?;
         let mut tag = [0u8; 1];
         self.stream.read_exact(&mut tag).context("the sender went away before saying to run")?;
@@ -324,6 +344,26 @@ impl Arrival {
             ABORT => bail!("the sender kept the machine: {}", String::from_utf8_lossy(&take_text(&mut self.stream, 1 << 16).unwrap_or_default())),
             other => bail!("expected to be told to run, and got a message of kind {other}"),
         }
+    }
+
+    /// Note that a step of taking the machine over is done.
+    pub fn mark(&mut self, step: &'static str) {
+        self.marks.push((step, Instant::now()));
+    }
+
+    /// How long each step took, in microseconds, in the order done.
+    fn took(&self) -> Value {
+        let mut last = self.arrived;
+        let steps: Vec<Value> = self
+            .marks
+            .iter()
+            .map(|(step, at)| {
+                let took = at.duration_since(last).as_micros() as u64;
+                last = *at;
+                json!([step, took])
+            })
+            .collect();
+        json!(steps)
     }
 
     /// Tell the sender this machine cannot take over, and why.
@@ -343,8 +383,11 @@ pub struct Options {
     pub verify: bool,
     /// Wait for `commit` or `abort` once the receiver is ready.
     pub hold: bool,
-    /// The longest the machine should be stopped, in milliseconds.
+    /// The longest the machine may be stopped, in milliseconds.
     pub downtime_ms: u64,
+    /// What is aimed for: rounds go on while they keep getting what is
+    /// left clearly smaller, down to this. Never more than `downtime_ms`.
+    pub aim_ms: u64,
     /// Finish even if that means stopping for longer.
     pub allow_stop: bool,
 }
@@ -365,6 +408,9 @@ pub struct Progress {
     pub stopped_ms: u64,
     pub seconds: u64,
     pub error: Option<String>,
+    /// Where the time the machine was stopped went: steps in order, each
+    /// with its microseconds, and the receiver's own account.
+    pub timeline: Value,
 }
 
 impl Progress {
@@ -372,7 +418,7 @@ impl Progress {
         json!({
             "phase": self.phase, "round": self.round, "pendingPages": self.pending_pages, "sentMib": self.sent_mib,
             "mibPerS": self.mib_per_s, "wouldStopMs": self.would_stop_ms, "stoppedMs": self.stopped_ms,
-            "seconds": self.seconds, "error": self.error,
+            "seconds": self.seconds, "error": self.error, "timeline": self.timeline,
         })
     }
 }
@@ -544,13 +590,29 @@ fn copy_and_hand_over(
         round += 1;
     }
 
+    // What the guest has written to its disk goes to the disk itself now,
+    // while it still runs: after the stop only the last of it is left.
+    if let Some(disk) = &machine.disk {
+        disk.sync()?;
+    }
+
     // The stop. From here until the receiver is told to go, an error
     // means this machine goes on (see `send`).
     let stop = Instant::now();
+    let mut steps: Vec<Value> = Vec::new();
+    let mut since = stop;
+    let mut step = |name: &str| {
+        let now = Instant::now();
+        steps.push(json!([name, now.duration_since(since).as_micros() as u64]));
+        since = now;
+    };
     *stopped = true;
     let state = machine.state()?;
+    step("halt and state");
     join(&mut left, &mem.changed(vm)?);
+    step("ask what changed");
     let last = round_of(out, round, Some(&left))?;
+    step("last pages");
     if options.verify {
         let sums = sums(mem);
         out.write_all(&[SUMS])?;
@@ -558,17 +620,20 @@ fn copy_and_hand_over(
         for sum in sums {
             put(out, sum)?;
         }
+        step("sums");
     }
     // The receiver opens the disk when the state arrives: everything
     // written is on it by then, and this monitor no longer holds it.
     if let Some(disk) = &machine.disk {
         disk.let_go()?;
     }
+    step("disk");
     let state = serde_json::to_vec(&state)?;
     out.write_all(&[STATE])?;
     put(out, state.len() as u64)?;
     out.write_all(&state)?;
     out.flush().context("sending to the receiver")?;
+    step("send state");
     {
         let mut progress = progress.lock().unwrap();
         progress.phase = "stopped";
@@ -580,6 +645,8 @@ fn copy_and_hand_over(
     back.read_exact(&mut ready).context("the receiver went away without saying whether it could take the machine")?;
     let said = String::from_utf8_lossy(&take_text(back, 1 << 16)?).into_owned();
     ensure!(ready[0] == 1, "the receiver could not take the machine: {said}");
+    step("wait for the receiver");
+    let receiver: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
     progress.lock().unwrap().phase = "ready";
 
     if options.hold {
@@ -589,13 +656,16 @@ fn copy_and_hand_over(
             Err(_) => bail!("nobody said whether to go ahead within a minute of the receiver being ready"),
         }
     }
+    step("wait to be told to go");
     out.write_all(&[GO])?;
     out.flush().context("telling the receiver to run")?;
+    step("say go");
     // From here the machine is the receiver's, whatever happens next.
     *stopped = false;
     {
         let mut progress = progress.lock().unwrap();
         progress.stopped_ms = stop.elapsed().as_millis() as u64;
+        progress.timeline = json!({ "lastPages": last.pages, "stateBytes": state.len(), "sender": steps, "receiver": receiver });
         progress.phase = "done";
     }
     let _ = mem.follow(vm, false);
@@ -653,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_machine_that_keeps_writing_is_left_where_it_is_unless_told_to_finish() {
-        let strict = Options { downtime_ms: 300, ..Default::default() };
+        let strict = Options { downtime_ms: 300, aim_ms: 300, ..Default::default() };
         let (mut best, mut stalled) = (u64::MAX, 0);
         // Getting smaller: go on. Small enough: stop.
         assert_eq!(what_next(50_000, 2_000, 1, &mut best, &mut stalled, &strict), Next::Again);
@@ -674,9 +744,23 @@ mod tests {
         assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &strict), Next::GiveUp);
 
         // Told to finish whatever it takes, it stops there instead.
-        let lenient = Options { downtime_ms: 300, allow_stop: true, ..Default::default() };
+        let lenient = Options { downtime_ms: 300, aim_ms: 300, allow_stop: true, ..Default::default() };
         let (mut best, mut stalled) = (30_000, STALLED_AFTER - 1);
         assert_eq!(what_next(30_000, 1_200, 9, &mut best, &mut stalled, &lenient), Next::StopAnyway);
+
+        // Aiming lower than what is allowed: rounds go on past the limit
+        // while they help, and when they stop helping what is within the
+        // limit is taken, though the aim was not reached.
+        let keen = Options { downtime_ms: 300, aim_ms: 20, ..Default::default() };
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(5_000, 200, 1, &mut best, &mut stalled, &keen), Next::Again);
+        assert_eq!(what_next(400, 15, 2, &mut best, &mut stalled, &keen), Next::Stop);
+        let (mut best, mut stalled) = (u64::MAX, 0);
+        assert_eq!(what_next(5_000, 200, 1, &mut best, &mut stalled, &keen), Next::Again);
+        for round in 2..=4 {
+            assert_eq!(what_next(5_000, 200, round, &mut best, &mut stalled, &keen), Next::Again);
+        }
+        assert_eq!(what_next(5_000, 200, 5, &mut best, &mut stalled, &keen), Next::Stop);
 
         // And a machine that improves a little for ever is not followed for ever.
         let (mut best, mut stalled) = (u64::MAX, 0);
@@ -715,7 +799,7 @@ mod tests {
         wire.extend(FORMAT.to_le_bytes());
         wire.extend((greeting.len() as u64).to_le_bytes());
         wire.extend(&greeting);
-        let refused = take_machine(&mut &wire[..], &mem, 2, 8).unwrap_err().to_string();
+        let refused = take_machine(&mut &wire[..], &mem, 2, 8).map(|_| ()).unwrap_err().to_string();
         assert!(refused.contains("4 vCPUs"), "{refused}");
     }
 }

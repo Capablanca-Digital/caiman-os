@@ -635,6 +635,7 @@ async fn run(args: Args) -> Result<VmEnd> {
                 snapshot::note_time_away(&arrived.state);
                 machine.restore(&arrived.state).context("taking the state of the machine that arrived")
             })();
+            arrived.mark("disk and devices");
             if let Err(e) = taken {
                 arrived.refuse(&format!("{e:#}"));
                 return Err(e);
@@ -657,8 +658,14 @@ async fn run(args: Args) -> Result<VmEnd> {
     let vcpus: Vec<kvm::vcpu::Vcpu> = (0..args.cpus)
         .map(|id| kvm::vcpu::Vcpu::new(&vm, id as u64, args.cpus, args.nested_virt, &*mem, &load, saved.as_ref().map(|s| &s["vcpus"][id as usize])))
         .collect::<Result<_>>()?;
+    if let Some(arrival) = &mut arrival {
+        arrival.mark("vcpus");
+    }
     if let Some(state) = &saved {
         machine.restore_interrupts(state).context("restoring the interrupt controllers")?;
+    }
+    if let Some(arrival) = &mut arrival {
+        arrival.mark("interrupt controllers");
     }
     let _vcpu_threads: Vec<_> = vcpus
         .into_iter()
@@ -718,6 +725,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     // sender says to run: until then the sender may still take it back,
     // and nothing here must have touched the disk or the network.
     if let Some(arrival) = &mut arrival {
+        arrival.mark("threads and network card");
         arrival.ready()?;
         info!("the machine that arrived is this monitor's now");
     }
@@ -746,6 +754,12 @@ async fn run(args: Args) -> Result<VmEnd> {
     }
 
     if arrival.is_some() {
+        if e1000.is_none() {
+            virtio::net::tell_presence();
+            if let Ok(kick) = vnet.state.lock().unwrap().kick() {
+                let _ = kick.write(1);
+            }
+        }
         halt.go();
     }
 

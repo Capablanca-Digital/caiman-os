@@ -8,10 +8,12 @@
 //!   resume          let it go on
 //!   save <file>     stop it and write it to <file>; it stays stopped
 //!   quit            end the machine, as a power-off would
-//!   migrate <socket> [verify] [hold] [allow-stop] [downtime=<ms>]
+//!   migrate <socket> [verify] [hold] [allow-stop] [downtime=<ms>] [aim=<ms>]
 //!                   move it, running, to the monitor waiting on <socket>
 //!                   (see `moving.rs`); answers once the two are talking
 //!   migrate-status  how that is going, as JSON
+//!   migrate-wait    the same, answered when the receiver is ready or the
+//!                   move is over
 //!   migrate-commit  with `hold`: let the receiver run
 //!   migrate-abort   with `hold`: keep the machine here
 //!
@@ -75,6 +77,16 @@ impl DiskHold {
         let mut held = self.held.lock().unwrap();
         if held.is_none() {
             *held = Some(crate::lock_disk(&self.path)?);
+        }
+        Ok(())
+    }
+
+    /// Have everything written so far put on the disk itself, and keep
+    /// the hold. Done before a machine is stopped to be moved, so that
+    /// little is left to write once it is.
+    pub fn sync(&self) -> Result<()> {
+        if let Some(file) = &*self.held.lock().unwrap() {
+            file.sync_all().with_context(|| format!("writing what is pending to {}", self.path))?;
         }
         Ok(())
     }
@@ -165,14 +177,15 @@ impl Machine {
             "migrate" => {
                 let mut words = rest.split_whitespace();
                 let socket = words.next().context("migrate where? give the receiver's socket")?;
-                let mut options = crate::moving::Options { downtime_ms: 300, ..Default::default() };
+                let mut options = crate::moving::Options { downtime_ms: 300, aim_ms: 20, ..Default::default() };
                 for word in words {
                     match word.split_once('=') {
                         Some(("downtime", ms)) => options.downtime_ms = ms.parse().context("downtime is a number of milliseconds")?,
+                        Some(("aim", ms)) => options.aim_ms = ms.parse().context("aim is a number of milliseconds")?,
                         None if word == "verify" => options.verify = true,
                         None if word == "hold" => options.hold = true,
                         None if word == "allow-stop" => options.allow_stop = true,
-                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>)"),
+                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>, aim=<ms>)"),
                     }
                 }
                 if let Some(why) = &self.cannot_save {
@@ -186,6 +199,18 @@ impl Machine {
             "migrate-status" => {
                 let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
                 Ok(moving.progress().as_json().to_string())
+            }
+            "migrate-wait" => {
+                // Answers the moment the move needs a decision or is over,
+                // not the next time somebody thinks to ask.
+                let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
+                loop {
+                    let progress = moving.progress();
+                    if matches!(progress.phase, "ready" | "done" | "failed") {
+                        return Ok(progress.as_json().to_string());
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                }
             }
             "migrate-commit" | "migrate-abort" => {
                 let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
@@ -212,7 +237,7 @@ impl Machine {
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-commit, migrate-abort, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, quit)"),
         }
     }
 }
@@ -230,18 +255,23 @@ pub fn serve(path: PathBuf, machine: Arc<Machine>) -> Result<()> {
     std::thread::Builder::new()
         .name("control".into())
         .spawn(move || {
+            // Each caller in a thread of its own: one that waits for
+            // something (`migrate-wait`) does not keep the others out.
             for stream in listener.incoming().flatten() {
-                let Ok(reading) = stream.try_clone() else { continue };
-                let mut stream = stream;
-                for line in BufReader::new(reading).lines().map_while(std::result::Result::ok) {
-                    let answer = match machine.obey(&line) {
-                        Ok(said) => format!("ok {said}\n"),
-                        Err(e) => format!("error: {e:#}\n"),
-                    };
-                    if stream.write_all(answer.as_bytes()).is_err() {
-                        break;
+                let machine = Arc::clone(&machine);
+                let _ = std::thread::Builder::new().name("control-caller".into()).spawn(move || {
+                    let Ok(reading) = stream.try_clone() else { return };
+                    let mut stream = stream;
+                    for line in BufReader::new(reading).lines().map_while(std::result::Result::ok) {
+                        let answer = match machine.obey(&line) {
+                            Ok(said) => format!("ok {said}\n"),
+                            Err(e) => format!("error: {e:#}\n"),
+                        };
+                        if stream.write_all(answer.as_bytes()).is_err() {
+                            break;
+                        }
                     }
-                }
+                });
             }
         })
         .context("starting the control thread")?;
