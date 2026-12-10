@@ -170,12 +170,21 @@ identity for cloud-init.
 `kill` and `delete` ask you to type the machine's name. `--yes` skips the
 question.
 
-**Move** a stopped machine whose disk is on the shared store to another
-node:
+**Move** a machine whose disk is on the shared store to another node:
 
-    caimanos vm stop web-1
     caimanos vm move web-1 --to nodo-2
-    caimanos vm start web-1
+
+A stopped machine arrives stopped. A running one is suspended, taken to
+the other node with what it holds in memory, and goes on there from where
+it was: its programs keep running and its address is the same. It is away
+for some seconds, and the command says how many. This is not yet a move
+without stopping.
+
+Before anything is touched the two nodes are compared: same processor,
+enough free memory on the other, same version, and clocks within two
+seconds of each other. If one of these fails the command says which and
+the machine is left alone. If the move fails later, the machine goes on
+where it was.
 
 **See what it is doing.**
 

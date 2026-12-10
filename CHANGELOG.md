@@ -27,6 +27,17 @@ What follows is on `main` and in no ISO yet.
   second and a half for 780 MiB in the lab) and the file sits beside
   the machine's disk.
 
+### Moving a running machine
+
+- `caimanos vm move NAME --to NODE` on a running machine of the shared
+  store: it is suspended, taken to the other node over the members'
+  encrypted channel with what it holds in memory, and goes on there
+  from where it was. It is away for some seconds; this is not yet a
+  move without stopping.
+- The two nodes are compared first (processor, free memory, version,
+  clocks). A move that fails on the way ends with the machine running
+  where it was.
+
 ### What can be done with a machine
 
 - **Shut down asks the guest.** Stopping a machine used to end its
