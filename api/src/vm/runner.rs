@@ -238,6 +238,10 @@ pub struct CreateVmRequest {
     /// for a machine of its own; never read from a request.
     #[serde(skip)]
     pub clone_of:  Option<String>,
+    /// Why this node: said by the node that chose it, when nobody named
+    /// one, for the machine's history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_because: Option<String>,
 }
 
 // ── CNI integration ───────────────────────────────────────────────────────

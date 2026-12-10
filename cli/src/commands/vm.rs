@@ -145,7 +145,8 @@ pub struct Create {
     /// Memory: 1024 (MiB), 2G, 512M.
     #[arg(long, default_value = "1024", value_name = "SIZE")]
     pub memory: String,
-    /// The base image, by its file name in the node's image store.
+    /// The base image, by its file name: one on the shared store (see
+    /// `caimanos image list`) or in the node's own image store.
     #[arg(long, value_name = "FILE")]
     pub image: Option<String>,
     /// Grow the disk to this many GiB.
@@ -157,7 +158,9 @@ pub struct Create {
     /// A fixed address on that network.
     #[arg(long, value_name = "ADDRESS")]
     pub ip: Option<String>,
-    /// The node to make it on. Without it: the one that is asked.
+    /// The node to make it on. Without it: the one with most room, when
+    /// its image and its disk are on the shared store; the one asked
+    /// otherwise.
     #[arg(long, value_name = "NODE")]
     pub node: Option<String>,
     /// Where its disk goes: shared (the default when the node has the shared store) or local.

@@ -30,6 +30,7 @@ mod vm;
 mod node;
 mod demo;
 mod events;
+mod images;
 mod guard;
 mod monitor;
 mod networks;
@@ -145,6 +146,19 @@ async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response
         Ok(None) => {}
         Err(e) => return refused(e),
     }
+    // Nobody said where: where there is most room for it, if it can be
+    // made on any node.
+    let mut req = req;
+    if req.node.is_none() {
+        match registry::place_new(&req).await {
+            Ok(registry::Placed::There { addr, why }) => {
+                req.placed_because = Some(why);
+                return registry::pass_create_to(&addr, serde_json::to_value(&req).unwrap_or_default()).await;
+            }
+            Ok(registry::Placed::Here(why)) => req.placed_because = why,
+            Err(e) => return refused(e),
+        }
+    }
     create_here(req).await
 }
 
@@ -169,8 +183,14 @@ async fn create_here(req: CreateVmRequest) -> axum::response::Response {
 
 async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    let placed_because = req.placed_because.clone();
     match spawn_vm(req, &hostname).await {
-        Ok(s)  => (StatusCode::CREATED, ok(s)).into_response(),
+        Ok(s)  => {
+            if let Some(why) = placed_because {
+                events::note(events::Level::Info, Some((&s.id, &s.name)), format!("Made on this node: {why}."));
+            }
+            (StatusCode::CREATED, ok(s)).into_response()
+        }
         Err(e) => refused(e),
     }
 }
@@ -477,6 +497,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         nested_virt: Some(s.nested_virt),
         disk_gib: None,
         clone_of: Some(disk),
+        placed_because: None,
     };
     let answer = create_here(request).await;
     if answer.status().is_success() {
@@ -997,6 +1018,8 @@ async fn main() {
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
             .route("/api/cluster/placement",          get(placement_h))
+            .route("/api/images",                     get(images::list))
+            .route("/api/images/:name/share",         post(images::share))
             .route("/api/cluster/address",            get(address::get).put(address::put))
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/cluster/init",               post(cluster::init))

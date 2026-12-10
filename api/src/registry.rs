@@ -558,6 +558,80 @@ pub async fn pass_create_on(node: Option<&str>, request: Value) -> Result<Option
     }
 }
 
+/// A create this node decided another member should do.
+pub async fn pass_create_to(addr: &str, request: Value) -> Response {
+    relay(addr, reqwest::Method::POST, "/cluster/vms", Some(request)).await
+}
+
+/// Where a machine nobody placed is to be made.
+pub enum Placed {
+    /// On this node, and why if there is something to say.
+    Here(Option<String>),
+    /// On another member.
+    There { addr: String, why: String },
+}
+
+/// The node for a new machine when the request names none: the one with
+/// most room among those that can make it. That is every node that uses
+/// the shared store when the machine's disk goes there and its image is
+/// there too; anything of this node alone (an image only it has, a
+/// kernel or a disk given by path) keeps the machine here.
+pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Placed> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(Placed::Here(None)) };
+    if req.storage.as_deref() == Some("local") || req.disk.is_some() || req.clone_of.is_some() || req.kernel.is_some() || req.initrd.is_some() {
+        return Ok(Placed::Here(None));
+    }
+    if req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat")) {
+        return Ok(Placed::Here(None));
+    }
+    if crate::shared::ready(&cluster).await.is_err() {
+        return Ok(Placed::Here(None));
+    }
+    let image = req.base_image.as_deref().unwrap_or("caiman-base-1.0.img");
+    if !crate::images::on_the_store(image) {
+        return Ok(Placed::Here(Some(format!("its image, {image}, is on this node and not on the shared store, so no other node was looked at"))));
+    }
+    let me = cluster.id();
+    let members = cluster.status().members;
+    let mut able = Vec::new();
+    for m in &members {
+        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(&cluster, m.id).await {
+            able.push(m.id);
+        }
+    }
+    if let Some(name) = req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default") {
+        if let Some(network) = crate::networks::find(name).await {
+            let carry = crate::networks::carriers(&cluster, &network).await;
+            able.retain(|id| carry.contains(id));
+        }
+    }
+    let all = stored(&cluster).await;
+    let (capacity, load) = picture(&cluster, &all).await;
+    let wanted = Wanted { vcpus: req.cpus.unwrap_or(1) as u32, mem_mib: req.mem_mib.unwrap_or(256), ..Default::default() };
+    let chosen = match crate::placement::place(&wanted, &able, &capacity, &load, &Limits::default(), true) {
+        Ok(chosen) => chosen.node,
+        Err(why_not) => {
+            let mut names = BTreeMap::new();
+            for (node, _) in &why_not {
+                names.insert(*node, node_name(&cluster, *node).await);
+            }
+            return Err(Refusal::NotNow(format!(
+                "no node has room for a machine of {} MiB and {} processors ({}). Name a node to make it there all the same",
+                wanted.mem_mib,
+                wanted.vcpus,
+                crate::placement::said(&why_not, |id| names.get(&id).cloned().unwrap_or_else(|| id.to_string()))
+            ))
+            .into());
+        }
+    };
+    let why = if able.len() > 1 { format!("of the {} nodes that could take it, the one with most room", able.len()) } else { "the only node that could take it".to_string() };
+    if chosen == me {
+        return Ok(Placed::Here(Some(why)));
+    }
+    let addr = members.iter().find(|m| m.id == chosen).map(|m| m.addr.clone()).context("the node chosen left the cluster meanwhile")?;
+    Ok(Placed::There { addr, why })
+}
+
 /// Whether a request between members shows the cluster's secret.
 pub async fn is_from_a_member(headers: &HeaderMap) -> bool {
     let given = headers.get(SECRET_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");

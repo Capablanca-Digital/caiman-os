@@ -67,6 +67,9 @@ pub enum Command {
     /// Networks machines can be connected to.
     #[command(subcommand)]
     Network(commands::network::Network),
+    /// The images machines are made from.
+    #[command(subcommand)]
+    Image(commands::image::Image),
     /// What has happened: the cluster's record of events.
     Events(commands::events::Events),
     /// Logging in and the administrator password.
@@ -134,6 +137,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Node(c) => commands::cluster::node(&mut run, c).await,
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
+        Command::Image(c) => commands::image::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
         Command::Config(c) => commands::auth::config(&mut run, c).await,
