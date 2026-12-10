@@ -14,6 +14,11 @@ function standing(node, member) {
   if (member?.maintenance && (node.status === 'UNREACHABLE' || member?.responding === false)) return ['In maintenance', 'wait']
   if (node.status === 'UNREACHABLE' || member?.responding === false) return ['Not responding', 'bad']
   if (member && !member.voter) return ['Joining', 'wait']
+  // Being emptied, or emptied: it runs, and nothing new is put on it.
+  const drain = member?.drain
+  if (drain?.state === 'draining') return [`Emptying, ${drain.moved} of ${drain.total} moved`, 'wait']
+  if (drain?.state === 'stopped') return ['Emptying stopped', 'wait']
+  if (drain) return ['Emptied', 'wait']
   return ['Active', 'good']
 }
 
@@ -185,7 +190,25 @@ function ClusterAddress() {
 }
 
 export default function Nodes() {
-  const { nodes, membership, lastUpdated, unreachable, isLive } = useApp()
+  const { nodes, membership, lastUpdated, unreachable, isLive, showToast } = useApp()
+  const cluster = getActiveCluster()
+  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  // The node somebody is about to empty, until they say yes or no.
+  const [asking, setAsking] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const tell = async (member, path, done) => {
+    setBusy(true)
+    try {
+      const res = await fetch(`${cluster.url}/api/nodes/${encodeURIComponent(bare(member.addr))}/${path}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${cluster.token}` },
+      })
+      const body = await res.json().catch(() => ({}))
+      showToast(res.ok ? done(body) : (body.error || 'The node could not be told'))
+    } catch { showToast('The node did not answer') }
+    setBusy(false)
+    setAsking(null)
+  }
 
   const memberOf = (node) => membership?.members.find(m => String(m.id) === String(node.clusterId))
   const rows = nodes.map(node => ({ node, member: memberOf(node) }))
@@ -232,7 +255,7 @@ export default function Nodes() {
       <div className="nd-scroll">
         <table className="nd-table">
           <thead>
-            <tr><th>Node</th><th>State</th>{hasStore && <th>Shared store</th>}<th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th></tr>
+            <tr><th>Node</th><th>State</th>{hasStore && <th>Shared store</th>}<th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th>{admin && membership && <th><span className="nd-hide">Service</span></th>}</tr>
           </thead>
           <tbody>
             {rows.map(({ node, member }) => {
@@ -251,6 +274,13 @@ export default function Nodes() {
                   <td>{gone ? <i>no data</i> : <Meter pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
                   <td className="num">{gone ? '' : node.vms}</td>
                   <td>{gone ? '' : node.uptime}</td>
+                  {admin && membership && (
+                    <td>
+                      {member && !gone && !member.drain && <button type="button" className="nd-move" disabled={busy} onClick={() => setAsking(member)}>Empty</button>}
+                      {member && !gone && member.drain?.state === 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'drain/stop', () => `${bare(node.name)} moves nothing more after the machine it is moving`)}>Stop emptying</button>}
+                      {member && !gone && member.drain && member.drain.state !== 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'resume', () => `${bare(node.name)} is back in service`)}>Put back in service</button>}
+                    </td>
+                  )}
                 </tr>
               )
             })}
@@ -258,6 +288,24 @@ export default function Nodes() {
           </tbody>
         </table>
       </div>
+
+      {asking && (
+        <section className="nd-ask" role="dialog" aria-label={`Empty ${bare(rows.find(r => r.member === asking)?.node.name || asking.addr)}`}>
+          <h2>Empty {bare(rows.find(r => r.member?.id === asking.id)?.node.name || asking.addr)}?</h2>
+          <p>Its machines on the shared store move to the other nodes while they keep running, one after another. Machines with their disk on this node stay where they are. Nothing new is put on the node until you put it back in service.</p>
+          <div>
+            <button type="button" className="nd-go" disabled={busy} onClick={() => tell(asking, 'drain', (plan) => `Emptying: ${plan.toMove} of ${plan.machines} machines are to move, ${plan.stay} stay`)}>{busy ? 'Starting' : 'Empty it'}</button>
+            <button type="button" className="nd-move" disabled={busy} onClick={() => setAsking(null)}>Leave it</button>
+          </div>
+        </section>
+      )}
+
+      {rows.filter(r => r.member?.drain?.stays?.length).map(({ node, member }) => (
+        <section key={member.id} className="nd-stays">
+          <h2>{member.drain.stays.length === 1 ? 'One machine' : `${member.drain.stays.length} machines`} stayed on {bare(node.name)}</h2>
+          <ul>{member.drain.stays.map(s => <li key={s.name}><strong>{s.name}</strong> {s.why}</li>)}</ul>
+        </section>
+      ))}
 
       {membership && <Timing hasStore={hasStore} />}
 
@@ -320,6 +368,19 @@ const CSS = `
 .nd-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .nd-meter span { grid-column: 1 / -1; font-family: inherit !important; }
 
+.nd-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.nd-table td .nd-move { margin-left: 0; }
+.nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 76ch; }
+.nd-ask { border-color: var(--green); }
+.nd-ask h2, .nd-stays h2 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+.nd-ask p { color: var(--dim); }
+.nd-ask div { display: flex; gap: 8px; margin-top: 12px; }
+.nd-go { font: inherit; font-size: 14px; font-weight: 700; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 8px; padding: 4px 14px; cursor: pointer; }
+.nd-go:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.nd-ask .nd-move { margin-left: 0; }
+.nd-stays ul { margin: 0; padding-left: 18px; color: var(--dim); }
+.nd-stays li { margin-top: 4px; white-space: normal; }
+.nd-stays li strong { color: var(--text); }
 .nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
 .nd-plain { color: var(--text); }
 .nd-move { font: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 12px; margin-left: 6px; cursor: pointer; }
