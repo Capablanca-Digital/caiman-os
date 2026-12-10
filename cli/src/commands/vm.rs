@@ -22,6 +22,7 @@ const ONE: &[Column] = &[
     ("id", &["id"]),
     ("name", &["name"]),
     ("status", &["status"]),
+    ("power", &["powerState"]),
     ("node", &["node", "ownerAddr"]),
     ("ip", &["ip"]),
     ("mac", &["mac"]),
@@ -49,6 +50,8 @@ pub enum Vm {
     Start { vm: String },
     /// Ask the machine to shut down.
     Stop { vm: String },
+    /// Save the running machine to disk and end it. `start` goes on from where it was.
+    Suspend { vm: String },
     /// Stop it at once, as pulling the plug would.
     Kill { vm: String },
     /// Delete the machine and its disk.
@@ -227,6 +230,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Start { vm } => act(run, &vm, "start", "Started").await?,
         Vm::Stop { vm } => act(run, &vm, "stop", "Asked to shut down").await?,
+        Vm::Suspend { vm } => act(run, &vm, "suspend", "Suspended to disk").await?,
         Vm::Kill { vm } => {
             let found = find(run, &vm).await?;
             run.confirm(&format!("{} will be stopped at once, without shutting down.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;

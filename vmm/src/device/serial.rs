@@ -90,6 +90,23 @@ impl Serial {
 
     /// Input from the host side (stdin / PTY). Bytes are handed to the guest
     /// one at a time, each only after the previous one has been read.
+    /// The UART's registers and what the guest has not read yet.
+    pub fn saved(&self) -> serde_json::Value {
+        serde_json::json!({
+            "rbr": self.rbr, "ier": self.ier, "iir": self.iir, "lcr": self.lcr, "mcr": self.mcr, "lsr": self.lsr,
+            "msr": self.msr, "scr": self.scr, "dll": self.dll, "dlm": self.dlm, "dlab": self.dlab,
+            "rx": self.rx_queue.iter().copied().collect::<Vec<u8>>(),
+        })
+    }
+
+    pub fn restore(&mut self, saved: &serde_json::Value) {
+        let b = |key: &str| saved[key].as_u64().unwrap_or(0) as u8;
+        (self.rbr, self.ier, self.iir, self.lcr, self.mcr) = (b("rbr"), b("ier"), b("iir"), b("lcr"), b("mcr"));
+        (self.lsr, self.msr, self.scr, self.dll, self.dlm) = (b("lsr"), b("msr"), b("scr"), b("dll"), b("dlm"));
+        self.dlab = saved["dlab"].as_bool().unwrap_or(false);
+        self.rx_queue = saved["rx"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v as u8).collect();
+    }
+
     pub fn enqueue_rx(&mut self, bytes: &[u8]) {
         tracing::debug!("serial: {} byte(s) from the host: {:02x?}", bytes.len(), &bytes[..bytes.len().min(32)]);
         let room = RX_QUEUE_MAX.saturating_sub(self.rx_queue.len());

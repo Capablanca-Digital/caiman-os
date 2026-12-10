@@ -367,6 +367,7 @@ fn dataplane_loop(
 
     let mut rx_buf = vec![0u8; FRAME_MAX];
     let mut tx_buf = vec![0u8; FRAME_MAX];
+    let gate = crate::snapshot::gate();
 
     info!("virtio-net dataplane running on TAP '{}'", tap.name());
 
@@ -376,6 +377,14 @@ fn dataplane_loop(
         // arrive meanwhile wait in the TAP.
         if !state.lock().unwrap().driver_is_ready() {
             std::thread::sleep(std::time::Duration::from_micros(500));
+            continue;
+        }
+        // While the machine is being saved nothing is moved: what is in
+        // the queues and in the TAP stays there.
+        let working = gate.lock().unwrap();
+        if crate::snapshot::frozen() {
+            drop(working);
+            std::thread::sleep(std::time::Duration::from_millis(1));
             continue;
         }
         // Whatever notifications came are taken now, before looking: one
@@ -412,6 +421,7 @@ fn dataplane_loop(
         if interrupt {
             let _ = irqfd.write(1);
         }
+        drop(working);
         // A full batch either way: there is probably more, so no sleep.
         if !more {
             wait_for_work(&kick, tap.as_raw_fd(), frames_wanted);

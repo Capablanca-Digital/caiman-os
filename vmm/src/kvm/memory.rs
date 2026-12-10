@@ -175,6 +175,22 @@ impl GuestMemory {
         ))
     }
 
+    /// Each region as the guest's address and its bytes, for saving.
+    pub fn regions(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        // SAFETY: each region is a mapping of `size` bytes that lives as
+        // long as `self`. The guest may write to it at any time; whoever
+        // wants a still picture stops the guest first.
+        self.regions.iter().map(|r| (r.guest_addr, unsafe { std::slice::from_raw_parts(r.host_ptr, r.size) }))
+    }
+
+    /// All of memory back to zeros.
+    pub fn zero(&self) {
+        for r in &self.regions {
+            // SAFETY: as above.
+            unsafe { std::ptr::write_bytes(r.host_ptr, 0, r.size) };
+        }
+    }
+
     /// Register all regions with the KVM VM.
     pub fn register_with_vm(&self, vm: &VmFd) -> anyhow::Result<()> {
         for r in &self.regions {

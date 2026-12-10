@@ -173,6 +173,43 @@ impl PciDevice for VirtioPciDevice {
     fn config(&self) -> &PciConfig { &self.config }
     fn config_mut(&mut self) -> &mut PciConfig { &mut self.config }
 
+    fn saved(&self) -> Option<serde_json::Value> {
+        let mut state = self.state.lock().unwrap();
+        Some(serde_json::json!({
+            "config": self.config.saved(),
+            "type": state.device_type(),
+            "device_feature_select": self.device_feature_select,
+            "driver_feature_select": self.driver_feature_select,
+            "driver_features": self.driver_features,
+            "queue_select": self.queue_select,
+            "status": state.status(),
+            "irq_status": *state.irq_status(),
+            "queues": state.queues().iter().map(Virtqueue::saved).collect::<Vec<_>>(),
+        }))
+    }
+
+    fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        anyhow::ensure!(saved["type"].as_u64() == Some(state.device_type() as u64), "the saved machine had a virtio device of type {} here and this one has type {}", saved["type"], state.device_type());
+        self.config.restore(&saved["config"])?;
+        self.device_feature_select = saved["device_feature_select"].as_u64().unwrap_or(0) as u32;
+        self.driver_feature_select = saved["driver_feature_select"].as_u64().unwrap_or(0) as u32;
+        self.driver_features = saved["driver_features"].as_u64().unwrap_or(0);
+        self.queue_select = saved["queue_select"].as_u64().unwrap_or(0) as u16;
+        let queues = saved["queues"].as_array().ok_or_else(|| anyhow::anyhow!("a saved virtio device has no queues"))?;
+        anyhow::ensure!(queues.len() == state.queues().len(), "a saved virtio device has {} queues and this one {}", queues.len(), state.queues().len());
+        // The status last: setting it to zero would reset the queues.
+        for (queue, saved) in state.queues().iter_mut().zip(queues) {
+            queue.restore(saved)?;
+        }
+        let status = saved["status"].as_u64().unwrap_or(0) as u8;
+        if status != 0 {
+            state.set_status(status);
+        }
+        *state.irq_status() = saved["irq_status"].as_u64().unwrap_or(0) as u32;
+        Ok(())
+    }
+
     fn bar_read(&mut self, offset: u64, data: &mut [u8]) {
         let (region, off) = ((offset as u32) & !0xFFF, (offset & 0xFFF) as usize);
         match region {

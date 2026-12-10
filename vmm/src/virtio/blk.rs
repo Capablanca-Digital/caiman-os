@@ -310,6 +310,7 @@ fn blk_dataplane(
 
     let capacity = file.metadata().context("blk stat")?.len() / SECTOR_SIZE * SECTOR_SIZE;
     info!("virtio-blk dataplane running: {image_path}");
+    let gate = crate::snapshot::gate();
 
     loop {
         // Block until guest kicks us via QUEUE_NOTIFY -- no busy polling
@@ -318,6 +319,15 @@ fn blk_dataplane(
 
         // Process all available requests in the queue
         loop {
+            // A request is taken and answered with this held, so a save
+            // never finds one taken and not answered. While the machine
+            // is being saved none is taken.
+            let _working = gate.lock().unwrap();
+            if crate::snapshot::frozen() {
+                drop(_working);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
             let (head, chain) = {
                 let mut st = state.lock().unwrap();
                 tracing::trace!("BLK queue ready={} desc={:#x} avail={:#x}", st.queue.ready, st.queue.desc_table, st.queue.avail_ring);
