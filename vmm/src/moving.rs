@@ -1,0 +1,652 @@
+//! Moving a running machine into another monitor without stopping it for
+//! longer than its last few pages take.
+//!
+//! The monitor that has the machine (the sender) copies all of its memory
+//! to a monitor started to receive it (`--incoming`), while the machine
+//! runs. Pages written meanwhile are noted, by KVM for the guest and by
+//! `GuestMemory::write_slice` for this program's devices, and sent again,
+//! round after round. When what is left would take no longer than the
+//! stop allowed, the machine is stopped, the rest goes across with the
+//! state of its processors and devices, and the receiver takes over: it
+//! says it is ready, is told to go, and runs. Until it is told to go the
+//! sender can take the machine back and go on as if nothing had happened.
+//!
+//! The two speak over one Unix socket. Who carries those bytes between
+//! two nodes is not this file's business.
+//!
+//! On the wire, after a greeting, one message after another:
+//!
+//!   PAGES addr len bytes   a run of pages
+//!   ZEROS addr len         a run of pages that are all zeros
+//!   ROUND n pages          the end of a round, for the log
+//!   SUMS  count sums       a checksum of every page (only when verifying)
+//!   STATE len json         the machine is stopped; this is the rest of it
+//!   GO                     the machine is the receiver's: run it
+//!   ABORT len text         the sender keeps the machine
+//!
+//! and back, once, after STATE: a byte (1 ready, 0 not) and a text.
+
+use std::io::{BufWriter, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::control::Machine;
+use crate::device::platform::VmEvent;
+use crate::kvm::memory::{GuestMemory, PAGE};
+
+const MAGIC: &[u8; 16] = b"CAIMANOS-MOVING\n";
+/// The format of what goes over the wire. Kept apart from the format of
+/// a saved machine, though the state inside is the same.
+pub const FORMAT: u64 = 1;
+
+const PAGES: u8 = 1;
+const ZEROS: u8 = 2;
+const ROUND: u8 = 3;
+const SUMS: u8 = 4;
+const STATE: u8 = 5;
+const GO: u8 = 6;
+const ABORT: u8 = 7;
+
+/// The most pages in one message.
+const RUN_MAX: usize = 256;
+/// Rounds after which a machine that keeps writing is not going to stop.
+const ROUNDS_MAX: u64 = 40;
+/// Rounds in a row without what is left getting clearly smaller.
+const STALLED_AFTER: u32 = 4;
+/// A round this small says little about how fast the link is.
+const ENOUGH_TO_MEASURE: u64 = 4 << 20;
+
+fn put(out: &mut impl Write, word: u64) -> std::io::Result<()> {
+    out.write_all(&word.to_le_bytes())
+}
+
+fn take(input: &mut impl Read) -> Result<u64> {
+    let mut word = [0u8; 8];
+    input.read_exact(&mut word).context("the other side went away")?;
+    Ok(u64::from_le_bytes(word))
+}
+
+fn take_text(input: &mut impl Read, most: u64) -> Result<Vec<u8>> {
+    let len = take(input)?;
+    ensure!(len <= most, "a message of {len} bytes is not one of ours");
+    let mut text = vec![0u8; len as usize];
+    input.read_exact(&mut text).context("the other side went away")?;
+    Ok(text)
+}
+
+/// A page as one number: enough to tell two copies apart, cheap enough to
+/// do for every page of a machine.
+fn sum_of(page: &[u8]) -> u64 {
+    page.chunks_exact(8).fold(0xcbf2_9ce4_8422_2325u64, |sum, word| {
+        (sum ^ u64::from_le_bytes(word.try_into().unwrap())).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23)
+    })
+}
+
+/// The sum of every page of memory, in the order of its regions.
+pub fn sums(mem: &GuestMemory) -> Vec<u64> {
+    mem.regions().flat_map(|(_, bytes)| bytes.chunks_exact(PAGE).map(sum_of).collect::<Vec<_>>()).collect()
+}
+
+/// The guest addresses of the pages on which two sets of sums disagree.
+fn differing(mem: &GuestMemory, theirs: &[u64], mine: &[u64]) -> Vec<u64> {
+    let addresses = mem.regions().flat_map(|(addr, bytes)| (0..bytes.len() / PAGE).map(move |page| addr + (page * PAGE) as u64));
+    addresses.zip(theirs.iter().zip(mine)).filter(|(_, (a, b))| a != b).map(|(addr, _)| addr).collect()
+}
+
+fn count(bits: &[Vec<u64>]) -> u64 {
+    bits.iter().flatten().map(|word| word.count_ones() as u64).sum()
+}
+
+fn join(into: &mut [Vec<u64>], more: &[Vec<u64>]) {
+    for (mine, theirs) in into.iter_mut().zip(more) {
+        for (word, other) in mine.iter_mut().zip(theirs) {
+            *word |= other;
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Sent {
+    pages: u64,
+    bytes: u64,
+}
+
+/// Send pages of memory: those with their bit set in `which`, or all of
+/// them. The first time round the receiver's memory is all zeros, so
+/// pages of zeros need not be sent (`skip_zeros`); later a page that has
+/// become zeros must be said to be.
+fn send_pages(out: &mut impl Write, mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool) -> Result<Sent> {
+    let mut sent = Sent::default();
+    for (index, (guest_addr, bytes)) in mem.regions().enumerate() {
+        let pages = bytes.len() / PAGE;
+        let wanted = |page: usize| which.is_none_or(|bits| bits[index][page / 64] >> (page % 64) & 1 == 1);
+        let empty = |page: usize| bytes[page * PAGE..(page + 1) * PAGE].iter().all(|b| *b == 0);
+        let mut page = 0;
+        while page < pages {
+            if !wanted(page) {
+                page += 1;
+                continue;
+            }
+            let (start, zeros) = (page, empty(page));
+            page += 1;
+            while page < pages && page - start < RUN_MAX && wanted(page) && empty(page) == zeros {
+                page += 1;
+            }
+            if zeros && skip_zeros {
+                continue;
+            }
+            let len = (page - start) * PAGE;
+            out.write_all(&[if zeros { ZEROS } else { PAGES }])?;
+            put(out, guest_addr + (start * PAGE) as u64)?;
+            put(out, len as u64)?;
+            if !zeros {
+                out.write_all(&bytes[start * PAGE..page * PAGE])?;
+                sent.bytes += len as u64;
+            }
+            sent.pages += (page - start) as u64;
+        }
+    }
+    Ok(sent)
+}
+
+/// What the receiver was told, once memory has been dealt with.
+enum Told {
+    /// Pages were put in place; there is more to come.
+    More,
+    Sums(Vec<u64>),
+    State(Value),
+    Go,
+    Abort(String),
+}
+
+/// Take one message and act on it.
+fn take_message(input: &mut impl Read, mem: &GuestMemory, buf: &mut Vec<u8>) -> Result<Told> {
+    let mut tag = [0u8; 1];
+    input.read_exact(&mut tag).context("the other side went away")?;
+    match tag[0] {
+        PAGES | ZEROS => {
+            let (addr, len) = (take(input)?, take(input)? as usize);
+            ensure!(len > 0 && len % PAGE == 0 && len <= RUN_MAX * PAGE && addr % PAGE as u64 == 0, "pages at {addr:#x} for {len} bytes are not a run of whole pages");
+            if tag[0] == PAGES {
+                buf.resize(len, 0);
+                input.read_exact(buf).context("the other side went away in the middle of a page")?;
+                mem.write_slice(buf, addr)?;
+            } else {
+                mem.zero_range(addr, len)?;
+            }
+            Ok(Told::More)
+        }
+        ROUND => {
+            let (round, pages) = (take(input)?, take(input)?);
+            info!("arriving: round {round} brought {pages} pages");
+            Ok(Told::More)
+        }
+        SUMS => {
+            let count = take(input)?;
+            ensure!(count == mem.size() / PAGE as u64, "sums for {count} pages, and this machine has {}", mem.size() / PAGE as u64);
+            let mut raw = vec![0u8; count as usize * 8];
+            input.read_exact(&mut raw).context("the other side went away")?;
+            Ok(Told::Sums(raw.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).collect()))
+        }
+        STATE => Ok(Told::State(serde_json::from_slice(&take_text(input, 64 << 20)?).context("the state that arrived cannot be read")?)),
+        GO => Ok(Told::Go),
+        ABORT => Ok(Told::Abort(String::from_utf8_lossy(&take_text(input, 1 << 16)?).into_owned())),
+        other => bail!("a message of kind {other} is not one of ours"),
+    }
+}
+
+// -- The receiving side -----------------------------------------------------
+
+/// A machine that has arrived whole and has not run yet.
+pub struct Arrival {
+    pub state: Value,
+    stream: UnixStream,
+}
+
+/// Wait on `path` for a machine to be sent, and take it: its memory goes
+/// into `mem`, its state is returned. The machine built here must have
+/// the shape of the one that comes.
+pub fn receive(path: &Path, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<Arrival> {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path).with_context(|| format!("listening on {}", path.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    info!("waiting on {} for a machine to arrive", path.display());
+    let (stream, _) = listener.accept().context("waiting for the machine to arrive")?;
+    let _ = std::fs::remove_file(path);
+    let mut arrival = Arrival { state: Value::Null, stream: stream.try_clone()? };
+    let mut input = std::io::BufReader::with_capacity(1 << 20, stream);
+    match take_machine(&mut input, mem, cpus, mem_mib) {
+        Ok(state) => {
+            arrival.state = state;
+            Ok(arrival)
+        }
+        Err(e) => {
+            arrival.refuse(&format!("{e:#}"));
+            Err(e)
+        }
+    }
+}
+
+fn take_machine(input: &mut impl Read, mem: &GuestMemory, cpus: u8, mem_mib: u64) -> Result<Value> {
+    let mut magic = [0u8; 16];
+    input.read_exact(&mut magic).context("the other side went away")?;
+    ensure!(&magic == MAGIC, "what is arriving is not a machine being moved");
+    let format = take(input)?;
+    ensure!(format == FORMAT, "the machine is sent in format {format} and this version takes format {FORMAT}");
+    let greeting: Value = serde_json::from_slice(&take_text(input, 1 << 16)?).context("the greeting cannot be read")?;
+    ensure!(
+        greeting["cpus"].as_u64() == Some(cpus as u64) && greeting["mem_mib"].as_u64() == Some(mem_mib),
+        "a machine of {} vCPUs and {} MiB is arriving, and this one was built with {cpus} and {mem_mib}",
+        greeting["cpus"],
+        greeting["mem_mib"]
+    );
+    // Whatever the start put in memory gives way to what the machine has.
+    mem.zero();
+    let started = Instant::now();
+    let mut buf = Vec::new();
+    let mut theirs = None;
+    let state = loop {
+        match take_message(input, mem, &mut buf)? {
+            Told::More => {}
+            Told::Sums(sums) => theirs = Some(sums),
+            Told::State(state) => break state,
+            Told::Abort(why) => bail!("the sender gave up: {why}"),
+            Told::Go => bail!("told to run before the machine had arrived"),
+        }
+    };
+    info!("arrived whole in {} ms", started.elapsed().as_millis());
+    if let Some(theirs) = theirs {
+        let wrong = differing(mem, &theirs, &sums(mem));
+        ensure!(
+            wrong.is_empty(),
+            "{} pages arrived different from what the sender has, the first at {}",
+            wrong.len(),
+            wrong.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")
+        );
+        info!("every page checked against the sender's: all {} the same", theirs.len());
+    }
+    Ok(state)
+}
+
+impl Arrival {
+    /// Tell the sender this machine is ready to run, and wait to be told
+    /// to. An error means the sender kept it: nothing here must run.
+    pub fn ready(&mut self) -> Result<()> {
+        self.stream.write_all(&[1])?;
+        put(&mut self.stream, 0)?;
+        self.stream.flush()?;
+        let mut tag = [0u8; 1];
+        self.stream.read_exact(&mut tag).context("the sender went away before saying to run")?;
+        match tag[0] {
+            GO => Ok(()),
+            ABORT => bail!("the sender kept the machine: {}", String::from_utf8_lossy(&take_text(&mut self.stream, 1 << 16).unwrap_or_default())),
+            other => bail!("expected to be told to run, and got a message of kind {other}"),
+        }
+    }
+
+    /// Tell the sender this machine cannot take over, and why.
+    pub fn refuse(&mut self, why: &str) {
+        let _ = self.stream.write_all(&[0]);
+        let _ = put(&mut self.stream, why.len() as u64);
+        let _ = self.stream.write_all(why.as_bytes());
+        let _ = self.stream.flush();
+    }
+}
+
+// -- The sending side -------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Check every page against the receiver's before letting it run.
+    pub verify: bool,
+    /// Wait for `commit` or `abort` once the receiver is ready.
+    pub hold: bool,
+    /// The longest the machine should be stopped, in milliseconds.
+    pub downtime_ms: u64,
+    /// Finish even if that means stopping for longer.
+    pub allow_stop: bool,
+}
+
+/// How a move is going, for whoever asks.
+#[derive(Clone, Debug, Default)]
+pub struct Progress {
+    /// copying | stopped | ready | done | failed
+    pub phase: &'static str,
+    pub round: u64,
+    /// Pages that changed and have not been sent again yet.
+    pub pending_pages: u64,
+    pub sent_mib: u64,
+    pub mib_per_s: u64,
+    /// How long a stop now would last, by the last measure.
+    pub would_stop_ms: u64,
+    /// How long the machine was stopped, once it has been.
+    pub stopped_ms: u64,
+    pub seconds: u64,
+    pub error: Option<String>,
+}
+
+impl Progress {
+    pub fn as_json(&self) -> Value {
+        json!({
+            "phase": self.phase, "round": self.round, "pendingPages": self.pending_pages, "sentMib": self.sent_mib,
+            "mibPerS": self.mib_per_s, "wouldStopMs": self.would_stop_ms, "stoppedMs": self.stopped_ms,
+            "seconds": self.seconds, "error": self.error,
+        })
+    }
+}
+
+/// A move under way, or over.
+pub struct Move {
+    progress: Arc<Mutex<Progress>>,
+    decide: Mutex<Option<Sender<bool>>>,
+}
+
+impl Move {
+    pub fn progress(&self) -> Progress {
+        self.progress.lock().unwrap().clone()
+    }
+
+    pub fn is_over(&self) -> bool {
+        matches!(self.progress().phase, "done" | "failed")
+    }
+
+    /// With `hold`: let the receiver run (`true`) or keep the machine.
+    pub fn decide(&self, go: bool) -> Result<()> {
+        let decide = self.decide.lock().unwrap().take().context("there is nothing to decide")?;
+        decide.send(go).ok().context("the move is already over")
+    }
+}
+
+/// Start moving `machine` to the monitor listening on `path`. Comes back
+/// once the two are talking; the move goes on in its own thread.
+pub fn start(machine: Arc<Machine>, path: &Path, options: Options) -> Result<Arc<Move>> {
+    let stream = UnixStream::connect(path).with_context(|| format!("reaching the receiver on {}", path.display()))?;
+    let progress = Arc::new(Mutex::new(Progress { phase: "copying", ..Default::default() }));
+    let (decide, decided) = std::sync::mpsc::channel();
+    let moving = Arc::new(Move { progress: Arc::clone(&progress), decide: Mutex::new(Some(decide)) });
+    std::thread::Builder::new()
+        .name("moving".into())
+        .spawn(move || {
+            let started = Instant::now();
+            let ended = send(&machine, stream, &options, &progress, decided, started);
+            let mut progress = progress.lock().unwrap();
+            progress.seconds = started.elapsed().as_secs();
+            match ended {
+                Ok(()) => {
+                    progress.phase = "done";
+                    info!("moved away: stopped for {} ms, {} MiB sent in {} s", progress.stopped_ms, progress.sent_mib, progress.seconds);
+                }
+                Err(e) => {
+                    warn!("not moved, and going on here: {e:#}");
+                    progress.phase = "failed";
+                    progress.error = Some(format!("{e:#}"));
+                }
+            }
+        })
+        .context("starting the thread that moves the machine")?;
+    Ok(moving)
+}
+
+fn send(machine: &Machine, stream: UnixStream, options: &Options, progress: &Mutex<Progress>, decided: Receiver<bool>, started: Instant) -> Result<()> {
+    let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
+    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    let mut back = stream.try_clone()?;
+    let mut out = BufWriter::with_capacity(1 << 20, stream);
+
+    let greeting = serde_json::to_vec(&json!({ "cpus": machine.cpus, "mem_mib": machine.mem_mib, "sent_by": env!("CARGO_PKG_VERSION") }))?;
+    out.write_all(MAGIC)?;
+    put(&mut out, FORMAT)?;
+    put(&mut out, greeting.len() as u64)?;
+    out.write_all(&greeting)?;
+
+    mem.follow(vm, true)?;
+    let mut stopped = false;
+    let ended = copy_and_hand_over(machine, &mut out, &mut back, options, progress, &decided, started, &mut stopped);
+    if let Err(e) = &ended {
+        // The receiver is told, so that it ends and lets go of whatever
+        // it took; then this machine goes on where it is.
+        let why = format!("{e:#}");
+        let _ = out.write_all(&[ABORT]).and_then(|()| put(&mut out, why.len() as u64)).and_then(|()| out.write_all(why.as_bytes())).and_then(|()| out.flush());
+        drop(out);
+        let _ = back.shutdown(std::net::Shutdown::Both);
+        if stopped {
+            if let Some(disk) = &machine.disk {
+                // The receiver may be a moment in letting go of the disk.
+                let until = Instant::now() + Duration::from_secs(10);
+                while let Err(e) = disk.take() {
+                    if Instant::now() >= until {
+                        warn!("the disk could not be taken back: {e:#}");
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        let _ = mem.follow(vm, false);
+        if stopped {
+            machine.resume();
+        }
+    }
+    ended
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_and_hand_over(
+    machine: &Machine,
+    out: &mut BufWriter<UnixStream>,
+    back: &mut UnixStream,
+    options: &Options,
+    progress: &Mutex<Progress>,
+    decided: &Receiver<bool>,
+    started: Instant,
+    stopped: &mut bool,
+) -> Result<()> {
+    let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
+    let total = std::cell::Cell::new(0u64);
+    // Bytes a second, by the last round big enough to tell.
+    let rate = std::cell::Cell::new(0u64);
+    let round_of = |out: &mut BufWriter<UnixStream>, round: u64, which: Option<&[Vec<u64>]>| -> Result<Sent> {
+        let began = Instant::now();
+        let sent = send_pages(out, mem, which, round == 0)?;
+        out.write_all(&[ROUND])?;
+        put(out, round)?;
+        put(out, sent.pages)?;
+        out.flush().context("sending to the receiver")?;
+        total.set(total.get() + sent.bytes);
+        if sent.bytes >= ENOUGH_TO_MEASURE || rate.get() == 0 {
+            rate.set((sent.bytes.max(PAGE as u64) as u128 * 1_000_000 / began.elapsed().as_micros().max(1)) as u64);
+        }
+        let mut progress = progress.lock().unwrap();
+        progress.round = round;
+        progress.sent_mib = total.get() >> 20;
+        progress.mib_per_s = rate.get() >> 20;
+        progress.seconds = started.elapsed().as_secs();
+        Ok(sent)
+    };
+
+    // All of it, with the machine running.
+    round_of(out, 0, None)?;
+
+    // What changed meanwhile, again and again, until little enough is left.
+    let (mut best, mut stalled) = (u64::MAX, 0u32);
+    let mut left: Vec<Vec<u64>>;
+    let mut round = 1;
+    loop {
+        left = mem.changed(vm)?;
+        let pending = count(&left);
+        let would_stop_ms = pending * PAGE as u64 * 1000 / rate.get().max(1);
+        {
+            let mut progress = progress.lock().unwrap();
+            progress.pending_pages = pending;
+            progress.would_stop_ms = would_stop_ms;
+        }
+        if would_stop_ms <= options.downtime_ms {
+            break;
+        }
+        if pending < best / 10 * 9 {
+            (best, stalled) = (pending, 0);
+        } else {
+            stalled += 1;
+        }
+        if round > ROUNDS_MAX || stalled >= STALLED_AFTER {
+            if options.allow_stop {
+                info!("moving: not getting smaller ({pending} pages left after {round} rounds); stopping for about {would_stop_ms} ms, as allowed");
+                break;
+            }
+            bail!(
+                "the machine writes to memory faster than it can be sent: after {round} rounds {} MiB were still to go, which would stop it for about {:.1} s (allowed: {} ms). It was left running here",
+                pending * PAGE as u64 >> 20,
+                would_stop_ms as f64 / 1000.0,
+                options.downtime_ms
+            );
+        }
+        round_of(out, round, Some(&left))?;
+        round += 1;
+    }
+
+    // The stop. From here until the receiver is told to go, an error
+    // means this machine goes on (see `send`).
+    let stop = Instant::now();
+    *stopped = true;
+    let state = machine.state()?;
+    join(&mut left, &mem.changed(vm)?);
+    let last = round_of(out, round, Some(&left))?;
+    if options.verify {
+        let sums = sums(mem);
+        out.write_all(&[SUMS])?;
+        put(out, sums.len() as u64)?;
+        for sum in sums {
+            put(out, sum)?;
+        }
+    }
+    // The receiver opens the disk when the state arrives: everything
+    // written is on it by then, and this monitor no longer holds it.
+    if let Some(disk) = &machine.disk {
+        disk.let_go()?;
+    }
+    let state = serde_json::to_vec(&state)?;
+    out.write_all(&[STATE])?;
+    put(out, state.len() as u64)?;
+    out.write_all(&state)?;
+    out.flush().context("sending to the receiver")?;
+    {
+        let mut progress = progress.lock().unwrap();
+        progress.phase = "stopped";
+        progress.pending_pages = 0;
+    }
+    info!("moving: stopped; the last round took {} pages and the state {} bytes", last.pages, state.len());
+
+    let mut ready = [0u8; 1];
+    back.read_exact(&mut ready).context("the receiver went away without saying whether it could take the machine")?;
+    let said = String::from_utf8_lossy(&take_text(back, 1 << 16)?).into_owned();
+    ensure!(ready[0] == 1, "the receiver could not take the machine: {said}");
+    progress.lock().unwrap().phase = "ready";
+
+    if options.hold {
+        match decided.recv_timeout(Duration::from_secs(60)) {
+            Ok(true) => {}
+            Ok(false) => bail!("given up as asked, with the receiver ready"),
+            Err(_) => bail!("nobody said whether to go ahead within a minute of the receiver being ready"),
+        }
+    }
+    out.write_all(&[GO])?;
+    out.flush().context("telling the receiver to run")?;
+    // From here the machine is the receiver's, whatever happens next.
+    *stopped = false;
+    progress.lock().unwrap().stopped_ms = stop.elapsed().as_millis() as u64;
+    let _ = mem.follow(vm, false);
+    machine.platform.notify(VmEvent::PowerOff);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill(mem: &GuestMemory, addr: u64, with: u8, pages: usize) {
+        mem.write_slice(&vec![with; pages * PAGE], addr).unwrap();
+    }
+
+    /// Everything `sender` sends, taken by `receiver` up to the last message.
+    fn carry(wire: &[u8], receiver: &GuestMemory) {
+        let mut input = wire;
+        let mut buf = Vec::new();
+        while !input.is_empty() {
+            assert!(matches!(take_message(&mut input, receiver, &mut buf).unwrap(), Told::More));
+        }
+    }
+
+    #[test]
+    fn memory_goes_across_whole_and_then_only_what_changed() {
+        let (a, b) = (GuestMemory::alloc(8, false).unwrap(), GuestMemory::alloc(8, false).unwrap());
+        fill(&a, 0x2000, 7, 3);
+        fill(&a, 0x10_0000 + 40 * PAGE as u64, 9, 300); // longer than one run
+        a.write_slice(&[1], 0x7f_f000).unwrap(); // the last page
+
+        // The first time: everything that is not zeros.
+        let mut wire = Vec::new();
+        let sent = send_pages(&mut wire, &a, None, true).unwrap();
+        assert_eq!(sent.pages, 3 + 300 + 1);
+        carry(&wire, &b);
+        assert_eq!(sums(&a), sums(&b));
+
+        // Then one page changes, one becomes zeros, and only those go.
+        fill(&a, 0x3000, 8, 1);
+        a.zero_range(0x10_0000 + 41 * PAGE as u64, PAGE).unwrap();
+        let mut which: Vec<Vec<u64>> = a.regions().map(|(_, bytes)| vec![0u64; bytes.len().div_ceil(PAGE).div_ceil(64)]).collect();
+        which[0][0] |= 1 << 3;
+        which[1][0] |= 1 << 41;
+        let mut wire = Vec::new();
+        let sent = send_pages(&mut wire, &a, Some(&which), false).unwrap();
+        assert_eq!((sent.pages, sent.bytes), (2, PAGE as u64));
+        assert_ne!(sums(&a), sums(&b));
+        carry(&wire, &b);
+        assert_eq!(sums(&a), sums(&b));
+    }
+
+    #[test]
+    fn a_page_that_did_not_make_it_is_found_and_named() {
+        let (a, b) = (GuestMemory::alloc(8, false).unwrap(), GuestMemory::alloc(8, false).unwrap());
+        fill(&a, 0x10_0000, 3, 4);
+        fill(&b, 0x10_0000, 3, 4);
+        assert!(differing(&a, &sums(&a), &sums(&b)).is_empty());
+        // One byte, in the middle of a page.
+        b.write_slice(&[4], 0x10_2123).unwrap();
+        assert_eq!(differing(&a, &sums(&a), &sums(&b)), vec![0x10_2000]);
+    }
+
+    #[test]
+    fn what_is_not_a_run_of_whole_pages_is_refused() {
+        let mem = GuestMemory::alloc(8, false).unwrap();
+        let mut buf = Vec::new();
+        for (addr, len) in [(0x1001u64, PAGE as u64), (0x1000, 100), (0x1000, (RUN_MAX as u64 + 1) * PAGE as u64), (0x7f_f000, 2 * PAGE as u64), (0xd000_0000, PAGE as u64)] {
+            let mut wire = vec![ZEROS];
+            wire.extend(addr.to_le_bytes());
+            wire.extend(len.to_le_bytes());
+            assert!(take_message(&mut &wire[..], &mem, &mut buf).is_err(), "{addr:#x} {len}");
+        }
+        assert!(take_message(&mut &[99u8][..], &mem, &mut buf).is_err());
+    }
+
+    #[test]
+    fn a_machine_of_another_shape_is_not_taken() {
+        let mem = GuestMemory::alloc(8, false).unwrap();
+        let greeting = serde_json::to_vec(&json!({ "cpus": 4, "mem_mib": 8 })).unwrap();
+        let mut wire = MAGIC.to_vec();
+        wire.extend(FORMAT.to_le_bytes());
+        wire.extend((greeting.len() as u64).to_le_bytes());
+        wire.extend(&greeting);
+        let refused = take_machine(&mut &wire[..], &mem, 2, 8).unwrap_err().to_string();
+        assert!(refused.contains("4 vCPUs"), "{refused}");
+    }
+}

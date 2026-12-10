@@ -15,6 +15,7 @@
 //!   0x1_0000_0000 - ...        resto de la RAM cuando no cabe bajo el hueco
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use anyhow::{Context, Result};
 use kvm_ioctls::VmFd;
 use kvm_bindings::{kvm_userspace_memory_region, KVM_MEM_LOG_DIRTY_PAGES};
@@ -28,12 +29,27 @@ pub const HIGH_RAM_START: u64 = 0x1_0000_0000;
 /// El primer MiB va respaldado entero (RAM convencional + area BIOS).
 const LOW_MEM_SIZE: u64 = 0x0010_0000;
 
+/// The size of a page of guest memory.
+pub const PAGE: usize = 4096;
+
 /// Region de memoria del guest
 pub struct MemoryRegion {
     pub host_ptr: *mut u8,
     pub guest_addr: u64,
     pub size: usize,
     pub slot: u32,
+    /// The pages this program wrote while changes are being followed, a
+    /// bit each. What the guest writes, KVM notes; what the devices write
+    /// for it (a block read from disk, a frame from the network), only
+    /// this program knows.
+    written: Vec<AtomicU64>,
+}
+
+impl MemoryRegion {
+    fn new(host_ptr: *mut u8, guest_addr: u64, size: usize, slot: u32) -> Self {
+        let words = size.div_ceil(PAGE).div_ceil(64);
+        Self { host_ptr, guest_addr, size, slot, written: (0..words).map(|_| AtomicU64::new(0)).collect() }
+    }
 }
 
 unsafe impl Send for MemoryRegion {}
@@ -50,6 +66,8 @@ impl Drop for MemoryRegion {
 /// Gestion completa de la memoria del guest
 pub struct GuestMemory {
     regions: Vec<MemoryRegion>,
+    /// Whether changes to memory are being followed (see `follow`).
+    following: AtomicBool,
 }
 
 impl GuestMemory {
@@ -102,23 +120,23 @@ impl GuestMemory {
 
         let low_size = LOW_MEM_SIZE as usize;
         let low_ptr = mmap_anon(low_size).context("mmap low RAM")?;
-        regions.push(MemoryRegion { host_ptr: low_ptr, guest_addr: 0x0000_0000, size: low_size, slot: 0 });
+        regions.push(MemoryRegion::new(low_ptr, 0x0000_0000, low_size, 0));
 
         // RAM bajo el hueco de dispositivos.
         let below_hole = std::cmp::min(mem_bytes, MMIO32_HOLE_START);
         let mid_size = (below_hole - LOW_MEM_SIZE) as usize;
         let mid_ptr = mmap_anon(mid_size).context("mmap RAM below 4G")?;
-        regions.push(MemoryRegion { host_ptr: mid_ptr, guest_addr: LOW_MEM_SIZE, size: mid_size, slot: 1 });
+        regions.push(MemoryRegion::new(mid_ptr, LOW_MEM_SIZE, mid_size, 1));
 
         // Lo que no cabe bajo el hueco continua a partir de los 4 GiB.
         if mem_bytes > MMIO32_HOLE_START {
             let high_size = (mem_bytes - MMIO32_HOLE_START) as usize;
             let high_ptr = mmap_anon(high_size).context("mmap RAM above 4G")?;
-            regions.push(MemoryRegion { host_ptr: high_ptr, guest_addr: HIGH_RAM_START, size: high_size, slot: 2 });
+            regions.push(MemoryRegion::new(high_ptr, HIGH_RAM_START, high_size, 2));
         }
 
         debug!("Guest memory: {} MiB ({} regions, not yet registered)", mem_mib, regions.len());
-        Ok(Self { regions })
+        Ok(Self { regions, following: AtomicBool::new(false) })
     }
 
     /// Legacy constructor -- allocates AND registers in one call.
@@ -139,7 +157,74 @@ impl GuestMemory {
                 data.len(),
             );
         }
+        // Noted after the bytes are in place, never before: whoever takes
+        // the note and then reads the page must find the new bytes there.
+        if self.following.load(Ordering::Acquire) && !data.is_empty() {
+            let (first, last) = (offset / PAGE, (offset + data.len() - 1) / PAGE);
+            for page in first..=last {
+                region.written[page / 64].fetch_or(1 << (page % 64), Ordering::AcqRel);
+            }
+        }
         Ok(())
+    }
+
+    /// Set a stretch of whole pages to zeros.
+    pub fn zero_range(&self, guest_addr: u64, len: usize) -> Result<()> {
+        let region = self.region_for(guest_addr, len)?;
+        let offset = (guest_addr - region.guest_addr) as usize;
+        // SAFETY: `region_for` found the whole stretch inside the mapping.
+        unsafe { std::ptr::write_bytes(region.host_ptr.add(offset), 0, len) };
+        Ok(())
+    }
+
+    /// Start or stop following which pages change. While it is on, KVM
+    /// notes what the guest writes and `write_slice` what this program
+    /// writes; `changed` hands both over.
+    pub fn follow(&self, vm: &VmFd, on: bool) -> Result<()> {
+        if on {
+            self.forget_changes();
+            self.following.store(true, Ordering::Release);
+        }
+        for r in &self.regions {
+            let region = kvm_userspace_memory_region {
+                slot: r.slot,
+                flags: if on { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
+                guest_phys_addr: r.guest_addr,
+                memory_size: r.size as u64,
+                userspace_addr: r.host_ptr as u64,
+            };
+            // SAFETY: the same mapping the slot already has; only its flags change.
+            unsafe { vm.set_user_memory_region(region) }.context("asking KVM to follow changes to memory")?;
+        }
+        if !on {
+            self.following.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn forget_changes(&self) {
+        for r in &self.regions {
+            r.written.iter().for_each(|word| word.store(0, Ordering::Release));
+        }
+    }
+
+    /// The pages this program wrote since the last time it was asked, a
+    /// bit each, by region. Asking forgets them.
+    pub fn written(&self) -> Vec<Vec<u64>> {
+        self.regions.iter().map(|r| r.written.iter().map(|word| word.swap(0, Ordering::AcqRel)).collect()).collect()
+    }
+
+    /// The pages that changed since the last time it was asked, whoever
+    /// wrote them: a bit each, by region, in the order of `regions`.
+    pub fn changed(&self, vm: &VmFd) -> Result<Vec<Vec<u64>>> {
+        let mut all = self.written();
+        for (r, mine) in self.regions.iter().zip(all.iter_mut()) {
+            let theirs = vm.get_dirty_log(r.slot, r.size).context("asking KVM which pages changed")?;
+            for (word, more) in mine.iter_mut().zip(theirs) {
+                *word |= more;
+            }
+        }
+        Ok(all)
     }
 
     /// Leer un slice de bytes desde una direccion guest.
@@ -282,17 +367,33 @@ fn alloc_region(
     debug!("Memory region slot={} guest={:#x} size={}MiB dirty_tracking={}",
            slot, guest_addr, size/(1024*1024), track_dirty);
 
-    Ok(MemoryRegion {
-        host_ptr: host_ptr as *mut u8,
-        guest_addr,
-        size,
-        slot,
-    })
+    Ok(MemoryRegion::new(host_ptr as *mut u8, guest_addr, size, slot))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_this_program_writes_is_noted_only_while_following_and_handed_over_once() {
+        let m = GuestMemory::alloc(8, false).unwrap();
+        m.write_slice(&[1; 10], 0x5000).unwrap();
+        assert!(m.written().iter().flatten().all(|w| *w == 0), "nothing is noted before following starts");
+
+        m.forget_changes();
+        m.following.store(true, Ordering::Release);
+        // One byte in a page of the first megabyte; a write across the
+        // boundary of two pages of the second region.
+        m.write_slice(&[1], 0x3000).unwrap();
+        m.write_slice(&[2; 8], LOW_MEM_SIZE + 5 * PAGE as u64 - 4).unwrap();
+        let noted = m.written();
+        assert_eq!(noted[0][0], 1 << 3);
+        assert_eq!(noted[1][0], 1 << 4 | 1 << 5);
+        assert!(m.written().iter().flatten().all(|w| *w == 0), "asking forgets");
+
+        m.zero_range(LOW_MEM_SIZE + 4 * PAGE as u64, 2 * PAGE).unwrap();
+        assert_eq!(m.read_slice(LOW_MEM_SIZE + 5 * PAGE as u64 - 4, 8).unwrap(), vec![0; 8]);
+    }
 
     #[test]
     fn small_guest_stays_below_the_hole() {

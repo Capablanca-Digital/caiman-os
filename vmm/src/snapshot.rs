@@ -394,10 +394,16 @@ pub fn read(path: &std::path::Path, mem: &GuestMemory) -> Result<Value> {
     }
     // Counted here, with the memory read: reading it is most of the time
     // a restore takes.
+    note_time_away(&state);
+    Ok(state)
+}
+
+/// Count how long the machine in `state` has been away, for its clocks
+/// to be moved on by as much when they are restored.
+pub fn note_time_away(state: &Value) {
     let away = time_away(state["machine"]["wall_ns"].as_u64(), wall_ns());
     AWAY_NS.store(away, Ordering::SeqCst);
     tracing::info!("the machine was away {} ms; its clocks are moved on by as much", away / 1_000_000);
-    Ok(state)
 }
 
 #[cfg(test)]

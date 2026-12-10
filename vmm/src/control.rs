@@ -8,6 +8,12 @@
 //!   resume          let it go on
 //!   save <file>     stop it and write it to <file>; it stays stopped
 //!   quit            end the machine, as a power-off would
+//!   migrate <socket> [verify] [hold] [allow-stop] [downtime=<ms>]
+//!                   move it, running, to the monitor waiting on <socket>
+//!                   (see `moving.rs`); answers once the two are talking
+//!   migrate-status  how that is going, as JSON
+//!   migrate-commit  with `hold`: let the receiver run
+//!   migrate-abort   with `hold`: keep the machine here
 //!
 //! To suspend a machine to disk: `save`, then `quit`. If the save fails
 //! the machine goes on running and the error says why.
@@ -40,11 +46,51 @@ pub struct Machine {
     pub mem_mib: u64,
     /// Why this machine cannot be saved, when it cannot.
     pub cannot_save: Option<String>,
+    /// The hold on the machine's disk, when it has one.
+    pub disk: Option<Arc<DiskHold>>,
+    /// The move to another monitor under way, or the last one.
+    pub moving: Mutex<Option<Arc<crate::moving::Move>>>,
+}
+
+/// The hold on a disk image that keeps a second machine from running on
+/// it. A machine being moved lets go of it for the monitor that takes
+/// over, and takes it back if that monitor does not.
+pub struct DiskHold {
+    path: String,
+    held: Mutex<Option<std::fs::File>>,
+}
+
+impl DiskHold {
+    /// For the disk at `path`, held from now unless the machine is still
+    /// to arrive from a monitor that holds it.
+    pub fn new(path: &str, take_now: bool) -> Result<Self> {
+        let hold = Self { path: path.to_string(), held: Mutex::new(None) };
+        if take_now {
+            hold.take()?;
+        }
+        Ok(hold)
+    }
+
+    pub fn take(&self) -> Result<()> {
+        let mut held = self.held.lock().unwrap();
+        if held.is_none() {
+            *held = Some(crate::lock_disk(&self.path)?);
+        }
+        Ok(())
+    }
+
+    /// Let go, with everything written so far on the disk itself.
+    pub fn let_go(&self) -> Result<()> {
+        if let Some(file) = self.held.lock().unwrap().take() {
+            file.sync_all().with_context(|| format!("writing what is pending to {}", self.path))?;
+        }
+        Ok(())
+    }
 }
 
 impl Machine {
     /// Everything but memory, with the machine stopped.
-    fn state(&self) -> Result<Value> {
+    pub fn state(&self) -> Result<Value> {
         if let Some(why) = &self.cannot_save {
             anyhow::bail!("{why}");
         }
@@ -105,9 +151,47 @@ impl Machine {
         snapshot::restore_interrupt_controllers(self.vm.vm_fd(), &state["machine"], vcpus)
     }
 
-    fn obey(&self, line: &str) -> Result<String> {
+    /// Whether the machine is being moved right now.
+    fn being_moved(&self) -> bool {
+        self.moving.lock().unwrap().as_ref().is_some_and(|m| !m.is_over())
+    }
+
+    fn obey(self: &Arc<Self>, line: &str) -> Result<String> {
         let (order, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(o, r)| (o, r.trim()));
+        if matches!(order, "pause" | "resume" | "save" | "migrate") {
+            ensure!(!self.being_moved(), "the machine is being moved to another monitor; wait for that, or `migrate-abort`");
+        }
         match order {
+            "migrate" => {
+                let mut words = rest.split_whitespace();
+                let socket = words.next().context("migrate where? give the receiver's socket")?;
+                let mut options = crate::moving::Options { downtime_ms: 300, ..Default::default() };
+                for word in words {
+                    match word.split_once('=') {
+                        Some(("downtime", ms)) => options.downtime_ms = ms.parse().context("downtime is a number of milliseconds")?,
+                        None if word == "verify" => options.verify = true,
+                        None if word == "hold" => options.hold = true,
+                        None if word == "allow-stop" => options.allow_stop = true,
+                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, downtime=<ms>)"),
+                    }
+                }
+                if let Some(why) = &self.cannot_save {
+                    anyhow::bail!("{why}");
+                }
+                self.pci.lock().unwrap().saved()?;
+                let moving = crate::moving::start(Arc::clone(self), Path::new(socket), options)?;
+                *self.moving.lock().unwrap() = Some(moving);
+                Ok("started".into())
+            }
+            "migrate-status" => {
+                let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
+                Ok(moving.progress().as_json().to_string())
+            }
+            "migrate-commit" | "migrate-abort" => {
+                let moving = self.moving.lock().unwrap().clone().context("no move has been asked for")?;
+                moving.decide(order == "migrate-commit")?;
+                Ok("told".into())
+            }
             "status" => Ok(if self.halt.is_stopped() { "stopped" } else { "running" }.into()),
             "pause" => {
                 self.halt.stop(false)?;
@@ -128,7 +212,7 @@ impl Machine {
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-commit, migrate-abort, quit)"),
         }
     }
 }

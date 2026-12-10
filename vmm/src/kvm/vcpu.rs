@@ -153,6 +153,12 @@ impl Halt {
             .collect()
     }
 
+    /// Before any vCPU has started: have them all wait, each where it
+    /// would begin, until `go`.
+    pub fn hold(&self) {
+        self.want.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Let the vCPUs run again.
     pub fn go(&self) {
         let _inner = self.inner.lock().unwrap();
