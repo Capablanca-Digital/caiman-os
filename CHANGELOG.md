@@ -27,6 +27,21 @@ What follows is on `main` and in no ISO yet.
   second and a half for 780 MiB in the lab) and the file sits beside
   the machine's disk.
 
+### What can be done with a machine
+
+- **Shut down asks the guest.** Stopping a machine used to end its
+  monitor under the guest, as pulling the plug does. It now presses the
+  machine's power button (ACPI) and the system inside shuts itself
+  down; force stop is still there for one that will not.
+- New: restart (shut down and start again), reset (end at once and
+  start again), pause and continue (held in memory), other processors
+  or memory for a stopped machine, and clone (a new machine with a copy
+  of a stopped machine's disk).
+- All of it in the API, in `caimanos vm` (`stop --wait`, `reboot`,
+  `reset`, `pause`, `continue`, `set`, `clone`) and in Havana, where
+  every machine has one Actions menu. What cannot be done yet (moving a
+  running machine, snapshots) is in the menu and says so.
+
 ### Cluster and high availability
 
 - Three or more nodes keep one replicated record and carry on when one

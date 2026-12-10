@@ -42,7 +42,7 @@ mod ui;
 
 use demo::state::{DemoStore, SharedDemo};
 use vm::state::{VmState, VmStatus};
-use vm::runner::{CreateVmRequest, spawn_vm, restart_vm, stop_vm, kill_vm, delete_vm};
+use vm::runner::{CreateVmRequest, spawn_vm, restart_vm, kill_vm, delete_vm};
 use node::metrics::NodeMetrics;
 
 fn is_demo() -> bool {
@@ -201,18 +201,277 @@ async fn stop_vm_h(Path(id): Path<String>) -> axum::response::Response {
     stop_here(&id).await
 }
 
+/// `POST /api/vms/:id/stop`: ask the guest to shut down. It decides, and
+/// the machine shows as stopped once it has switched itself off; until
+/// then it is running. `force-stop` is the one that ends it at once.
 async fn stop_here(id: &str) -> axum::response::Response {
-    let id = id.to_string();
-    if let Err(e) = on_this_node(&id, Some(registry::Desired::Stopped)).await {
+    if let Err(e) = on_this_node(id, None).await {
         return refused(e);
     }
-    match VmState::load(&id) {
-        Ok(mut s) => match stop_vm(&mut s) {
-            Ok(_)  => ok(s).into_response(),
-            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    match VmState::load(id) {
+        Ok(s) => match vm::runner::ask_to_shut_down(&s).await {
+            Ok(()) => {
+                events::note(events::Level::Info, Some((id, &s.name)), "Asked to shut down.");
+                ok(s).into_response()
+            }
+            Err(e) => refused(e),
         },
         Err(_) => err(StatusCode::NOT_FOUND, "not found").into_response(),
     }
+}
+
+/// `POST /api/vms/:id/reboot`: ask the guest to shut down and start the
+/// machine again once it has. Answers when it has asked.
+async fn reboot_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "reboot").await {
+        return answer;
+    }
+    reboot_here(&id).await
+}
+
+async fn reboot_here(id: &str) -> axum::response::Response {
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if let Err(e) = vm::runner::ask_to_shut_down(&s).await {
+        return refused(e);
+    }
+    events::note(events::Level::Info, Some((id, &s.name)), "Asked to shut down, to be started again.");
+    let (id, name) = (id.to_string(), s.name.clone());
+    tokio::spawn(async move {
+        if !vm::runner::gone_within(&id, std::time::Duration::from_secs(180)).await {
+            events::note(events::Level::Warn, Some((&id, &name)), "Did not shut down within 3 minutes of being asked, so it was not started again. It is still running.");
+            return;
+        }
+        let started = async {
+            on_this_node(&id, Some(registry::Desired::Running)).await?;
+            monitor::started_by_hand(&id);
+            let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+            restart_vm(&id, &hostname).await
+        };
+        match started.await {
+            Ok(_) => events::note(events::Level::Info, Some((&id, &name)), "Started again after shutting down."),
+            Err(e) => events::note(events::Level::Error, Some((&id, &name)), format!("Shut down, and could not be started again: {e:#}")),
+        }
+    });
+    ok(s).into_response()
+}
+
+/// `POST /api/vms/:id/reset`: end the machine at once and start it again,
+/// as the reset button does. What the guest had not written is lost.
+async fn reset_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "reset").await {
+        return answer;
+    }
+    reset_here(&id).await
+}
+
+async fn reset_here(id: &str) -> axum::response::Response {
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let mut s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if !s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is not running: start it", s.name)).into());
+    }
+    if let Err(e) = kill_vm(&mut s) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    if !vm::runner::gone_within(id, std::time::Duration::from_secs(10)).await {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{} did not end", s.name)).into_response();
+    }
+    if let Err(e) = on_this_node(id, Some(registry::Desired::Running)).await {
+        return refused(e);
+    }
+    monitor::started_by_hand(id);
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    match restart_vm(id, &hostname).await {
+        Ok(s) => {
+            events::note(events::Level::Info, Some((id, &s.name)), "Reset: ended at once and started again.");
+            ok(s).into_response()
+        }
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /api/vms/:id/pause` and `/continue`: hold the machine in memory
+/// where it is, and let it go on.
+async fn pause_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "pause").await {
+        return answer;
+    }
+    hold_here(&id, true).await
+}
+
+async fn continue_vm_h(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "continue").await {
+        return answer;
+    }
+    hold_here(&id, false).await
+}
+
+async fn hold_here(id: &str, pause: bool) -> axum::response::Response {
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let mut s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    let done = if pause { vm::runner::pause_vm(&mut s).await } else { vm::runner::continue_vm(&mut s).await };
+    match done {
+        Ok(()) => {
+            events::note(events::Level::Info, Some((id, &s.name)), if pause { "Paused: held in memory where it was." } else { "Continued from where it was paused." });
+            ok(s).into_response()
+        }
+        Err(e) => refused(e),
+    }
+}
+
+/// What can be changed in a machine that is stopped.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResizeRequest {
+    cpus: Option<u8>,
+    mem_mib: Option<u64>,
+}
+
+/// `PUT /api/vms/:id`: other processors or memory for a stopped machine.
+async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(&id, "resize", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    resize_here(&id, req).await
+}
+
+async fn vm_resize_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    resize_here(&id, req).await
+}
+
+/// What is wrong with a new size, if anything.
+fn size_refused(cpus: Option<u8>, mem_mib: Option<u64>) -> Option<String> {
+    if cpus.is_none() && mem_mib.is_none() {
+        return Some("give cpus, memMib or both".into());
+    }
+    if cpus.is_some_and(|n| !(1..=64).contains(&n)) {
+        return Some("cpus must be between 1 and 64".into());
+    }
+    if mem_mib.is_some_and(|m| !(128..=1_048_576).contains(&m)) {
+        return Some("memMib must be between 128 and 1048576".into());
+    }
+    None
+}
+
+async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
+    if let Some(why) = size_refused(req.cpus, req.mem_mib) {
+        return refused(registry::Refusal::Invalid(why).into());
+    }
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let mut s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is running: stop it first", s.name)).into());
+    }
+    if vm::runner::is_suspended(id) {
+        return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was in a machine of another size: start it and shut it down first", s.name)).into());
+    }
+    let before = (s.cpus, s.mem_mib);
+    s.cpus = req.cpus.unwrap_or(s.cpus);
+    s.mem_mib = req.mem_mib.unwrap_or(s.mem_mib);
+    if let Err(e) = s.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    if let Err(e) = registry::redefined(&s).await {
+        return refused(e.context("changed on this node, but the cluster's record still has the old size"));
+    }
+    events::note(events::Level::Info, Some((id, &s.name)), format!("Changed from {} vCPU and {} MiB to {} vCPU and {} MiB.", before.0, before.1, s.cpus, s.mem_mib));
+    ok(s).into_response()
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CloneRequest {
+    /// The name of the new machine.
+    name: String,
+}
+
+/// `POST /api/vms/:id/clone`: a new machine with a copy of this one's
+/// disk, on the same node and the same store. The original must be
+/// stopped. The copy starts, as any new machine does.
+async fn clone_vm_h(Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(&id, "clone", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    clone_here(&id, req).await
+}
+
+async fn vm_clone_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    clone_here(&id, req).await
+}
+
+async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is running: stop it first, so that its disk is copied whole", s.name)).into());
+    }
+    if vm::runner::is_suspended(id) {
+        return refused(registry::Refusal::NotNow(format!("{} is suspended: part of what it had is in memory and not on its disk. Start it and shut it down first", s.name)).into());
+    }
+    let Some(disk) = s.disk_path.clone() else {
+        return refused(registry::Refusal::NotNow(format!("{} has no disk of its own to copy", s.name)).into());
+    };
+    let request = CreateVmRequest {
+        node: None,
+        storage: Some(if s.storage.as_deref() == Some("shared") { "shared" } else { "local" }.into()),
+        name: req.name,
+        cpus: Some(s.cpus),
+        mem_mib: Some(s.mem_mib),
+        kernel: Some(s.kernel.clone()),
+        initrd: s.initrd.clone(),
+        firmware: s.firmware.clone(),
+        disk_bus: s.disk_bus.clone(),
+        net_model: s.net_model.clone(),
+        root_password: None,
+        ssh_keys: None,
+        disk: None,
+        base_image: None,
+        uplink: None,
+        cmdline: None,
+        labels: Some(s.labels.clone()),
+        net_mode: s.net_mode.clone(),
+        network: s.network.clone(),
+        ip: None,
+        nested_virt: Some(s.nested_virt),
+        disk_gib: None,
+        clone_of: Some(disk),
+    };
+    let answer = create_here(request).await;
+    if answer.status().is_success() {
+        events::note(events::Level::Info, Some((id, &s.name)), "Cloned: a new machine was made with a copy of its disk.");
+    }
+    answer
 }
 
 /// `POST /api/vms/:id/suspend`: save the machine to disk and end it.
@@ -333,6 +592,10 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
     match action.as_str() {
         "stop" => stop_here(&id).await,
         "suspend" => suspend_here(&id).await,
+        "reboot" => reboot_here(&id).await,
+        "reset" => reset_here(&id).await,
+        "pause" => hold_here(&id, true).await,
+        "continue" => hold_here(&id, false).await,
         "start" => start_here(&id).await,
         "force-stop" => force_stop_here(&id).await,
         "delete" => delete_here(&id).await,
@@ -455,15 +718,11 @@ async fn get_cluster_real() -> Json<Value> {
     }))
 }
 
-async fn migrate_vm(Path(id): Path<String>, Json(body): Json<Value>) -> impl IntoResponse {
-    let dest = body.get("destination").and_then(|v| v.as_str()).unwrap_or("localhost").to_string();
-    let status = tokio::process::Command::new("caiman-livemig")
-        .args(["--vm-id", &id, "--destination", &dest])
-        .status().await;
-    match status {
-        Ok(s) if s.success() => ok(json!({"status":"migrated","destination":dest})).into_response(),
-        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "migration failed").into_response(),
-    }
+/// `POST /api/vms/:id/migrate`: moving a running machine to another node
+/// without stopping it. Not there yet, and said so: this route used to
+/// call a program that does not exist.
+async fn migrate_vm(Path(_id): Path<String>) -> impl IntoResponse {
+    err(StatusCode::NOT_IMPLEMENTED, "Moving a running machine is not there yet. Stop it and use move, on a machine of the shared store.")
 }
 
 async fn health() -> Json<Value> {
@@ -596,9 +855,14 @@ async fn main() {
 
         let protected = Router::new()
             .route("/api/vms",                        get(list_vms).post(create_vm))
-            .route("/api/vms/:id",                    get(get_vm).delete(delete_vm_h))
+            .route("/api/vms/:id",                    get(get_vm).put(resize_vm_h).delete(delete_vm_h))
             .route("/api/vms/:id/start",              post(start_vm_h))
             .route("/api/vms/:id/stop",               post(stop_vm_h))
+            .route("/api/vms/:id/reboot",             post(reboot_vm_h))
+            .route("/api/vms/:id/reset",              post(reset_vm_h))
+            .route("/api/vms/:id/pause",              post(pause_vm_h))
+            .route("/api/vms/:id/continue",           post(continue_vm_h))
+            .route("/api/vms/:id/clone",              post(clone_vm_h))
             .route("/api/vms/:id/suspend",            post(suspend_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/move",               post(move_vm_h))
@@ -636,6 +900,8 @@ async fn main() {
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
+            .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
+            .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 
         // The members' own port serves what members ask of each other and
@@ -813,5 +1079,21 @@ async fn handle_console(mut socket: axum::extract::ws::WebSocket, id: String) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::size_refused;
+
+    #[test]
+    fn a_new_size_is_checked_before_anything_is_touched() {
+        assert!(size_refused(None, None).is_some());
+        assert!(size_refused(Some(0), None).is_some());
+        assert!(size_refused(Some(65), None).is_some());
+        assert!(size_refused(None, Some(64)).is_some());
+        assert_eq!(size_refused(Some(4), None), None);
+        assert_eq!(size_refused(None, Some(2048)), None);
+        assert_eq!(size_refused(Some(1), Some(128)), None);
     }
 }

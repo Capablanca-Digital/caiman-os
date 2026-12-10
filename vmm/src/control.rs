@@ -118,6 +118,7 @@ impl Machine {
                 self.resume();
                 Ok("running".into())
             }
+            "powerdown" => Ok(if self.platform.press_power_button() { "asked" } else { "not listening" }.into()),
             "save" => {
                 ensure!(!rest.is_empty(), "save where? give a file");
                 self.save(Path::new(rest))
@@ -127,7 +128,7 @@ impl Machine {
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, save <file>, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, quit)"),
         }
     }
 }

@@ -36,8 +36,14 @@ const STATE = {
   // Its node was lost; another node is bringing it back.
   RECOVERING: { label: 'Recovering', color: 'var(--amber)' },
 }
-const stateOf = (vm) => STATE[vm.status] || { label: vm.status || 'Unknown', color: 'var(--dim)' }
 const isOn = (vm) => vm.status === 'RUNNING' || vm.status === 'BOOTING'
+// Held in memory where it was, and written to disk to go on later.
+const isPaused = (vm) => isOn(vm) && vm.powerState === 'Paused'
+const isSuspended = (vm) => vm.status === 'STOPPED' && vm.powerState === 'Suspended'
+const stateOf = (vm) =>
+  isPaused(vm) ? { label: 'Paused', color: 'var(--amber)' }
+  : isSuspended(vm) ? { label: 'Suspended', color: 'var(--amber)' }
+  : STATE[vm.status] || { label: vm.status || 'Unknown', color: 'var(--dim)' }
 const isUnknown = (vm) => vm.status === 'UNKNOWN'
 const isRecovering = (vm) => vm.status === 'RECOVERING'
 const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '')
@@ -227,24 +233,74 @@ function History({ vmId }) {
   )
 }
 
+// Everything that can be done with a machine, in one place. What cannot
+// be done right now stays in the list and says why.
+function ActionsMenu({ groups, disabled }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    box.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus()
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    const keys = (e) => {
+      if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('.vm-menu-open')?.focus() }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+      e.preventDefault()
+      const items = [...box.current.querySelectorAll('[role="menuitem"]:not(:disabled)')]
+      const at = items.indexOf(document.activeElement)
+      items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus()
+    }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', keys)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', keys) }
+  }, [open])
+  return (
+    <div className="vm-menu" ref={box}>
+      <button className="vm-btn vm-menu-open" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)} disabled={disabled}>
+        Actions
+        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+      </button>
+      {open && (
+        <div className="vm-menu-list" role="menu">
+          {groups.map(([title, items]) => (
+            <div key={title} role="group" aria-label={title}>
+              <h3>{title}</h3>
+              {items.map(item => (
+                <button key={item.label} role="menuitem" className={item.danger ? 'danger' : ''} disabled={!!item.off}
+                  onClick={() => { setOpen(false); item.run() }}>
+                  <span>{item.label}</span>
+                  <small>{item.off || item.hint}</small>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Detail({ vm, admin, members, onAction, onClose }) {
   const [tab, setTab] = useState('details')
   const [lines, setLines] = useState([])
   const [busy, setBusy] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  // What the panel is asking about before doing it: 'delete', 'move',
+  // 'force-stop', 'reset', 'resize' or 'clone'.
+  const [asking, setAsking] = useState(null)
+  const [size, setSize] = useState({ cpus: 1, memGib: 1 })
+  const [cloneName, setCloneName] = useState('')
   // Moving: only a stopped machine whose disk is on the shared store, and
   // only to a member that is responding and is not where it already is.
   const shared = vm.storage === 'shared'
   const elsewhere = members.filter(m => m.active && m.addr !== vm.ownerAddr)
   const canMove = members.length > 1 && shared
-  const [moving, setMoving] = useState(false)
   const [target, setTarget] = useState('')
   const termRef = useRef(null)
   const wsRef = useRef(null)
   const [live, setLive] = useState(false)
   const [typed, setTyped] = useState('')
 
-  useEffect(() => { setTab('details'); setConfirmDelete(false); setLines([]) }, [vm.id])
+  useEffect(() => { setTab('details'); setAsking(null); setLines([]) }, [vm.id])
 
   useEffect(() => {
     if (tab !== 'console') return
@@ -292,8 +348,52 @@ function Detail({ vm, admin, members, onAction, onClose }) {
 
   const run = async (type) => {
     setBusy(true)
-    try { await onAction(type, vm, target || elsewhere[0]?.addr) } finally { setBusy(false); setConfirmDelete(false); setMoving(false) }
+    const more = type === 'move' ? (target || elsewhere[0]?.addr)
+      : type === 'resize' ? { cpus: Number(size.cpus), memMib: Math.round(Number(size.memGib) * 1024) }
+      : type === 'clone' ? { name: cloneName.trim() }
+      : undefined
+    try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
+  const ask = (what) => {
+    if (what === 'resize') setSize({ cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024 })
+    if (what === 'clone') setCloneName(`${vm.name}-copy`)
+    setAsking(what)
+  }
+
+  const on = isOn(vm)
+  const paused = isPaused(vm)
+  const suspended = isSuspended(vm)
+  const running = on && !paused
+  const notOn = 'Only while it is running'
+  const notOff = 'Stop it first'
+  const whileSuspended = 'Start it and shut it down first: part of it is in memory'
+  const groups = [
+    ['Power', [
+      { label: suspended ? 'Start from where it was' : 'Start', hint: suspended ? 'Goes on from the moment it was suspended' : 'Turns it on', off: on && 'It is already on', run: () => run('start') },
+      { label: 'Shut down', hint: 'Asks its system to shut down', off: !on ? notOn : paused && 'Continue it first', run: () => run('stop') },
+      { label: 'Restart', hint: 'Shuts down and starts again', off: !on ? notOn : paused && 'Continue it first', run: () => run('reboot') },
+      { label: 'Force stop', hint: 'Ends it at once, like pulling the plug', off: !on && notOn, run: () => ask('force-stop') },
+      { label: 'Reset', hint: 'Ends it at once and starts it again', off: !on && notOn, run: () => ask('reset') },
+    ]],
+    ['Hold', [
+      paused
+        ? { label: 'Continue', hint: 'Goes on from where it was paused', run: () => run('continue') }
+        : { label: 'Pause', hint: 'Holds it in memory where it is', off: !on && notOn, run: () => run('pause') },
+      { label: 'Suspend to disk', hint: 'Saves it as it is and frees its memory', off: !on ? notOn : paused && 'Continue it first', run: () => run('suspend') },
+    ]],
+    ['Move and copy', [
+      { label: 'Move to another node', hint: 'It arrives stopped; start it there',
+        off: members.length < 2 ? 'This node is in no cluster' : !shared ? 'Only for machines on the shared store' : on ? notOff : suspended ? whileSuspended : elsewhere.length === 0 && 'No other node is responding',
+        run: () => ask('move') },
+      { label: 'Move while running', off: 'Not available yet', run: () => {} },
+      { label: 'Clone', hint: 'A new machine with a copy of its disk', off: on ? notOff : suspended && whileSuspended, run: () => ask('clone') },
+      { label: 'Take a snapshot', off: 'Not available yet', run: () => {} },
+    ]],
+    ['Change', [
+      { label: 'Change CPU and memory', hint: 'For its next start', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
+      { label: 'Delete', hint: 'The machine and its disk', danger: true, run: () => ask('delete') },
+    ]],
+  ]
 
   const memTotal = vm.mem || 0
   const memUsed = vm.mem_used_mib || 0
@@ -333,15 +433,24 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
       ) : !admin ? (
         <p className="vm-note pad">You have read-only access. Sign in as administrator to start, stop or delete this virtual machine.</p>
-      ) : confirmDelete ? (
+      ) : asking === 'delete' ? (
         <div className="vm-confirm" role="alert">
           <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
           <div>
             <button className="vm-btn danger solid" onClick={() => run('delete')} disabled={busy}>Delete</button>
-            <button className="vm-btn" onClick={() => setConfirmDelete(false)} disabled={busy}>Keep it</button>
+            <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Keep it</button>
           </div>
         </div>
-      ) : moving ? (
+      ) : asking === 'force-stop' || asking === 'reset' ? (
+        <div className="vm-confirm" role="alert">
+          <p>{asking === 'reset' ? <>End <b>{vm.name}</b> at once and start it again?</> : <>End <b>{vm.name}</b> at once?</>}</p>
+          <p className="vm-note">Its system gets no chance to shut down. What it had not written to disk is lost.</p>
+          <div>
+            <button className="vm-btn danger solid" onClick={() => run(asking)} disabled={busy}>{asking === 'reset' ? 'Reset' : 'Force stop'}</button>
+            <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Leave it running</button>
+          </div>
+        </div>
+      ) : asking === 'move' ? (
         <div className="vm-confirm">
           <label><span>Move <b>{vm.name}</b> to</span>
             <select autoFocus value={target || elsewhere[0]?.addr || ''} onChange={e => setTarget(e.target.value)}>
@@ -351,24 +460,46 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           <p className="vm-note">Its disk stays on the shared store. It arrives stopped; start it there.</p>
           <div>
             <button className="vm-btn primary" onClick={() => run('move')} disabled={busy || elsewhere.length === 0}>Move</button>
-            <button className="vm-btn" onClick={() => setMoving(false)} disabled={busy}>Leave it here</button>
+            <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Leave it here</button>
           </div>
         </div>
+      ) : asking === 'resize' ? (
+        <form className="vm-confirm" onSubmit={e => { e.preventDefault(); run('resize') }}>
+          <div className="vm-pair">
+            <label><span>vCPU</span>
+              <input autoFocus type="number" min="1" max="64" step="1" required value={size.cpus} onChange={e => setSize(v => ({ ...v, cpus: e.target.value }))} />
+            </label>
+            <label><span>Memory, GiB</span>
+              <input type="number" min="0.125" max="1024" step="0.125" required value={size.memGib} onChange={e => setSize(v => ({ ...v, memGib: e.target.value }))} />
+            </label>
+          </div>
+          <p className="vm-note">It has them from its next start.</p>
+          <div>
+            <button type="submit" className="vm-btn primary" disabled={busy}>Save</button>
+            <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      ) : asking === 'clone' ? (
+        <form className="vm-confirm" onSubmit={e => { e.preventDefault(); run('clone') }}>
+          <label><span>Name of the copy of <b>{vm.name}</b></span>
+            <input autoFocus required value={cloneName} onChange={e => setCloneName(e.target.value)} autoComplete="off" spellCheck={false} />
+          </label>
+          <p className="vm-note">A whole copy of its disk, on the same node and store. The copy starts when it is ready, with an address of its own. A large disk takes a while.</p>
+          <div>
+            <button type="submit" className="vm-btn primary" disabled={busy || !cloneName.trim()}>{busy ? 'Copying' : 'Clone'}</button>
+            <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
+          </div>
+        </form>
       ) : (
         <div className="vm-ops">
-          {isOn(vm) ? (
-            <>
-              <button className="vm-btn" onClick={() => run('stop')} disabled={busy}>Stop</button>
-              <button className="vm-btn" onClick={() => run('force-stop')} disabled={busy} title="Ends the VM at once, like pulling the plug">Force stop</button>
-            </>
+          {paused ? (
+            <button className="vm-btn primary" onClick={() => run('continue')} disabled={busy}>Continue</button>
+          ) : on ? (
+            <button className="vm-btn" onClick={() => run('stop')} disabled={busy} title="Asks its system to shut down">Shut down</button>
           ) : (
-            <button className="vm-btn primary" onClick={() => run('start')} disabled={busy}>Start</button>
+            <button className="vm-btn primary" onClick={() => run('start')} disabled={busy}>{suspended ? 'Start from where it was' : 'Start'}</button>
           )}
-          {canMove && (
-            <button className="vm-btn" onClick={() => setMoving(true)} disabled={busy || isOn(vm) || elsewhere.length === 0}
-              title={isOn(vm) ? 'Stop it first: only a stopped virtual machine can be moved' : elsewhere.length === 0 ? 'No other node is responding' : 'Run it on another node of the cluster'}>Move</button>
-          )}
-          <button className="vm-btn danger" onClick={() => setConfirmDelete(true)} disabled={busy}>Delete</button>
+          <ActionsMenu groups={groups} disabled={busy} />
         </div>
       )}
 
@@ -459,19 +590,26 @@ export default function VMs() {
     (v.name || '').toLowerCase().includes(search.trim().toLowerCase()))
   const selected = list.find(v => v.id === selectedId)
 
-  const DONE = { start: 'started', stop: 'stopped', 'force-stop': 'stopped', delete: 'deleted' }
-  const act = async (type, vm, to) => {
+  const DONE = {
+    start: 'started', stop: 'asked to shut down', reboot: 'asked to shut down, to be started again', 'force-stop': 'stopped', reset: 'reset',
+    pause: 'paused', continue: 'continued', suspend: 'suspended to disk', resize: 'changed', delete: 'deleted',
+  }
+  const act = async (type, vm, more) => {
     try {
       if (type === 'move') {
-        await apiCall('POST', `/api/vms/${vm.id}/move`, { node: to })
-        showToast(`${vm.name} moved to ${members.find(m => m.addr === to)?.name || hostOf(to)}`)
-        await load()
-        return
+        await apiCall('POST', `/api/vms/${vm.id}/move`, { node: more })
+        showToast(`${vm.name} moved to ${members.find(m => m.addr === more)?.name || hostOf(more)}`)
+      } else if (type === 'clone') {
+        const made = await apiCall('POST', `/api/vms/${vm.id}/clone`, more)
+        showToast(`${vm.name} cloned as ${made?.name || more.name}`)
+        if (made?.id) setSelectedId(made.id)
+      } else {
+        if (type === 'delete') await apiCall('DELETE', `/api/vms/${vm.id}`)
+        else if (type === 'resize') await apiCall('PUT', `/api/vms/${vm.id}`, more)
+        else await apiCall('POST', `/api/vms/${vm.id}/${type}`)
+        if (type === 'delete') setSelectedId(null)
+        showToast(`${vm.name} ${DONE[type]}`)
       }
-      if (type === 'delete') await apiCall('DELETE', `/api/vms/${vm.id}`)
-      else await apiCall('POST', `/api/vms/${vm.id}/${type}`)
-      if (type === 'delete') setSelectedId(null)
-      showToast(`${vm.name} ${DONE[type]}`)
       await load()
     } catch (e) {
       showToast(`${vm.name}: ${e.message}`, 'error')
@@ -600,7 +738,23 @@ const CSS = `
 .vm-x:hover { color: var(--text); background: var(--panel2); }
 .vm-ops, .vm-confirm { padding: 0 20px 16px; }
 .vm-ops { display: flex; gap: 8px; flex-wrap: wrap; }
-.vm-ops .danger { margin-left: auto; }
+.vm-confirm .vm-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.vm-confirm .vm-pair label { margin-bottom: 0; }
+.vm-confirm input { width: 100%; }
+.vm-menu { position: relative; }
+.vm-menu-open { display: inline-flex; align-items: center; gap: 7px; }
+.vm-menu-list { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(330px, calc(100vw - 40px)); max-height: min(70vh, 620px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 6px; box-shadow: 0 14px 34px rgba(0, 0, 0, .35); }
+.vm-menu-list h3 { font-size: 12.5px; font-weight: 600; color: var(--dim); padding: 9px 10px 3px; margin: 0; }
+.vm-menu-list [role="group"] + [role="group"] { border-top: 1px solid var(--line); margin-top: 5px; }
+.vm-menu-list button { display: grid; gap: 1px; width: 100%; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; }
+.vm-menu-list button span { font-size: 14.5px; font-weight: 500; }
+.vm-menu-list button small { font-size: 12.5px; color: var(--dim); }
+.vm-menu-list button:hover:not(:disabled), .vm-menu-list button:focus-visible { background: color-mix(in srgb, var(--green) 14%, transparent); outline: none; }
+.vm-menu-list button:focus-visible { box-shadow: inset 0 0 0 2px var(--green); }
+.vm-menu-list button.danger span { color: var(--red); }
+.vm-menu-list button:disabled { cursor: default; }
+.vm-menu-list button:disabled span { opacity: .5; }
 .vm-confirm p { margin-bottom: 10px; }
 .vm-confirm label { display: grid; gap: 6px; margin-bottom: 8px; }
 .vm-confirm select { width: 100%; }

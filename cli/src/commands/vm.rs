@@ -11,6 +11,7 @@ const LIST: &[Column] = &[
     ("id", &["id"]),
     ("name", &["name"]),
     ("status", &["status"]),
+    ("power", &["powerState"]),
     ("node", &["node", "ownerAddr"]),
     ("ip", &["ip"]),
     ("cpus", &["cpus"]),
@@ -48,8 +49,40 @@ pub enum Vm {
     Create(Create),
     /// Start a stopped machine.
     Start { vm: String },
-    /// Ask the machine to shut down.
-    Stop { vm: String },
+    /// Ask the machine to shut down. Its system decides, and the machine
+    /// is stopped once it has switched itself off.
+    #[command(visible_alias = "shutdown")]
+    Stop {
+        vm: String,
+        /// Wait up to this many seconds for it to be off.
+        #[arg(long, value_name = "SECONDS")]
+        wait: Option<u64>,
+    },
+    /// Ask the machine to shut down, and start it again when it has.
+    Reboot { vm: String },
+    /// End it at once and start it again, as the reset button would.
+    Reset { vm: String },
+    /// Hold the running machine where it is, in memory. Nothing is saved.
+    Pause { vm: String },
+    /// Let a paused machine go on.
+    #[command(visible_alias = "resume")]
+    Continue { vm: String },
+    /// Give a stopped machine other processors or memory.
+    Set {
+        vm: String,
+        #[arg(long)]
+        cpus: Option<u8>,
+        /// In MiB, or with a unit: 512M, 2G.
+        #[arg(long, value_name = "SIZE")]
+        memory: Option<String>,
+    },
+    /// Make a new machine with a copy of a stopped machine's disk.
+    Clone {
+        vm: String,
+        /// The name of the new machine.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+    },
     /// Save the running machine to disk and end it. `start` goes on from where it was.
     Suspend { vm: String },
     /// Stop it at once, as pulling the plug would.
@@ -229,7 +262,55 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.out.one(&made, ONE);
         }
         Vm::Start { vm } => act(run, &vm, "start", "Started").await?,
-        Vm::Stop { vm } => act(run, &vm, "stop", "Asked to shut down").await?,
+        Vm::Stop { vm, wait } => {
+            act(run, &vm, "stop", "Asked to shut down").await?;
+            if let Some(seconds) = wait {
+                let found = find(run, &vm).await?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                loop {
+                    let now = run.api.get(&format!("/api/vms/{}", id_of(&found))).await?;
+                    if now["status"].as_str() != Some("ACTIVE") {
+                        run.out.say(format!("{} is off.", called(&found)));
+                        break;
+                    }
+                    if std::time::Instant::now() >= until {
+                        return Err(Fail::new(crate::fail::NOT_NOW, format!("{} is still running after {seconds} s. Its system may be ignoring the request: `vm kill` ends it at once.", called(&found))));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        }
+        Vm::Reboot { vm } => act(run, &vm, "reboot", "Asked to shut down, to be started again:").await?,
+        Vm::Reset { vm } => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("{} will be ended at once and started again. What it had not written to disk is lost.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            run.api.post(&format!("/api/vms/{}/reset", id_of(&found)), None).await?;
+            run.out.say(format!("Reset {}.", called(&found)));
+        }
+        Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
+        Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
+        Vm::Set { vm, cpus, memory } => {
+            let mut body = serde_json::Map::new();
+            if let Some(cpus) = cpus {
+                body.insert("cpus".into(), json!(cpus));
+            }
+            if let Some(memory) = &memory {
+                body.insert("memMib".into(), json!(mebibytes(memory)?));
+            }
+            if body.is_empty() {
+                return Err(Fail::usage("give --cpus, --memory or both"));
+            }
+            let found = find(run, &vm).await?;
+            let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
+            run.out.say(format!("Changed {}.", called(&found)));
+            run.out.one(if after.is_object() { &after } else { &found }, ONE);
+        }
+        Vm::Clone { vm, name } => {
+            let found = find(run, &vm).await?;
+            let made = run.api.post(&format!("/api/vms/{}/clone", id_of(&found)), Some(json!({ "name": name }))).await?;
+            run.out.say(format!("Cloned {} as {}.", called(&found), called(&made)));
+            run.out.one(&made, ONE);
+        }
         Vm::Suspend { vm } => act(run, &vm, "suspend", "Suspended to disk").await?,
         Vm::Kill { vm } => {
             let found = find(run, &vm).await?;

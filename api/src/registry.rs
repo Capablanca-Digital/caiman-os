@@ -392,6 +392,28 @@ pub async fn wanted(id: &str, desired: Desired) -> Result<()> {
     want(&cluster, id, desired).await.map(|_| ())
 }
 
+/// A machine of this node was given other processors or memory: the
+/// record says so too, for whichever member runs it next.
+pub async fn redefined(state: &VmState) -> Result<()> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    let key = format!("{VM}{}", state.id);
+    for _ in 0..5 {
+        let Some(current) = cluster.get(&key).await else { return Ok(()) };
+        let Some(mut record) = parse(current.clone()) else { return Ok(()) };
+        record.cpus = state.cpus;
+        record.mem_mib = state.mem_mib;
+        record.definition = Some(definition_of(state));
+        let reply = cluster
+            .write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&record)?) })
+            .await?;
+        if reply.applied {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the record of {} kept changing; try again", state.id)
+}
+
 /// A machine of this node was deleted.
 pub async fn deleted(id: &str) -> Result<()> {
     let Some(cluster) = crate::cluster::current().await else { return Ok(()) };

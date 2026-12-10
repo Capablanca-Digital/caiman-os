@@ -55,6 +55,8 @@ pub struct Platform {
     cmos: Mutex<Cmos>,
     reset_control: Mutex<u8>,
     events: Mutex<Sender<VmEvent>>,
+    /// Raises and lowers the ACPI interrupt line, once the machine has one.
+    sci: Mutex<Option<Box<dyn Fn(bool) + Send>>>,
 }
 
 impl Platform {
@@ -64,7 +66,32 @@ impl Platform {
             cmos: Mutex::new(Cmos::new()),
             reset_control: Mutex::new(0),
             events: Mutex::new(events),
+            sci: Mutex::new(None),
         }
+    }
+
+    /// How the ACPI interrupt line is raised and lowered.
+    pub fn set_sci_line(&self, line: Box<dyn Fn(bool) + Send>) {
+        *self.sci.lock().unwrap() = Some(line);
+    }
+
+    /// The line follows the registers: up while an event the guest asked
+    /// to hear of is waiting, down once the guest has acknowledged it.
+    fn drive_sci(&self) {
+        let wanted = self.pm.lock().unwrap().wants_sci();
+        if let Some(line) = &*self.sci.lock().unwrap() {
+            line(wanted);
+        }
+    }
+
+    /// As a finger on the power button: the guest is told and decides
+    /// what to do, which for a system that is up is to shut down. Returns
+    /// whether the guest is listening for the button at all (a machine
+    /// still in its firmware, or a system without ACPI, is not).
+    pub fn press_power_button(&self) -> bool {
+        let listening = self.pm.lock().unwrap().press_power_button();
+        self.drive_sci();
+        listening
     }
 
     /// Power management registers, the CMOS and how long the ACPI timer
@@ -93,6 +120,8 @@ impl Platform {
             *byte = saved.as_u64().unwrap_or(0) as u8;
         }
         *self.reset_control.lock().unwrap() = n("reset_control") as u8;
+        drop((pm, cmos));
+        self.drive_sci();
     }
 
     pub fn notify(&self, event: VmEvent) {
@@ -135,6 +164,7 @@ impl Platform {
             CMOS_DATA_PORT => self.cmos.lock().unwrap().write(first),
             p if (PM1A_EVT_BLK..PM1A_EVT_BLK + PM_BLOCK_LEN).contains(&p) => {
                 let sleep = self.pm.lock().unwrap().write((p - PM1A_EVT_BLK) as usize, data);
+                self.drive_sci();
                 match sleep {
                     Some(S5_SLP_TYP) => {
                         info!("guest powered off (ACPI S5)");
@@ -170,6 +200,8 @@ const PM1_CNT_SLP_TYP_SHIFT: u16 = 10;
 const PM1_CNT_SLP_TYP_MASK: u16 = 0x7 << PM1_CNT_SLP_TYP_SHIFT;
 const PM1_CNT_SLP_EN: u16 = 1 << 13;
 const PM_TIMER_HZ: u128 = 3_579_545;
+/// The power button, in PM1 status and in PM1 enable.
+const PM1_PWRBTN: u16 = 1 << 8;
 
 struct AcpiPm {
     status: u16,
@@ -185,6 +217,15 @@ impl AcpiPm {
 
     fn read(&self, offset: usize, data: &mut [u8]) {
         self.read_at(offset, data, self.started.elapsed());
+    }
+
+    fn wants_sci(&self) -> bool {
+        self.status & self.enable & PM1_PWRBTN != 0
+    }
+
+    fn press_power_button(&mut self) -> bool {
+        self.status |= PM1_PWRBTN;
+        self.enable & PM1_PWRBTN != 0
     }
 
     fn read_at(&self, offset: usize, data: &mut [u8], uptime: Duration) {
@@ -323,6 +364,32 @@ mod tests {
         let mut evt = [0u8; 4];
         pm.read_at(0, &mut evt, Duration::ZERO);
         assert_eq!(evt, [0x00, 0x00, 0x00, 0x01]);
+    }
+
+    #[test]
+    fn the_power_button_raises_the_line_for_a_guest_that_listens_until_it_acknowledges() {
+        let (events, _kept) = std::sync::mpsc::channel();
+        let platform = Platform::new(events);
+        let line = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&line);
+        platform.set_sci_line(Box::new(move |level| seen.lock().unwrap().push(level)));
+
+        // Nobody listening (firmware, or a system without ACPI): noted, no interrupt.
+        assert!(!platform.press_power_button());
+        assert_eq!(line.lock().unwrap().last(), Some(&false));
+        // The guest clears what was waiting and asks to hear of the button.
+        platform.io_write(PM1A_EVT_BLK, &[0x00, 0x01]);
+        platform.io_write(PM1A_EVT_BLK + 2, &[0x00, 0x01]);
+        assert_eq!(line.lock().unwrap().last(), Some(&false));
+
+        assert!(platform.press_power_button());
+        assert_eq!(line.lock().unwrap().last(), Some(&true));
+        // It reads the status, sees the button, and acknowledges it.
+        let mut status = [0u8; 2];
+        platform.io_read(PM1A_EVT_BLK, &mut status);
+        assert_eq!(u16::from_le_bytes(status) & PM1_PWRBTN, PM1_PWRBTN);
+        platform.io_write(PM1A_EVT_BLK, &[0x00, 0x01]);
+        assert_eq!(line.lock().unwrap().last(), Some(&false));
     }
 
     #[test]

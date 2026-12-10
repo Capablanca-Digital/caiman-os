@@ -144,11 +144,28 @@ API's defaults.
 
 **Start, stop, delete.**
 
-    caimanos vm stop web-2          # asks the machine to shut down
+    caimanos vm stop web-2          # asks its system to shut down; --wait 60 waits for it
     caimanos vm start web-2
-    caimanos vm suspend web-2       # to disk as it is; start goes on from there
+    caimanos vm reboot web-2        # asks it to shut down and starts it again
     caimanos vm kill web-2          # at once, as pulling the plug
+    caimanos vm reset web-2         # at once, and started again
+    caimanos vm pause web-2         # held in memory where it is
+    caimanos vm continue web-2
+    caimanos vm suspend web-2       # to disk as it is; start goes on from there
     caimanos vm delete web-2        # the machine and its disk
+
+`stop` presses the machine's power button: its system shuts down in its own
+time, and the machine is stopped when it has. A system that is still
+starting, or that ignores the button, stays running; `kill` ends it. A
+paused machine is only in memory: it is lost if its node is.
+
+**Change and copy a stopped machine.**
+
+    caimanos vm set web-2 --cpus 4 --memory 8G
+    caimanos vm clone web-2 --name web-3     # a copy of its disk, same node and store
+
+The clone starts as any new machine does, with a new address and a new
+identity for cloud-init.
 
 `kill` and `delete` ask you to type the machine's name. `--yes` skips the
 question.
