@@ -214,11 +214,12 @@ on live migration.
 - [ ] Put an existing local VM on the shared store.
 - [ ] Caimanos Storage — distributed block storage (vSAN-style).
 - [x] Live migration end-to-end (pre-copy; dirty-page tracking). Measured in
-      the nested lab: stopped for 7 to 16 ms, 37 to 55 ms under load over
-      the slowest link. Machines of the shared store, same processor on
-      both nodes, one at a time.
-- [ ] Live migration: measure on physical servers; use the whole link
-      (today about a quarter of it); several machines at once; empty a node;
+      the nested lab: stopped for 6 to 20 ms; a 1 GiB machine moves in
+      1.1 to 1.2 s. Memory goes straight between monitors, sealed and
+      packed. Machines of the shared store, same processor on both
+      nodes, one at a time.
+- [ ] Live migration: measure on physical servers; not send the memory a
+      guest has freed; several machines at once; empty a node;
       machines on a local disk; nodes with different processors.
 - [ ] DRS active across nodes.
 

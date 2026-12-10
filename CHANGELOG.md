@@ -34,23 +34,27 @@ What follows is on `main` and in no ISO yet.
   node while it works, then what changed meanwhile, round after round,
   and it is stopped only for the last of it. Its programs, its address
   and its open connections go with it.
-- Measured in a lab (three nested nodes on one NFS server, a 2 vCPU / 1 GiB Debian guest, 2026-12-10): stopped
-  for 7 to 16 ms, and 37 to 55 ms under load over the slowest link
-  between nodes; none or one ping lost of one sent every 10 ms; about
-  750 MiB moved in 2 to 12 s. Memory and disk checked by the guest
-  through every move, none corrupt. Not measured on physical servers.
+- Measured in a lab (three nested nodes on one NFS server, a 2 vCPU /
+  1 GiB Debian guest, 2026-12-10): stopped for 6 to 20 ms, idle or
+  under load; none to two pings lost of one sent every 10 ms; an idle,
+  freshly started machine moved in 1.1 to 1.2 s over links of about
+  480 MiB/s, and in 1.9 s over one of 80. Memory and disk checked by the
+  guest through every move, none corrupt. Not measured on physical
+  servers.
 - The memory goes straight from one monitor to the other, over a TCP
   port open only for that move and sealed (AES-256-GCM) with a key made
   for it; the two nodes' APIs arrange the move and decide, and carry
-  none of it. In the same lab that took an idle machine's move from 2.4
-  to 1.9 s (about 415 MiB/s on a link that gives 480) and the APIs from
-  most of a processor each to none. Where the monitors cannot reach each
-  other this way the memory goes through the APIs, as it did.
+  none of it. Where the monitors cannot reach each other this way the
+  memory goes through the APIs, as it did at first, and slower.
 - Pages are packed (lz4) on their way when that makes them a tenth
   smaller or more, and go as they are when it does not. The memory of
   a freshly started Debian packs to under half. `--no-compress` sends
   it as it is and spares the sending node a processor for the seconds
   of the move.
+- A move goes on to its end when whoever asked for it stops listening,
+  and so does suspending a machine. A move dropped in the middle used
+  to leave the machine noted as going elsewhere, and every later move
+  refused, until the API was restarted.
 - The two nodes are compared first (same processor, free memory,
   version, clocks within two seconds). Anything that fails before the
   other node is told to run leaves the machine running where it was: a
