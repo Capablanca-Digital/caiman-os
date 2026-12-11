@@ -2062,6 +2062,7 @@ pub async fn run() {
         who_is_there(&cluster).await;
         take_over(&cluster).await;
         start_taken(&cluster).await;
+        crate::drs::tick(&cluster).await;
         adopt(&cluster).await;
     }
 }
