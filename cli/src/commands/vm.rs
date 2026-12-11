@@ -38,6 +38,70 @@ const ONE: &[Column] = &[
 ];
 
 #[derive(Subcommand)]
+pub enum Disk {
+    /// The disks of a machine, the one it starts from first.
+    #[command(visible_alias = "ls")]
+    List { vm: String },
+    /// One more disk for a stopped machine: a new empty one (--size) or a
+    /// block device of its node (--device).
+    Add {
+        vm: String,
+        /// A new empty disk of this size, beside the machine's first: 10G, 500G.
+        #[arg(long, value_name = "SIZE", conflicts_with = "device")]
+        size: Option<String>,
+        /// A block device of the machine's node, such as an LVM volume:
+        /// /dev/vg/data. The machine stays on that node.
+        #[arg(long, value_name = "PATH")]
+        device: Option<String>,
+        /// host: through the node's cache. direct: past it. As the kind
+        /// of disk has it when not given (a file host, a device direct).
+        #[arg(long, value_parser = ["host", "direct"])]
+        cache: Option<String>,
+    },
+    /// Take a disk away from a stopped machine. One made with --size is
+    /// deleted; a device of the node is left as it is.
+    #[command(visible_alias = "rm")]
+    Remove { vm: String, disk: String },
+}
+
+const DISKS: &[Column] = &[
+    ("disk", &["id"]),
+    ("kind", &["kind"]),
+    ("size", &["size"]),
+    ("cache", &["cache"]),
+    ("path", &["path"]),
+];
+
+/// "10G" or "10" as gibibytes: a disk is not made by the megabyte.
+pub fn gibibytes(text: &str) -> Result<u64, Fail> {
+    let t = text.trim();
+    let number = t.strip_suffix(['g', 'G']).unwrap_or(t);
+    number.trim().parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| Fail::usage(format!("\"{text}\" is not a disk size (use 10G or 10, in GiB)")))
+}
+
+/// The disks as the API gave them, with a size a person reads.
+fn with_sizes(disks: &Value) -> Vec<Value> {
+    disks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let mut d = d.clone();
+            let size = match d["bytes"].as_u64() {
+                Some(bytes) if bytes % (1 << 30) == 0 => format!("{} GiB", bytes >> 30),
+                Some(bytes) => format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64),
+                None => "?".into(),
+            };
+            d["size"] = json!(size);
+            if d["boot"] == json!(true) {
+                d["id"] = json!("boot");
+            }
+            d
+        })
+        .collect()
+}
+
+#[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum Vm {
     /// Every machine of the cluster.
@@ -92,6 +156,9 @@ pub enum Vm {
         #[arg(long, value_name = "NAME")]
         name: String,
     },
+    /// The machine's disks: see them, give it one more, take one away.
+    #[command(subcommand)]
+    Disk(Disk),
     /// Save the running machine to disk and end it. `start` goes on from where it was.
     Suspend { vm: String },
     /// Stop it at once, as pulling the plug would.
@@ -368,6 +435,33 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let made = run.api.post(&format!("/api/vms/{}/clone", id_of(&found)), Some(json!({ "name": name }))).await?;
             run.out.say(format!("Cloned {} as {}.", called(&found), called(&made)));
             run.out.one(&made, ONE);
+        }
+        Vm::Disk(Disk::List { vm }) => {
+            let found = find(run, &vm).await?;
+            let disks = run.api.get(&format!("/api/vms/{}/disks", id_of(&found))).await?;
+            run.out.rows(&disks, &with_sizes(&disks), DISKS);
+        }
+        Vm::Disk(Disk::Add { vm, size, device, cache }) => {
+            let mut body = Map::new();
+            match (&size, &device) {
+                (Some(size), None) => body.insert("sizeGib".into(), json!(gibibytes(size)?)),
+                (None, Some(device)) => body.insert("device".into(), json!(device)),
+                _ => return Err(Fail::usage("give --size, for a new disk, or --device, for a block device of the node")),
+            };
+            if let Some(cache) = &cache {
+                body.insert("cache".into(), json!(cache));
+            }
+            let found = find(run, &vm).await?;
+            let disks = run.api.post(&format!("/api/vms/{}/disks", id_of(&found)), Some(Value::Object(body))).await?;
+            run.out.say(format!("{} has one more disk. The guest sees it the next time it starts.", called(&found)));
+            run.out.rows(&disks, &with_sizes(&disks), DISKS);
+        }
+        Vm::Disk(Disk::Remove { vm, disk }) => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("Disk {disk} will be taken away from {}. If it was made for the machine, it is deleted with what it holds. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            let disks = run.api.delete(&format!("/api/vms/{}/disks/{disk}", id_of(&found))).await?;
+            run.out.say(format!("Took disk {disk} away from {}.", called(&found)));
+            run.out.rows(&disks, &with_sizes(&disks), DISKS);
         }
         Vm::Suspend { vm } => act(run, &vm, "suspend", "Suspended to disk").await?,
         Vm::Kill { vm } => {

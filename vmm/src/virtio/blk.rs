@@ -3,8 +3,6 @@
 //! Fix: eventfd kick en lugar de busy polling -- elimina el deadlock
 //! con el vCPU que tambien necesita el lock para MMIO writes.
 
-use std::fs::OpenOptions;
-use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use anyhow::{Context, Result};
@@ -12,6 +10,7 @@ use vmm_sys_util::eventfd::EventFd;
 use kvm_ioctls::VmFd;
 use tracing::{info, trace, warn};
 
+use crate::disk::{Aligned, Backing, Spec, MOST_AT_ONCE};
 use crate::kvm::memory::GuestMemory;
 use super::pci::VirtioDeviceState;
 use super::queue::{Descriptor, Virtqueue, VIRTQ_DESC_F_WRITE};
@@ -26,6 +25,7 @@ const VIRTIO_DEV_BLK:      u32 = 2;
 const VIRTIO_VENDOR:       u32 = 0x554D4551;
 const VIRTIO_BLK_F_SEG_MAX: u64 = 1 << 2;
 const VIRTIO_BLK_F_RO:    u64 = 1 << 5;
+const VIRTIO_BLK_F_BLK_SIZE: u64 = 1 << 6;
 const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 const QUEUE_SIZE:          u16 = 128;
 /// Data segments per request: the queue minus the header and status descriptors.
@@ -67,6 +67,8 @@ const REG_QUEUE_USED_HI:  u64 = 0x0A4;
 pub struct BlkState {
     sector_count: u64,
     read_only:    bool,
+    /// The disk's own block, told to the guest when it is not 512 bytes.
+    block:        u32,
     features_sel: u32,
     queue_sel:    u32,
     status:       u32,
@@ -75,9 +77,9 @@ pub struct BlkState {
 }
 
 impl BlkState {
-    pub fn new(sector_count: u64, read_only: bool) -> Self {
+    pub fn new(sector_count: u64, read_only: bool, block: u32) -> Self {
         Self {
-            sector_count, read_only,
+            sector_count, read_only, block,
             features_sel: 0, queue_sel: 0,
             status: 0, irq_status: 0,
             queue: Virtqueue::new(QUEUE_SIZE),
@@ -90,6 +92,9 @@ impl BlkState {
         // its writes to reach stable storage, and we honour it.
         VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_SEG_MAX | VIRTIO_BLK_F_FLUSH
             | if self.read_only { VIRTIO_BLK_F_RO } else { 0 }
+            // Only a disk whose blocks are not 512 bytes says so: every
+            // other machine sees the device it always saw.
+            | if self.block != SECTOR_SIZE as u32 { VIRTIO_BLK_F_BLK_SIZE } else { 0 }
     }
 
     pub fn mmio_read(&self, offset: u64) -> u32 {
@@ -161,6 +166,7 @@ impl VirtioDeviceState for BlkState {
         let mut c = vec![0u8; 64];
         c[0..8].copy_from_slice(&self.sector_count.to_le_bytes());
         c[12..16].copy_from_slice(&SEG_MAX.to_le_bytes()); // seg_max
+        c[20..24].copy_from_slice(&self.block.to_le_bytes()); // blk_size
         c
     }
 }
@@ -171,27 +177,29 @@ pub struct VirtioBlk {
     pub state:  Arc<Mutex<BlkState>>,
     pub irqfd:  EventFd,
     pub kickfd: EventFd,
-    image_path: String,
-    read_only:  bool,
+    disk:       Arc<Backing>,
+    serial:     String,
 }
 
 impl VirtioBlk {
-    pub fn new(image_path: &str, read_only: bool) -> Result<Self> {
-        let meta = std::fs::metadata(image_path)
-            .with_context(|| format!("opening disk: {image_path}"))?;
-        let sector_count = meta.len() / SECTOR_SIZE;
+    /// `serial` is what the guest reads as the disk's identity, unless
+    /// the disk was asked for with one of its own.
+    pub fn new(spec: &Spec, serial: &str) -> Result<Self> {
+        let disk = Backing::open(spec)?;
+        let sector_count = disk.bytes / SECTOR_SIZE;
 
         let irqfd  = EventFd::new(0).context("blk irqfd")?;
         let kickfd = EventFd::new(0).context("blk kickfd")?;
 
-        info!("virtio-blk: {} ({} MiB, {} sectors, ro={})",
-            image_path, meta.len()/(1024*1024), sector_count, read_only);
+        info!("virtio-blk: {} ({} MiB, {}, blocks of {} bytes, {}, ro={})",
+            spec.path, disk.bytes/(1024*1024), if disk.is_device { "a block device" } else { "a file" },
+            disk.block, if disk.direct { "past the node's cache" } else { "through the node's cache" }, disk.read_only);
 
         Ok(Self {
-            state:      Arc::new(Mutex::new(BlkState::new(sector_count, read_only))),
+            state:      Arc::new(Mutex::new(BlkState::new(sector_count, disk.read_only, disk.block))),
             irqfd, kickfd,
-            image_path: image_path.to_string(),
-            read_only,
+            serial:     spec.serial.clone().unwrap_or_else(|| serial.to_string()),
+            disk:       Arc::new(disk),
         })
     }
 
@@ -209,13 +217,13 @@ impl VirtioBlk {
         let state      = Arc::clone(&self.state);
         let irqfd      = self.irqfd.try_clone().context("clone blk irqfd")?;
         let kickfd     = self.kickfd.try_clone().context("clone blk kickfd")?;
-        let image_path = self.image_path.clone();
-        let read_only  = self.read_only;
+        let disk       = Arc::clone(&self.disk);
+        let serial     = self.serial.clone();
 
         thread::Builder::new()
             .name("virtio-blk-dp".into())
             .spawn(move || {
-                if let Err(e) = blk_dataplane(image_path, read_only, state, irqfd, kickfd, mem) {
+                if let Err(e) = blk_dataplane(disk, serial, state, irqfd, kickfd, mem) {
                     warn!("virtio-blk dataplane exited: {e}");
                 }
             })
@@ -227,7 +235,11 @@ impl VirtioBlk {
 /// Carry out one request. `chain` is: header (16 bytes), any number of data
 /// buffers, status (1 byte). Returns the status and how many bytes were
 /// written into the guest's data buffers.
-fn process_request(mem: &GuestMemory, file: &std::fs::File, chain: &[Descriptor], read_only: bool, capacity: u64) -> (u8, u32) {
+///
+/// The data of a request goes to the disk in one read or one write,
+/// through memory of ours: a disk opened past the node's cache takes
+/// whole blocks from aligned memory, and the guest's buffers are neither.
+fn process_request(mem: &GuestMemory, disk: &Backing, chain: &[Descriptor], serial: &str) -> (u8, u32) {
     if chain.len() < 2 {
         return (S_IOERR, 0);
     }
@@ -238,52 +250,60 @@ fn process_request(mem: &GuestMemory, file: &std::fs::File, chain: &[Descriptor]
     let total: u64 = data.iter().map(|d| d.len as u64).sum();
     // Reject anything outside the disk before touching the file: a write
     // past the end would silently grow the image.
-    let in_range = sector.checked_mul(SECTOR_SIZE).and_then(|o| o.checked_add(total)).is_some_and(|end| end <= capacity);
-    let mut offset = sector.wrapping_mul(SECTOR_SIZE);
-    let mut written = 0u32;
+    let in_range = total <= MOST_AT_ONCE
+        && sector.checked_mul(SECTOR_SIZE).and_then(|o| o.checked_add(total)).is_some_and(|end| end <= disk.bytes);
+    let offset = sector.wrapping_mul(SECTOR_SIZE);
 
     match req_type {
         T_IN => {
             if !in_range || data.iter().any(|d| d.flags & VIRTQ_DESC_F_WRITE == 0) {
                 return (S_IOERR, 0);
             }
+            let mut buf = Aligned::new(total as usize);
+            if let Err(e) = disk.read_at(&mut buf, offset) {
+                warn!("blk read err at {offset:#x}: {e}");
+                return (S_IOERR, 0);
+            }
+            let (mut at, mut written) = (0usize, 0u32);
             for d in data {
-                let mut buf = vec![0u8; d.len as usize];
-                if let Err(e) = file.read_exact_at(&mut buf, offset) {
-                    warn!("blk read err at {offset:#x}: {e}");
+                if mem.write_slice(&buf[at..at + d.len as usize], d.addr).is_err() {
                     return (S_IOERR, written);
                 }
-                if mem.write_slice(&buf, d.addr).is_err() {
-                    return (S_IOERR, written);
-                }
-                offset += d.len as u64;
+                at += d.len as usize;
                 written += d.len;
             }
             trace!("blk READ  sector={sector} len={total}");
             (S_OK, written)
         }
         T_OUT => {
-            if read_only || !in_range || data.iter().any(|d| d.flags & VIRTQ_DESC_F_WRITE != 0) {
+            if disk.read_only || !in_range || data.iter().any(|d| d.flags & VIRTQ_DESC_F_WRITE != 0) {
                 return (S_IOERR, 0);
             }
+            let mut buf = Aligned::new(total as usize);
+            let mut at = 0usize;
             for d in data {
-                let Ok(buf) = mem.read_slice(d.addr, d.len as usize) else { return (S_IOERR, 0) };
-                if let Err(e) = file.write_all_at(&buf, offset) {
-                    warn!("blk write err at {offset:#x}: {e}");
+                if mem.read_into(d.addr, &mut buf[at..at + d.len as usize]).is_err() {
                     return (S_IOERR, 0);
                 }
-                offset += d.len as u64;
+                at += d.len as usize;
+            }
+            if let Err(e) = disk.write_at(&buf, offset) {
+                warn!("blk write err at {offset:#x}: {e}");
+                return (S_IOERR, 0);
             }
             trace!("blk WRITE sector={sector} len={total}");
             (S_OK, 0)
         }
-        T_FLUSH => match file.sync_data() {
+        T_FLUSH => match disk.flush() {
             Ok(()) => (S_OK, 0),
             Err(e) => { warn!("blk flush err: {e}"); (S_IOERR, 0) }
         },
         T_GET_ID => match data.first() {
             Some(d) if d.flags & VIRTQ_DESC_F_WRITE != 0 && d.len >= 20 => {
-                let _ = mem.write_slice(b"caiman-blk-0        ", d.addr);
+                let mut id = [b' '; 20];
+                let text = serial.as_bytes();
+                id[..text.len().min(20)].copy_from_slice(&text[..text.len().min(20)]);
+                let _ = mem.write_slice(&id, d.addr);
                 (S_OK, 20)
             }
             _ => (S_IOERR, 0),
@@ -295,21 +315,14 @@ fn process_request(mem: &GuestMemory, file: &std::fs::File, chain: &[Descriptor]
 // ── Block request processing ────────────────────────────────────────────────
 
 fn blk_dataplane(
-    image_path: String,
-    read_only:  bool,
+    disk:       Arc<Backing>,
+    serial:     String,
     state:      Arc<Mutex<BlkState>>,
     irqfd:      EventFd,
     kickfd:     EventFd,
     mem:        Arc<GuestMemory>,
 ) -> Result<()> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(!read_only)
-        .open(&image_path)
-        .with_context(|| format!("blk open {image_path}"))?;
-
-    let capacity = file.metadata().context("blk stat")?.len() / SECTOR_SIZE * SECTOR_SIZE;
-    info!("virtio-blk dataplane running: {image_path}");
+    info!("virtio-blk dataplane running: {}", disk.path());
     let gate = crate::snapshot::gate();
 
     loop {
@@ -342,7 +355,7 @@ fn blk_dataplane(
                 (head, chain)
             };
 
-            let (status, written) = process_request(&mem, &file, &chain, read_only, capacity);
+            let (status, written) = process_request(&mem, &disk, &chain, &serial);
             // The status byte lives in the last descriptor; a chain without
             // room for it is malformed and gets no status at all.
             let used_len = match chain.last() {
@@ -366,15 +379,18 @@ fn blk_dataplane(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::FileExt;
 
     const HDR: u64 = 0x1000;
     const STATUS: u64 = 0x1100;
 
-    fn disk(name: &str, sectors: u64) -> (std::fs::File, std::path::PathBuf) {
+    /// A disk of `sectors`, and the same file to look at behind its back.
+    fn disk(name: &str, sectors: u64) -> (Backing, std::fs::File, std::path::PathBuf) {
         let path = std::env::temp_dir().join(format!("caiman-blk-{}-{name}", std::process::id()));
         let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
         f.set_len(sectors * SECTOR_SIZE).unwrap();
-        (f, path)
+        (Backing::of_file(f.try_clone().unwrap(), sectors * SECTOR_SIZE), f, path)
     }
 
     /// Build a request chain in guest memory: header, the given data buffers, status.
@@ -395,8 +411,7 @@ mod tests {
     #[test]
     fn a_request_may_span_several_buffers() {
         let mem = GuestMemory::alloc(16, false).unwrap();
-        let (file, path) = disk("multi", 64);
-        let cap = 64 * SECTOR_SIZE;
+        let (mut disk, file, path) = disk("multi", 64);
 
         // Write 3 sectors from three scattered guest buffers of different sizes.
         let payload: Vec<u8> = (0..1536u32).map(|i| (i % 251) as u8).collect();
@@ -404,7 +419,7 @@ mod tests {
         mem.write_slice(&payload[512..640], 0x9000).unwrap();
         mem.write_slice(&payload[640..], 0x6000).unwrap();
         let w = request(&mem, T_OUT, 5, &[(0x4000, 512, false), (0x9000, 128, false), (0x6000, 896, false)]);
-        assert_eq!(process_request(&mem, &file, &w, false, cap), (S_OK, 0));
+        assert_eq!(process_request(&mem, &disk, &w, "vol-1"), (S_OK, 0));
 
         let mut on_disk = vec![0u8; 1536];
         file.read_exact_at(&mut on_disk, 5 * SECTOR_SIZE).unwrap();
@@ -412,7 +427,7 @@ mod tests {
 
         // Read them back into two other buffers.
         let r = request(&mem, T_IN, 5, &[(0x2_0000, 1024, true), (0x3_0000, 512, true)]);
-        assert_eq!(process_request(&mem, &file, &r, false, cap), (S_OK, 1536));
+        assert_eq!(process_request(&mem, &disk, &r, "vol-1"), (S_OK, 1536));
         let mut got = mem.read_slice(0x2_0000, 1024).unwrap();
         got.extend(mem.read_slice(0x3_0000, 512).unwrap());
         assert_eq!(got, payload);
@@ -422,40 +437,39 @@ mod tests {
     #[test]
     fn requests_outside_the_disk_are_refused_and_never_grow_it() {
         let mem = GuestMemory::alloc(16, false).unwrap();
-        let (file, path) = disk("range", 8);
-        let cap = 8 * SECTOR_SIZE;
+        let (disk, file, path) = disk("range", 8);
         let w = request(&mem, T_OUT, 7, &[(0x4000, 1024, false)]); // last sector + 1
-        assert_eq!(process_request(&mem, &file, &w, false, cap).0, S_IOERR);
+        assert_eq!(process_request(&mem, &disk, &w, "vol-1").0, S_IOERR);
         let w = request(&mem, T_OUT, u64::MAX / 2, &[(0x4000, 512, false)]);
-        assert_eq!(process_request(&mem, &file, &w, false, cap).0, S_IOERR);
+        assert_eq!(process_request(&mem, &disk, &w, "vol-1").0, S_IOERR);
         let r = request(&mem, T_IN, 8, &[(0x4000, 512, true)]);
-        assert_eq!(process_request(&mem, &file, &r, false, cap).0, S_IOERR);
-        assert_eq!(file.metadata().unwrap().len(), cap);
+        assert_eq!(process_request(&mem, &disk, &r, "vol-1").0, S_IOERR);
+        assert_eq!(file.metadata().unwrap().len(), 8 * SECTOR_SIZE);
         std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn direction_and_read_only_are_enforced() {
         let mem = GuestMemory::alloc(16, false).unwrap();
-        let (file, path) = disk("dir", 8);
-        let cap = 8 * SECTOR_SIZE;
+        let (mut disk, _file, path) = disk("dir", 8);
         // A read into a buffer the device may not write.
         let r = request(&mem, T_IN, 0, &[(0x4000, 512, false)]);
-        assert_eq!(process_request(&mem, &file, &r, false, cap).0, S_IOERR);
+        assert_eq!(process_request(&mem, &disk, &r, "vol-1").0, S_IOERR);
         // A write to a read-only disk.
         let w = request(&mem, T_OUT, 0, &[(0x4000, 512, false)]);
-        assert_eq!(process_request(&mem, &file, &w, true, cap).0, S_IOERR);
+        assert_eq!({ disk.read_only = true; let said = process_request(&mem, &disk, &w, "s"); disk.read_only = false; said }.0, S_IOERR);
         // Flush and identify work, unknown requests are reported as unsupported.
-        assert_eq!(process_request(&mem, &file, &request(&mem, T_FLUSH, 0, &[]), false, cap), (S_OK, 0));
-        assert_eq!(process_request(&mem, &file, &request(&mem, T_GET_ID, 0, &[(0x4000, 20, true)]), false, cap), (S_OK, 20));
-        assert_eq!(mem.read_slice(0x4000, 10).unwrap(), b"caiman-blk");
-        assert_eq!(process_request(&mem, &file, &request(&mem, 11, 0, &[]), false, cap).0, S_UNSUPP);
+        assert_eq!(process_request(&mem, &disk, &request(&mem, T_FLUSH, 0, &[]), "vol-1"), (S_OK, 0));
+        assert_eq!(process_request(&mem, &disk, &request(&mem, T_GET_ID, 0, &[(0x4000, 20, true)]), "vol-1"), (S_OK, 20));
+        // The disk says who it is, padded to the 20 bytes of the answer.
+        assert_eq!(mem.read_slice(0x4000, 20).unwrap(), b"vol-1               ");
+        assert_eq!(process_request(&mem, &disk, &request(&mem, 11, 0, &[]), "vol-1").0, S_UNSUPP);
         std::fs::remove_file(path).ok();
     }
 
     #[test]
     fn advertises_what_it_implements() {
-        let st = BlkState::new(1000, false);
+        let st = BlkState::new(1000, false, 512);
         let f = st.device_features();
         assert_ne!(f & VIRTIO_BLK_F_SEG_MAX, 0);
         assert_ne!(f & VIRTIO_BLK_F_FLUSH, 0);
@@ -464,5 +478,22 @@ mod tests {
         assert_eq!(st.mmio_read(0x100), 1000);
         assert_eq!(st.mmio_read(0x10C), SEG_MAX);
         assert_eq!(st.device_config()[12..16], SEG_MAX.to_le_bytes());
+    }
+
+    #[test]
+    fn a_disk_of_larger_blocks_says_so_and_no_other_does() {
+        assert_eq!(BlkState::new(1000, false, 512).device_features() & VIRTIO_BLK_F_BLK_SIZE, 0);
+        let st = BlkState::new(1000, false, 4096);
+        assert_ne!(st.device_features() & VIRTIO_BLK_F_BLK_SIZE, 0);
+        assert_eq!(st.mmio_read(0x114), 4096);
+    }
+
+    #[test]
+    fn a_request_larger_than_the_monitor_takes_is_refused() {
+        let mem = GuestMemory::alloc(16, false).unwrap();
+        let (disk, _file, path) = disk("big", 8);
+        let w = request(&mem, T_OUT, 0, &[(0x4000, u32::MAX, false)]);
+        assert_eq!(process_request(&mem, &disk, &w, "s").0, S_IOERR);
+        std::fs::remove_file(path).ok();
     }
 }

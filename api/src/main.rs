@@ -31,6 +31,7 @@ mod import;
 mod vm;
 mod node;
 mod demo;
+mod disks;
 mod events;
 mod images;
 mod guard;
@@ -453,6 +454,95 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     ok(s).into_response()
 }
 
+/// `GET /api/vms/:id/disks`: the machine's disks, the one it starts from first.
+async fn list_disks_h(Path(id): Path<String>) -> axum::response::Response {
+    disks_asked(&id, disks::Ask::List).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddDiskRequest {
+    size_gib: Option<u64>,
+    device: Option<String>,
+    cache: Option<String>,
+}
+
+/// `POST /api/vms/:id/disks`: one more disk for a stopped machine, a new
+/// empty one by its size or a block device of its node.
+async fn add_disk_h(Path(id): Path<String>, Json(req): Json<AddDiskRequest>) -> axum::response::Response {
+    disks_asked(&id, disks::Ask::Add { size_gib: req.size_gib, device: req.device, cache: req.cache }).await
+}
+
+/// `DELETE /api/vms/:id/disks/:disk`: take a disk away from a stopped
+/// machine. A file made for it is deleted; a device of the node is not touched.
+async fn remove_disk_h(Path((id, disk)): Path<(String, String)>) -> axum::response::Response {
+    disks_asked(&id, disks::Ask::Remove { disk }).await
+}
+
+async fn disks_asked(id: &str, ask: disks::Ask) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(id, "disks", serde_json::to_value(&ask).ok()).await {
+        return answer;
+    }
+    disks_here(id, ask).await
+}
+
+async fn vm_disks_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(ask): Json<disks::Ask>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    disks_here(&id, ask).await
+}
+
+async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
+    let mut s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if matches!(ask, disks::Ask::List) {
+        return ok(disks::list(&s)).into_response();
+    }
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    if s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Disks are given and taken away with the machine stopped", s.name)).into());
+    }
+    if vm::runner::is_suspended(id) {
+        return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was with other disks: start it and shut it down first", s.name)).into());
+    }
+    let done = match ask {
+        disks::Ask::Add { size_gib, device, cache } => {
+            let others = VmState::list_all();
+            disks::add(&mut s, size_gib, device, cache, &others).map(|d| (d, true))
+        }
+        disks::Ask::Remove { disk } => disks::remove(&mut s, &disk).map(|d| (d, false)),
+        disks::Ask::List => unreachable!("answered above"),
+    };
+    let (disk, added) = match done {
+        Ok(done) => done,
+        Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+    };
+    if let Err(e) = s.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    if let Err(e) = registry::redefined(&s).await {
+        return refused(e.context("changed on this node, but the cluster's record still has the disks as they were"));
+    }
+    let what = match (&disk.size_gib, disk.device) {
+        (_, true) => format!("the device {}", disk.path),
+        (Some(gib), _) => format!("a new one of {gib} GiB"),
+        _ => disk.path.clone(),
+    };
+    events::note(events::Level::Info, Some((id, &s.name)), if added {
+        format!("Given a disk, {}: {what}.", disk.id)
+    } else if disk.device {
+        format!("Disk {} taken away: {what}, which was left as it is.", disk.id)
+    } else {
+        format!("Disk {} taken away and deleted.", disk.id)
+    });
+    ok(disks::list(&s)).into_response()
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct CloneRequest {
     /// The name of the new machine.
@@ -493,6 +583,9 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     let Some(disk) = s.disk_path.clone() else {
         return refused(registry::Refusal::NotNow(format!("{} has no disk of its own to copy", s.name)).into());
     };
+    if !s.disks.is_empty() {
+        return refused(registry::Refusal::NotNow(format!("{} has {} disks, and a clone copies only the first for now: it would be a different machine", s.name, s.disks.len() + 1)).into());
+    }
     let request = CreateVmRequest {
         node: None,
         storage: Some(if s.storage.as_deref() == Some("shared") { "shared" } else { "local" }.into()),
@@ -1033,6 +1126,8 @@ async fn main() {
             .route("/api/vms/:id/pause",              post(pause_vm_h))
             .route("/api/vms/:id/continue",           post(continue_vm_h))
             .route("/api/vms/:id/clone",              post(clone_vm_h))
+            .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
+            .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/suspend",            post(suspend_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/move",               post(move_vm_h))
@@ -1090,6 +1185,7 @@ async fn main() {
             .route("/cluster/vms/:id/landed", post(vm_landed_for_peers))
             .route("/cluster/vms/:id/here", get(vm_here_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
+            .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 
         // The members' own port serves what members ask of each other and

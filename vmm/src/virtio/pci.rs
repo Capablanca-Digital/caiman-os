@@ -312,7 +312,7 @@ mod tests {
     const STATUS_FEATURES_OK: u8 = 8;
 
     fn bus_with_blk() -> (PciHostBridge, Arc<Mutex<BlkState>>, EventFd, u8) {
-        let state = Arc::new(Mutex::new(BlkState::new(8_388_608, false)));
+        let state = Arc::new(Mutex::new(BlkState::new(8_388_608, false, 512)));
         let kick = EventFd::new(0).unwrap();
         let dev = VirtioPciDevice::new(state.clone(), (0x01, 0x00), Some(kick.try_clone().unwrap()));
         let mut pci = PciHostBridge::new(crate::device::pci::HOST_BRIDGE_I440FX);

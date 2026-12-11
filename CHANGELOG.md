@@ -88,6 +88,27 @@ What follows is on `main` and in no ISO yet.
   every machine has one Actions menu. What cannot be done yet (moving a
   running machine, snapshots) is in the menu and says so.
 
+### More than one disk
+
+- A stopped machine can be given more disks, up to eight
+  (`caimanos vm disk add NAME --size 20G`): each a new empty file
+  beside its first disk, on the node or on the shared store. A machine
+  of the shared store keeps moving and being recovered with all of them.
+- A disk can be a block device of the node, such as an LVM volume
+  (`--device /dev/vg0/data`). The device must not be in use on the node,
+  it is never created or deleted, and the machine stays on that node.
+- Each disk is read and written through the node's cache or past it
+  (`--cache host|direct`). A device is opened past it unless told
+  otherwise; a file as before.
+- The guest finds an added disk by name (`/dev/disk/by-id/virtio-disk-1`).
+  Disks are added behind the devices a machine already had, so nothing
+  it had changes place.
+- In the monitor: `--disk` can be repeated and takes options, a request
+  goes to the disk in one read or one write, and a disk whose blocks are
+  not 512 bytes says so to the guest.
+- Not yet: adding a disk to a running machine, cloning a machine of
+  several disks, and giving disks from Havana, which lists them.
+
 ### Where machines go
 
 - A machine made without naming a node goes to the node that is left

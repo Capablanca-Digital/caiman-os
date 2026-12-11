@@ -32,6 +32,22 @@ impl std::fmt::Display for VmStatus {
     }
 }
 
+/// A disk of a machine beyond the one it starts from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraDisk {
+    /// "disk-1", "disk-2"...: also the serial the guest finds it by.
+    pub id: String,
+    pub path: String,
+    pub size_gib: Option<u64>,
+    /// A block device of the node, which is never made or deleted here.
+    #[serde(default)]
+    pub device: bool,
+    /// "host" or "direct"; as the kind of disk has it when absent.
+    #[serde(default)]
+    pub cache: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmState {
@@ -63,6 +79,9 @@ pub struct VmState {
     #[serde(default)]
     pub fault:           Option<String>,
     pub volumes:         Vec<String>,
+    /// Its disks beyond the first, in the order the guest was given them.
+    #[serde(default)]
+    pub disks:           Vec<ExtraDisk>,
 
     // Network
     pub ip:              Option<String>,
@@ -340,5 +359,22 @@ mod copy_tests {
         assert!(refused.to_string().contains("in use"), "{refused}");
         assert!(!dir.join("other").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// For tests elsewhere: a machine with nothing in it but what must be there.
+#[cfg(test)]
+pub mod tests_support {
+    pub fn minimal(name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": format!("vm-{name}"), "uuid": "u", "name": name, "status": "SHUT_OFF", "pid": null,
+            "powerState": "Shutdown", "taskState": null, "cpus": 1, "memMib": 512, "flavor": null,
+            "baseImage": null, "diskPath": null, "diskSizeGib": null, "volumes": [],
+            "ip": null, "mac": "02:00:00:00:00:01", "uplink": "eth0", "tap": null, "netMode": null, "vlan": null,
+            "nodeName": "n", "hypervisor": "caiman", "zone": "z", "autostart": false, "nestedVirt": false,
+            "pty": null, "consoleLog": null, "kernel": "/k", "initrd": null, "firmware": null,
+            "diskBus": null, "netModel": null, "labels": {}, "projectId": null, "userId": null, "securityGroups": [],
+            "createdAt": "2026-12-11T00:00:00Z", "startedAt": null, "launchedAt": null, "terminatedAt": null
+        })
     }
 }

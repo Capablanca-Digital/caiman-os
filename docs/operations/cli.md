@@ -181,6 +181,31 @@ paused machine is only in memory: it is lost if its node is.
 The clone starts as any new machine does, with a new address and a new
 identity for cloud-init.
 
+**More disks for a stopped machine.**
+
+    caimanos vm disk list web-2
+    caimanos vm disk add web-2 --size 20G            # a new empty disk
+    caimanos vm disk add db-1 --device /dev/vg0/db1  # a block device of its node
+    caimanos vm disk remove web-2 disk-1
+
+A machine has up to eight disks. A disk made with `--size` is a file
+beside the machine's first disk, on the node or on the shared store,
+wherever the machine is, and it is deleted when it is taken away or the
+machine is deleted. A device is something you made on the node, an LVM
+volume for instance: it is never created or deleted for you, it must
+not be in use on the node, and only a machine whose first disk is on
+the node takes one, because the machine cannot leave the node after.
+
+Inside the guest each added disk is found by its name, whatever order
+the system lists them in: `/dev/disk/by-id/virtio-disk-1`.
+
+`--cache direct` reads and writes past the node's memory, `--cache
+host` through it. A device is direct and a file goes through the cache
+unless you say otherwise. Through the cache, what the guest has written
+and not yet asked to be put on disk is in the node's memory.
+
+A machine with more than one disk cannot be cloned yet.
+
 `kill` and `delete` ask you to type the machine's name. `--yes` skips the
 question.
 
