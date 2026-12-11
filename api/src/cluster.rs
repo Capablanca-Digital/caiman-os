@@ -413,6 +413,10 @@ pub async fn members() -> Json<Value> {
             if let (Some(fields), Value::Object(seen)) = (member.as_object_mut(), crate::guard::about(&cluster, id).await) {
                 fields.extend(seen);
             }
+            // Whether it is being emptied, or was, and how that stands.
+            if let (Some(fields), Some(how)) = (member.as_object_mut(), crate::drain::of(&cluster, id).await) {
+                fields.insert("drain".into(), json!(how));
+            }
         }
     }
     Json(json!({ "clustered": true, "status": status }))

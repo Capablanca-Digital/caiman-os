@@ -25,6 +25,7 @@ mod address;
 mod auth;
 mod cluster;
 mod dhcp;
+mod drain;
 mod import;
 mod vm;
 mod node;
@@ -1019,6 +1020,9 @@ async fn main() {
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
+            .route("/api/nodes/:node/drain",          get(drain::status).post(drain::drain))
+            .route("/api/nodes/:node/drain/stop",     post(drain::stop))
+            .route("/api/nodes/:node/resume",         post(drain::resume))
             .route("/api/cluster",                    get(get_cluster_real))
             .route("/api/cluster/members",            get(cluster::members))
             .route("/api/cluster/storage",            get(shared::status))
@@ -1053,6 +1057,7 @@ async fn main() {
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
+            .route("/cluster/drain/:action", post(drain::for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
             .route("/cluster/fit", get(fit_for_peers))
             .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))

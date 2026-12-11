@@ -36,6 +36,23 @@ pub enum Node {
     List,
     /// One node, by name or address.
     Show { node: String },
+    /// Empty a node: its machines go to the others while they run, and
+    /// nothing new is put on it. For updating it or switching it off.
+    Drain {
+        node: String,
+        /// Say how the emptying stands, and change nothing.
+        #[arg(long, conflicts_with = "stop")]
+        status: bool,
+        /// Move nothing more after the machine being moved now. The
+        /// node stays out of service.
+        #[arg(long)]
+        stop: bool,
+        /// Come back at once instead of when the node is empty.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Put an emptied node back in service. No machine is brought back.
+    Resume { node: String },
 }
 
 #[derive(Subcommand)]
@@ -252,7 +269,57 @@ fn show_token(run: &mut Run, answer: &Value) {
     }
 }
 
+fn say_how_it_stands(run: &mut Run, node: &str, how: &Value) {
+    let state = how["state"].as_str().unwrap_or("?");
+    if state == "in service" {
+        run.out.say(format!("{node} is in service."));
+        return;
+    }
+    let mut line = format!("{node}: {state}; {} of {} machines went to other nodes", how["moved"], how["total"]);
+    if let Some(now) = how["now"].as_str() {
+        line.push_str(&format!("; moving {now}"));
+    }
+    run.out.say(line);
+    for stays in how["stays"].as_array().into_iter().flatten() {
+        run.out.say(format!("  stays: {} ({})", stays["name"].as_str().unwrap_or("?"), stays["why"].as_str().unwrap_or("?")));
+    }
+}
+
 pub async fn node(run: &mut Run, command: Node) -> Done {
+    match &command {
+        Node::Drain { node, status, stop, no_wait } => {
+            if *stop {
+                run.api.post(&format!("/api/nodes/{node}/drain/stop"), None).await?;
+                run.out.say(format!("{node} moves nothing more after the machine it is moving. It stays out of service (caimanos node resume {node})."));
+                return Ok(());
+            }
+            if !*status {
+                let plan = run.api.post(&format!("/api/nodes/{node}/drain"), None).await?;
+                run.out.say(format!("Emptying {node}: {} of its {} machines are to go to other nodes; {} stay.", plan["toMove"], plan["machines"], plan["stay"]));
+            }
+            let mut how = run.api.get(&format!("/api/nodes/{node}/drain")).await?;
+            // Asked of another node than the one being emptied, the answer
+            // can be a moment behind: begun is not "in service".
+            let mut early = 0;
+            while !*status && !*no_wait && (how["state"] == json!("draining") || (how["state"] == json!("in service") && early < 5)) {
+                early += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                how = run.api.get(&format!("/api/nodes/{node}/drain")).await?;
+            }
+            if run.out.format == Format::Table {
+                say_how_it_stands(run, node, &how);
+            } else {
+                run.out.whatever(&how);
+            }
+            return Ok(());
+        }
+        Node::Resume { node } => {
+            run.api.post(&format!("/api/nodes/{node}/resume"), None).await?;
+            run.out.say(format!("{node} is back in service. No machine was brought back to it."));
+            return Ok(());
+        }
+        _ => {}
+    }
     let all = run.api.get("/api/nodes").await?;
     let mut rows = all.as_array().cloned().unwrap_or_default();
     if run.out.format == Format::Table && rows.iter().any(|n| n["addr"].is_null() && n["address"].is_null()) {
@@ -277,6 +344,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
+        Node::Drain { .. } | Node::Resume { .. } => {}
     }
     Ok(())
 }

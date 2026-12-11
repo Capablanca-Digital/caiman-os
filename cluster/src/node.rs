@@ -667,6 +667,19 @@ impl Cluster {
     }
 
     /// Take the node `id` out of the cluster.
+    /// If this node leads the cluster, hand that to another member that
+    /// answers. Nothing to do, and no error, if it does not lead.
+    pub async fn lead_no_more(&self) -> Result<()> {
+        let status = self.status();
+        if status.leader != Some(self.inner.id) {
+            return Ok(());
+        }
+        let Some(to) = status.members.iter().find(|m| m.id != self.inner.id && m.responding == Some(true)).map(|m| m.id) else {
+            bail!("no other member answers to take the lead");
+        };
+        self.inner.raft.trigger().transfer_leader(to).await.map_err(|e| anyhow::anyhow!("handing the lead to node {to}: {e}"))
+    }
+
     pub async fn remove_member(&self, id: NodeId) -> Result<()> {
         let before: BTreeSet<NodeId> = self.inner.raft.voter_ids().collect();
         let voters: BTreeSet<NodeId> = before.iter().copied().filter(|v| *v != id).collect();

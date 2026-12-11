@@ -102,6 +102,12 @@ What follows is on `main` and in no ISO yet.
   node has is made on that node.
 - `GET /api/cluster/placement` shows what each node has, what its
   machines were given and what is left.
+- A node can be emptied (`caimanos node drain NODE`): its machines on
+  the shared store go to the other nodes while they run, one after
+  another, each where there is most room, and nothing new is put on
+  it. What cannot go stays and is said: a machine whose disk is on the
+  node, one suspended there, one that fits nowhere else. The node stays
+  out, through restarts, until `caimanos node resume NODE`.
 
 ### Cluster and high availability
 

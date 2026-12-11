@@ -466,7 +466,7 @@ pub async fn exited(id: &str, ended_well: bool) {
 // ---- passing a request on to the member it is for --------------------------------
 
 /// Send a request to another member and hand back its answer as it came.
-async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Response {
+pub(crate) async fn relay(addr: &str, method: reqwest::Method, path: &str, body: Option<Value>) -> Response {
     let (http, addr) = crate::cluster::to(addr).await;
     let mut request = http
         .request(method, format!("{addr}{path}"))
@@ -558,6 +558,57 @@ pub async fn pass_create_on(node: Option<&str>, request: Value) -> Result<Option
     }
 }
 
+/// The member a person means by `name`: the name it gave itself, its
+/// address, the host in its address, or its number.
+pub async fn member_called(cluster: &Cluster, name: &str) -> Result<(u64, String)> {
+    let members = cluster.status().members;
+    let mut known = Vec::new();
+    for m in &members {
+        let called = node_name(cluster, m.id).await;
+        let without_scheme = m.addr.split_once("://").map(|(_, rest)| rest).unwrap_or(&m.addr);
+        if called == name || m.addr == name || without_scheme == name || host_of(&m.addr) == name || m.id.to_string() == name {
+            return Ok((m.id, m.addr.clone()));
+        }
+        known.push(called);
+    }
+    Err(Refusal::Invalid(format!("no node called {name} in this cluster; there are {}", known.join(", "))).into())
+}
+
+/// Where a machine of this node should go when the node is emptied: the
+/// address of the node the others are left best off with, or why none.
+pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Result<String, String> {
+    let me = cluster.id();
+    let members = cluster.status().members;
+    let mut able = Vec::new();
+    for m in &members {
+        if m.id != me && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
+            able.push(m.id);
+        }
+    }
+    if let Some(network) = match &r.network {
+        Some(name) => crate::networks::find(name).await,
+        None => None,
+    } {
+        let carry = crate::networks::carriers(cluster, &network).await;
+        able.retain(|id| carry.contains(id));
+    }
+    let all = stored(cluster).await;
+    let (capacity, load) = picture(cluster, &all).await;
+    let wanted = Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, ..Default::default() };
+    // A machine that is off takes no room where it goes, until it is started.
+    let wanted = if r.desired == Desired::Running { wanted } else { Wanted { vcpus: 0, mem_mib: 0, ..wanted } };
+    match crate::placement::place(&wanted, &able, &capacity, &load, &Limits::default(), false) {
+        Ok(chosen) => members.iter().find(|m| m.id == chosen.node).map(|m| m.addr.clone()).ok_or_else(|| "the node chosen left the cluster meanwhile".to_string()),
+        Err(why_not) => {
+            let mut names = BTreeMap::new();
+            for (node, _) in &why_not {
+                names.insert(*node, node_name(cluster, *node).await);
+            }
+            Err(format!("no other node has room for it ({})", crate::placement::said(&why_not, |id| names.get(&id).cloned().unwrap_or_else(|| id.to_string()))))
+        }
+    }
+}
+
 /// A create this node decided another member should do.
 pub async fn pass_create_to(addr: &str, request: Value) -> Response {
     relay(addr, reqwest::Method::POST, "/cluster/vms", Some(request)).await
@@ -595,7 +646,7 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
     let members = cluster.status().members;
     let mut able = Vec::new();
     for m in &members {
-        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(&cluster, m.id).await {
+        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(&cluster, m.id).await && !crate::drain::is_out(&cluster, m.id).await {
             able.push(m.id);
         }
     }
@@ -1563,7 +1614,8 @@ async fn take_over(cluster: &Cluster) {
         // Who is responding is the leader's to know; another member can
         // only vouch for itself.
         let here = m.id == me || (leading && m.responding == Some(true));
-        if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await {
+        // Nor is anything put on a node that is being emptied.
+        if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
             able.push(m.id);
         }
     }

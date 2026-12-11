@@ -447,6 +447,7 @@ pub async fn run() {
                 let _ = cluster.write(Command::Delete { key: maintenance_key(cluster.id()) }).await;
                 crate::events::note(crate::events::Level::Info, None, "Its API is running again. The node is out of maintenance.");
             }
+            crate::drain::after_a_restart(&cluster).await;
             back = true;
         }
 

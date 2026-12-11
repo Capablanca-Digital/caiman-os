@@ -232,6 +232,28 @@ seconds of each other. If one of these fails the command says which and
 the machine is left alone. If the move fails later, the machine goes on
 where it was.
 
+**Empty a node** before updating it or switching it off:
+
+    caimanos node drain nodo-2             # move its machines away, and wait
+    caimanos node drain nodo-2 --status    # how it stands
+    caimanos node drain nodo-2 --stop      # move nothing more
+    caimanos node resume nodo-2            # back in service
+
+Its machines on the shared store go to the other nodes while they run,
+one after another, each to the node left with most room. Machines that
+are off change hands at once. From the first moment nothing new is put
+on the node: not a machine that is made, not one of a node that is lost.
+
+What cannot go stays, and the command says which and why: a machine
+whose disk is on the node, one suspended to the node's disk, one that
+fits on no other node. The emptying runs on the node itself and goes on
+if the command is interrupted. If that node's API is restarted in the
+middle, the node stays out and the emptying does not go on by itself:
+ask again.
+
+An emptied node stays out, through restarts, until it is resumed.
+Resuming brings no machine back.
+
 **See what it is doing.**
 
     caimanos vm log web-1 -n 50     # the last 50 lines of its console
