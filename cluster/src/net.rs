@@ -1,6 +1,6 @@
 //! How nodes talk to each other: JSON over HTTP, served by each node's API.
 //!
-//! Three calls, one per message of the consensus protocol. The paths are
+//! Four calls, one per message of the consensus protocol. The paths are
 //! under `/cluster/raft/`; whoever embeds this must only let cluster members
 //! reach them.
 
@@ -16,7 +16,8 @@ use openraft::alias::{SnapshotMetaOf, SnapshotOf, VoteOf};
 use openraft::error::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::{RPCOption, RaftNetworkFactory, RaftNetworkV2};
 use openraft::raft::{
-    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendResult, VoteRequest, VoteResponse,
+    AppendEntriesRequest, AppendResult, SnapshotResponse, StreamAppendResult, TransferLeaderRequest, TransferLeaderResponse, VoteRequest,
+    VoteResponse,
 };
 use openraft::{BasicNode, OptionalSend};
 use serde::de::DeserializeOwned;
@@ -133,6 +134,17 @@ impl RaftNetworkV2<TypeConfig> for Peer {
         Ok(self.call("vote", &rpc, &option).await?)
     }
 
+    /// The leader asking another member to take the lead. Without this
+    /// the library's answer is that it cannot be done, and a leader that
+    /// wants to step aside stays where it is.
+    async fn transfer_leader(
+        &mut self,
+        rpc: TransferLeaderRequest<TypeConfig>,
+        option: RPCOption,
+    ) -> Result<TransferLeaderResponse<TypeConfig>, RPCError<TypeConfig>> {
+        Ok(self.call("transfer", &rpc, &option).await?)
+    }
+
     async fn full_snapshot(
         &mut self,
         vote: VoteOf<TypeConfig>,
@@ -169,6 +181,13 @@ async fn vote(
     Ok(Json(raft.vote(rpc).await.map_err(failure)?))
 }
 
+async fn transfer(
+    State(raft): State<Arc<Raft>>,
+    Json(rpc): Json<TransferLeaderRequest<TypeConfig>>,
+) -> Result<Json<TransferLeaderResponse<TypeConfig>>, Failure> {
+    Ok(Json(raft.handle_transfer_leader(rpc).await.map_err(failure)?))
+}
+
 async fn snapshot(
     State(raft): State<Arc<Raft>>,
     Json(message): Json<SnapshotMessage>,
@@ -183,6 +202,7 @@ pub fn peer_routes(raft: Arc<Raft>) -> Router {
     Router::new()
         .route("/cluster/raft/append", post(append))
         .route("/cluster/raft/vote", post(vote))
+        .route("/cluster/raft/transfer", post(transfer))
         .route("/cluster/raft/snapshot", post(snapshot))
         .with_state(raft)
 }
