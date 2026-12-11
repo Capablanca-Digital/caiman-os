@@ -26,7 +26,7 @@ export default function Login({ onLogin, notice = '' }) {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Login failed')
       const cluster = addCluster({
-        name:  'caiman-bare-01',
+        name:  window.location.hostname,
         url:   API_URL,
         token: data.token,
         color: 'var(--green)',

@@ -26,6 +26,59 @@ export function addCluster({ name, url, token, color }) {
   saveClusters([...clusters, entry]);
   return entry;
 }
+export function updateCluster(id, patch) {
+  saveClusters(loadClusters().map(c => c.id === id ? { ...c, ...patch } : c));
+}
+// A cluster whose token is no longer taken stays in the list, marked:
+// the others go on, and this one asks to sign in again.
+export function markExpired(id) { updateCluster(id, { token: '', expired: true }); }
+
+// Sign in to a cluster as a person does: its address, a user and a
+// password. What comes back is a token; the password is kept nowhere.
+export async function signIn({ url, username, password }) {
+  const at = url.trim().replace(/\/+$/, '');
+  let res;
+  try {
+    res = await fetch(`${at}/auth/token`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }), signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    // A page opened over https may not talk to an address over http, and
+    // the browser does not say that is why.
+    const mixed = window.location.protocol === 'https:' && at.startsWith('http://');
+    throw new Error(mixed
+      ? 'This page was opened over https and that address is http: the browser will not let one talk to the other. Open the console over http, or give an https address.'
+      : `Nothing answers at ${at}. Check the address and that this computer reaches it.`);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'That user and password are not taken there.' : (data.error || `It answered ${res.status}.`));
+  if (!data.token) throw new Error('It answered, and gave no token: is that a Caimanos node?');
+  return { url: at, token: data.token };
+}
+
+// One request to one cluster, whichever is the active one.
+export async function fetchFrom(cluster, path, options = {}) {
+  if (!cluster?.token) return { ok: false, status: 401, data: null };
+  try {
+    const res = await fetch(`${cluster.url}${path}`, {
+      ...options,
+      headers: { Authorization: `Bearer ${cluster.token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } catch { return { ok: false, status: 0, data: null }; }
+}
+
+// Whether the console shows one cluster or all of them at once.
+const SCOPE_KEY = 'caiman_scope';
+export function getScope() { return localStorage.getItem(SCOPE_KEY) === 'all' && loadClusters().length > 1 ? 'all' : 'one'; }
+export function setScope(scope) {
+  localStorage.setItem(SCOPE_KEY, scope);
+  window.dispatchEvent(new CustomEvent('caiman:cluster-changed'));
+}
+
 export function removeCluster(id) {
   saveClusters(loadClusters().filter(c => c.id !== id));
   if (getActiveClusterId() === id) setActiveCluster(null);
@@ -36,7 +89,21 @@ export function removeCluster(id) {
 export function signOut(expired = false) {
   const id = getActiveClusterId();
   if (!id) return;
+  // With other clusters signed in to, one that stops taking its token
+  // does not end the session: it is marked, and the rest are shown.
+  const others = loadClusters().filter(c => c.id !== id && c.token);
+  if (expired && others.length) {
+    markExpired(id);
+    setActiveCluster(others[0].id);
+    setScope('all');
+    return;
+  }
   removeCluster(id);
+  if (others.length) {
+    setActiveCluster(others[0].id);
+    window.dispatchEvent(new CustomEvent('caiman:cluster-changed'));
+    return;
+  }
   window.dispatchEvent(new CustomEvent('caiman:signed-out', { detail: { expired } }));
 }
 export function getActiveClusterId() { return localStorage.getItem(ACTIVE_KEY); }

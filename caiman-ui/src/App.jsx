@@ -8,9 +8,9 @@ import Activity from './views/Activity.jsx'
 import Networks from './views/Networks.jsx'
 import Balance from './views/Balance.jsx'
 import Import from './views/Import.jsx'
-import ClusterView from './views/ClusterView.jsx'
+import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
 import Planned, { PLANNED } from './views/Planned.jsx'
-import ClusterSidebarList from './components/clusters/ClusterSidebarList.jsx'
+import ClusterPanel from './components/clusters/ClusterPanel.jsx'
 import { getActiveCluster, decodeTokenInfo, signOut } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
 import Login from './views/Login.jsx'
@@ -48,10 +48,13 @@ const K = {
 
 function currentTheme() { return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'night' }
 
-const VIEWS = { cluster: ClusterView, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, drs: Balance, topo: Topology }
+// With every cluster on screen at once: what can be shown together is,
+// and what is set up cluster by cluster asks which.
+const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
+const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, drs: Balance, topo: Topology }
 
 function Layout() {
-  const { view, setView, toast, vms, nodes, alerts, isLive, unreachable } = useApp()
+  const { view, setView, toast, vms, nodes, alerts, isLive, unreachable, scope, everywhere } = useApp()
   const [menuOpen, setMenuOpen] = useState(false)
   const [theme, setTheme] = useState(currentTheme)
   const switchTheme = () => {
@@ -60,8 +63,11 @@ function Layout() {
     try { localStorage.setItem('caiman_theme', next) } catch {}
     setTheme(next)
   }
-  const ActiveView = VIEWS[view] || (PLANNED[view] ? () => <Planned id={view} /> : Dashboard)
   const current = NAV.find(n => n.id === view)
+  const wide = scope === 'all'
+  const ActiveView = wide
+    ? (EVERYWHERE[view] || (PLANNED[view] ? () => <Planned id={view} /> : () => <PickOne title={current?.label || 'Overview'} view={view} />))
+    : (VIEWS[view] || (PLANNED[view] ? () => <Planned id={view} /> : Dashboard))
   const running = vms.filter(v => v.status === 'RUNNING').length
   const cluster = getActiveCluster()
   const who = decodeTokenInfo(cluster?.token || '') || {}
@@ -89,8 +95,8 @@ function Layout() {
             <div key={group}>
               {group === 'compute' && (
                 <div className="sh-clusters">
-                  <h4>Nodes you are signed in to</h4>
-                  <ClusterSidebarList onSelect={() => go('cluster')} />
+                  <h4>Clusters</h4>
+                  <ClusterPanel onChoose={() => setMenuOpen(false)} />
                 </div>
               )}
               {GROUPS[group] && <h4>{GROUPS[group]}</h4>}
@@ -109,9 +115,9 @@ function Layout() {
 
         <div className="sh-foot">
           <p className={unreachable ? 'bad' : ''}>
-            <i />{unreachable ? 'Reconnecting' : nodes.length ? `${nodes[0].name}${nodes.length > 1 ? ` +${nodes.length - 1}` : ''}` : 'Connecting'}
+            <i />{wide ? `${everywhere.length} clusters` : unreachable ? 'Reconnecting' : nodes.length ? `${cluster?.name || nodes[0].name}, ${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}` : 'Connecting'}
           </p>
-          <small>{running} of {vms.length} VMs running</small>
+          <small>{wide ? `${everywhere.reduce((a, e) => a + e.vms.filter(v => v.status === 'RUNNING').length, 0)} of ${everywhere.reduce((a, e) => a + e.vms.length, 0)} VMs running` : `${running} of ${vms.length} VMs running`}</small>
           <small>Console {pkg.version}</small>
         </div>
       </aside>
@@ -125,7 +131,7 @@ function Layout() {
             <strong>Havana</strong>
             <span>Infrastructure Command Center</span>
           </div>
-          <span className="sh-where">{current?.label || 'Overview'}</span>
+          <span className="sh-where">{wide ? 'All clusters' : cluster?.name}{' / '}{current?.label || 'Overview'}</span>
           <button className="sh-theme" onClick={switchTheme} aria-label={theme === 'night' ? 'Switch to the light theme' : 'Switch to the night theme'}>
             {theme === 'night' ? (
               <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>
@@ -145,7 +151,7 @@ function Layout() {
         </div>
 
         <div className="sh-view">
-          <ActiveView />
+          <ActiveView key={wide ? "all" : cluster?.id} />
         </div>
       </main>
 
