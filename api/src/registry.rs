@@ -90,6 +90,17 @@ pub struct VmRecord {
     /// told by where its monitor is (see `settle`).
     #[serde(default)]
     pub moving_to: Option<u64>,
+    /// A group whose machines are kept on different nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<String>,
+    /// The only members it may be on, if it is tied to some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_on: Option<Vec<u64>>,
+}
+
+/// What placement needs to know of a machine in the record.
+fn to_place(r: &VmRecord) -> Wanted<'_> {
+    Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.as_deref(), only_on: r.only_on.as_deref() }
 }
 
 /// A machine's description with what belongs to the moment taken out.
@@ -139,6 +150,8 @@ impl VmRecord {
             definition: Some(definition_of(state)),
             taken_from: None,
             moving_to: None,
+            apart: None,
+            only_on: None,
         }
     }
 }
@@ -594,10 +607,10 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
     }
     let all = stored(cluster).await;
     let (capacity, load) = picture(cluster, &all).await;
-    let wanted = Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, ..Default::default() };
+    let wanted = to_place(r);
     // A machine that is off takes no room where it goes, until it is started.
     let wanted = if r.desired == Desired::Running { wanted } else { Wanted { vcpus: 0, mem_mib: 0, ..wanted } };
-    match crate::placement::place(&wanted, &able, &capacity, &load, &Limits::default(), false) {
+    match crate::placement::place(&wanted, &able, &capacity, &load, &crate::drs::limits(cluster).await, false) {
         Ok(chosen) => members.iter().find(|m| m.id == chosen.node).map(|m| m.addr.clone()).ok_or_else(|| "the node chosen left the cluster meanwhile".to_string()),
         Err(why_not) => {
             let mut names = BTreeMap::new();
@@ -607,6 +620,110 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
             Err(format!("no other node has room for it ({})", crate::placement::said(&why_not, |id| names.get(&id).cloned().unwrap_or_else(|| id.to_string()))))
         }
     }
+}
+
+/// What there is to even out: the machines that could be moved, the
+/// nodes that take machines, and what each has and holds.
+pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
+    let me = cluster.id();
+    let members = cluster.status().members;
+    let (mut able, mut names, mut addrs) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
+    for m in &members {
+        names.insert(m.id, node_name(cluster, m.id).await);
+        addrs.insert(m.id, m.addr.clone());
+        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
+            able.push(m.id);
+        }
+    }
+    let all = stored(cluster).await;
+    let (capacity, load) = picture(cluster, &all).await;
+    let (mut machines, mut machine_names) = (Vec::new(), BTreeMap::new());
+    for (_, r) in &all {
+        // What can be moved without stopping: on the shared store,
+        // running, and not on its way somewhere already.
+        if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
+            continue;
+        }
+        // Only where its network is, and only where it was tied to.
+        let mut only_on = r.only_on.clone();
+        if let Some(network) = match &r.network {
+            Some(name) => crate::networks::find(name).await,
+            None => None,
+        } {
+            let carry = crate::networks::carriers(cluster, &network).await;
+            only_on = Some(only_on.map_or_else(|| carry.iter().copied().collect(), |tied| tied.into_iter().filter(|id| carry.contains(id)).collect()));
+        }
+        machine_names.insert(r.id.clone(), r.name.clone());
+        machines.push(crate::placement::Movable { id: r.id.clone(), on: r.owner, vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.clone(), only_on });
+    }
+    crate::drs::Picture { machines, machine_names, names, addrs, able, capacity, load }
+}
+
+/// Move a machine to the member at `to`, asked of any node: its owner
+/// is the one that does it.
+pub async fn move_wherever_it_is(cluster: &Cluster, id: &str, to: &str) -> Result<()> {
+    let r = record(cluster, id).await.context("the machine is no longer in the record")?;
+    if r.owner == cluster.id() {
+        return move_away(id, to, &HowToMove::default()).await.map(|_| ());
+    }
+    let owner = cluster.status().members.into_iter().find(|m| m.id == r.owner).map(|m| m.addr).context("the node that has the machine is no longer a member")?;
+    let answer = relay(&owner, reqwest::Method::POST, &format!("/cluster/vms/{id}/move"), Some(json!({ "node": to }))).await;
+    if answer.status().is_success() {
+        return Ok(());
+    }
+    let body = axum::body::to_bytes(answer.into_body(), 1 << 16).await.unwrap_or_default();
+    let said: Value = serde_json::from_slice(&body).unwrap_or_default();
+    bail!("{}", said["error"].as_str().unwrap_or("the node that has it refused, and did not say why"))
+}
+
+/// Set the rules of where a machine may be: a group to be kept apart
+/// from (`Some("")` for none) and the nodes it is tied to, by name
+/// (`Some(vec![])` for any). `None` leaves that rule as it is.
+pub async fn set_rules(id: &str, apart: Option<String>, nodes: Option<Vec<String>>) -> Result<Value> {
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(Refusal::Invalid("this node is in no cluster, so there is nowhere else for a machine to be".into()).into());
+    };
+    if let Some(group) = apart.as_deref().filter(|g| !g.is_empty()) {
+        if group.len() > 40 || !group.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            return Err(Refusal::Invalid("a group is named with letters, digits, hyphens, underscores and dots, 40 at most".into()).into());
+        }
+    }
+    let mut tied = None;
+    if let Some(names) = &nodes {
+        let mut ids = Vec::new();
+        for name in names {
+            ids.push(member_called(&cluster, name).await?.0);
+        }
+        tied = Some(ids);
+    }
+    let key = format!("{VM}{id}");
+    for _ in 0..5 {
+        let current = cluster.get(&key).await.ok_or_else(|| Refusal::Invalid(format!("there is no machine {id}")))?;
+        let mut r = parse(current.clone()).context("the record of the machine cannot be read")?;
+        if let Some(group) = &apart {
+            r.apart = Some(group.clone()).filter(|g| !g.is_empty());
+        }
+        if let Some(ids) = &tied {
+            r.only_on = Some(ids.clone()).filter(|ids| !ids.is_empty());
+        }
+        let reply = cluster.write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&r)?) }).await?;
+        if reply.applied {
+            let mut on = Vec::new();
+            for node in r.only_on.iter().flatten() {
+                on.push(node_name(&cluster, *node).await);
+            }
+            let rules = match (&r.apart, on.is_empty()) {
+                (None, true) => "none: it may be on any node, beside any machine".to_string(),
+                (Some(group), true) => format!("kept on another node than the other machines of the group {group}"),
+                (None, false) => format!("only on {}", on.join(", ")),
+                (Some(group), false) => format!("only on {}, and kept apart from the other machines of the group {group}", on.join(", ")),
+            };
+            note(Level::Info, Some((id, &r.name)), format!("Rules of where this machine may be: {rules}. They count from the next time it is placed or moved; it is not moved now."));
+            return Ok(json!({ "id": id, "name": r.name, "apart": r.apart, "onlyOn": on }));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the record of {id} kept changing; try again")
 }
 
 /// A create this node decided another member should do.
@@ -659,7 +776,7 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
     let all = stored(&cluster).await;
     let (capacity, load) = picture(&cluster, &all).await;
     let wanted = Wanted { vcpus: req.cpus.unwrap_or(1) as u32, mem_mib: req.mem_mib.unwrap_or(256), ..Default::default() };
-    let chosen = match crate::placement::place(&wanted, &able, &capacity, &load, &Limits::default(), true) {
+    let chosen = match crate::placement::place(&wanted, &able, &capacity, &load, &crate::drs::limits(&cluster).await, true) {
         Ok(chosen) => chosen.node,
         Err(why_not) => {
             let mut names = BTreeMap::new();
@@ -1360,6 +1477,12 @@ pub fn merge(
             fields.insert("ownerId".into(), json!(record.owner.to_string()));
             fields.insert("ownerAddr".into(), json!(addrs.get(&record.owner)));
             fields.insert("desired".into(), json!(record.desired));
+            if let Some(group) = &record.apart {
+                fields.insert("apart".into(), json!(group));
+            }
+            if let Some(nodes) = &record.only_on {
+                fields.insert("onlyOn".into(), json!(nodes.iter().map(|id| id.to_string()).collect::<Vec<_>>()));
+            }
             fields.insert("registered".into(), json!(true));
             fields.insert("takenFrom".into(), json!(record.taken_from.map(|id| id.to_string())));
             // Taken from a lost node and not up yet: its new owner may not
@@ -1525,7 +1648,7 @@ pub async fn placement() -> Option<Value> {
     let cluster = crate::cluster::current().await?;
     let all = stored(&cluster).await;
     let (capacity, load) = picture(&cluster, &all).await;
-    let limits = Limits::default();
+    let limits = crate::drs::limits(&cluster).await;
     let mut nodes = Vec::new();
     for member in cluster.status().members {
         let holds = load.get(&member.id).cloned().unwrap_or_default();
@@ -1549,7 +1672,7 @@ pub async fn placement() -> Option<Value> {
 fn held<'a>(records: impl Iterator<Item = &'a VmRecord>) -> BTreeMap<u64, Load> {
     let mut load = BTreeMap::new();
     for r in records.filter(|r| r.desired == Desired::Running) {
-        crate::placement::put(&mut load, r.owner, r.cpus as u32, r.mem_mib, None);
+        crate::placement::put(&mut load, r.owner, r.cpus as u32, r.mem_mib, r.apart.as_deref());
     }
     load
 }
@@ -1570,10 +1693,14 @@ fn given(old: &VmRecord, target: u64) -> VmRecord {
 /// Any other goes to the node that is left with most room once it has
 /// it, and to none if it fits on none: a machine put where there is no
 /// memory for it takes down the ones that were there.
-fn taker(old: &VmRecord, able: &[u64], capacity: &BTreeMap<u64, Capacity>, load: &BTreeMap<u64, Load>) -> Result<Chosen, Vec<(u64, Unfit)>> {
+///
+/// Its rules go with it: tied to some nodes, it goes to none of the
+/// others; kept apart from a group, it is, unless that leaves it
+/// nowhere to run.
+fn taker(old: &VmRecord, able: &[u64], capacity: &BTreeMap<u64, Capacity>, load: &BTreeMap<u64, Load>, limits: &Limits) -> Result<Chosen, Vec<(u64, Unfit)>> {
     match old.moving_to {
         Some(there) if able.contains(&there) => Ok(Chosen { node: there, not_apart: false }),
-        _ => crate::placement::place(&Wanted { vcpus: old.cpus as u32, mem_mib: old.mem_mib, ..Default::default() }, able, capacity, load, &Limits::default(), false),
+        _ => crate::placement::place(&to_place(old), able, capacity, load, limits, false),
     }
 }
 
@@ -1609,6 +1736,7 @@ async fn take_over(cluster: &Cluster) {
     }
     let all = stored(cluster).await;
     let (capacity, mut load) = picture(cluster, &all).await;
+    let limits = crate::drs::limits(cluster).await;
     let mut able: Vec<u64> = Vec::new();
     for m in &status.members {
         // Who is responding is the leader's to know; another member can
@@ -1638,7 +1766,7 @@ async fn take_over(cluster: &Cluster) {
                 None => able.clone(),
             },
         };
-        let target = match taker(&old, &able, &capacity, &load) {
+        let target = match taker(&old, &able, &capacity, &load, &limits) {
             Ok(chosen) => chosen.node,
             Err(why_not) => {
                 warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
@@ -1659,7 +1787,7 @@ async fn take_over(cluster: &Cluster) {
         };
         match replace(cluster, was, &given(&old, target)).await {
             Ok(true) => {
-                crate::placement::put(&mut load, target, old.cpus as u32, old.mem_mib, None);
+                crate::placement::put(&mut load, target, old.cpus as u32, old.mem_mib, old.apart.as_deref());
                 no_taker().lock().unwrap().remove(&old.id);
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
                 note(
@@ -1962,7 +2090,7 @@ mod tests {
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
             uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None, moving_to: None,
-            network: None,
+            network: None, apart: None, only_on: None,
         }
     }
 
@@ -1973,7 +2101,7 @@ mod tests {
         crate::placement::put(&mut load, 2, 8, 5120, None);
         crate::placement::put(&mut load, 3, 1, 1024, None);
         let mut r = rec("vm-a", 9, None);
-        let to = |r: &VmRecord, able: &[u64]| taker(r, able, &capacity, &load).map(|chosen| chosen.node);
+        let to = |r: &VmRecord, able: &[u64]| taker(r, able, &capacity, &load, &Limits::default()).map(|chosen| chosen.node);
         // Not being moved: to whoever is left with most room.
         assert_eq!(to(&r, &[1, 2, 3]), Ok(1));
         // Being moved to 2, which can take it: there, though it is the fullest.

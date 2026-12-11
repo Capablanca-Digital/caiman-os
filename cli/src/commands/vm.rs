@@ -75,6 +75,15 @@ pub enum Vm {
         /// In MiB, or with a unit: 512M, 2G.
         #[arg(long, value_name = "SIZE")]
         memory: Option<String>,
+        /// Keep it on another node than the other machines of this
+        /// group (two replicas of one service, say). "none" takes it out
+        /// of its group. Changes nothing now: it counts the next time
+        /// the machine is placed or moved.
+        #[arg(long, value_name = "GROUP")]
+        apart: Option<String>,
+        /// The only nodes it may be on, separated by commas. "any" unties it.
+        #[arg(long, value_name = "NODES")]
+        nodes: Option<String>,
     },
     /// Make a new machine with a copy of a stopped machine's disk.
     Clone {
@@ -316,7 +325,29 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory } => {
+        Vm::Set { vm, cpus, memory, apart, nodes } => {
+            if apart.is_some() || nodes.is_some() {
+                let mut rules = serde_json::Map::new();
+                if let Some(group) = &apart {
+                    rules.insert("apart".into(), json!(if group == "none" { "" } else { group.as_str() }));
+                }
+                if let Some(names) = &nodes {
+                    let names: Vec<&str> = if names == "any" { Vec::new() } else { names.split(',').map(str::trim).filter(|n| !n.is_empty()).collect() };
+                    rules.insert("nodes".into(), json!(names));
+                }
+                let found = find(run, &vm).await?;
+                let now = run.api.put(&format!("/api/vms/{}/placement", id_of(&found)), Some(Value::Object(rules))).await?;
+                let on: Vec<&str> = now["onlyOn"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+                run.out.say(format!(
+                    "{}: {}; {}. It is not moved now.",
+                    called(&found),
+                    now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
+                    if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
+                ));
+                if cpus.is_none() && memory.is_none() {
+                    return Ok(());
+                }
+            }
             let mut body = serde_json::Map::new();
             if let Some(cpus) = cpus {
                 body.insert("cpus".into(), json!(cpus));
@@ -325,7 +356,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 body.insert("memMib".into(), json!(mebibytes(memory)?));
             }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory or both"));
+                return Err(Fail::usage("give --cpus, --memory, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;

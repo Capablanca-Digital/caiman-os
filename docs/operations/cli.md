@@ -254,6 +254,39 @@ ask again.
 An emptied node stays out, through restarts, until it is resumed.
 Resuming brings no machine back.
 
+**Even the nodes out.**
+
+    caimanos drs status          # how full each node is, and what is advised
+    caimanos drs apply           # make the first move advised
+    caimanos drs apply --all     # go on until the nodes are close enough
+
+A node counts as full by the memory and processors its running machines
+were given. When the fullest and the emptiest are more than 20 % of a
+node apart, the moves that would bring them closer are advised, in
+order: always out of the fullest node, each the one that helps most.
+Only machines on the shared store that are running are advised to move,
+and each keeps running while it does. Nothing moves until you apply it.
+
+    caimanos drs set --within 30                      # advise only above 30 %
+    caimanos drs set --memory-pct 120 --vcpus-per-core 6
+    caimanos drs set --mode off                       # advise nothing
+
+`--memory-pct` and `--vcpus-per-core` are how full any node may be made,
+whoever places the machine: 100 never promises more memory than a node
+has for machines, which is what it has less a sixteenth it keeps.
+
+**Rules of where a machine may be.**
+
+    caimanos vm set db-1 --apart db       # not on a node with another machine of the group "db"
+    caimanos vm set db-2 --apart db
+    caimanos vm set big-1 --nodes nodo-1,nodo-2
+    caimanos vm set db-1 --apart none --nodes any     # no rules
+
+A rule moves nothing when it is set. It is kept to from then on: when
+the machine's node is lost or emptied, and in what is advised. After a
+node is lost, a machine that could only start beside one of its group
+starts there all the same: running comes first.
+
 **See what it is doing.**
 
     caimanos vm log web-1 -n 50     # the last 50 lines of its console

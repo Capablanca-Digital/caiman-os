@@ -108,6 +108,19 @@ What follows is on `main` and in no ISO yet.
   it. What cannot go stays and is said: a machine whose disk is on the
   node, one suspended there, one that fits nowhere else. The node stays
   out, through restarts, until `caimanos node resume NODE`.
+- Advice on evening the nodes out (`caimanos drs status`, the DRS page
+  in Havana): how full each node is by what its machines were given,
+  how far apart the fullest and the emptiest are, and the moves, in
+  order, that would bring them closer. `caimanos drs apply` makes the
+  first, or all with `--all`, each without stopping the machine.
+  Nothing moves by itself.
+- A machine can be kept on another node than the others of a group
+  (`caimanos vm set NAME --apart GROUP`) or tied to some nodes
+  (`--nodes a,b`). Both are kept to when it is placed, recovered,
+  moved off a node being emptied and advised to move.
+- How full a node may be made is a setting of the cluster
+  (`caimanos drs set --memory-pct --vcpus-per-core`), with how far
+  apart nodes may be before moves are advised (`--within`).
 
 ### Cluster and high availability
 
