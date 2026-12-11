@@ -12,6 +12,7 @@ use tracing::{info, trace, warn};
 
 use crate::disk::{Aligned, Backing, Spec, MOST_AT_ONCE};
 use crate::kvm::memory::GuestMemory;
+use super::blk_at_once::AtOnce;
 use super::pci::VirtioDeviceState;
 use super::queue::{Descriptor, Virtqueue, VIRTQ_DESC_F_WRITE};
 
@@ -31,14 +32,14 @@ const QUEUE_SIZE:          u16 = 128;
 /// Data segments per request: the queue minus the header and status descriptors.
 const SEG_MAX:             u32 = QUEUE_SIZE as u32 - 2;
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
-const SECTOR_SIZE:         u64 = 512;
+pub(super) const SECTOR_SIZE:         u64 = 512;
 
-const T_IN:     u32 = 0;
-const T_OUT:    u32 = 1;
-const T_FLUSH:  u32 = 4;
+pub(super) const T_IN:     u32 = 0;
+pub(super) const T_OUT:    u32 = 1;
+pub(super) const T_FLUSH:  u32 = 4;
 const T_GET_ID: u32 = 8;
-const S_OK:     u8  = 0;
-const S_IOERR:  u8  = 1;
+pub(super) const S_OK:     u8  = 0;
+pub(super) const S_IOERR:  u8  = 1;
 const S_UNSUPP: u8  = 2;
 
 const REG_MAGIC:          u64 = 0x000;
@@ -239,7 +240,7 @@ impl VirtioBlk {
 /// The data of a request goes to the disk in one read or one write,
 /// through memory of ours: a disk opened past the node's cache takes
 /// whole blocks from aligned memory, and the guest's buffers are neither.
-fn process_request(mem: &GuestMemory, disk: &Backing, chain: &[Descriptor], serial: &str) -> (u8, u32) {
+pub(super) fn process_request(mem: &GuestMemory, disk: &Backing, chain: &[Descriptor], serial: &str) -> (u8, u32) {
     if chain.len() < 2 {
         return (S_IOERR, 0);
     }
@@ -316,6 +317,53 @@ fn process_request(mem: &GuestMemory, disk: &Backing, chain: &[Descriptor], seri
 
 // ── Block request processing ────────────────────────────────────────────────
 
+/// A request answered: its place in the queue and how much of the
+/// guest's memory was written, the status byte with it.
+pub(super) struct Answer {
+    pub head: u16,
+    pub used_len: u32,
+}
+
+/// Write a request's status where the guest reads it. The status byte
+/// lives in the last descriptor; a chain without room for it is
+/// malformed and gets no status at all.
+pub(super) fn answer(mem: &GuestMemory, head: u16, chain: &[Descriptor], status: u8, written: u32) -> Answer {
+    let used_len = match chain.last() {
+        Some(d) if chain.len() >= 2 && d.flags & VIRTQ_DESC_F_WRITE != 0 && d.len >= 1 => {
+            let _ = mem.write_slice(&[status], d.addr);
+            written + 1
+        }
+        _ => 0,
+    };
+    Answer { head, used_len }
+}
+
+/// The next request the guest has waiting, if any.
+fn next_request(state: &Mutex<BlkState>, mem: &GuestMemory) -> Option<(u16, Vec<Descriptor>)> {
+    let mut st = state.lock().unwrap();
+    if !st.queue.ready || st.queue.avail_ring == 0 {
+        return None;
+    }
+    let head = st.queue.next_avail(mem)?;
+    let chain = st.queue.read_chain(mem, head);
+    Some((head, chain))
+}
+
+/// Give the guest its answers, with one interrupt for all of them.
+fn tell(state: &Mutex<BlkState>, mem: &GuestMemory, irqfd: &EventFd, answers: &[Answer]) {
+    if answers.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.lock().unwrap();
+        for a in answers {
+            st.queue.add_used(mem, a.head, a.used_len);
+        }
+        st.irq_status |= 0x1;
+    }
+    let _ = irqfd.write(1);
+}
+
 fn blk_dataplane(
     disk:       Arc<Backing>,
     serial:     String,
@@ -324,15 +372,83 @@ fn blk_dataplane(
     kickfd:     EventFd,
     mem:        Arc<GuestMemory>,
 ) -> Result<()> {
-    info!("virtio-blk dataplane running: {}", disk.path());
-    let gate = crate::snapshot::gate();
+    // CAIMAN_DISK_IO=one: the way out if handing requests to the kernel
+    // all at once ever misbehaves on some node.
+    if std::env::var("CAIMAN_DISK_IO").as_deref() == Ok("one") {
+        info!("virtio-blk dataplane running: {}, one request at a time, as asked", disk.path());
+        return one_at_a_time(disk, serial, state, irqfd, kickfd, mem);
+    }
+    match AtOnce::new(Arc::clone(&disk), serial.clone()) {
+        Ok(engine) => {
+            info!("virtio-blk dataplane running: {}, up to {} requests at once", disk.path(), super::blk_at_once::MOST_FLYING);
+            all_at_once(engine, state, irqfd, kickfd, mem)
+        }
+        Err(e) => {
+            warn!("virtio-blk: this node gives no io_uring ({e}); {} is served one request at a time", disk.path());
+            one_at_a_time(disk, serial, state, irqfd, kickfd, mem)
+        }
+    }
+}
 
+/// Every waiting request is with the kernel at once; each is answered
+/// when it finishes.
+fn all_at_once(
+    mut engine: AtOnce,
+    state:      Arc<Mutex<BlkState>>,
+    irqfd:      EventFd,
+    kickfd:     EventFd,
+    mem:        Arc<GuestMemory>,
+) -> Result<()> {
+    let gate = crate::snapshot::gate();
+    // Held from the moment a request is taken until every one taken is
+    // answered, so a save never finds one taken and not answered. While
+    // the machine is being saved none is taken, and those in flight are
+    // waited for: only then does the save get the gate.
+    let mut working = None;
+    loop {
+        if working.is_none() {
+            let held = gate.lock().unwrap();
+            if crate::snapshot::frozen() {
+                drop(held);
+                thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+            working = Some(held);
+        }
+        let mut answers = Vec::new();
+        while !crate::snapshot::frozen() && engine.room() {
+            let Some((head, chain)) = next_request(&state, &mem) else { break };
+            answers.extend(engine.take(&mem, head, chain));
+        }
+        tell(&state, &mem, &irqfd, &answers);
+
+        if !engine.busy() {
+            working = None;
+            if crate::snapshot::frozen() {
+                // Requests may be waiting that nobody will kick for again.
+                thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+        }
+        let answers = engine.wait(&mem, &kickfd).context("waiting on the disk's ring")?;
+        tell(&state, &mem, &irqfd, &answers);
+    }
+}
+
+/// One request, then the next: how a disk is served where the node gives
+/// no io_uring.
+fn one_at_a_time(
+    disk:       Arc<Backing>,
+    serial:     String,
+    state:      Arc<Mutex<BlkState>>,
+    irqfd:      EventFd,
+    kickfd:     EventFd,
+    mem:        Arc<GuestMemory>,
+) -> Result<()> {
+    let gate = crate::snapshot::gate();
     loop {
         // Block until guest kicks us via QUEUE_NOTIFY -- no busy polling
         kickfd.read().ok();
-        tracing::trace!("BLK dataplane woke up -- processing queue");
-
-        // Process all available requests in the queue
         loop {
             // A request is taken and answered with this held, so a save
             // never finds one taken and not answered. While the machine
@@ -340,40 +456,12 @@ fn blk_dataplane(
             let _working = gate.lock().unwrap();
             if crate::snapshot::frozen() {
                 drop(_working);
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                thread::sleep(std::time::Duration::from_millis(1));
                 continue;
             }
-            let (head, chain) = {
-                let mut st = state.lock().unwrap();
-                tracing::trace!("BLK queue ready={} desc={:#x} avail={:#x}", st.queue.ready, st.queue.desc_table, st.queue.avail_ring);
-                if !st.queue.ready || st.queue.avail_ring == 0 { break; }
-                let Some(head) = st.queue.next_avail(&mem) else {
-                    tracing::trace!("BLK no requests available");
-                    break;
-                };
-                tracing::trace!("BLK processing head={head}");
-                let chain = st.queue.read_chain(&mem, head);
-                tracing::trace!("BLK chain len={}", chain.len());
-                (head, chain)
-            };
-
+            let Some((head, chain)) = next_request(&state, &mem) else { break };
             let (status, written) = process_request(&mem, &disk, &chain, &serial);
-            // The status byte lives in the last descriptor; a chain without
-            // room for it is malformed and gets no status at all.
-            let used_len = match chain.last() {
-                Some(d) if chain.len() >= 2 && d.flags & VIRTQ_DESC_F_WRITE != 0 && d.len >= 1 => {
-                    let _ = mem.write_slice(&[status], d.addr);
-                    written + 1
-                }
-                _ => 0,
-            };
-            {
-                let mut st = state.lock().unwrap();
-                st.queue.add_used(&mem, head, used_len);
-                st.irq_status |= 0x1;
-            }
-            tracing::trace!("BLK IRQ injected status={status}");
-            let _ = irqfd.write(1);
+            tell(&state, &mem, &irqfd, &[answer(&mem, head, &chain, status, written)]);
         }
     }
 }

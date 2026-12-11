@@ -109,6 +109,22 @@ What follows is on `main` and in no ISO yet.
 - Not yet: adding a disk to a running machine, cloning a machine of
   several disks, and giving disks from Havana, which lists them.
 
+### A disk's requests, all at once
+
+- The monitor served a virtio disk one request at a time: with many
+  waiting, each waited for the one before and the disk under the node
+  never saw more than one. Every waiting request (64 at most per disk)
+  is now handed to the kernel at once through an `io_uring` of the
+  disk's own, and answered as it finishes, with one interrupt for all
+  that finished together.
+- A flush is a wall: it waits for what is in flight and nothing passes
+  it. Saving or moving a machine waits for what is in flight and takes
+  nothing more meanwhile.
+- Where a node gives no `io_uring`, a disk is served as before and the
+  log says so. `CAIMAN_DISK_IO=one` in the environment of `caiman-api`
+  asks for that on purpose.
+- The emulated NVMe controller is as it was.
+
 ### Where machines go
 
 - A machine made without naming a node goes to the node that is left
