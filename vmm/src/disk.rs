@@ -193,6 +193,19 @@ impl Backing {
         &self.path
     }
 
+    /// For handing reads and writes to the kernel without waiting for each.
+    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+        self.file.as_raw_fd()
+    }
+
+    /// Whether `len` bytes at `offset` can go to the disk as they are,
+    /// from memory that is aligned: always through the node's cache, and
+    /// past it when they are whole blocks starting on one.
+    pub fn whole_blocks_at(&self, len: usize, offset: u64) -> bool {
+        let block = self.block as usize;
+        !self.direct || (len % block == 0 && offset % block as u64 == 0)
+    }
+
     /// Whether a read or write of `len` bytes at `offset`, into or out of
     /// memory at `at`, can go to the disk as it is.
     fn as_it_is(&self, at: *const u8, len: usize, offset: u64) -> bool {

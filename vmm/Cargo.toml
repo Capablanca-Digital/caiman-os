@@ -26,3 +26,4 @@ chrono     = { version = "0.4", features = ["serde"] }
 hostname   = "0.4"
 ring       = "0.17"   # sealing what two monitors say across the network
 lz4_flex   = { version = "0.11", default-features = false, features = ["std", "safe-decode"] }   # pages packed on their way to another node
+io-uring = "0.7.17"
