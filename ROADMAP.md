@@ -48,14 +48,18 @@ real state, and dates are directional, not commitments.
 | Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
 | Import — the API takes a qcow2 or raw disk copied to the node and creates the VM | works |
 | Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console's import page does not call the API yet) |
-| Distributed storage, DRS, micro-seg | scaffolding / skeleton |
+| Placement — a new or recovered VM goes to the node with most room; a node can be emptied before maintenance | works in a lab with three nested nodes |
+| DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
+| Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
+| Distributed storage, micro-seg | scaffolding / skeleton |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
 machines of a node that dies start again on the others when their disks are
 on shared NFS storage. All of that is tested in a lab of nested nodes, not on
-physical servers. Moving a running virtual machine, balancing, and storage of
-Caimanos's own still need implementation. Phase 4 was brought forward and is
+physical servers. A running virtual machine moves between nodes, new ones are
+placed where there is room, and the cluster can even its nodes out. Storage of
+Caimanos's own still needs implementation. Phase 4 was brought forward and is
 being worked on now.
 
 ---
@@ -219,9 +223,21 @@ on live migration.
       packed. Machines of the shared store, same processor on both
       nodes, one at a time.
 - [ ] Live migration: measure on physical servers; not send the memory a
-      guest has freed; several machines at once; empty a node;
+      guest has freed; several machines at once;
       machines on a local disk; nodes with different processors.
-- [ ] DRS active across nodes.
+- [x] Placement: a VM made without naming a node, or recovered after a
+      node died, goes where most room is left. Images on the shared
+      store so any node can make the machine.
+- [x] Empty a node: its machines of the shared store move away running,
+      and nothing new is put on it until it is put back in service.
+- [x] DRS: advice, or moves made by the cluster itself, at three levels
+      (low, medium, high); rules to keep machines apart or on some nodes;
+      limits on how full a node may be made.
+- [x] The leader hands the lead over before it is emptied or removed.
+- [x] Console: several clusters signed in to at once.
+- [ ] DRS by what machines use (processor), not only by what they were
+      given; machine rules from the console; a warning when a named
+      node is filled past the limit.
 
 **Outcome:** Caimanos graduates from "single-node, good for pilots and smaller
 deployments" to a runtime that can carry production-scale, highly-available
