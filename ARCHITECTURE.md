@@ -425,15 +425,21 @@ sketches. The replication and data path are not implemented. In v1.0,
 local-only LVM thin pool will be the first real backend, providing
 snapshots and thin provisioning without distribution.
 
-### 5.5 caiman-drs — distributed resource scheduler
+### 5.5 Placement and DRS
 
-Status: scaffolding (~1260 lines).
+Status: works in a lab of three nested nodes. Part of `caiman-api`
+(`api/src/placement.rs`, `drain.rs`, `drs.rs`), not a service of its own.
 
-Implements the Kubernetes scheduler extender protocol so kube-scheduler
-can place pods on the optimal Caimanos node. Computes the sigma (standard
-deviation) of cluster load and identifies imbalanced clusters that
-would benefit from VM migration. Currently dormant in single-node
-mode; activates with federation (v1.2+).
+One function decides where a virtual machine fits, by the memory and
+processors machines were given. It places new machines, those recovered
+after a node dies and those moved off a node being emptied. DRS measures
+how far apart the fullest and the emptiest node are and works out the
+live migrations that bring them closer; an administrator applies them
+or the leader of the cluster does, at one of three levels. See
+[docs/operations/placement-drs.md](./docs/operations/placement-drs.md).
+
+The `drs/` crate is an earlier skeleton (a Kubernetes scheduler
+extender with a sigma balancer). Nothing uses it.
 
 ### 5.6 caiman-livemig — live migration
 

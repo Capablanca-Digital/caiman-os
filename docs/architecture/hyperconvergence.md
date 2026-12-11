@@ -117,7 +117,7 @@ Proxmox is the closest open-source alternative — also free, also KVM-based. Ke
 | VMM | Direct KVM (no QEMU) | QEMU/KVM |
 | Distributed storage | VSAN built-in | Ceph (separate cluster) |
 | Network | Linux bridge, VXLAN between nodes; not measured | Linux bridge, SDN zones |
-| Resource scheduler | σ-balancer DRS | Basic (no auto-balance) |
+| Resource scheduler | Placement and DRS by what machines were given, advised or automatic (lab only) | Basic (no auto-balance) |
 | Live migration | <200ms | ~2–10s |
 | AI integration | MCP server | None |
 
