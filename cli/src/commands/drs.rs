@@ -59,7 +59,7 @@ fn say(run: &mut Run, now: &Value) {
     ));
     if mode == "auto" {
         run.out.say(format!(
-            "By itself: once they have been that far apart for {} minutes, at most {} moves an hour ({} made in the last hour by the node asked).",
+            "By itself: once they have been that far apart for {} min, at most {} moves an hour ({} made in the last hour).",
             now["lastingSecs"].as_u64().unwrap_or(0).div_ceil(60),
             now["perHour"],
             now["movedThisHour"]

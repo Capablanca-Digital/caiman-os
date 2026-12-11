@@ -192,7 +192,7 @@ async fn account(cluster: &Cluster, most: usize) -> Value {
         "withinPct": effort.within_pct, "worthPct": effort.worth_pct, "lastingSecs": effort.lasting_secs, "perHour": effort.per_hour,
         "memoryPct": set.limits.memory_pct, "vcpusPerCore": set.limits.vcpus_per_core,
         "apartPct": apart, "nodes": nodes, "advice": advice, "leftAlone": left_alone,
-        "movedThisHour": moves_this_hour(),
+        "movedThisHour": moves_lately(cluster).await.len(),
     })
 }
 
@@ -215,6 +215,14 @@ pub async fn put(Json(change): Json<Change>) -> Response {
     if after != before {
         if let Err(e) = cluster.write(Command::Put { key: KEY.into(), value: json!(after) }).await {
             return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}"));
+        }
+        // Written is not yet read: whoever asks this node right after
+        // must be told what was just set, not what was there before.
+        for _ in 0..100 {
+            if setting(&cluster).await == after {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         note(
             Level_::Info,
@@ -303,7 +311,9 @@ async fn one_move(cluster: &Cluster, by: &str) -> Result<Option<Value>, String> 
     );
     match registry::move_wherever_it_is(cluster, id, to).await {
         Ok(()) => {
-            MOVES.lock().unwrap().push(Instant::now());
+            let mut moves = moves_lately(cluster).await;
+            moves.push(chrono::Utc::now().timestamp_millis());
+            let _ = cluster.write(Command::Put { key: MOVES_KEY.into(), value: json!(moves) }).await;
             Ok(Some(next))
         }
         Err(e) => {
@@ -314,17 +324,24 @@ async fn one_move(cluster: &Cluster, by: &str) -> Result<Option<Value>, String> 
     }
 }
 
-/// When moves were made from this node, and which machines would not
-/// move, with why. In memory: another member that takes the lead starts
-/// counting afresh.
-static MOVES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+/// When machines were moved to even the nodes out, in the record: the
+/// hour's count is the cluster's, whoever leads it and whoever is asked.
+const MOVES_KEY: &str = "cluster/drs-moves";
+/// Which machines would not move, with why. In this member's memory:
+/// another that takes the lead finds out for itself.
 static FAILED: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
 const AN_HOUR: Duration = Duration::from_secs(3600);
 
-fn moves_this_hour() -> usize {
-    let mut moves = MOVES.lock().unwrap();
-    moves.retain(|at| at.elapsed() < AN_HOUR);
-    moves.len()
+/// The moves of the last hour, as moments in milliseconds, oldest first.
+async fn moves_lately(cluster: &Cluster) -> Vec<i64> {
+    let all: Vec<i64> = cluster.get(MOVES_KEY).await.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    within_the_hour(all, chrono::Utc::now().timestamp_millis())
+}
+
+fn within_the_hour(mut moves: Vec<i64>, now_ms: i64) -> Vec<i64> {
+    moves.retain(|at| now_ms - at < AN_HOUR.as_millis() as i64);
+    moves.sort_unstable();
+    moves
 }
 
 fn failed_lately() -> BTreeMap<String, String> {
@@ -364,8 +381,9 @@ pub async fn tick(cluster: &Cluster) {
         }
         since.map(|at| at.elapsed())
     };
-    let since_last = MOVES.lock().unwrap().last().map(|at| at.elapsed());
-    if !due(&set.level.effort(), apart_for, moves_this_hour(), since_last) || APPLYING.swap(true, Ordering::AcqRel) {
+    let moves = moves_lately(cluster).await;
+    let since_last = moves.last().map(|at| Duration::from_millis((chrono::Utc::now().timestamp_millis() - at).max(0) as u64));
+    if !due(&set.level.effort(), apart_for, moves.len(), since_last) || APPLYING.swap(true, Ordering::AcqRel) {
         return;
     }
     // In a task of its own: a move takes seconds, and this loop is the
@@ -409,6 +427,13 @@ mod tests {
         assert_eq!((kept["mode"].as_str(), kept["level"].as_str(), kept["vcpusPerCore"].as_u64()), (Some("auto"), Some("high"), Some(8)));
         assert_eq!(serde_json::from_value::<Setting>(kept).unwrap(), after);
         assert_eq!(serde_json::from_value::<Setting>(json!({ "mode": "off", "withinPct": 30 })).unwrap().level, Level::Medium);
+    }
+
+    #[test]
+    fn the_hours_moves_are_those_of_the_last_hour_in_order() {
+        let now = 10 * 3_600_000;
+        assert_eq!(within_the_hour(vec![now - 5, now - 3_600_001, now - 60_000, now - 3_599_999], now), vec![now - 3_599_999, now - 60_000, now - 5]);
+        assert!(within_the_hour(Vec::new(), now).is_empty());
     }
 
     #[test]

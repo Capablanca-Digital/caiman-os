@@ -284,8 +284,9 @@ And how hard the nodes are kept even:
 In `auto` it is the member that leads the cluster that moves, one
 machine at a time, with half a minute between two moves. A machine
 whose move fails is left alone for an hour, and `drs status` says which
-and why. The count of moves in the hour is kept by the leader in memory:
-another member that takes the lead starts it afresh.
+and why. The moves of the last hour are in the cluster's record, so the
+count holds whoever leads; a member that has just taken the lead waits
+again for the imbalance to have lasted before it moves.
 
 How full any node may be made, whoever places the machine:
 
