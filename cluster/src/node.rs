@@ -246,6 +246,27 @@ fn end_key(id: NodeId) -> String {
     format!("node/{id}/tls")
 }
 
+/// Whether a refusal to change who the members are is one that passes
+/// by itself: a leader that has only just become one, or none yet.
+fn not_yet(refusal: &str) -> bool {
+    refusal.contains("must first commit the leader's own blank log") || refusal.contains("has no leader right now")
+}
+
+/// Marks a node that was put out of the cluster: its key is not taken
+/// into the record again until it is made a member anew.
+fn out_key(id: NodeId) -> String {
+    format!("node/{id}/out")
+}
+
+/// The node whose key `command` would put in the record, if that is what
+/// it does.
+fn key_put_for(command: &Command) -> Option<NodeId> {
+    match command {
+        Command::Put { key, .. } => key.strip_prefix("node/")?.strip_suffix("/tls")?.parse().ok(),
+        _ => None,
+    }
+}
+
 struct Inner {
     id: NodeId,
     addr: String,
@@ -388,6 +409,12 @@ impl Cluster {
         let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
         let status = self.status();
         if port == 0 || status.role == "alone" || !status.has_quorum {
+            return;
+        }
+        // A node that was put out does not put its key back. It can for a
+        // moment: one that led when it was removed still leads until it
+        // has stepped down, and what it writes then is written.
+        if !status.members.iter().any(|m| m.id == self.inner.id) {
             return;
         }
         let mine = SecureEnd { fingerprint: self.inner.identity.fingerprint(), port, addr: self.inner.addr.clone() };
@@ -554,7 +581,7 @@ impl Cluster {
                 self.look_at_the_record().await;
             }
         }
-        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        let port = self.secure_port_once_open().await;
         let end = (port != 0).then(|| SecureEnd { fingerprint: self.fingerprint(), port, addr: self.inner.addr.clone() });
         let add = AddMember { id: self.inner.id, addr: self.inner.addr.clone(), end };
         let response = ask(http.post(format!("{}/cluster/raft/add-member", leader.addr)).json(&add))
@@ -564,6 +591,21 @@ impl Cluster {
             bail!("the leader at {} refused: {}", leader.addr, response.text().await.unwrap_or_default());
         }
         Ok(())
+    }
+
+    /// This node's secure port, given a moment to open: a node asked to
+    /// join as soon as it has started is still opening it, and one that
+    /// says it has none is taken for a version that never had one. Zero
+    /// if it does not open.
+    async fn secure_port_once_open(&self) -> u16 {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+            if port != 0 || std::time::Instant::now() >= until {
+                return port;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// A token for one node to join with: good once, for an hour, and only
@@ -593,7 +635,7 @@ impl Cluster {
     /// ask the one the token came from to add this node. The code is spent
     /// by this.
     pub async fn join_with(&self, token: &JoinToken, greeting: &Greeting) -> Result<()> {
-        let port = self.inner.secure_port.load(std::sync::atomic::Ordering::Relaxed) as u16;
+        let port = self.secure_port_once_open().await;
         if port == 0 {
             bail!("this node's secure port is not open");
         }
@@ -638,9 +680,27 @@ impl Cluster {
     /// As [`Cluster::add_member`], with how to reach the node securely. A
     /// cluster that has moved to the secure port takes in no node without.
     pub async fn add_member_with(&self, id: NodeId, addr: &str, end: Option<SecureEnd>) -> Result<()> {
+        // A member that has only just taken the lead (or founded the
+        // cluster a moment ago) cannot change who the members are until
+        // its first entry is agreed on. That passes by itself: asked again.
+        let give_up = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            match self.add_member_once(id, addr, end.clone()).await {
+                Err(e) if std::time::Instant::now() < give_up && not_yet(&format!("{e:#}")) => tokio::time::sleep(Duration::from_millis(300)).await,
+                done => return done,
+            }
+        }
+    }
+
+    async fn add_member_once(&self, id: NodeId, addr: &str, end: Option<SecureEnd>) -> Result<()> {
         let addr = addr.trim_end_matches('/');
         if self.is_secure() && end.is_none() {
             bail!("this cluster's members talk over a secure port, and the node at {addr} did not say how to reach its own; it needs a newer version");
+        }
+        // A node that was put out and comes back is one that may publish
+        // its key again.
+        if self.get(&out_key(id)).await.is_some() {
+            self.write(Command::Delete { key: out_key(id) }).await?;
         }
         if let Some(end) = &end {
             // In the record before the node is a member, so that whoever
@@ -690,9 +750,31 @@ impl Cluster {
             // Already out; what may be left is its key.
             return self.forget_the_key_of(id).await;
         }
-        match self.inner.raft.change_membership(voters, false).await {
-            Ok(_) => self.forget_the_key_of(id).await,
-            Err(e) => self.or_forward("remove-member", &id, e).await,
+        // The member that leads cannot see its own removal through: once
+        // it is out it leads nothing, hears of no new leader, and its key
+        // stays in the record because it has nobody to ask to take it
+        // away. So it hands the lead over first, and whoever leads next
+        // removes it, as it would any other member.
+        if id == self.inner.id && self.status().leader == Some(id) && self.lead_no_more().await.is_ok() {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < until && !self.status().leader.is_some_and(|leader| leader != id) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        // A member that has just taken the lead cannot change who the
+        // members are until its first entry is agreed on, and for a moment
+        // there may be no leader at all. Neither is a no: asked again.
+        let give_up = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let tried: Result<()> = match self.inner.raft.change_membership(voters.clone(), false).await {
+                Ok(_) => return self.forget_the_key_of(id).await,
+                Err(e) => self.or_forward("remove-member", &id, e).await,
+            };
+            match tried {
+                Ok(()) => return Ok(()),
+                Err(e) if std::time::Instant::now() < give_up && not_yet(&format!("{e:#}")) => tokio::time::sleep(Duration::from_millis(300)).await,
+                Err(e) => return Err(e),
+            }
         }
     }
 
@@ -702,11 +784,21 @@ impl Cluster {
     /// surely is when the one that went was leading), so a first refusal
     /// is not the answer; it is tried until done, and said if it was not.
     async fn forget_the_key_of(&self, id: NodeId) -> Result<()> {
+        //
+        // Marked as out first: the node itself may still be running, and
+        // for a moment still be listened to, and would put its key back
+        // as soon as it saw it gone.
         let give_up = std::time::Instant::now() + FORGET_WITHIN;
         let mut last = None;
+        let mut marked = false;
         while std::time::Instant::now() < give_up {
-            match self.write(Command::Delete { key: end_key(id) }).await {
-                Ok(_) => return Ok(()),
+            let step = if marked { Command::Delete { key: end_key(id) } } else { Command::Put { key: out_key(id), value: serde_json::Value::Bool(true) } };
+            match self.write(step).await {
+                Ok(_) if marked => return Ok(()),
+                Ok(_) => {
+                    marked = true;
+                    continue;
+                }
                 Err(e) => last = Some(e),
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -717,8 +809,21 @@ impl Cluster {
         )
     }
 
+    /// The key of a node that was put out is not taken back. Whoever leads
+    /// says so, for its own changes and for those passed on to it: it is
+    /// where every change ends up.
+    async fn not_the_key_of_one_put_out(&self, command: &Command) -> Result<()> {
+        if let Some(id) = key_put_for(command) {
+            if self.get(&out_key(id)).await.is_some() {
+                bail!("node {id} was put out of this cluster; its key is not taken into the record");
+            }
+        }
+        Ok(())
+    }
+
     /// Change the shared state. Done when a majority has the change on disk.
     pub async fn write(&self, command: Command) -> Result<Reply> {
+        self.not_the_key_of_one_put_out(&command).await?;
         // A leader that has lost its majority waits for it to come back;
         // whoever asked must not wait with it.
         let written = tokio::time::timeout(WRITE_TIMEOUT, self.inner.raft.client_write(command.clone())).await;
@@ -935,6 +1040,7 @@ async fn peer_status(State(cluster): State<Cluster>) -> Json<Status> {
 async fn forwarded_write(State(cluster): State<Cluster>, Json(command): Json<Command>) -> Result<Json<Reply>, Failure> {
     // Only the leader's own answer: a second hop would mean two nodes
     // disagree about who leads, and the caller should hear that.
+    cluster.not_the_key_of_one_put_out(&command).await.map_err(failure)?;
     let written = tokio::time::timeout(WRITE_TIMEOUT, cluster.inner.raft.client_write(command)).await;
     match written {
         Ok(Ok(response)) => Ok(Json(response.data)),
