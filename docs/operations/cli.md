@@ -261,19 +261,38 @@ Resuming brings no machine back.
     caimanos drs apply --all     # go on until the nodes are close enough
 
 A node counts as full by the memory and processors its running machines
-were given. When the fullest and the emptiest are more than 20 % of a
-node apart, the moves that would bring them closer are advised, in
-order: always out of the fullest node, each the one that helps most.
-Only machines on the shared store that are running are advised to move,
-and each keeps running while it does. Nothing moves until you apply it.
+were given. When the fullest and the emptiest are too far apart, the
+moves that would bring them closer are advised, in order: always out of
+the fullest node, each the one that helps most. Only machines on the
+shared store that are running are moved, and each keeps running while it
+does.
 
-    caimanos drs set --within 30                      # advise only above 30 %
+Two things are set, apart from each other. Who makes the moves:
+
+    caimanos drs set --mode recommend    # you, from what is advised (as it comes)
+    caimanos drs set --mode auto         # the cluster itself
+    caimanos drs set --mode off          # nobody; nothing is advised
+
+And how hard the nodes are kept even:
+
+| `--level` | Moves when nodes are more than | Each move must bring them closer by | By itself: after it has lasted | By itself: at most |
+|---|---|---|---|---|
+| `low` | 40 % of a node apart | 10 % | 15 minutes | 2 moves an hour |
+| `medium` (as it comes) | 20 % | 5 % | 5 minutes | 6 moves an hour |
+| `high` | 10 % | 3 % | 1 minute | 20 moves an hour |
+
+In `auto` it is the member that leads the cluster that moves, one
+machine at a time, with half a minute between two moves. A machine
+whose move fails is left alone for an hour, and `drs status` says which
+and why. The count of moves in the hour is kept by the leader in memory:
+another member that takes the lead starts it afresh.
+
+How full any node may be made, whoever places the machine:
+
     caimanos drs set --memory-pct 120 --vcpus-per-core 6
-    caimanos drs set --mode off                       # advise nothing
 
-`--memory-pct` and `--vcpus-per-core` are how full any node may be made,
-whoever places the machine: 100 never promises more memory than a node
-has for machines, which is what it has less a sixteenth it keeps.
+100 never promises more memory than a node has for machines, which is
+what it has less a sixteenth it keeps.
 
 **Rules of where a machine may be.**
 

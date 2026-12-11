@@ -7,15 +7,24 @@
 //! them closer; an administrator looks at that advice and has it done,
 //! one move at a time, each without stopping the machine.
 //!
-//! Nothing here moves a machine by itself. That comes once the advice
-//! has been seen to be good.
+//! Two things are set, apart from each other. Who makes the moves:
+//! nobody (off), an administrator who is shown them (recommend), or the
+//! cluster itself (auto). And how hard it tries: a low level only mends
+//! what is far out of balance and hardly touches the machines, a high
+//! one keeps the nodes close and moves more often.
+//!
+//! In auto it is the member that leads the cluster that moves, one
+//! machine at a time: only once the nodes have been apart for a while,
+//! never more than so many times an hour, and never a machine whose
+//! move failed in the last hour.
 //!
 //! The cluster's settings for all of placement live here too
-//! (`cluster/drs`): whether advice is given, how far apart nodes may
-//! be before it is, and how full a node may be made.
+//! (`cluster/drs`), with how full a node may be made.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -24,7 +33,7 @@ use caiman_cluster::{Cluster, Command};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::events::{note, Level};
+use crate::events::{note, Level as Level_};
 use crate::placement::{advise, fullness, spread, Limits};
 use crate::registry;
 
@@ -38,22 +47,56 @@ pub enum Mode {
     /// Moves are advised, and done when an administrator says so.
     #[default]
     Recommend,
+    /// Moves are made by the cluster itself.
+    Auto,
+}
+
+/// How hard the nodes are kept even.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+/// What a level comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Effort {
+    /// Moves are in order when the fullest and the emptiest node are
+    /// further apart than this, in hundredths of a node.
+    pub within_pct: u32,
+    /// And each must bring them at least this much closer.
+    pub worth_pct: u32,
+    /// By itself: only once they have been that far apart for this long,
+    pub lasting_secs: u64,
+    /// and no more than this many moves in an hour.
+    pub per_hour: usize,
+}
+
+impl Level {
+    pub fn effort(self) -> Effort {
+        match self {
+            Level::Low => Effort { within_pct: 40, worth_pct: 10, lasting_secs: 900, per_hour: 2 },
+            Level::Medium => Effort { within_pct: 20, worth_pct: 5, lasting_secs: 300, per_hour: 6 },
+            Level::High => Effort { within_pct: 10, worth_pct: 3, lasting_secs: 60, per_hour: 20 },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Setting {
     pub mode: Mode,
-    /// How far apart the fullest and the emptiest node may be, in
-    /// hundredths of a node, before moves are advised.
-    pub within_pct: u32,
+    pub level: Level,
     #[serde(flatten)]
     pub limits: Limits,
 }
 
 impl Default for Setting {
     fn default() -> Self {
-        Self { mode: Mode::default(), within_pct: 20, limits: Limits::default() }
+        Self { mode: Mode::default(), level: Level::default(), limits: Limits::default() }
     }
 }
 
@@ -71,7 +114,7 @@ pub async fn limits(cluster: &Cluster) -> Limits {
 #[serde(rename_all = "camelCase", default)]
 pub struct Change {
     mode: Option<Mode>,
-    within_pct: Option<u32>,
+    level: Option<Level>,
     memory_pct: Option<u32>,
     vcpus_per_core: Option<u32>,
 }
@@ -81,11 +124,8 @@ pub fn changed(mut now: Setting, change: &Change) -> Result<Setting, String> {
     if let Some(mode) = change.mode {
         now.mode = mode;
     }
-    if let Some(within) = change.within_pct {
-        if !(5..=90).contains(&within) {
-            return Err("withinPct is how far apart nodes may be, between 5 and 90 hundredths".into());
-        }
-        now.within_pct = within;
+    if let Some(level) = change.level {
+        now.level = level;
     }
     if let Some(memory) = change.memory_pct {
         if !(50..=400).contains(&memory) {
@@ -109,7 +149,12 @@ fn refuse(code: StatusCode, why: impl ToString) -> Response {
 /// What is known and what is advised, for a person or a program.
 async fn account(cluster: &Cluster, most: usize) -> Value {
     let set = setting(cluster).await;
-    let picture = registry::for_balancing(cluster).await;
+    let effort = set.level.effort();
+    let mut picture = registry::for_balancing(cluster).await;
+    // A machine whose move failed is left alone for an hour: asked again
+    // at once it would fail again, and nothing else would be tried.
+    let not_now = failed_lately();
+    picture.machines.retain(|m| !not_now.contains_key(&m.id));
     let nothing = Default::default();
     let mut nodes = Vec::new();
     for (id, name) in &picture.names {
@@ -129,7 +174,7 @@ async fn account(cluster: &Cluster, most: usize) -> Value {
     let advice: Vec<Value> = if set.mode == Mode::Off {
         Vec::new()
     } else {
-        advise(&picture.machines, &picture.able, &picture.capacity, &picture.load, &set.limits, set.within_pct * 10, most)
+        advise(&picture.machines, &picture.able, &picture.capacity, &picture.load, &set.limits, effort.within_pct * 10, effort.worth_pct * 10, most)
             .into_iter()
             .map(|a| {
                 let name = |id: u64| picture.names.get(&id).cloned().unwrap_or_else(|| id.to_string());
@@ -141,7 +186,14 @@ async fn account(cluster: &Cluster, most: usize) -> Value {
             })
             .collect()
     };
-    json!({ "clustered": true, "mode": set.mode, "withinPct": set.within_pct, "memoryPct": set.limits.memory_pct, "vcpusPerCore": set.limits.vcpus_per_core, "apartPct": apart, "nodes": nodes, "advice": advice })
+    let left_alone: Vec<Value> = not_now.iter().map(|(id, why)| json!({ "name": picture.machine_names.get(id).cloned().unwrap_or_else(|| id.clone()), "why": why })).collect();
+    json!({
+        "clustered": true, "mode": set.mode, "level": set.level,
+        "withinPct": effort.within_pct, "worthPct": effort.worth_pct, "lastingSecs": effort.lasting_secs, "perHour": effort.per_hour,
+        "memoryPct": set.limits.memory_pct, "vcpusPerCore": set.limits.vcpus_per_core,
+        "apartPct": apart, "nodes": nodes, "advice": advice, "leftAlone": left_alone,
+        "movedThisHour": moves_this_hour(),
+    })
 }
 
 /// `GET /api/drs`
@@ -165,12 +217,21 @@ pub async fn put(Json(change): Json<Change>) -> Response {
             return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("{e:#}"));
         }
         note(
-            Level::Info,
+            Level_::Info,
             None,
             format!(
-                "An administrator changed how machines are placed: advice on evening the nodes out is {}, given when nodes are more than {} % apart; memory promised up to {} % of a node's, {} processors of machines for each of the node.",
-                if after.mode == Mode::Off { "off" } else { "on" },
-                after.within_pct,
+                "An administrator changed how machines are placed: evening the nodes out is {}, at the {} level (moves when nodes are more than {} % apart); memory promised up to {} % of a node's, {} processors of machines for each of the node.",
+                match after.mode {
+                    Mode::Off => "off",
+                    Mode::Recommend => "advised, and done when asked",
+                    Mode::Auto => "done by the cluster itself",
+                },
+                match after.level {
+                    Level::Low => "low",
+                    Level::Medium => "medium",
+                    Level::High => "high",
+                },
+                after.level.effort().within_pct,
                 after.limits.memory_pct,
                 after.limits.vcpus_per_core
             ),
@@ -205,18 +266,11 @@ pub async fn apply(body: Option<Json<Apply>>) -> Response {
         let mut moved = Vec::new();
         let mut stopped = None;
         for _ in 0..if all { 16 } else { 1 } {
-            let now = account(&cluster, 1).await;
-            let Some(next) = now["advice"].as_array().and_then(|a| a.first()).cloned() else { break };
-            let (id, name, to) = (next["id"].as_str().unwrap_or_default(), next["name"].as_str().unwrap_or_default(), next["toAddr"].as_str().unwrap_or_default());
-            note(
-                Level::Info,
-                Some((id, name)),
-                format!("To even the nodes out, this machine goes from {} to {}: they are {} % apart, and would be {} %.", next["from"].as_str().unwrap_or("?"), next["to"].as_str().unwrap_or("?"), next["apartBeforePct"], next["apartAfterPct"]),
-            );
-            match registry::move_wherever_it_is(&cluster, id, to).await {
-                Ok(()) => moved.push(next),
-                Err(e) => {
-                    stopped = Some(format!("{name} could not be moved: {e:#}"));
+            match one_move(&cluster, "").await {
+                Ok(Some(done)) => moved.push(done),
+                Ok(None) => break,
+                Err(why) => {
+                    stopped = Some(why);
                     break;
                 }
             }
@@ -234,6 +288,95 @@ pub async fn apply(body: Option<Json<Apply>>) -> Response {
             refuse(StatusCode::INTERNAL_SERVER_ERROR, "making the moves ended badly")
         }
     }
+}
+
+/// Make the first move advised, if there is one. `by` says who is having
+/// it made, for the machine's history.
+async fn one_move(cluster: &Cluster, by: &str) -> Result<Option<Value>, String> {
+    let now = account(cluster, 1).await;
+    let Some(next) = now["advice"].as_array().and_then(|a| a.first()).cloned() else { return Ok(None) };
+    let (id, name, to) = (next["id"].as_str().unwrap_or_default(), next["name"].as_str().unwrap_or_default(), next["toAddr"].as_str().unwrap_or_default());
+    note(
+        Level_::Info,
+        Some((id, name)),
+        format!("To even the nodes out{by}, this machine goes from {} to {}: they are {} % apart, and would be {} %.", next["from"].as_str().unwrap_or("?"), next["to"].as_str().unwrap_or("?"), next["apartBeforePct"], next["apartAfterPct"]),
+    );
+    match registry::move_wherever_it_is(cluster, id, to).await {
+        Ok(()) => {
+            MOVES.lock().unwrap().push(Instant::now());
+            Ok(Some(next))
+        }
+        Err(e) => {
+            let why = format!("{e:#}");
+            FAILED.lock().unwrap().insert(id.to_string(), (Instant::now(), why.clone()));
+            Err(format!("{name} could not be moved: {why}"))
+        }
+    }
+}
+
+/// When moves were made from this node, and which machines would not
+/// move, with why. In memory: another member that takes the lead starts
+/// counting afresh.
+static MOVES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+static FAILED: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+const AN_HOUR: Duration = Duration::from_secs(3600);
+
+fn moves_this_hour() -> usize {
+    let mut moves = MOVES.lock().unwrap();
+    moves.retain(|at| at.elapsed() < AN_HOUR);
+    moves.len()
+}
+
+fn failed_lately() -> BTreeMap<String, String> {
+    let mut failed = FAILED.lock().unwrap();
+    failed.retain(|_, (at, _)| at.elapsed() < AN_HOUR);
+    failed.iter().map(|(id, (_, why))| (id.clone(), why.clone())).collect()
+}
+
+/// Whether the cluster should move a machine now, by itself: the nodes
+/// have been too far apart for long enough, the hour's moves are not
+/// spent, and the last one is not just over.
+pub fn due(effort: &Effort, apart_for: Option<Duration>, moves_this_hour: usize, since_last: Option<Duration>) -> bool {
+    apart_for.is_some_and(|lasted| lasted >= Duration::from_secs(effort.lasting_secs))
+        && moves_this_hour < effort.per_hour
+        && since_last.is_none_or(|since| since >= BETWEEN_MOVES)
+}
+
+/// A breath between two moves made by the cluster itself.
+const BETWEEN_MOVES: Duration = Duration::from_secs(30);
+
+/// Every few seconds on every member: in auto, the one that leads the
+/// cluster moves a machine when one is due.
+pub async fn tick(cluster: &Cluster) {
+    static APART_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    let set = setting(cluster).await;
+    if set.mode != Mode::Auto || cluster.status().leader != Some(cluster.id()) {
+        *APART_SINCE.lock().unwrap() = None;
+        return;
+    }
+    let advised = account(cluster, 1).await["advice"].as_array().is_some_and(|a| !a.is_empty());
+    let apart_for = {
+        let mut since = APART_SINCE.lock().unwrap();
+        if !advised {
+            *since = None;
+        } else if since.is_none() {
+            *since = Some(Instant::now());
+        }
+        since.map(|at| at.elapsed())
+    };
+    let since_last = MOVES.lock().unwrap().last().map(|at| at.elapsed());
+    if !due(&set.level.effort(), apart_for, moves_this_hour(), since_last) || APPLYING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // In a task of its own: a move takes seconds, and this loop is the
+    // one that looks after machines of nodes that are lost.
+    let cluster = cluster.clone();
+    tokio::spawn(async move {
+        if let Err(why) = one_move(&cluster, " (by itself)").await {
+            note(Level_::Warn, None, format!("Evening the nodes out by itself: {why}. That machine is left alone for an hour."));
+        }
+        APPLYING.store(false, Ordering::Release);
+    });
 }
 
 /// What `account` works from.
@@ -254,16 +397,45 @@ mod tests {
     #[test]
     fn a_change_touches_what_it_names_and_is_refused_out_of_bounds() {
         let now = Setting::default();
-        assert_eq!((now.mode, now.within_pct, now.limits.memory_pct, now.limits.vcpus_per_core), (Mode::Recommend, 20, 100, 4));
-        let after = changed(now, &Change { mode: Some(Mode::Off), vcpus_per_core: Some(8), ..Default::default() }).unwrap();
-        assert_eq!((after.mode, after.within_pct, after.limits.vcpus_per_core, after.limits.memory_pct), (Mode::Off, 20, 8, 100));
-        for bad in [Change { within_pct: Some(2), ..Default::default() }, Change { memory_pct: Some(10), ..Default::default() }, Change { vcpus_per_core: Some(0), ..Default::default() }] {
+        assert_eq!((now.mode, now.level, now.limits.memory_pct, now.limits.vcpus_per_core), (Mode::Recommend, Level::Medium, 100, 4));
+        let after = changed(now, &Change { mode: Some(Mode::Auto), level: Some(Level::High), vcpus_per_core: Some(8), ..Default::default() }).unwrap();
+        assert_eq!((after.mode, after.level, after.limits.vcpus_per_core, after.limits.memory_pct), (Mode::Auto, Level::High, 8, 100));
+        for bad in [Change { memory_pct: Some(10), ..Default::default() }, Change { vcpus_per_core: Some(0), ..Default::default() }] {
             assert!(changed(now, &bad).is_err(), "{bad:?}");
         }
-        // As it is kept, and read back; one kept by a version that said less still reads.
+        // As it is kept, and read back; one kept by a version that said less,
+        // or something else, still reads.
         let kept = json!(after);
-        assert_eq!(kept["vcpusPerCore"], json!(8));
+        assert_eq!((kept["mode"].as_str(), kept["level"].as_str(), kept["vcpusPerCore"].as_u64()), (Some("auto"), Some("high"), Some(8)));
         assert_eq!(serde_json::from_value::<Setting>(kept).unwrap(), after);
-        assert_eq!(serde_json::from_value::<Setting>(json!({ "mode": "off" })).unwrap().within_pct, 20);
+        assert_eq!(serde_json::from_value::<Setting>(json!({ "mode": "off", "withinPct": 30 })).unwrap().level, Level::Medium);
+    }
+
+    #[test]
+    fn a_higher_level_acts_sooner_on_less_and_more_often() {
+        let (low, medium, high) = (Level::Low.effort(), Level::Medium.effort(), Level::High.effort());
+        assert!(low.within_pct > medium.within_pct && medium.within_pct > high.within_pct);
+        assert!(low.worth_pct > medium.worth_pct && medium.worth_pct > high.worth_pct);
+        assert!(low.lasting_secs > medium.lasting_secs && medium.lasting_secs > high.lasting_secs);
+        assert!(low.per_hour < medium.per_hour && medium.per_hour < high.per_hour);
+        // A move is never worth more than what sets it off.
+        for effort in [low, medium, high] {
+            assert!(effort.worth_pct < effort.within_pct);
+        }
+    }
+
+    #[test]
+    fn by_itself_it_moves_only_when_it_has_lasted_the_hour_is_not_spent_and_the_last_is_not_just_over() {
+        let medium = Level::Medium.effort();
+        let secs = Duration::from_secs;
+        assert!(!due(&medium, None, 0, None));
+        assert!(!due(&medium, Some(secs(299)), 0, None));
+        assert!(due(&medium, Some(secs(300)), 0, None));
+        assert!(due(&medium, Some(secs(900)), 5, Some(secs(31))));
+        assert!(!due(&medium, Some(secs(900)), 6, Some(secs(600))));
+        assert!(!due(&medium, Some(secs(900)), 1, Some(secs(10))));
+        // The same minute and a half is enough at the high level, not at the low.
+        assert!(due(&Level::High.effort(), Some(secs(90)), 0, None));
+        assert!(!due(&Level::Low.effort(), Some(secs(90)), 0, None));
     }
 }

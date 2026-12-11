@@ -21,13 +21,15 @@ pub enum Drs {
     /// Change how machines are placed in this cluster. What is not
     /// named stays as it is.
     Set {
-        /// recommend: advise moves that even the nodes out. off: advise nothing.
+        /// Who makes the moves. off: nobody, and none is advised.
+        /// recommend: you, from what is advised. auto: the cluster itself.
         #[arg(long, value_name = "MODE")]
         mode: Option<String>,
-        /// How far apart the fullest and the emptiest node may be, in
-        /// hundredths of a node, before moves are advised.
-        #[arg(long, value_name = "PERCENT")]
-        within: Option<u32>,
+        /// How hard the nodes are kept even. low: only what is far out of
+        /// balance (more than 40 % of a node apart), and seldom. medium:
+        /// above 20 %. high: above 10 %, and often.
+        #[arg(long, value_name = "LEVEL")]
+        level: Option<String>,
         /// Memory that may be given to machines, in hundredths of what a
         /// node has left for them. 100: never more than there is.
         #[arg(long, value_name = "PERCENT")]
@@ -43,12 +45,26 @@ fn say(run: &mut Run, now: &Value) {
         run.out.say("This node is in no cluster: there is nothing to even out.");
         return;
     }
+    let (mode, level) = (now["mode"].as_str().unwrap_or("?"), now["level"].as_str().unwrap_or("?"));
+    run.out.say(match mode {
+        "off" => "Evening the nodes out is off: no move is advised or made.".to_string(),
+        "auto" => format!("The cluster evens the nodes out by itself, at the {level} level."),
+        _ => format!("Moves that even the nodes out are advised, at the {level} level, and made when you say."),
+    });
     run.out.say(format!(
-        "Advice is {}. Given when nodes are more than {} % apart; they are {} % apart now.",
-        if now["mode"] == json!("off") { "off" } else { "on" },
+        "At that level: when nodes are more than {} % apart (they are {} % now), and a move brings them {} % closer or more.",
         now["withinPct"],
-        now["apartPct"].as_u64().map_or("?".to_string(), |p| p.to_string())
+        now["apartPct"].as_u64().map_or("?".to_string(), |p| p.to_string()),
+        now["worthPct"]
     ));
+    if mode == "auto" {
+        run.out.say(format!(
+            "By itself: once they have been that far apart for {} minutes, at most {} moves an hour ({} made in the last hour by the node asked).",
+            now["lastingSecs"].as_u64().unwrap_or(0).div_ceil(60),
+            now["perHour"],
+            now["movedThisHour"]
+        ));
+    }
     run.out.say(format!("Memory promised up to {} % of a node's; {} processors of machines for each of the node.", now["memoryPct"], now["vcpusPerCore"]));
     for node in now["nodes"].as_array().into_iter().flatten() {
         run.out.say(format!(
@@ -62,7 +78,10 @@ fn say(run: &mut Run, now: &Value) {
         ));
     }
     let advice: Vec<&Value> = now["advice"].as_array().into_iter().flatten().collect();
-    if advice.is_empty() {
+    for left in now["leftAlone"].as_array().into_iter().flatten() {
+        run.out.say(format!("  left alone for an hour: {} ({})", left["name"].as_str().unwrap_or("?"), left["why"].as_str().unwrap_or("?")));
+    }
+    if advice.is_empty() && mode != "off" {
         run.out.say("No move is advised.");
     }
     for (at, a) in advice.iter().enumerate() {
@@ -76,7 +95,7 @@ fn say(run: &mut Run, now: &Value) {
             a["apartAfterPct"]
         ));
     }
-    if !advice.is_empty() {
+    if !advice.is_empty() && mode != "auto" {
         run.out.say("Do the first with: caimanos drs apply   (all of them: --all)");
     }
 }
@@ -107,21 +126,27 @@ pub async fn run(run: &mut Run, command: Drs) -> Done {
                 return Err(Fail::other(format!("stopped there: {why}")));
             }
         }
-        Drs::Set { mode, within, memory_pct, vcpus_per_core } => {
+        Drs::Set { mode, level, memory_pct, vcpus_per_core } => {
             let mut change = Map::new();
             if let Some(mode) = mode {
-                if !matches!(mode.as_str(), "off" | "recommend") {
-                    return Err(Fail::usage("the mode is recommend or off"));
+                if !matches!(mode.as_str(), "off" | "recommend" | "auto") {
+                    return Err(Fail::usage("the mode is off, recommend or auto"));
                 }
                 change.insert("mode".into(), json!(mode));
             }
-            for (key, value) in [("withinPct", within), ("memoryPct", memory_pct), ("vcpusPerCore", vcpus_per_core)] {
+            if let Some(level) = level {
+                if !matches!(level.as_str(), "low" | "medium" | "high") {
+                    return Err(Fail::usage("the level is low, medium or high"));
+                }
+                change.insert("level".into(), json!(level));
+            }
+            for (key, value) in [("memoryPct", memory_pct), ("vcpusPerCore", vcpus_per_core)] {
                 if let Some(value) = value {
                     change.insert(key.into(), json!(value));
                 }
             }
             if change.is_empty() {
-                return Err(Fail::usage("give --mode, --within, --memory-pct or --vcpus-per-core"));
+                return Err(Fail::usage("give --mode, --level, --memory-pct or --vcpus-per-core"));
             }
             run.api.put("/api/drs", Some(Value::Object(change))).await?;
             let now = run.api.get("/api/drs").await?;

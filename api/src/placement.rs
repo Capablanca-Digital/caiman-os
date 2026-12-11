@@ -239,11 +239,6 @@ pub struct Advice {
     pub after: u32,
 }
 
-/// A move must bring the nodes at least this much closer, in
-/// thousandths, to be worth stopping a machine for a moment: without
-/// it two nodes would pass the same machine back and forth.
-const WORTH_IT: u32 = 30;
-
 fn take(load: &mut BTreeMap<u64, Load>, m: &Movable) {
     if let Some(there) = load.get_mut(&m.on) {
         there.machines = there.machines.saturating_sub(1);
@@ -261,7 +256,12 @@ fn take(load: &mut BTreeMap<u64, Load>, m: &Movable) {
 /// node the machine does not fit on or may not be on, never beside one
 /// it is to be kept apart from. Nothing if they are that close already,
 /// or no move helps enough.
-pub fn advise(machines: &[Movable], able: &[u64], capacity: &BTreeMap<u64, Capacity>, load: &BTreeMap<u64, Load>, limits: &Limits, within: u32, most: usize) -> Vec<Advice> {
+///
+/// A move must bring the nodes at least `worth` thousandths closer to be
+/// worth stopping a machine for a moment: without that two nodes would
+/// pass the same machine back and forth.
+#[allow(clippy::too_many_arguments)]
+pub fn advise(machines: &[Movable], able: &[u64], capacity: &BTreeMap<u64, Capacity>, load: &BTreeMap<u64, Load>, limits: &Limits, within: u32, worth: u32, most: usize) -> Vec<Advice> {
     let (mut machines, mut load) = (machines.to_vec(), load.clone());
     let nothing = Load::default();
     let mut advice = Vec::new();
@@ -289,7 +289,7 @@ pub fn advise(machines: &[Movable], able: &[u64], capacity: &BTreeMap<u64, Capac
                 }
             }
         }
-        let Some((after, _, at, to)) = best.filter(|(after, ..)| after + WORTH_IT <= before) else { break };
+        let Some((after, _, at, to)) = best.filter(|(after, ..)| after + worth <= before) else { break };
         let moved = machines[at].clone();
         take(&mut load, &moved);
         put(&mut load, to, moved.vcpus, moved.mem_mib, moved.apart.as_deref());
@@ -428,16 +428,16 @@ mod tests {
         let (apart, fullest, emptiest) = spread(&[1, 2, 3], &capacity, &load, &limits).unwrap();
         assert_eq!((apart, fullest, emptiest), (714, 1, 2));
 
-        let advice = advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 200, 10);
+        let advice = advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 200, 30, 10);
         // Out of the full node, to the two others in turn, until they are close.
         assert!(advice.iter().all(|a| a.from == 1 && a.after < a.before));
         assert_eq!(advice.iter().map(|a| a.to).collect::<Vec<_>>(), vec![2, 3, 2]);
         assert!(advice.last().unwrap().after <= 200);
         // Asked for fewer, fewer are given; and what is close enough is left alone.
-        assert_eq!(advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 200, 1).len(), 1);
-        assert!(advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 800, 10).is_empty());
+        assert_eq!(advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 200, 30, 1).len(), 1);
+        assert!(advise(&machines, &[1, 2, 3], &capacity, &load, &limits, 800, 30, 10).is_empty());
         let even = [machine("a", 1, 1024), machine("b", 2, 1024), machine("c", 3, 1024)];
-        assert!(advise(&even, &[1, 2, 3], &capacity, &loaded(&even), &limits, 50, 10).is_empty());
+        assert!(advise(&even, &[1, 2, 3], &capacity, &loaded(&even), &limits, 50, 30, 10).is_empty());
     }
 
     #[test]
@@ -445,11 +445,13 @@ mod tests {
         let (capacity, limits) = (three(), Limits::default());
         // One big machine: wherever it goes, the nodes are as far apart.
         let one = [machine("big", 1, 4096)];
-        assert!(advise(&one, &[1, 2, 3], &capacity, &loaded(&one), &limits, 100, 10).is_empty());
+        assert!(advise(&one, &[1, 2, 3], &capacity, &loaded(&one), &limits, 100, 30, 10).is_empty());
         // A big one and a small one: only the small one's move helps.
         let two = [machine("big", 1, 4096), machine("small", 1, 1024)];
-        let advice = advise(&two, &[1, 2], &capacity, &loaded(&two), &limits, 100, 10);
+        let advice = advise(&two, &[1, 2], &capacity, &loaded(&two), &limits, 100, 30, 10);
         assert_eq!(advice.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["small"]);
+        // And not even that one, where a move has to help more to be made.
+        assert!(advise(&two, &[1, 2], &capacity, &loaded(&two), &limits, 100, 400, 10).is_empty());
     }
 
     #[test]
@@ -460,21 +462,21 @@ mod tests {
         for m in &mut machines {
             m.only_on = Some(vec![1]);
         }
-        assert!(advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 10).is_empty());
+        assert!(advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 30, 10).is_empty());
         // Free to go to 3 only: none goes to 2.
         for m in &mut machines {
             m.only_on = Some(vec![1, 3]);
         }
-        assert!(advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 10).iter().all(|a| a.to == 3));
+        assert!(advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 30, 10).iter().all(|a| a.to == 3));
         // Of a group kept apart with one already on node 2: not to node 2.
         let mut machines: Vec<Movable> = (0..4).map(|i| machine(&format!("vm-{i}"), 1, 1024)).collect();
         machines[0].apart = Some("db".into());
         machines.push(Movable { apart: Some("db".into()), ..machine("db-2", 2, 256) });
-        let advice = advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 10);
+        let advice = advise(&machines, &[1, 2, 3], &capacity, &loaded(&machines), &limits, 100, 30, 10);
         assert!(!advice.is_empty());
         assert!(advice.iter().all(|a| !(a.id == "vm-0" && a.to == 2)), "{advice:?}");
         // A node that is not among those that can be used is not moved to.
-        assert!(advise(&machines, &[1, 3], &capacity, &loaded(&machines), &limits, 100, 10).iter().all(|a| a.to == 3));
+        assert!(advise(&machines, &[1, 3], &capacity, &loaded(&machines), &limits, 100, 30, 10).iter().all(|a| a.to == 3));
     }
 
     #[test]

@@ -113,14 +113,20 @@ What follows is on `main` and in no ISO yet.
   how far apart the fullest and the emptiest are, and the moves, in
   order, that would bring them closer. `caimanos drs apply` makes the
   first, or all with `--all`, each without stopping the machine.
-  Nothing moves by itself.
+- Who makes those moves is set (`caimanos drs set --mode`): nobody,
+  an administrator from what is advised, or the cluster itself. So is
+  how hard the nodes are kept even (`--level low|medium|high`): from
+  only what is more than 40 % of a node apart, twice an hour at most,
+  to anything above 10 %, up to twenty times an hour. By itself the
+  cluster moves only what has stayed out of balance for a while, one
+  machine at a time, and leaves alone for an hour a machine whose move
+  failed.
 - A machine can be kept on another node than the others of a group
   (`caimanos vm set NAME --apart GROUP`) or tied to some nodes
   (`--nodes a,b`). Both are kept to when it is placed, recovered,
   moved off a node being emptied and advised to move.
 - How full a node may be made is a setting of the cluster
-  (`caimanos drs set --memory-pct --vcpus-per-core`), with how far
-  apart nodes may be before moves are advised (`--within`).
+  (`caimanos drs set --memory-pct --vcpus-per-core`).
 
 ### Cluster and high availability
 

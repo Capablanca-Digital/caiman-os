@@ -45,7 +45,19 @@ export default function Balance() {
   if (!got) return <div className="bl"><style>{CSS}</style><header className="bl-head"><h1>DRS</h1><p>Asking the cluster.</p></header></div>
 
   const on = got.mode !== 'off'
+  const auto = got.mode === 'auto'
   const advice = got.advice || []
+  const set = (what, change, said) => call(what, 'PUT', '/api/drs', change, () => said)
+  const MODES = [
+    ['off', 'Off', 'Advise nothing and move nothing. Machines are still placed where there is most room when they are made.'],
+    ['recommend', 'Advise', 'Say which moves would even the nodes out. Nothing moves until you say so.'],
+    ['auto', 'Automatic', 'The cluster makes the moves itself, one machine at a time, each without stopping it.'],
+  ]
+  const LEVELS = [
+    ['low', 'Low', 'Only what is far out of balance: nodes more than 40 % apart. By itself, after 15 minutes like that, 2 moves an hour at most.'],
+    ['medium', 'Medium', 'Nodes more than 20 % apart. By itself, after 5 minutes like that, 6 moves an hour at most.'],
+    ['high', 'High', 'Keeps the nodes close: more than 10 % apart. By itself, after a minute like that, up to 20 moves an hour.'],
+  ]
   return (
     <div className="bl">
       <style>{CSS}</style>
@@ -54,7 +66,7 @@ export default function Balance() {
         <p>
           {got.apartPct == null
             ? 'The nodes have not said what they have yet.'
-            : <>The fullest and the emptiest node are <strong>{got.apartPct} %</strong> of a node apart. Moves are advised above {got.withinPct} %.</>}
+            : <>The fullest and the emptiest node are <strong>{got.apartPct} %</strong> of a node apart. At the {got.level} level, moves are {auto ? 'made' : 'advised'} above {got.withinPct} %.</>}
         </p>
       </header>
 
@@ -79,8 +91,10 @@ export default function Balance() {
       <p className="bl-note">A node counts as full by what its running machines were given, not by what they use this minute. Up to {got.memoryPct} % of a node's memory is promised, and {got.vcpusPerCore} processors of machines for each of the node.</p>
 
       <section className="bl-advice">
-        <h2>{!on ? 'Advice is off' : advice.length === 0 ? 'No move is advised' : advice.length === 1 ? 'One move is advised' : `${advice.length} moves are advised`}</h2>
+        <h2>{!on ? 'Evening out is off' : advice.length === 0 ? 'No move is advised' : advice.length === 1 ? 'One move is advised' : `${advice.length} moves are advised`}</h2>
         {!on && <p>Nothing is worked out while it is off.</p>}
+        {auto && advice.length > 0 && <p>The cluster makes them itself once the nodes have been this far apart for {Math.ceil(got.lastingSecs / 60)} {got.lastingSecs > 60 ? 'minutes' : 'minute'}, {got.perHour} an hour at most. You can make them now.</p>}
+        {(got.leftAlone || []).map(l => <p key={l.name} className="bl-left"><strong>{l.name}</strong> is left alone for an hour: {l.why}</p>)}
         {on && advice.length === 0 && <p>The nodes are close enough, or no machine that can be moved without stopping would bring them closer.</p>}
         {on && advice.length > 0 && (
           <>
@@ -100,17 +114,30 @@ export default function Balance() {
       </section>
 
       {admin && (
-        <section className="bl-set">
-          <h2>Advice</h2>
-          <div role="radiogroup" aria-label="Advice">
-            <button type="button" role="radio" aria-checked={on} className={on ? 'on' : ''} disabled={!!busy} onClick={() => !on && call('mode', 'PUT', '/api/drs', { mode: 'recommend' }, () => 'Moves are advised again')}>
-              <strong>Advise moves</strong><span>Say which moves would even the nodes out. Nothing moves until you say so.</span>
-            </button>
-            <button type="button" role="radio" aria-checked={!on} className={!on ? 'on' : ''} disabled={!!busy} onClick={() => on && call('mode', 'PUT', '/api/drs', { mode: 'off' }, () => 'No moves are advised from now on')}>
-              <strong>Off</strong><span>Advise nothing. Machines are still placed where there is most room when they are made.</span>
-            </button>
-          </div>
-        </section>
+        <>
+          <section className="bl-set">
+            <h2>Who makes the moves</h2>
+            <div role="radiogroup" aria-label="Who makes the moves">
+              {MODES.map(([id, name, what]) => (
+                <button key={id} type="button" role="radio" aria-checked={got.mode === id} className={got.mode === id ? 'on' : ''} disabled={!!busy}
+                  onClick={() => got.mode !== id && set('mode', { mode: id }, id === 'off' ? 'Evening out is off' : id === 'auto' ? 'The cluster evens the nodes out by itself from now on' : 'Moves are advised, and made when you say')}>
+                  <strong>{name}</strong><span>{what}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+          <section className="bl-set">
+            <h2>How hard</h2>
+            <div role="radiogroup" aria-label="How hard">
+              {LEVELS.map(([id, name, what]) => (
+                <button key={id} type="button" role="radio" aria-checked={got.level === id} className={got.level === id ? 'on' : ''} disabled={!!busy}
+                  onClick={() => got.level !== id && set('level', { level: id }, `Evening out is at the ${id} level`)}>
+                  <strong>{name}</strong><span>{what}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </>
       )}
     </div>
   )
@@ -138,7 +165,8 @@ const CSS = `
 .bl-track div.hot { background: var(--red); }
 .bl-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .bl-note { color: var(--dim); font-size: 14px; max-width: 86ch; margin-top: 10px !important; }
-.bl-advice, .bl-set { margin-top: 28px; max-width: 86ch; }
+.bl-advice { margin-top: 28px; max-width: 86ch; }
+.bl-set { margin-top: 28px; max-width: 110ch; }
 .bl h2 { font-size: 19px; font-weight: 700; margin-bottom: 6px; }
 .bl-advice > p { color: var(--dim); }
 .bl-advice ol { list-style: none; padding: 0; margin: 10px 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; counter-reset: move; }
@@ -152,7 +180,9 @@ const CSS = `
 .bl-btn:hover:not(:disabled) { border-color: var(--green); }
 .bl-go:focus-visible, .bl-btn:focus-visible, .bl-set button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .bl-go:disabled, .bl-btn:disabled { opacity: 0.6; cursor: default; }
-.bl-set div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.bl-set div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.bl-left { margin-top: 6px !important; }
+.bl-left strong { color: var(--text); }
 .bl-set button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .bl-set button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
 .bl-set button strong { font-size: 16px; }
