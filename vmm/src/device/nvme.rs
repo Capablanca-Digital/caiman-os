@@ -13,8 +13,6 @@
 //! Register and doorbell writes come from vCPU threads and only update
 //! state; commands are executed by a worker thread woken through `kick`.
 
-use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -24,6 +22,7 @@ use tracing::{debug, info, warn};
 use vmm_sys_util::eventfd::EventFd;
 
 use super::pci::{PciConfig, PciDevice};
+use crate::disk::{Backing, Spec};
 use crate::kvm::memory::GuestMemory;
 
 const PAGE: u64 = 4096;
@@ -137,7 +136,7 @@ impl Command {
 type Outcome = Option<(u32, u16)>;
 
 pub struct NvmeState {
-    file: File,
+    file: Backing,
     blocks: u64,
     read_only: bool,
     serial: String,
@@ -155,10 +154,10 @@ pub struct NvmeState {
 }
 
 impl NvmeState {
-    pub fn new(file: File, bytes: u64, read_only: bool, serial: &str, irqfd: EventFd) -> Self {
+    pub fn new(file: Backing, read_only: bool, serial: &str, irqfd: EventFd) -> Self {
         Self {
+            blocks: file.bytes / BLOCK,
             file,
-            blocks: bytes / BLOCK,
             read_only,
             serial: serial.to_string(),
             irqfd,
@@ -232,7 +231,7 @@ impl NvmeState {
         }
         // Shutdown notification: there is nothing to quiesce beyond the file.
         if (val >> 14) & 3 != 0 {
-            let _ = self.file.sync_data();
+            let _ = self.file.flush();
             self.csts |= CSTS_SHUTDOWN_COMPLETE;
         } else {
             self.csts &= !(3 << 2);
@@ -577,7 +576,7 @@ impl NvmeState {
             return Some((0, SC_INVALID_NAMESPACE));
         }
         let status = match cmd.opcode {
-            0x00 => match self.file.sync_data() {
+            0x00 => match self.file.flush() {
                 Ok(()) => SC_SUCCESS,
                 Err(_) => SC_WRITE_FAULT,
             },
@@ -610,13 +609,13 @@ impl NvmeState {
                 Ok(d) => d,
                 Err(_) => return SC_DATA_TRANSFER_ERROR,
             };
-            match self.file.write_all_at(&data, offset) {
+            match self.file.write_at(&data, offset) {
                 Ok(()) => SC_SUCCESS,
                 Err(_) => SC_WRITE_FAULT,
             }
         } else {
             let mut data = vec![0u8; len as usize];
-            if self.file.read_exact_at(&mut data, offset).is_err() {
+            if self.file.read_at(&mut data, offset).is_err() {
                 return SC_READ_ERROR;
             }
             match write_prp(mem, cmd.prp1, cmd.prp2, &data) {
@@ -738,17 +737,20 @@ pub struct Nvme {
 }
 
 impl Nvme {
-    pub fn new(image_path: &str, read_only: bool, serial: &str) -> Result<Self> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(!read_only)
-            .open(image_path)
-            .with_context(|| format!("opening {image_path}"))?;
-        let bytes = file.metadata()?.len();
+    /// `serial` is what the guest reads as the disk's identity, unless
+    /// the disk was asked for with one of its own.
+    pub fn new(spec: &Spec, serial: &str) -> Result<Self> {
+        let file = Backing::open(spec)?;
+        // This controller shows blocks of 512 bytes. A disk of larger
+        // blocks cannot be read past the cache in pieces that small.
+        if file.direct && file.block as u64 != BLOCK {
+            anyhow::bail!("disk {} has blocks of {} bytes and the NVMe controller shows blocks of {BLOCK}: give it cache=host, or use the virtio bus", spec.path, file.block);
+        }
         let irqfd = EventFd::new(0).context("nvme irqfd")?;
         let kick = EventFd::new(0).context("nvme kick")?;
-        info!("nvme: image={image_path} size={}MiB read_only={read_only}", bytes / (1024 * 1024));
-        let state = NvmeState::new(file, bytes, read_only, serial, irqfd.try_clone()?);
+        info!("nvme: {} ({} MiB, {}, read_only={})", spec.path, file.bytes / (1024 * 1024), if file.direct { "past the node's cache" } else { "through the node's cache" }, file.read_only);
+        let read_only = file.read_only;
+        let state = NvmeState::new(file, read_only, spec.serial.as_deref().unwrap_or(serial), irqfd.try_clone()?);
         Ok(Self { state: Arc::new(Mutex::new(state)), irqfd, kick })
     }
 
@@ -834,7 +836,7 @@ mod tests {
     impl Rig {
         fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!("caiman-nvme-{}-{tag}.img", std::process::id()));
-            let mut f = File::create(&path).unwrap();
+            let mut f = std::fs::File::create(&path).unwrap();
             // Block n starts with n, so reads are recognisable.
             for n in 0..DISK_BLOCKS {
                 let mut block = [0u8; BLOCK as usize];
@@ -843,7 +845,7 @@ mod tests {
             }
             let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
             let irq = EventFd::new(libc::EFD_NONBLOCK).unwrap();
-            let st = NvmeState::new(file, DISK_BLOCKS * BLOCK, false, "vm-test", irq.try_clone().unwrap());
+            let st = NvmeState::new(Backing::of_file(file, DISK_BLOCKS * BLOCK), false, "vm-test", irq.try_clone().unwrap());
             Self { mem: GuestMemory::alloc(16, false).unwrap(), st, irq, path, tails: [0; 2], heads: [0; 2], phases: [true; 2] }
         }
 
@@ -1008,7 +1010,7 @@ mod tests {
         assert_eq!(r.run(1, Rig::command(0x01, 1, 1, (first, list), [100, 0, 23])).status, 0);
         // The file holds the payload in order, whatever the page order was.
         let mut on_disk = vec![0u8; payload.len()];
-        r.st.file.read_exact_at(&mut on_disk, 100 * BLOCK).unwrap();
+        r.st.file.read_at(&mut on_disk, 100 * BLOCK).unwrap();
         assert_eq!(on_disk, payload);
 
         // Read it back into a plain two-page-aligned buffer and compare.
@@ -1168,7 +1170,7 @@ mod tests {
     fn the_pci_function_is_an_nvme_controller_with_a_32_bit_bar() {
         let nvme = {
             let r = Rig::new("pci");
-            Nvme::new(r.path.to_str().unwrap(), true, "vm-test").unwrap().pci_device().unwrap()
+            Nvme::new(&Spec::file(r.path.to_str().unwrap(), true), "vm-test").unwrap().pci_device().unwrap()
         };
         let mut id = [0u8; 4];
         nvme.config().read(0x08, &mut id);

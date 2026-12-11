@@ -242,6 +242,16 @@ impl GuestMemory {
         Ok(buf)
     }
 
+    /// Read guest memory into a buffer that is already there.
+    pub fn read_into(&self, guest_addr: u64, into: &mut [u8]) -> Result<()> {
+        let region = self.region_for(guest_addr, into.len())?;
+        let offset = (guest_addr - region.guest_addr) as usize;
+        unsafe {
+            std::ptr::copy_nonoverlapping(region.host_ptr.add(offset), into.as_mut_ptr(), into.len());
+        }
+        Ok(())
+    }
+
     /// Obtener el puntero host para una direccion guest.
     pub fn host_ptr(&self, guest_addr: u64) -> Result<*const u8> {
         let region = self.region_for(guest_addr, 1)?;

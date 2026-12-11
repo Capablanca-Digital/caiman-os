@@ -516,6 +516,7 @@ async fn spawn_reserved(
         fault:         None,
         storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
+        disks:         vec![],
         ip:            None,
         tap:           Some(tap_name.clone()),
         pty:           None,
@@ -760,7 +761,8 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         .arg("--mac").arg(&state.mac)
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
-        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
+        .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?)
+        .args(crate::disks::monitor_args(&state.disks));
     if state.nested_virt {
         cmd.arg("--nested-virt");
     }

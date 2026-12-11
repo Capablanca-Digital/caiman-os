@@ -14,6 +14,7 @@ mod cmdline;
 mod console;
 mod control;
 mod device;
+mod disk;
 mod kvm;
 mod seed;
 mod smbios;
@@ -40,7 +41,10 @@ struct Args {
     #[arg(long, conflicts_with_all = ["initrd", "cmdline"])]
     firmware: Option<String>,
     #[arg(long)] initrd:  Option<String>,
-    #[arg(long)] disk:    Option<String>,
+    /// A disk: PATH[,cache=host|direct][,ro][,serial=TEXT]. A file or a
+    /// block device. Repeat for more disks; the first is the one the
+    /// machine starts from.
+    #[arg(long)] disk:    Vec<String>,
 
     #[arg(long)]
     cmdline: Option<String>,
@@ -415,10 +419,18 @@ async fn run(args: Args) -> Result<VmEnd> {
     // as far as touching it.
     // A machine that is to arrive from another monitor finds its disk
     // held by that one, which lets go when it hands the machine over.
-    let disk_hold = match &args.disk {
-        Some(path) => Some(Arc::new(control::DiskHold::new(path, args.incoming.is_none())?)),
-        None => None,
+    let disks = args.disk.iter().map(|text| text.parse::<disk::Spec>()).collect::<Result<Vec<_>>>()?;
+    if disks.len() > disk::MOST {
+        anyhow::bail!("a machine takes {} disks at most, and {} were given", disk::MOST, disks.len());
+    }
+    // A disk the machine only reads is not held: several may read it.
+    let written: Vec<String> = disks.iter().filter(|d| !d.read_only).map(|d| d.path.clone()).collect();
+    let disk_hold = if written.is_empty() {
+        None
+    } else {
+        Some(Arc::new(control::DiskHold::new(&written, args.incoming.is_none())?))
     };
+    let first_disk = disks.first();
 
     // -- 1. Guest memory (pre-allocate, register in Vm::new) ---------------
     let mem = kvm::memory::GuestMemory::alloc(args.mem_mib, false)?;
@@ -443,11 +455,11 @@ async fn run(args: Args) -> Result<VmEnd> {
     let effective_cmdline = match args.cmdline.clone() {
         Some(c) => c,
         None => cmdline::build_cmdline(&cmdline::CmdlineOpts {
-            root_device: if args.disk.is_some() { Some("/dev/vda") } else { None },
-            rootfstype:  if args.disk.is_some() { Some("ext4") } else { None },
+            root_device: if first_disk.is_some() { Some("/dev/vda") } else { None },
+            rootfstype:  if first_disk.is_some() { Some("ext4") } else { None },
             // virtio-mmio devices are announced on the cmdline; PCI ones are not.
             has_net:     !virtio_pci,
-            has_disk:    !virtio_pci && args.disk.is_some(),
+            has_disk:    !virtio_pci && first_disk.is_some(),
             ip_config:   None,
             extra:       None,
         }),
@@ -500,19 +512,23 @@ async fn run(args: Args) -> Result<VmEnd> {
 
     // -- 5. virtio-blk (optional) ------------------------------------------
     // On PCI the disk is plugged first so it gets the lower slot.
-    let _nvme = match (&args.disk, args.disk_bus.as_str()) {
+    if disks.len() > 1 && !virtio_pci {
+        anyhow::bail!("more than one disk needs --virtio-bus pci");
+    }
+    let _nvme = match (first_disk, args.disk_bus.as_str()) {
         (Some(disk), "nvme") => {
-            let nvme = device::nvme::Nvme::new(disk, false, &args.vm_id)?;
+            let nvme = device::nvme::Nvme::new(disk, &args.vm_id)?;
             let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
             let slot = pci_bus.add_device(Box::new(nvme.pci_device()?));
             nvme.start(vm.vm_fd(), gsi, Arc::clone(&mem))?;
-            info!("nvme: {disk} at pci 00:{slot:02x}.0 intx gsi={gsi}");
+            info!("nvme: {} at pci 00:{slot:02x}.0 intx gsi={gsi}", disk.path);
             Some(nvme)
         }
         _ => None,
     };
-    let vblk = if let Some(ref disk) = args.disk.as_ref().filter(|_| args.disk_bus == "virtio") {
-        let blk = VirtioBlk::new(disk, false)?;
+    let vblk = if let Some(disk) = first_disk.filter(|_| args.disk_bus == "virtio") {
+        let blk = VirtioBlk::new(disk, "caiman-blk-0")?;
+        let disk = &disk.path;
         if virtio_pci {
             let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
             blk.register_irq_pci(vm.vm_fd(), gsi)?;
@@ -567,7 +583,7 @@ async fn run(args: Args) -> Result<VmEnd> {
             let draft = format!("{path}.{}", std::process::id());
             std::fs::write(&draft, image).with_context(|| format!("writing {draft}"))?;
             std::fs::rename(&draft, &path).with_context(|| format!("writing {path}"))?;
-            let blk = VirtioBlk::new(&path, true)?;
+            let blk = VirtioBlk::new(&disk::Spec::file(&path, true), "caiman-blk-0")?;
             let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
             blk.register_irq_pci(vm.vm_fd(), gsi)?;
             let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(
@@ -578,6 +594,31 @@ async fn run(args: Args) -> Result<VmEnd> {
         }
         None => None,
     };
+
+    // The machine's other disks, after everything a machine of one disk
+    // has: none of those changes its place on the bus when a disk is
+    // added. Each on the bus the first one is on, and each with a serial
+    // the guest can find it by, whatever order it sees them in.
+    let (mut more_blk, mut _more_nvme) = (Vec::new(), Vec::new());
+    for (n, disk) in disks.iter().enumerate().skip(1) {
+        let serial = format!("caiman-disk-{n}");
+        let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+        if args.disk_bus == "nvme" {
+            let nvme = device::nvme::Nvme::new(disk, &serial)?;
+            let slot = pci_bus.add_device(Box::new(nvme.pci_device()?));
+            nvme.start(vm.vm_fd(), gsi, Arc::clone(&mem))?;
+            info!("nvme: {} at pci 00:{slot:02x}.0 intx gsi={gsi}", disk.path);
+            _more_nvme.push(nvme);
+        } else {
+            let blk = VirtioBlk::new(disk, &serial)?;
+            blk.register_irq_pci(vm.vm_fd(), gsi)?;
+            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(
+                blk.state.clone(), (0x01, 0x00), Some(blk.kickfd.try_clone().context("clone blk kickfd")?))));
+            blk.start_dataplane(Arc::clone(&mem))?;
+            info!("virtio-blk: {} at pci 00:{slot:02x}.0 intx gsi={gsi}", disk.path);
+            more_blk.push(blk);
+        }
+    }
 
     // -- 6. Serial + vCPUs ------------------------------------------------
     let serial_irqfd = Arc::new(vmm_sys_util::eventfd::EventFd::new(0).context("serial irqfd")?);
@@ -751,7 +792,7 @@ async fn run(args: Args) -> Result<VmEnd> {
         // each device is told to look, and each one with something for
         // the guest raises its line again.
         snapshot::thaw();
-        for blk in vblk.iter().chain(_seed_disk.iter()) {
+        for blk in vblk.iter().chain(_seed_disk.iter()).chain(more_blk.iter()) {
             let _ = blk.kickfd.write(1);
             if *virtio::pci::VirtioDeviceState::irq_status(&mut *blk.state.lock().unwrap()) != 0 {
                 let _ = blk.irqfd.write(1);
@@ -815,7 +856,8 @@ fn write_vm_state(args: &Args, pid: u32, mac: &[u8; 6]) {
         "memMib":      args.mem_mib,
         "nodeName":    hostname::get().unwrap_or_default().to_string_lossy().to_string(),
         "kernel":      args.kernel,
-        "disk":        args.disk,
+        "disk":        args.disk.first(),
+        "disks":       args.disk,
         "mac":         fmt_mac(mac),
         "uplink":      "eth0",
         "labels":      {},
@@ -838,6 +880,30 @@ fn write_vm_state(args: &Args, pid: u32, mac: &[u8; 6]) {
 #[cfg(test)]
 mod disk_lock_tests {
     use super::lock_disk;
+
+    #[test]
+    fn a_machine_holds_all_of_its_disks_or_none() {
+        let dir = std::env::temp_dir();
+        let paths: Vec<String> = ["a", "b"].iter().map(|n| dir.join(format!("caiman-hold-{}-{n}", std::process::id())).to_str().unwrap().to_string()).collect();
+        for path in &paths {
+            std::fs::write(path, b"disk").unwrap();
+        }
+        // Another machine has the second disk.
+        let other = lock_disk(&paths[1]).unwrap();
+        let hold = crate::control::DiskHold::new(&paths, false).unwrap();
+        assert!(hold.take().unwrap_err().to_string().contains("in use by another virtual machine"));
+        // The first was let go of again: nothing is half held.
+        drop(lock_disk(&paths[0]).unwrap());
+        drop(other);
+        hold.take().unwrap();
+        assert!(lock_disk(&paths[0]).is_err() && lock_disk(&paths[1]).is_err());
+        hold.let_go().unwrap();
+        drop(lock_disk(&paths[0]).unwrap());
+        drop(lock_disk(&paths[1]).unwrap());
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 
     #[test]
     fn a_disk_image_goes_to_one_vm_at_a_time() {

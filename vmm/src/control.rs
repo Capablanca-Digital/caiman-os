@@ -49,25 +49,26 @@ pub struct Machine {
     pub mem_mib: u64,
     /// Why this machine cannot be saved, when it cannot.
     pub cannot_save: Option<String>,
-    /// The hold on the machine's disk, when it has one.
+    /// The hold on the machine's disks, when it has any it may write.
     pub disk: Option<Arc<DiskHold>>,
     /// The move to another monitor under way, or the last one.
     pub moving: Mutex<Option<Arc<crate::moving::Move>>>,
 }
 
-/// The hold on a disk image that keeps a second machine from running on
-/// it. A machine being moved lets go of it for the monitor that takes
-/// over, and takes it back if that monitor does not.
+/// The hold on a machine's disks that keeps a second machine from
+/// running on any of them. A machine being moved lets go of them for the
+/// monitor that takes over, and takes them back if that monitor does not.
+/// All of them or none: a machine never runs holding some of its disks.
 pub struct DiskHold {
-    path: String,
-    held: Mutex<Option<std::fs::File>>,
+    paths: Vec<String>,
+    held: Mutex<Vec<std::fs::File>>,
 }
 
 impl DiskHold {
-    /// For the disk at `path`, held from now unless the machine is still
-    /// to arrive from a monitor that holds it.
-    pub fn new(path: &str, take_now: bool) -> Result<Self> {
-        let hold = Self { path: path.to_string(), held: Mutex::new(None) };
+    /// For the disks at `paths`, held from now unless the machine is
+    /// still to arrive from a monitor that holds them.
+    pub fn new(paths: &[String], take_now: bool) -> Result<Self> {
+        let hold = Self { paths: paths.to_vec(), held: Mutex::new(Vec::new()) };
         if take_now {
             hold.take()?;
         }
@@ -76,26 +77,31 @@ impl DiskHold {
 
     pub fn take(&self) -> Result<()> {
         let mut held = self.held.lock().unwrap();
-        if held.is_none() {
-            *held = Some(crate::lock_disk(&self.path)?);
+        if held.is_empty() {
+            // Dropped, and so let go, if one of them cannot be taken.
+            let mut taken = Vec::with_capacity(self.paths.len());
+            for path in &self.paths {
+                taken.push(crate::lock_disk(path)?);
+            }
+            *held = taken;
         }
         Ok(())
     }
 
-    /// Have everything written so far put on the disk itself, and keep
-    /// the hold. Done before a machine is stopped to be moved, so that
-    /// little is left to write once it is.
+    /// Have everything written so far put on the disks themselves, and
+    /// keep the hold. Done before a machine is stopped to be moved, so
+    /// that little is left to write once it is.
     pub fn sync(&self) -> Result<()> {
-        if let Some(file) = &*self.held.lock().unwrap() {
-            file.sync_all().with_context(|| format!("writing what is pending to {}", self.path))?;
+        for (file, path) in self.held.lock().unwrap().iter().zip(&self.paths) {
+            file.sync_all().with_context(|| format!("writing what is pending to {path}"))?;
         }
         Ok(())
     }
 
-    /// Let go, with everything written so far on the disk itself.
+    /// Let go, with everything written so far on the disks themselves.
     pub fn let_go(&self) -> Result<()> {
-        if let Some(file) = self.held.lock().unwrap().take() {
-            file.sync_all().with_context(|| format!("writing what is pending to {}", self.path))?;
+        for (file, path) in std::mem::take(&mut *self.held.lock().unwrap()).iter().zip(&self.paths) {
+            file.sync_all().with_context(|| format!("writing what is pending to {path}"))?;
         }
         Ok(())
     }
