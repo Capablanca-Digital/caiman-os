@@ -135,15 +135,19 @@ pub fn add(state: &mut VmState, size_gib: Option<u64>, device: Option<String>, c
             if state.storage.as_deref() == Some("shared") {
                 bail!("{} is on the shared store, and with a device of this node it could no longer be moved or started again elsewhere. Give it a disk by size instead", state.name);
             }
-            let path = usable_device(&device)?;
-            let text = path.to_string_lossy().into_owned();
-            if let Some(other) = others.iter().find(|o| o.id != state.id && o.disks.iter().any(|d| d.device && d.path == text)) {
+            // Kept by the name it was given with, which is the one that
+            // stays (/dev/vg/data); what it resolves to today (/dev/dm-3)
+            // may be another device after the node restarts. Compared
+            // by what each resolves to now.
+            let real = usable_device(&device)?;
+            let same = |d: &ExtraDisk| d.device && std::fs::canonicalize(&d.path).is_ok_and(|p| p == real);
+            if let Some(other) = others.iter().find(|o| o.id != state.id && o.disks.iter().any(same)) {
                 bail!("{device} is a disk of {} already", other.name);
             }
-            if state.disks.iter().any(|d| d.path == text) {
+            if state.disks.iter().any(same) {
                 bail!("{device} is a disk of {} already", state.name);
             }
-            ExtraDisk { id, path: text, size_gib: None, device: true, cache }
+            ExtraDisk { id, path: device, size_gib: None, device: true, cache }
         }
         _ => bail!("give sizeGib, for a new disk, or device, for a block device of the node: one of the two"),
     };
