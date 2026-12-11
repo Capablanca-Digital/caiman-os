@@ -142,6 +142,70 @@ fn differing(mem: &GuestMemory, theirs: &[u64], mine: &[u64]) -> Vec<u64> {
     addresses.zip(theirs.iter().zip(mine)).filter(|(_, (a, b))| a != b).map(|(addr, _)| addr).collect()
 }
 
+/// How many of the pages that differ travel back to the sender whole, so
+/// that it can say what differs in them.
+const SHOWN: usize = 2;
+/// What follows this in a refusal is for the sender's eyes, not a person's.
+const ARRIVED: &str = "\n#arrived ";
+
+/// The receiver's copy of the first pages that differ, as text to put
+/// after its refusal: `address=hex` for each.
+fn what_arrived(mem: &GuestMemory, wrong: &[u64]) -> String {
+    let pages: Vec<String> = wrong
+        .iter()
+        .take(SHOWN)
+        .filter_map(|addr| Some(format!("{addr:#x}={}", mem.read_slice(*addr, PAGE).ok()?.iter().map(|b| format!("{b:02x}")).collect::<String>())))
+        .collect();
+    if pages.is_empty() { String::new() } else { format!("{ARRIVED}{}", pages.join(" ")) }
+}
+
+/// What the sender can tell about a refusal over pages that differ: for
+/// each page the receiver sent back, how the two copies differ, whether
+/// this side's copy changed after its sum was taken, and whether the page
+/// was among those sent last or sent again at all. That says which of
+/// three things happened: something wrote here while the machine was
+/// stopped, something wrote without the page being marked, or the page
+/// did not travel as it was.
+fn told_apart(mem: &GuestMemory, said: &str, sums_sent: &[u64], last: &[Vec<u64>], ever: &[Vec<u64>]) -> String {
+    let Some((for_people, pages)) = said.split_once(ARRIVED) else { return said.to_string() };
+    let mut told = for_people.to_string();
+    for page in pages.split(' ') {
+        let Some((addr, hex)) = page.split_once('=') else { continue };
+        let Ok(addr) = u64::from_str_radix(addr.trim_start_matches("0x"), 16) else { continue };
+        let theirs: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+        let Ok(mine) = mem.read_slice(addr, PAGE) else { continue };
+        if theirs.len() != PAGE {
+            continue;
+        }
+        // Where the page is among the regions, to look it up in the sets.
+        let mut place = None;
+        let mut before = 0usize;
+        for (index, (start, bytes)) in mem.regions().enumerate() {
+            if addr >= start && addr < start + bytes.len() as u64 {
+                place = Some((index, ((addr - start) as usize) / PAGE, before + ((addr - start) as usize) / PAGE));
+            }
+            before += bytes.len() / PAGE;
+        }
+        let Some((index, page, nth)) = place else { continue };
+        let marked = |set: &[Vec<u64>]| set.get(index).and_then(|bits| bits.get(page / 64)).is_some_and(|word| word >> (page % 64) & 1 == 1);
+        let differ: Vec<usize> = (0..PAGE).filter(|i| mine[*i] != theirs[*i]).collect();
+        let first = differ.first().copied().unwrap_or(0);
+        let shown = |bytes: &[u8]| bytes[first..(first + 24).min(PAGE)].iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let changed_since = sums_sent.get(nth).is_some_and(|sum| *sum != sum_of(&mine));
+        told.push_str(&format!(
+            "\n  {addr:#x}: {} bytes differ, from +{first:#x} to +{:#x}. Here: {}. There: {}. Changed here after its sum was taken: {}. Sent in the last round: {}. Sent again after the first round: {}.",
+            differ.len(),
+            differ.last().copied().unwrap_or(0),
+            shown(&mine),
+            shown(&theirs),
+            if changed_since { "YES" } else { "no" },
+            if marked(last) { "yes" } else { "NO" },
+            if marked(ever) { "yes" } else { "NO" },
+        ));
+    }
+    told
+}
+
 fn count(bits: &[Vec<u64>]) -> u64 {
     bits.iter().flatten().map(|word| word.count_ones() as u64).sum()
 }
@@ -487,9 +551,10 @@ fn take_machine(input: &mut (impl Read + ?Sized), mem: &GuestMemory, cpus: u8, m
         let wrong = differing(mem, &theirs, &sums(mem));
         ensure!(
             wrong.is_empty(),
-            "{} pages arrived different from what the sender has, the first at {}",
+            "{} pages arrived different from what the sender has, the first at {}{}",
             wrong.len(),
-            wrong.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ")
+            wrong.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" "),
+            what_arrived(mem, &wrong)
         );
         info!("every page checked against the sender's: all {} the same", theirs.len());
     }
@@ -799,6 +864,9 @@ fn copy_and_hand_over(
     // What changed meanwhile, again and again, until little enough is left.
     let (mut best, mut stalled) = (u64::MAX, 0u32);
     let mut left: Vec<Vec<u64>>;
+    // Every page sent again after the first round, for telling what
+    // happened if the receiver finds one different.
+    let mut ever: Vec<Vec<u64>> = Vec::new();
     let mut round = 1;
     loop {
         left = mem.changed(vm)?;
@@ -823,6 +891,7 @@ fn copy_and_hand_over(
                 options.downtime_ms
             ),
         }
+        if ever.is_empty() { ever = left.clone() } else { join(&mut ever, &left) }
         round_of(out, round, Some(&left))?;
         round += 1;
     }
@@ -850,12 +919,14 @@ fn copy_and_hand_over(
     step("ask what changed");
     let last = round_of(out, round, Some(&left))?;
     step("last pages");
+    if ever.is_empty() { ever = left.clone() } else { join(&mut ever, &left) }
+    let mut sums_sent = Vec::new();
     if options.verify {
-        let sums = sums(mem);
+        sums_sent = sums(mem);
         out.write_all(&[SUMS])?;
-        put(out, sums.len() as u64)?;
-        for sum in sums {
-            put(out, sum)?;
+        put(out, sums_sent.len() as u64)?;
+        for sum in &sums_sent {
+            put(out, *sum)?;
         }
         step("sums");
     }
@@ -881,7 +952,13 @@ fn copy_and_hand_over(
     let mut ready = [0u8; 1];
     back.read_exact(&mut ready).context("the receiver went away without saying whether it could take the machine")?;
     let said = String::from_utf8_lossy(&take_text(back, 1 << 16)?).into_owned();
-    ensure!(ready[0] == 1, "the receiver could not take the machine: {said}");
+    if ready[0] != 1 {
+        // Still stopped: what this side has is what it summed, unless
+        // something is writing that should not be.
+        let said = told_apart(mem, &said, &sums_sent, &left, &ever);
+        warn!("moving: refused: {said}");
+        bail!("the receiver could not take the machine: {said}");
+    }
     step("wait for the receiver");
     // One that says where its copying went says it beside its steps.
     let said: Value = serde_json::from_str(&said).unwrap_or(Value::Null);
@@ -957,6 +1034,39 @@ mod tests {
         while !input.is_empty() {
             assert!(matches!(take_message(&mut input, receiver, &mut buf).unwrap(), Told::More));
         }
+    }
+
+    #[test]
+    fn a_page_that_arrived_different_is_told_apart() {
+        let (a, b) = (GuestMemory::alloc(8, false).unwrap(), GuestMemory::alloc(8, false).unwrap());
+        fill(&a, 0x10_0000, 5, 4);
+        let mut wire = Vec::new();
+        send_pages(&mut wire, &a, None, true, false, &AtomicU64::new(0)).unwrap();
+        carry(&wire, &b);
+        let sums_sent = sums(&a);
+        // One page is written on the receiver's side, as nothing should.
+        b.write_slice(&[0xEE; 3], 0x10_2000 + 0x40).unwrap();
+        let wrong = differing(&b, &sums_sent, &sums(&b));
+        assert_eq!(wrong, [0x10_2000]);
+        let refusal = format!("1 pages arrived different from what the sender has, the first at 0x102000{}", what_arrived(&b, &wrong));
+
+        let none: Vec<Vec<u64>> = a.regions().map(|(_, bytes)| vec![0u64; bytes.len().div_ceil(PAGE).div_ceil(64)]).collect();
+        let told = told_apart(&a, &refusal, &sums_sent, &none, &none);
+        assert!(told.starts_with("1 pages arrived different") && !told.contains("#arrived"), "{told}");
+        assert!(told.contains("0x102000: 3 bytes differ, from +0x40 to +0x42"), "{told}");
+        assert!(told.contains("There: eeeeee"), "{told}");
+        assert!(told.contains("Changed here after its sum was taken: no. Sent in the last round: NO. Sent again after the first round: NO."), "{told}");
+
+        // The same page, written on the sender's side after its sum, and
+        // marked as sent in the last round.
+        a.write_slice(&[0x11], 0x10_2000).unwrap();
+        let mut last = none.clone();
+        let (index, page) = a.regions().enumerate().find_map(|(i, (start, bytes))| (0x10_2000 >= start && 0x10_2000 < start + bytes.len() as u64).then(|| (i, ((0x10_2000 - start) as usize) / PAGE))).unwrap();
+        last[index][page / 64] |= 1 << (page % 64);
+        let told = told_apart(&a, &refusal, &sums_sent, &last, &last);
+        assert!(told.contains("Changed here after its sum was taken: YES. Sent in the last round: yes."), "{told}");
+        // A refusal about something else is passed on as it is.
+        assert_eq!(told_apart(&a, "no room", &sums_sent, &none, &none), "no room");
     }
 
     #[test]
