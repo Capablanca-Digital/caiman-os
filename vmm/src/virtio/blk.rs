@@ -300,7 +300,9 @@ fn process_request(mem: &GuestMemory, disk: &Backing, chain: &[Descriptor], seri
         },
         T_GET_ID => match data.first() {
             Some(d) if d.flags & VIRTQ_DESC_F_WRITE != 0 && d.len >= 20 => {
-                let mut id = [b' '; 20];
+                // Shorter than the 20 bytes of the answer: ended with zeros,
+                // as the specification has it, so the guest reads the name alone.
+                let mut id = [0u8; 20];
                 let text = serial.as_bytes();
                 id[..text.len().min(20)].copy_from_slice(&text[..text.len().min(20)]);
                 let _ = mem.write_slice(&id, d.addr);
@@ -461,8 +463,8 @@ mod tests {
         // Flush and identify work, unknown requests are reported as unsupported.
         assert_eq!(process_request(&mem, &disk, &request(&mem, T_FLUSH, 0, &[]), "vol-1"), (S_OK, 0));
         assert_eq!(process_request(&mem, &disk, &request(&mem, T_GET_ID, 0, &[(0x4000, 20, true)]), "vol-1"), (S_OK, 20));
-        // The disk says who it is, padded to the 20 bytes of the answer.
-        assert_eq!(mem.read_slice(0x4000, 20).unwrap(), b"vol-1               ");
+        // The disk says who it is, and nothing after its name.
+        assert_eq!(mem.read_slice(0x4000, 20).unwrap(), b"vol-1\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
         assert_eq!(process_request(&mem, &disk, &request(&mem, 11, 0, &[]), "vol-1").0, S_UNSUPP);
         std::fs::remove_file(path).ok();
     }
