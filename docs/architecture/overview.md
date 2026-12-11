@@ -182,20 +182,30 @@ PAGE payload: [8B GPA][4096B data]
 
 ---
 
-## DRS (Distributed Resource Scheduler)
+## Placement and DRS
 
-The σ-balancer measures cluster imbalance using the standard deviation of per-node load scores:
+Works in a lab of three nested nodes. It lives in `caiman-api`.
+
+Each node publishes its memory and cores. A node's fullness is the
+larger of two shares, both counted by what its machines were given:
 
 ```
-load_score(node) = cpu_pct × 0.6 + mem_pct × 0.4
+memory  = memory given / (memory of the node - what the node keeps) x limit
+vcpus   = vCPU given   / (cores x vCPU per core)
+fullness(node) = max(memory, vcpus)
 
-σ = std_dev([load_score(n) for n in cluster])
+distance = fullness(fullest) - fullness(emptiest)
 
-if σ > threshold (default 0.10):
-    recommend migration of heaviest VM on most loaded node
-    → least loaded node
+if distance > what the level allows (40 %, 20 % or 10 %):
+    advise moving, from the fullest node, the machine that closes most
 ```
 
-Recommendations are generated every 30 seconds and exposed at `GET /api/drs/recommendations`. In `FullyAutomated` mode, migrations are executed automatically.
+The advice is at `GET /api/drs`, and `POST /api/drs/apply` makes the
+moves, each a live migration. In `auto` mode the leader of the cluster
+makes them by itself, one at a time. The same fullness decides where a
+new or a recovered machine goes. See
+[../operations/placement-drs.md](../operations/placement-drs.md).
 
-The DRS also implements the Kubernetes scheduler extender protocol — kubelets ask caiman-drs where to place new VM pods based on current cluster load.
+It does not read what machines use, and it does not speak the
+Kubernetes scheduler protocol: the `drs/` crate that sketched both is
+not used.

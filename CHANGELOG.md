@@ -128,6 +128,22 @@ What follows is on `main` and in no ISO yet.
 - How full a node may be made is a setting of the cluster
   (`caimanos drs set --memory-pct --vcpus-per-core`).
 
+### Several clusters in the console
+
+- Havana can be signed in to several clusters at once. A cluster is
+  connected with its address, a user and a password; the password goes
+  to that cluster only.
+- The sidebar lists them with how each is: answering, without a
+  majority, not answering, session ended. One session ending leaves the
+  others signed in.
+- "All clusters" shows one row per cluster and joint lists of virtual
+  machines, nodes and events. Starting or shutting down a machine from
+  there is asked of the cluster it is in. Networks, DRS, Topology and
+  Import are per cluster and ask which one.
+- Seen against made-up clusters and one real one, not yet against two
+  real clusters. A console opened over HTTPS cannot reach a cluster
+  that answers over plain HTTP.
+
 ### Cluster and high availability
 
 - Three or more nodes keep one replicated record and carry on when one
@@ -143,6 +159,11 @@ What follows is on `main` and in no ISO yet.
 - Members talk over TLS, each with its own key; a node joins with a token
   good once. A member put out has its key taken from the record, with
   retries, and the caller is told if that could not be done.
+- The leader hands the lead to another member before it is emptied or
+  removed. Handing over did not work before: the request never
+  travelled. A removed member can no longer publish its key again, and
+  adding or removing a member right after a change of leader is
+  retried and not refused.
 
 ### Network
 
