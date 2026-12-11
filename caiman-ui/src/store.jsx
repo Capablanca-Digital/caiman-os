@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext, useRef } from 'react'
-import { getActiveCluster, loadClusters, saveClusters, signOut } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, loadClusters, saveClusters, signOut, fetchFrom, getScope, markExpired } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
 export function useApp() { return useContext(AppContext) }
@@ -186,6 +186,9 @@ export function AppProvider({ children }) {
   const [toast, setToast]         = useState(null)
   const [migrating, setMigrating] = useState(null)
   const [isLive, setIsLive]       = useState(false)
+  // One cluster, or all of those this browser is signed in to.
+  const [scope, setScopeState]    = useState(getScope)
+  const [everywhere, setEverywhere] = useState([])
 
   const showToast = (msg, type = 'success') => {
     setToast({ msg, type })
@@ -253,12 +256,40 @@ export function AppProvider({ children }) {
     }
   }
 
+  // ── Every cluster signed in to, each asked for itself ─────────────────
+  // What one says, or that it does not answer, takes nothing from the
+  // others. Asked only when there is more than one.
+  const fetchEverywhere = async () => {
+    const saved = loadClusters()
+    if (saved.length < 2) { setEverywhere([]); return }
+    const asked = await Promise.all(saved.map(async cluster => {
+      if (!cluster.token) return { cluster, state: 'expired', nodes: [], vms: [], events: [], members: null }
+      const [nodesGot, vmsGot, membersGot, eventsGot] = await Promise.all([
+        fetchFrom(cluster, '/api/nodes'), fetchFrom(cluster, '/api/vms'),
+        fetchFrom(cluster, '/api/cluster/members'), fetchFrom(cluster, '/api/events?limit=20'),
+      ])
+      if (nodesGot.status === 401 || vmsGot.status === 401) { markExpired(cluster.id); return { cluster: { ...cluster, token: '', expired: true }, state: 'expired', nodes: [], vms: [], events: [], members: null } }
+      if (!nodesGot.ok && !vmsGot.ok) return { cluster, state: 'silent', nodes: [], vms: [], events: [], members: null }
+      const members = membersGot.data?.clustered ? membersGot.data.status : null
+      const quorum = !members || (members.hasQuorum ?? members.has_quorum) !== false
+      return {
+        cluster, state: quorum ? 'ok' : 'no-majority', members,
+        nodes: Array.isArray(nodesGot.data) ? nodesGot.data.map(normalizeNode) : [],
+        vms: Array.isArray(vmsGot.data) ? vmsGot.data.map(normalizeVm) : [],
+        events: eventsGot.data?.events || [],
+      }
+    }))
+    setEverywhere(asked)
+  }
+
   useEffect(() => {
     fetchClusterData()
+    fetchEverywhere()
     const interval = setInterval(fetchClusterData, 5000)
-    const handler = () => fetchClusterData()
+    const wide = setInterval(fetchEverywhere, 8000)
+    const handler = () => { setScopeState(getScope()); setNodes([]); setVms([]); setMembership(null); setIsLive(false); fetchClusterData(); fetchEverywhere() }
     window.addEventListener('caiman:cluster-changed', handler)
-    return () => { clearInterval(interval); window.removeEventListener('caiman:cluster-changed', handler) }
+    return () => { clearInterval(interval); clearInterval(wide); window.removeEventListener('caiman:cluster-changed', handler) }
   }, [])
 
   // ── Simulate metrics when using mock data ────────────────────────────
@@ -308,6 +339,7 @@ export function AppProvider({ children }) {
       deleteSnapshot, revokeKey, toggleAlert, migrating,
       segRules: SEG_RULES, drsRules: DRS_RULES,
       refreshData: fetchClusterData,
+      scope, everywhere, refreshEverywhere: fetchEverywhere,
     }}>
       {children}
     </AppContext.Provider>
