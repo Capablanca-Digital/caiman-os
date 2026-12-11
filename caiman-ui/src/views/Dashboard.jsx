@@ -21,12 +21,16 @@ const STATUS = {
   ERROR: { label: 'Error', color: T.red },
 }
 
-const PLANNED = [
-  ['High availability', 'Restart the VMs of a failed node on another one'],
-  ['Live migration', 'Move a running VM between nodes'],
-  ['DRS', 'Balance VMs across nodes'],
-  ['Distributed storage', 'Replicated disks without a SAN'],
-  ['Micro-segmentation', 'Per-VM network policy'],
+// What a cluster does that a node on its own cannot, and where to see it.
+const IN_A_CLUSTER = [
+  ['High availability', 'The VMs of a node that fails start again on another', 'nodes'],
+  ['Live migration', 'A running VM moves to another node without stopping', 'vms'],
+  ['DRS', 'VMs go where there is most room, and nodes are kept even', 'drs'],
+]
+const NOT_BUILT = [
+  ['Distributed storage', 'Replicated disks without a separate storage server'],
+  ['Micro-segmentation', 'Network rules for each VM'],
+  ['Snapshots and backup', 'A VM as it was at a moment, kept and brought back'],
 ]
 
 function ago(date) {
@@ -92,7 +96,7 @@ function Meter({ name, pct, text }) {
 }
 
 export default function Dashboard() {
-  const { nodes, vms, history, lastUpdated, unreachable, isLive, setView } = useApp()
+  const { nodes, vms, history, lastUpdated, unreachable, isLive, setView, membership } = useApp()
   const cluster = getActiveCluster()
   const role = decodeTokenInfo(cluster?.token || '')?.role
   const admin = role === 'admin'
@@ -248,12 +252,24 @@ export default function Dashboard() {
             )}
           </section>
 
+          <section className="hv-panel hv-cluster">
+            <h2>{membership ? 'In this cluster' : 'With a cluster'}</h2>
+            <ul>
+              {IN_A_CLUSTER.map(([name, what, view]) => (
+                <li key={name}>
+                  <b>{membership ? <button type="button" onClick={() => setView(view)}>{name}</button> : name}</b>
+                  <span>{what}</span>
+                </li>
+              ))}
+            </ul>
+            {!membership && <p>This node runs on its own. These need three nodes joined in a cluster and a store they share.</p>}
+          </section>
+
           <section className="hv-panel hv-planned">
             <h2>Not built yet</h2>
             <ul>
-              {PLANNED.map(([name, what]) => <li key={name}><b>{name}</b><span>{what}</span></li>)}
+              {NOT_BUILT.map(([name, what]) => <li key={name}><b>{name}</b><span>{what}</span></li>)}
             </ul>
-            <p>This node runs on its own. These need a cluster, which comes next on the roadmap.</p>
           </section>
         </div>
       </div>
@@ -339,16 +355,19 @@ const CSS = `
 .hv-events time { color: ${T.dim}; font-size: 13.5px; white-space: nowrap; }
 .hv-planned { border-style: dashed; background: transparent; }
 .hv-planned h2 { color: ${T.amber}; }
-.hv-planned li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 6px 0; font-size: 14.5px; color: ${T.dim}; }
-.hv-planned li b { font-weight: 600; color: ${T.text}; }
-.hv-planned p { margin-top: 12px; font-size: 13.5px; color: ${T.dim}; max-width: 52ch; }
+.hv-planned li, .hv-cluster li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 6px 0; font-size: 14.5px; color: ${T.dim}; }
+.hv-planned li b, .hv-cluster li b { font-weight: 600; color: ${T.text}; }
+.hv-cluster p { margin-top: 12px; font-size: 13.5px; color: ${T.dim}; max-width: 52ch; }
+.hv-cluster li button { font: inherit; font-weight: 600; color: ${T.green}; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.hv-cluster li button:hover { text-decoration: underline; }
+.hv-cluster li button:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; border-radius: 3px; }
 
 @media (max-width: 1180px) { .hv-row-a { grid-template-columns: 1fr 1fr; } .hv-row-a > :nth-child(2) { grid-column: 1 / -1; order: 3; } }
 @media (max-width: 900px) {
   .hv { padding: 16px; }
   .hv-tiles { grid-template-columns: 1fr 1fr; }
   .hv-row-a, .hv-row-b { grid-template-columns: 1fr; }
-  .hv-planned li { grid-template-columns: 1fr; gap: 0; }
+  .hv-planned li, .hv-cluster li { grid-template-columns: 1fr; gap: 0; }
 }
 @media (max-width: 480px) { .hv-tiles { grid-template-columns: 1fr; } .hv-health { flex-direction: column; align-items: stretch; } .hv-ring { align-self: center; } }
 `
