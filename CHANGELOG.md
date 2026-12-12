@@ -9,6 +9,19 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: nodes and machines
+
+- A machine's detail sets the rules of where it may be (the nodes it is
+  kept on, a group it is kept apart from) and says how a running machine
+  is moved: the longest it may be stopped, finishing anyway, suspending
+  and sending, memory unpacked, every page compared on arrival.
+- Nodes shows one node closely (what it has, what its machines were
+  given, which machines are on it), sets or removes the cluster's
+  address, gives the token and the command to add a node, and changes
+  the administrator password.
+- DRS sets how much memory, processors and disk may be promised.
+- All of it was in the API and the CLI already; the console now offers it.
+
 ### The name
 
 - The product is written **Caimanos**: one word, no accent. Programs,
