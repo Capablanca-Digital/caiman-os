@@ -33,6 +33,19 @@ function onStore(member) {
   return 'Writing'
 }
 
+// A change asked of the node: what it answered, or why it refused.
+async function change(method, path, body) {
+  const cluster = getActiveCluster()
+  try {
+    const res = await fetch(`${cluster.url}${path}`, {
+      method, headers: { Authorization: `Bearer ${cluster.token}`, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const said = await res.json().catch(() => ({}))
+    return res.ok ? { said } : { error: said.error || `The node answered ${res.status}` }
+  } catch { return { error: 'The node did not answer' } }
+}
+
 const PROFILE = {
   patient: ['Patient', 'Rides out a long stall of the shared store. Machines come back slowly.'],
   normal: ['Normal', 'The balance most clusters want.'],
@@ -158,9 +171,12 @@ function Security() {
 }
 
 // The address that is always on a node that is up: the leader holds it.
-function ClusterAddress() {
-  const { isLive } = useApp()
+// An administrator gives it, changes it or takes it away here.
+function ClusterAddress({ admin }) {
+  const { isLive, showToast } = useApp()
   const [got, setGot] = useState(null)
+  const [typed, setTyped] = useState(null)   // null: not being changed
+  const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (!isLive) return
     let stopped = false
@@ -170,22 +186,197 @@ function ClusterAddress() {
     return () => { stopped = true; clearInterval(timer) }
   }, [isLive])
   if (!got?.clustered) return null
-  if (!got.address) {
-    return (
-      <p className="nd-addr">
-        This cluster has no address of its own, so the console is lost with the node you reach it through.
-        Give it one, on any node: <code>caiman-api cluster address 10.0.0.50</code>
-      </p>
-    )
+
+  const put = async (address) => {
+    setBusy(true)
+    const { said, error } = await change('PUT', '/api/cluster/address', { address })
+    setBusy(false)
+    if (error) return showToast(error)
+    setGot(said)
+    setTyped(null)
+    showToast(said.address ? `The cluster's address is ${said.address}` : 'The cluster has no address of its own now')
   }
+
   const here = window.location.hostname === got.address
   return (
-    <p className="nd-addr">
-      Cluster address <strong>{got.address}</strong>{got.heldBy ? <>, on {got.heldBy} now.</> : <>. No node holds it: there is no majority.</>}
-      {' '}{here
-        ? 'You are using it: if that node stops, this console carries on from another.'
-        : 'Open the console there and it stays reachable when a node stops.'}
-    </p>
+    <div className="nd-addr">
+      {got.address ? (
+        <p>
+          Cluster address <strong>{got.address}</strong>{got.heldBy ? <>, on {got.heldBy} now.</> : <>. No node holds it: there is no majority.</>}
+          {' '}{here
+            ? 'You are using it: if that node stops, this console carries on from another.'
+            : 'Open the console there and it stays reachable when a node stops.'}
+          {admin && typed === null && <> <button type="button" className="nd-move" onClick={() => setTyped(got.address)}>Change</button></>}
+        </p>
+      ) : (
+        <p>
+          This cluster has no address of its own, so the console is lost with the node you reach it through.
+          {admin
+            ? typed === null && <> <button type="button" className="nd-move" onClick={() => setTyped('')}>Give it one</button></>
+            : <> An administrator can give it one.</>}
+        </p>
+      )}
+      {typed !== null && (
+        <form className="nd-form" onSubmit={e => { e.preventDefault(); put(typed.trim()) }}>
+          <label><span>An address of the nodes' network that no machine has</span>
+            <input autoFocus required value={typed} onChange={e => setTyped(e.target.value)} placeholder="10.0.0.50" inputMode="decimal" autoComplete="off" spellCheck={false} />
+          </label>
+          <button type="submit" className="nd-go" disabled={busy || !typed.trim() || typed.trim() === got.address}>Set</button>
+          {got.address && <button type="button" className="nd-move" disabled={busy} onClick={() => put(null)}>Take it away</button>}
+          <button type="button" className="nd-move" disabled={busy} onClick={() => setTyped(null)}>Cancel</button>
+          <p className="nd-small">The leader takes it within seconds. It works only with the nodes on one network. If you are using the present address, this console answers at the new one.</p>
+        </form>
+      )}
+    </div>
+  )
+}
+
+// One more node: the token it joins with, and the command to run on it.
+function AddNode() {
+  const { showToast } = useApp()
+  const [got, setGot] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const ask = async () => {
+    setBusy(true)
+    const { said, error } = await change('GET', '/api/cluster/token')
+    setBusy(false)
+    if (error) return showToast(error)
+    setGot(said)
+  }
+  const command = got && `caiman-api cluster join --addr http://THAT-NODE:8765 --token ${got.joinToken}`
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(command); showToast('Copied') } catch { showToast('Select the command and copy it') }
+  }
+  return (
+    <section className="nd-how">
+      <h2>Add a node</h2>
+      <p>A node with Caimanos installed joins with a token from this cluster. Run the command on the new node, with the address the other nodes reach it at in place of THAT-NODE.</p>
+      {got ? (
+        <>
+          <pre>{command}</pre>
+          <p>{got.goodFor ? `The token is good for ${got.goodFor}.` : 'This cluster talks in clear, and its token does not expire: keep it to yourself.'}</p>
+          <div className="nd-row">
+            <button type="button" className="nd-move" onClick={copy}>Copy the command</button>
+            <button type="button" className="nd-move" disabled={busy} onClick={ask}>Another token</button>
+            <button type="button" className="nd-move" onClick={() => setGot(null)}>Hide it</button>
+          </div>
+        </>
+      ) : (
+        <div className="nd-row"><button type="button" className="nd-move" disabled={busy} onClick={ask}>{busy ? 'Asking' : 'Get a token'}</button></div>
+      )}
+    </section>
+  )
+}
+
+// The administrator's password: the cluster's, on every node.
+function AdminPassword({ clustered }) {
+  const { showToast } = useApp()
+  const [open, setOpen] = useState(false)
+  const [first, setFirst] = useState('')
+  const [again, setAgain] = useState('')
+  const [busy, setBusy] = useState(false)
+  const short = first.length > 0 && [...first].length < 12
+  const differ = again.length > 0 && again !== first
+  const close = () => { setOpen(false); setFirst(''); setAgain('') }
+  const save = async (e) => {
+    e.preventDefault()
+    setBusy(true)
+    const { said, error } = await change('PUT', '/api/auth/admin-password', { password: first })
+    setBusy(false)
+    if (error) return showToast(error)
+    close()
+    showToast(`The administrator password was changed. It holds ${said.holds || 'from now on'}`)
+  }
+  return (
+    <section className="nd-how">
+      <h2>Administrator password</h2>
+      <p>{clustered ? 'One for the whole cluster: it opens the console on every node.' : 'It opens the console of this node.'} Sessions that are open stay open.</p>
+      {!open ? (
+        <div className="nd-row"><button type="button" className="nd-move" onClick={() => setOpen(true)}>Change it</button></div>
+      ) : (
+        <form className="nd-form stack" onSubmit={save}>
+          <label><span>New password, 12 characters or more</span>
+            <input autoFocus type="password" required minLength={12} value={first} onChange={e => setFirst(e.target.value)} autoComplete="new-password" />
+          </label>
+          <label><span>The same again</span>
+            <input type="password" required value={again} onChange={e => setAgain(e.target.value)} autoComplete="new-password" />
+          </label>
+          {(short || differ) && <p className="nd-small" role="status">{short ? 'Too short: 12 characters or more.' : 'The two are not the same.'}</p>}
+          <div className="nd-row">
+            <button type="submit" className="nd-go" disabled={busy || [...first].length < 12 || again !== first}>{busy ? 'Saving' : 'Change the password'}</button>
+            <button type="button" className="nd-move" disabled={busy} onClick={close}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+}
+
+// One node looked at closely: what it has, what its machines were given,
+// and which machines those are.
+function NodeDetail({ node, member, clustered, onClose }) {
+  const { vms, isLive } = useApp()
+  const [given, setGiven] = useState(null)
+  useEffect(() => {
+    if (!isLive || !clustered) return
+    let stopped = false
+    const ask = async () => { const d = await clusterFetch('/api/drs'); if (!stopped && d?.nodes) setGiven(d) }
+    ask()
+    const timer = setInterval(ask, 5000)
+    return () => { stopped = true; clearInterval(timer) }
+  }, [isLive, clustered, node.clusterId])
+
+  const [label, tone] = standing(node, member)
+  const gone = tone === 'bad'
+  const mine = vms.filter(v => clustered ? String(v.ownerId) === String(node.clusterId) : true)
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)))
+  const on = (v) => v.status === 'RUNNING' || v.status === 'BOOTING'
+  const account = given?.nodes.find(n => String(n.id) === String(node.clusterId))
+  const gib = (mib) => (mib / 1024).toFixed(1)
+  const facts = [
+    ['State', label],
+    ...(clustered ? [['Role', member?.leader ? 'Leader' : member?.voter === false ? 'Joining' : 'Member']] : []),
+    ['Address', bare(node.addr || member?.addr) || 'not known'],
+    ...(clustered ? [['Member', String(node.clusterId)]] : []),
+    ...(gone ? [] : [
+      ['Processor in use', `${Math.round(node.cpu || 0)} % of ${node.cores} threads`],
+      ['Memory in use', `${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`],
+      ['Up for', node.uptime],
+    ]),
+    ...(account ? [
+      ['Memory given to machines', `${gib(account.memGivenMib)}${account.memMib ? ` of ${gib(account.memMib)}` : ''} GiB, up to ${given.memoryPct} % may be`],
+      ['Processors given to machines', `${account.vcpusGiven}${account.cores ? ` on ${account.cores}, up to ${account.cores * given.vcpusPerCore} may be` : ''}`],
+      ['Takes new machines', account.takesMachines ? 'Yes' : 'No'],
+    ] : []),
+    ...(member?.storeSilentSecs != null ? [['Shared store', onStore(member)]] : []),
+  ]
+  return (
+    <section className="nd-detail" aria-label={bare(node.name)}>
+      <header>
+        <h2>{bare(node.name)}</h2>
+        <button type="button" className="nd-move" onClick={onClose}>Close</button>
+      </header>
+      {gone && <p className="nd-small">It is not answering, so what follows is what the cluster last knew of it.</p>}
+      <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      <h3>{mine.length === 0 ? 'No machine is on it' : mine.length === 1 ? 'One machine' : `${mine.length} machines`}{mine.length > 0 && `, ${mine.filter(on).length} running`}</h3>
+      {mine.length > 0 && (
+        <table className="nd-table nd-inner">
+          <thead><tr><th>Name</th><th>State</th><th className="num">vCPU</th><th className="num">Memory</th><th>Disk kept</th></tr></thead>
+          <tbody>
+            {mine.map(v => (
+              <tr key={v.id}>
+                <td><strong>{v.name}</strong></td>
+                <td>{v.status === 'RUNNING' ? (v.powerState === 'Paused' ? 'Paused' : 'Running') : v.status === 'BOOTING' ? 'Starting' : v.status === 'STOPPED' ? (v.powerState === 'Suspended' ? 'Suspended' : 'Stopped') : v.status === 'UNKNOWN' ? 'Unknown' : v.status === 'RECOVERING' ? 'Recovering' : v.status === 'ERROR' ? 'Error' : v.status}</td>
+                <td className="num">{v.cpus}</td>
+                <td className="num">{gib(v.mem)} GiB</td>
+                <td>{!clustered ? 'On this node' : v.storage === 'shared' ? 'On the shared store' : 'On this node only'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {clustered && mine.some(v => v.storage !== 'shared') && <p className="nd-small">Machines kept on this node only stay on it when it is emptied, and are not started elsewhere if it is lost.</p>}
+    </section>
   )
 }
 
@@ -196,6 +387,9 @@ export default function Nodes() {
   // The node somebody is about to empty, until they say yes or no.
   const [asking, setAsking] = useState(null)
   const [busy, setBusy] = useState(false)
+  // The node being looked at closely, by what tells it from the others.
+  const [looking, setLooking] = useState(null)
+  const keyOf = (node) => String(node.clusterId || node.id)
 
   const tell = async (member, path, done) => {
     setBusy(true)
@@ -236,7 +430,7 @@ export default function Nodes() {
         {lastUpdated && <p className="nd-when">{unreachable ? 'Not reachable. Last seen ' : 'Updated '}{lastUpdated.toLocaleTimeString()}</p>}
       </header>
 
-      {membership && <ClusterAddress />}
+      {membership && <ClusterAddress admin={admin} />}
       {membership && <Security />}
 
       {membership && !membership.hasQuorum && (
@@ -262,9 +456,10 @@ export default function Nodes() {
               const [label, tone] = standing(node, member)
               const gone = tone === 'bad'
               return (
-                <tr key={node.clusterId || node.id} className={gone ? 'gone' : ''}>
+                <tr key={node.clusterId || node.id} className={`${gone ? 'gone' : ''}${looking === keyOf(node) ? ' on' : ''}`}>
                   <td>
-                    <strong>{bare(node.name)}</strong>
+                    <button type="button" className="nd-name" aria-expanded={looking === keyOf(node)}
+                      onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{bare(node.name)}</button>
                     {node.addr && bare(node.addr) !== bare(node.name) && <span>{bare(node.addr)}</span>}
                   </td>
                   <td><span className={`nd-pill ${tone}`}>{label}</span></td>
@@ -289,6 +484,10 @@ export default function Nodes() {
         </table>
       </div>
 
+      {rows.filter(r => keyOf(r.node) === looking).map(({ node, member }) => (
+        <NodeDetail key={looking} node={node} member={member} clustered={!!membership} onClose={() => setLooking(null)} />
+      ))}
+
       {asking && (
         <section className="nd-ask" role="dialog" aria-label={`Empty ${bare(rows.find(r => r.member === asking)?.node.name || asking.addr)}`}>
           <h2>Empty {bare(rows.find(r => r.member?.id === asking.id)?.node.name || asking.addr)}?</h2>
@@ -308,6 +507,9 @@ export default function Nodes() {
       ))}
 
       {membership && <Timing hasStore={hasStore} />}
+
+      {membership && admin && <AddNode />}
+      {isLive && admin && <AdminPassword clustered={!!membership} />}
 
       {isLive && !membership && (
         <section className="nd-how">
@@ -382,6 +584,30 @@ const CSS = `
 .nd-stays li { margin-top: 4px; white-space: normal; }
 .nd-stays li strong { color: var(--text); }
 .nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
+.nd-name { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; display: block; text-align: left; }
+.nd-name:hover { text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 3px; }
+.nd-name:focus-visible, .nd input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.nd-table tr.on td { background: color-mix(in srgb, var(--green) 10%, transparent); }
+.nd-detail { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.nd-detail header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.nd-detail h2 { font-size: 19px; font-weight: 700; }
+.nd-detail h3 { font-size: 15px; font-weight: 700; margin: 16px 0 6px; }
+.nd-detail dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); column-gap: 28px; }
+.nd-detail dl div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-top: 1px solid var(--line); }
+.nd-detail dt { color: var(--dim); }
+.nd-detail dd { margin: 0; font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.nd-inner td, .nd-inner th { padding: 8px 12px 8px 0; }
+.nd-small { color: var(--dim); font-size: 14px; margin-top: 8px !important; max-width: 76ch; }
+.nd-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 10px; }
+.nd-form.stack { flex-direction: column; align-items: stretch; max-width: 380px; }
+.nd-form label { display: grid; gap: 4px; font-size: 14px; color: var(--dim); }
+.nd-form .nd-small { flex-basis: 100%; }
+.nd-form .nd-move { margin-left: 0; }
+.nd input { font: inherit; font-size: 15px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; min-width: 220px; }
+.nd-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.nd-row .nd-move { margin-left: 0; }
+.nd-go:disabled, .nd-move:disabled { opacity: .6; cursor: default; }
+.nd-how pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .nd-plain { color: var(--text); }
 .nd-move { font: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px 12px; margin-left: 6px; cursor: pointer; }
 .nd-move:hover:not(:disabled) { border-color: var(--green); }

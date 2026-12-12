@@ -190,9 +190,13 @@ export function AppProvider({ children }) {
   const [scope, setScopeState]    = useState(getScope)
   const [everywhere, setEverywhere] = useState([])
 
+  // Each message stays its own three seconds: the one before it must not
+  // take it away early.
+  const toastTimer = useRef(null)
   const showToast = (msg, type = 'success') => {
     setToast({ msg, type })
-    setTimeout(() => setToast(null), 3000)
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(null), 3000)
   }
 
   // ── Auto-refresh JWT token before expiry ───────────────────────────────

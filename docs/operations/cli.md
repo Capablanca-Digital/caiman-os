@@ -176,7 +176,14 @@ paused machine is only in memory: it is lost if its node is.
 **Change and copy a stopped machine.**
 
     caimanos vm set web-2 --cpus 4 --memory 8G
+    caimanos vm set web-2 --name web-front   # what Caimanos calls it; its own system keeps its host name
+    caimanos vm set win-1 --net-model e1000 --disk-bus nvme   # only for a machine that starts from its own disk
     caimanos vm clone web-2 --name web-3     # a copy of its disk, same node and store
+
+A system that lacks the driver for the new card starts with no network,
+and one that lacks the driver for the new disk bus does not start: the
+cloud images of Linux, for one, often carry no e1000. Setting it back to
+`virtio` undoes it.
 
 The clone starts as any new machine does, with a new address and a new
 identity for cloud-init.

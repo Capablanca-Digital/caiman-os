@@ -6,6 +6,39 @@ import { getActiveCluster, decodeTokenInfo } from '../components/clusters/Cluste
 // given, and the moves that would bring the fullest and the emptiest
 // closer. Nothing moves until somebody here says so.
 
+// How much of a node may be promised to machines. What is typed is kept
+// here until it is saved; what the cluster has is shown beside it.
+function Limits({ got, busy, save }) {
+  const [typed, setTyped] = useState(null)
+  const FIELDS = [
+    ['memoryPct', 50, 400, 'Memory that may be given, % of a node\u2019s', 'At 100, never more than there is. Above it, machines are promised memory the node does not have.'],
+    ['vcpusPerCore', 1, 32, 'Processors of machines for each of a node', 'How many machines\u2019 processors share one of the node\u2019s.'],
+    ['diskPct', 50, 1000, 'Disk that may be promised, % of what there is', 'Of a node\u2019s disk and of the shared store, for machines and volumes. At 100, never more than there is.'],
+  ]
+  const now = typed || Object.fromEntries(FIELDS.map(([k]) => [k, String(got[k] ?? '')]))
+  const changed = Object.fromEntries(FIELDS.filter(([k]) => now[k] !== '' && Number(now[k]) !== got[k]).map(([k]) => [k, Math.round(Number(now[k]))]))
+  const any = Object.keys(changed).length > 0
+  return (
+    <section className="bl-set">
+      <h2>How much of a node is promised</h2>
+      <form className="bl-limits" onSubmit={async e => { e.preventDefault(); if (await save(changed)) setTyped(null) }}>
+        {FIELDS.map(([k, min, max, label, what]) => (
+          <label key={k}>
+            <strong>{label}</strong>
+            <input type="number" min={min} max={max} step="1" required value={now[k]} onChange={e => setTyped({ ...now, [k]: e.target.value })} />
+            <span>{what} Between {min} and {max}.</span>
+          </label>
+        ))}
+        <p>
+          <button type="submit" className="bl-go" disabled={!!busy || !any}>{busy === 'limits' ? 'Saving' : 'Save'}</button>
+          {typed && <button type="button" className="bl-btn" disabled={!!busy} onClick={() => setTyped(null)}>Leave them as they are</button>}
+          <span>They count for machines made, started or moved from now on. Nothing that runs is stopped or moved because of them.</span>
+        </p>
+      </form>
+    </section>
+  )
+}
+
 export default function Balance() {
   const { isLive, showToast } = useApp()
   const [got, setGot] = useState(null)
@@ -30,9 +63,13 @@ export default function Balance() {
       })
       const said = await res.json().catch(() => ({}))
       showToast(res.ok ? done(said) : (said.error || 'It could not be done'))
+      setBusy('')
+      ask()
+      return res.ok
     } catch { showToast('The node did not answer') }
     setBusy('')
     ask()
+    return false
   }
   const moved = (said) => {
     const n = said.moved?.length || 0
@@ -88,7 +125,7 @@ export default function Balance() {
           </tbody>
         </table>
       </div>
-      <p className="bl-note">A node counts as full by what its running machines were given, not by what they use this minute. Up to {got.memoryPct} % of a node's memory is promised, and {got.vcpusPerCore} processors of machines for each of the node.</p>
+      <p className="bl-note">A node counts as full by what its running machines were given, not by what they use this minute. Up to {got.memoryPct} % of a node's memory is promised, {got.vcpusPerCore} processors of machines for each of the node{got.diskPct != null && <>, and up to {got.diskPct} % of the disk there is</>}.</p>
 
       <section className="bl-advice">
         <h2>{!on ? 'Evening out is off' : advice.length === 0 ? 'No move is advised' : advice.length === 1 ? 'One move is advised' : `${advice.length} moves are advised`}</h2>
@@ -137,6 +174,8 @@ export default function Balance() {
               ))}
             </div>
           </section>
+          <Limits got={got} busy={busy} save={(limits) => call('limits', 'PUT', '/api/drs', limits, (now) =>
+            `Memory up to ${now.limits?.memoryPct ?? now.memoryPct} %, ${now.limits?.vcpusPerCore ?? now.vcpusPerCore} processors for each of a node, disk up to ${now.limits?.diskPct ?? now.diskPct} %`)} />
         </>
       )}
     </div>
@@ -182,6 +221,14 @@ const CSS = `
 .bl-go:disabled, .bl-btn:disabled { opacity: 0.6; cursor: default; }
 .bl-set div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 .bl-left { margin-top: 6px !important; }
+.bl-set .bl-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.bl-limits label { display: flex; flex-direction: column; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.bl-limits label span { color: var(--dim); font-size: 14px; }
+.bl-limits input { font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; width: 8em; font-variant-numeric: tabular-nums; }
+.bl-limits input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.bl-limits p { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--dim); font-size: 14px; }
+.bl-limits .bl-btn { margin-top: 0; }
+@media (max-width: 720px) { .bl-set .bl-limits { grid-template-columns: 1fr; } }
 .bl-left strong { color: var(--text); }
 .bl-set button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .bl-set button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
