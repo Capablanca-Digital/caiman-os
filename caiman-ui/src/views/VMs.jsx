@@ -51,7 +51,22 @@ const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
 const fmtDate = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 const sizeOf = (bytes) => bytes ? `${(bytes / 2 ** 30).toFixed(bytes % 2 ** 30 ? 1 : 0)} GiB` : 'size unknown'
+// A move as the API makes it when nothing else is asked.
+const HOW = { way: 'live', downtimeMs: '', allowStop: false, noCompress: false, verify: false }
 const bootOf = (vm) => vm.firmware ? 'Own disk (UEFI)' : 'Caimanos kernel'
+
+// What is sent with a move of a running machine: only what was changed.
+function howToMove(how) {
+  const sent = {}
+  if (how.way === 'stop') sent.withStop = true
+  else {
+    if (Number(how.downtimeMs) > 0) sent.downtimeMs = Math.round(Number(how.downtimeMs))
+    if (how.allowStop) sent.allowStop = true
+  }
+  if (how.noCompress) sent.noCompress = true
+  if (how.verify) sent.verify = true
+  return sent
+}
 
 function Pill({ vm }) {
   const s = stateOf(vm)
@@ -296,6 +311,11 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   const elsewhere = members.filter(m => m.active && m.addr !== vm.ownerAddr)
   const canMove = members.length > 1 && shared
   const [target, setTarget] = useState('')
+  // How a running machine is moved; as the API has it when nothing is said.
+  const [how, setHow] = useState(HOW)
+  // The rules of where it may be: a group kept on different nodes, and
+  // the only nodes it may be on (none ticked: any).
+  const [rules, setRules] = useState({ apart: '', only: [] })
   const termRef = useRef(null)
   const wsRef = useRef(null)
   const [live, setLive] = useState(false)
@@ -358,7 +378,8 @@ function Detail({ vm, admin, members, onAction, onClose }) {
 
   const run = async (type) => {
     setBusy(true)
-    const more = type === 'move' ? (target || elsewhere[0]?.addr)
+    const more = type === 'move' ? { node: target || elsewhere[0]?.addr, ...(on ? howToMove(how) : {}) }
+      : type === 'rules' ? { apart: rules.apart.trim(), nodes: rules.only }
       : type === 'resize' ? { cpus: Number(size.cpus), memMib: Math.round(Number(size.memGib) * 1024) }
       : type === 'clone' ? { name: cloneName.trim() }
       : undefined
@@ -367,6 +388,8 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   const ask = (what) => {
     if (what === 'resize') setSize({ cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024 })
     if (what === 'clone') setCloneName(`${vm.name}-copy`)
+    if (what === 'move') setHow(HOW)
+    if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
     setAsking(what)
   }
 
@@ -400,6 +423,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ]],
     ['Change', [
       { label: 'Change CPU and memory', hint: 'For its next start', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
+      { label: 'Change where it may be', hint: 'Nodes it is kept on, machines it is kept apart from', off: members.length < 2 && 'This node is in no cluster', run: () => ask('rules') },
       { label: 'Delete', hint: 'The machine and its disk', danger: true, run: () => ask('delete') },
     ]],
   ]
@@ -411,6 +435,8 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ['MAC', vm.mac || '—'],
     ['Node', vm.node],
     ...(members.length > 1 ? [['Disk kept', shared ? 'On the shared store' : 'On its node only']] : []),
+    ...(vm.onlyOn?.length ? [['Only on', vm.onlyOn.map(id => members.find(m => m.id === id)?.name || `member ${id}`).join(', ')]] : []),
+    ...(vm.apart ? [['Kept apart from', `the other machines of the group ${vm.apart}`]] : []),
     ['Boot', bootOf(vm)],
     vm.firmware ? ['Disk', vm.diskBus === 'nvme' ? 'NVMe' : 'virtio'] : ['Kernel', (vm.kernel || '—').split('/').pop()],
     ...(disks.length > 1 ? [['Disks', (
@@ -478,6 +504,32 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           <p className="vm-note">{on
             ? 'It keeps running while its memory is copied to the other node, and stops only for a moment at the end. Its address and its open connections go with it, and its disk stays on the shared store. If the other node cannot take it, it goes on here.'
             : 'Its disk stays on the shared store. It arrives stopped; start it there.'}</p>
+          {on && (
+            <details className="vm-how">
+              <summary>How it is moved</summary>
+              <div className="vm-seg" role="radiogroup" aria-label="How it is moved">
+                {[['live', 'While it runs'], ['stop', 'Suspend, send, resume']].map(([way, label]) => (
+                  <button type="button" key={way} role="radio" aria-checked={how.way === way} className={how.way === way ? 'on' : ''}
+                    onClick={() => setHow(h => ({ ...h, way }))}>{label}</button>
+                ))}
+              </div>
+              {how.way === 'stop' ? (
+                <p className="vm-note">It is saved, sent and started from where it was: stopped for seconds, not for a moment.</p>
+              ) : (
+                <>
+                  <label><span>Longest it may be stopped, in milliseconds</span>
+                    <input type="number" min="1" max="60000" step="1" placeholder="300" value={how.downtimeMs} onChange={e => setHow(h => ({ ...h, downtimeMs: e.target.value }))} />
+                  </label>
+                  <label className="vm-tick"><input type="checkbox" checked={how.allowStop} onChange={e => setHow(h => ({ ...h, allowStop: e.target.checked }))} />
+                    <span>Finish even if it writes to memory too fast for that: it is stopped for as long as it takes</span></label>
+                </>
+              )}
+              <label className="vm-tick"><input type="checkbox" checked={how.noCompress} onChange={e => setHow(h => ({ ...h, noCompress: e.target.checked }))} />
+                <span>Send its memory as it is, not packed: spares this node a processor, and sends more</span></label>
+              <label className="vm-tick"><input type="checkbox" checked={how.verify} onChange={e => setHow(h => ({ ...h, verify: e.target.checked }))} />
+                <span>Compare every page of memory on arrival before it runs there. Slower; for testing</span></label>
+            </details>
+          )}
           <div>
             <button className="vm-btn primary" onClick={() => run('move')} disabled={busy || elsewhere.length === 0}>{busy ? 'Moving' : 'Move'}</button>
             <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Leave it here</button>
@@ -494,6 +546,29 @@ function Detail({ vm, admin, members, onAction, onClose }) {
             </label>
           </div>
           <p className="vm-note">It has them from its next start.</p>
+          <div>
+            <button type="submit" className="vm-btn primary" disabled={busy}>Save</button>
+            <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      ) : asking === 'rules' ? (
+        <form className="vm-confirm" onSubmit={e => { e.preventDefault(); run('rules') }}>
+          <fieldset className="vm-only">
+            <legend>Nodes <b>{vm.name}</b> may be on</legend>
+            {members.map(m => (
+              <label className="vm-tick" key={m.addr}>
+                <input type="checkbox" checked={rules.only.includes(m.addr)}
+                  onChange={e => setRules(r => ({ ...r, only: e.target.checked ? [...r.only, m.addr] : r.only.filter(a => a !== m.addr) }))} />
+                <span>{m.name}</span>
+              </label>
+            ))}
+            <p className="vm-note">{rules.only.length === 0 ? 'None ticked: it may be on any node.' : `Only on ${rules.only.length === 1 ? 'that node' : 'those nodes'}.`}</p>
+          </fieldset>
+          <label><span>Group kept on different nodes</span>
+            <input value={rules.apart} onChange={e => setRules(r => ({ ...r, apart: e.target.value }))} maxLength={40} pattern="[A-Za-z0-9._-]*"
+              title="Letters, digits, hyphens, underscores and dots" placeholder="none" autoComplete="off" spellCheck={false} />
+          </label>
+          <p className="vm-note">Machines with the same group name are kept on different nodes: two replicas of one service, say. Nothing moves now. The rules count the next time it is placed or moved.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy}>Save</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
@@ -569,6 +644,7 @@ export default function VMs() {
   const { showToast, membership, nodes } = useApp()
   // The members of the cluster, named as the Nodes page names them.
   const members = (membership?.members || []).map(m => ({
+    id: String(m.id),
     addr: m.addr,
     name: nodes.find(n => String(n.clusterId) === String(m.id))?.name || hostOf(m.addr),
     active: m.responding !== false,
@@ -617,12 +693,16 @@ export default function VMs() {
   const act = async (type, vm, more) => {
     try {
       if (type === 'move') {
-        const moved = await apiCall('POST', `/api/vms/${vm.id}/move`, { node: more })
-        showToast(`${vm.name} moved to ${members.find(m => m.addr === more)?.name || hostOf(more)}${moved?.live ? `, stopped for ${moved.awayMs} ms` : moved?.carried ? `, away ${(moved.awayMs / 1000).toFixed(1)} s` : ''}`)
+        const moved = await apiCall('POST', `/api/vms/${vm.id}/move`, more)
+        showToast(`${vm.name} moved to ${members.find(m => m.addr === more.node)?.name || hostOf(more.node)}${moved?.live ? `, stopped for ${moved.awayMs} ms` : moved?.carried ? `, away ${(moved.awayMs / 1000).toFixed(1)} s` : ''}`)
       } else if (type === 'clone') {
         const made = await apiCall('POST', `/api/vms/${vm.id}/clone`, more)
         showToast(`${vm.name} cloned as ${made?.name || more.name}`)
         if (made?.id) setSelectedId(made.id)
+      } else if (type === 'rules') {
+        const now = await apiCall('PUT', `/api/vms/${vm.id}/placement`, more)
+        const on = now?.onlyOn?.length ? `only on ${now.onlyOn.join(', ')}` : 'on any node'
+        showToast(`${vm.name} may be ${on}${now?.apart ? `, apart from the group ${now.apart}` : ''}`)
       } else {
         if (type === 'delete') await apiCall('DELETE', `/api/vms/${vm.id}`)
         else if (type === 'resize') await apiCall('PUT', `/api/vms/${vm.id}`, more)
@@ -776,6 +856,13 @@ const CSS = `
 .vm-menu-list button:disabled { cursor: default; }
 .vm-menu-list button:disabled span { opacity: .5; }
 .vm-confirm p { margin-bottom: 10px; }
+.vm-how { margin-bottom: 12px; }
+.vm-how summary { cursor: pointer; font-weight: 500; margin-bottom: 8px; }
+.vm-how .vm-seg { display: flex; margin-bottom: 10px; } .vm-how .vm-seg button { flex: 1; }
+.vm-confirm label.vm-tick { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
+.vm-confirm .vm-tick input { width: auto; margin-top: 3px; flex: none; }
+.vm-only { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.vm-only legend { padding: 0; margin-bottom: 6px; }
 .vm-confirm label { display: grid; gap: 6px; margin-bottom: 8px; }
 .vm-confirm select { width: 100%; }
 .vm-confirm div { display: flex; gap: 8px; }
