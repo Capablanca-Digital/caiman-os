@@ -145,7 +145,9 @@ pub enum Vm {
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
         /// The network card its system sees. e1000 only for a machine
-        /// that starts from its own disk.
+        /// that starts from its own disk; a system without the driver
+        /// for the new one (cloud images of Linux often have no e1000)
+        /// starts with no network.
         #[arg(long, value_name = "MODEL", value_parser = ["virtio", "e1000"])]
         net_model: Option<String>,
         /// What its disks are on. nvme only for a machine that starts

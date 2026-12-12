@@ -580,7 +580,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
             <p className="vm-note">It starts from the Caimanos kernel, which knows only virtio network cards and disks.</p>
           )}
           {size.diskBus !== (vm.diskBus || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.diskBus === 'nvme' ? 'NVMe' : 'virtio'} disks will not start. If it does not, change it back here.</p>}
-          {size.netModel !== (vm.netModel || 'virtio') && <p className="vm-note">Its system will see another network card, and may name it differently: a network set up by the card's name inside it needs looking at.</p>}
+          {size.netModel !== (vm.netModel || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.netModel === 'e1000' ? 'the Intel e1000' : 'a virtio'} card starts with no network at all{size.netModel === 'e1000' ? ': cloud images of Linux often leave it out' : ''}. If that happens, change it back here.</p>}
           <p className="vm-note">It has them from its next start.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy || !size.name.trim() || Object.keys(edited(vm, size)).length === 0}>Save</button>
