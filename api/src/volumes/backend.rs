@@ -37,9 +37,7 @@ pub struct Connected {
 }
 
 /// Whether the node a machine was on may still be writing to one of its
-/// volumes. Recovery asks it from the next delivery (3b); until then it
-/// keeps looking at the store's beat itself, as before.
-#[allow(dead_code)]
+/// volumes. Asked before a machine taken from a lost node is started.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StillWriting {
     /// It cannot be: the volume may be used elsewhere.
@@ -55,7 +53,6 @@ pub trait Backend: Send + Sync {
     fn delete(&self, volume: &Volume) -> Result<()>;
     fn connect(&self, volume: &Volume) -> Result<Connected>;
     fn disconnect(&self, volume: &Volume) -> Result<()>;
-    #[allow(dead_code)]
     fn previous_may_write(&self, volume: &Volume, previous: u64) -> StillWriting;
 }
 
@@ -172,6 +169,13 @@ impl Backend for Devices {
     }
 }
 
+/// Whether a machine may be started elsewhere, by what the backends of its
+/// volumes answered: only when every one says the node that had it cannot
+/// be writing. A volume of that node alone never lets it go.
+pub fn all_let_go(answers: &[StillWriting]) -> bool {
+    answers.iter().all(|a| *a == StillWriting::No)
+}
+
 /// Whether two device paths are the same device now.
 pub fn same_device(a: &str, b: &str) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -244,6 +248,10 @@ mod tests {
         d.delete(&v).unwrap();
         assert!(Path::new("/dev/null").exists());
         assert_eq!(d.previous_may_write(&v, 1), StillWriting::NotApplicable);
+        // A machine is let go only when every volume is: none at all, or all "no".
+        assert!(all_let_go(&[]) && all_let_go(&[StillWriting::No, StillWriting::No]));
+        assert!(!all_let_go(&[StillWriting::No, StillWriting::Maybe]));
+        assert!(!all_let_go(&[StillWriting::NotApplicable]));
         assert!(same_device("/dev/null", "/dev/../dev/null"));
         assert!(!same_device("/dev/null", "/dev/zero"));
     }

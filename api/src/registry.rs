@@ -1811,8 +1811,11 @@ async fn take_over(cluster: &Cluster) {
 /// Whether the node a machine was taken from is known, by this node, not
 /// to be running it: this node has itself seen it gone from the store, or
 /// it answers and says so.
-async fn given_up_by(cluster: &Cluster, lost: u64, id: &str) -> bool {
-    if crate::guard::gone_from_the_store(lost) {
+async fn given_up_by(cluster: &Cluster, lost: u64, record: &VmRecord) -> bool {
+    let id = record.id.as_str();
+    // Gone from the store, it no longer writes to the disk the machine
+    // starts from; each of its volumes is asked of its own backend.
+    if crate::guard::gone_from_the_store(lost) && crate::volumes::http::let_go_by(cluster, record, lost).await {
         return true;
     }
     let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
@@ -1880,7 +1883,7 @@ async fn start_taken(cluster: &Cluster) {
                         old.id, old.name, crate::monitor::last_words(&old.id)
                     );
                 }
-                if !given_up_by(cluster, lost, &old.id).await {
+                if !given_up_by(cluster, lost, &old).await {
                     continue;
                 }
                 if let Err(e) = crate::vm::runner::restart_vm(&old.id, &hostname).await {

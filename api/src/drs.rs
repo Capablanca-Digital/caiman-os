@@ -117,6 +117,7 @@ pub struct Change {
     level: Option<Level>,
     memory_pct: Option<u32>,
     vcpus_per_core: Option<u32>,
+    disk_pct: Option<u32>,
 }
 
 /// The setting with `change` made, or why it cannot be.
@@ -138,6 +139,12 @@ pub fn changed(mut now: Setting, change: &Change) -> Result<Setting, String> {
             return Err("vcpusPerCore is between 1 and 32".into());
         }
         now.limits.vcpus_per_core = vcpus;
+    }
+    if let Some(disk) = change.disk_pct {
+        if !(50..=1000).contains(&disk) {
+            return Err("diskPct is between 50 and 1000: 100 never promises more disk than a node or the store holds".into());
+        }
+        now.limits.disk_pct = disk;
     }
     Ok(now)
 }

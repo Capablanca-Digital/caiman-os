@@ -33,6 +33,7 @@ mod node;
 mod demo;
 mod disks;
 mod volumes;
+mod space;
 mod events;
 mod images;
 mod guard;
@@ -514,6 +515,11 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
     if let disks::Ask::Remove { disk } = &ask {
         if let Err(why) = volumes::http::may_remove_disk(&s, disk).await {
             return refused(registry::Refusal::NotNow(why).into());
+        }
+    }
+    if let disks::Ask::Add { size_gib: Some(gib), device: None, .. } = &ask {
+        if let Err(e) = space::may_promise(s.storage.as_deref() == Some("shared"), gib.saturating_mul(1 << 30)).await {
+            return refused(e);
         }
     }
     let done = match ask {
@@ -1129,6 +1135,8 @@ async fn main() {
         tokio::spawn(guard::run());
         // Disks given before volumes existed, entered as volumes.
         tokio::spawn(volumes::http::run());
+        // How this node's disk stands, for the other nodes to show.
+        tokio::spawn(space::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};
@@ -1154,6 +1162,7 @@ async fn main() {
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/volumes",                    get(volumes::http::list).post(volumes::http::create))
+            .route("/api/volumes/space",              get(space::get))
             .route("/api/volumes/:id",                get(volumes::http::get).delete(volumes::http::delete))
             .route("/api/volumes/:id/attach",         post(volumes::http::attach))
             .route("/api/volumes/:id/detach",         post(volumes::http::detach))
