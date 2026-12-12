@@ -125,6 +125,30 @@ What follows is on `main` and in no ISO yet.
   asks for that on purpose.
 - The emulated NVMe controller is as it was.
 
+### Volumes
+
+- A volume is a disk that exists apart from any one machine
+  (`caimanos volume create NAME --backend shared|local --size 20G`, or
+  `--device /dev/vg0/data`). It is attached to a stopped machine
+  (`volume attach NAME --to VM`), detached (`volume detach`) and
+  attached to another, and deleted only when attached to nothing. The
+  guest finds it by its id (`/dev/disk/by-id/virtio-vol-1a2b3c4d`).
+- Three backends, which are what there was before put behind one
+  interface: a file on the shared store, which any node can use; a file
+  on one node; a block device of one node, entered and forgotten but
+  never made or deleted. A machine of the shared store takes only
+  shared volumes, so it keeps moving and being recovered.
+- The disks given with `vm disk add` are volumes too: their node enters
+  them by itself, they keep the name the guest knows them by
+  (`disk-1`), and they go with the machine when it is deleted. Detached,
+  one is moved out of the machine's directory and kept. A volume made
+  apart is detached and kept when its machine is deleted.
+- The disk a machine starts from stays the machine's.
+- In the cluster's record under `vol/`; a node in no cluster writes
+  them in `/var/lib/caiman/volume-book`.
+- Not yet: counting disk space when placing machines, recovery asking
+  each volume's backend, volumes in Havana.
+
 ### Where machines go
 
 - A machine made without naming a node goes to the node that is left

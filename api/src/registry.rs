@@ -1623,7 +1623,7 @@ async fn adopt(cluster: &Cluster) {
 // ---- taking over the machines of a lost node ------------------------------------------
 
 /// A member as a person would name it.
-async fn node_name(cluster: &Cluster, id: u64) -> String {
+pub(crate) async fn node_name(cluster: &Cluster, id: u64) -> String {
     crate::timing::name_of(cluster, id).await
 }
 

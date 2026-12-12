@@ -46,6 +46,10 @@ pub struct ExtraDisk {
     /// "host" or "direct"; as the kind of disk has it when absent.
     #[serde(default)]
     pub cache: Option<String>,
+    /// The volume it is, once it is one (see volumes/). Absent in disks
+    /// given before volumes existed, until their node enters them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
