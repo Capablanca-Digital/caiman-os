@@ -112,13 +112,6 @@ fn device_choice(what: &str, requested: Option<&str>, emulated: &str, firmware: 
     }
 }
 
-/// The disk bus and the network model a machine may be given, as they
-/// are kept: nothing for virtio. Refused when the machine does not start
-/// from its own disk and something other than virtio is asked.
-pub fn devices_for(disk_bus: Option<&str>, net_model: Option<&str>, firmware: bool) -> Result<(Option<String>, Option<String>)> {
-    Ok((device_choice("disk bus", disk_bus, "nvme", firmware)?, device_choice("network model", net_model, "e1000", firmware)?))
-}
-
 /// Arguments that select emulated devices in place of the virtio defaults.
 fn device_args(disk_bus: Option<&str>, net_model: Option<&str>) -> Vec<String> {
     let mut a = Vec::new();

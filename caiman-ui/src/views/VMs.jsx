@@ -75,10 +75,6 @@ function edited(vm, form) {
   if (Number(form.cpus) !== vm.cpus) sent.cpus = Number(form.cpus)
   const memMib = Math.round(Number(form.memGib) * 1024)
   if (memMib !== vm.mem) sent.memMib = memMib
-  if (vm.firmware) {
-    if (form.netModel !== (vm.netModel || 'virtio')) sent.netModel = form.netModel
-    if (form.diskBus !== (vm.diskBus || 'virtio')) sent.diskBus = form.diskBus
-  }
   return sent
 }
 
@@ -317,7 +313,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   // What the panel is asking about before doing it: 'delete', 'move',
   // 'force-stop', 'reset', 'resize' or 'clone'.
   const [asking, setAsking] = useState(null)
-  const [size, setSize] = useState({ name: '', cpus: 1, memGib: 1, netModel: 'virtio', diskBus: 'virtio' })
+  const [size, setSize] = useState({ name: '', cpus: 1, memGib: 1 })
   const [cloneName, setCloneName] = useState('')
   // Moving: only a stopped machine whose disk is on the shared store, and
   // only to a member that is responding and is not where it already is.
@@ -400,7 +396,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
   const ask = (what) => {
-    if (what === 'resize') setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024, netModel: vm.netModel || 'virtio', diskBus: vm.diskBus || 'virtio' })
+    if (what === 'resize') setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024 })
     if (what === 'clone') setCloneName(`${vm.name}-copy`)
     if (what === 'move') setHow(HOW)
     if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
@@ -436,7 +432,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
       { label: 'Take a snapshot', off: 'Not available yet', run: () => {} },
     ]],
     ['Change', [
-      { label: 'Edit', hint: 'Name, processors, memory, network card and disk bus', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
+      { label: 'Edit', hint: 'Name, processors and memory', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
       { label: 'Change where it may be', hint: 'Nodes it is kept on, machines it is kept apart from', off: members.length < 2 && 'This node is in no cluster', run: () => ask('rules') },
       { label: 'Delete', hint: 'The machine and its disk', danger: true, run: () => ask('delete') },
     ]],
@@ -563,25 +559,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
               <input type="number" min="0.125" max="1024" step="0.125" required value={size.memGib} onChange={e => setSize(v => ({ ...v, memGib: e.target.value }))} />
             </label>
           </div>
-          {vm.firmware ? (
-            <div className="vm-pair">
-              <label><span>Network card</span>
-                <select value={size.netModel} onChange={e => setSize(v => ({ ...v, netModel: e.target.value }))}>
-                  <option value="virtio">virtio</option><option value="e1000">Intel e1000</option>
-                </select>
-              </label>
-              <label><span>Disks on</span>
-                <select value={size.diskBus} onChange={e => setSize(v => ({ ...v, diskBus: e.target.value }))}>
-                  <option value="virtio">virtio</option><option value="nvme">NVMe</option>
-                </select>
-              </label>
-            </div>
-          ) : (
-            <p className="vm-note">It starts from the Caimanos kernel, which knows only virtio network cards and disks.</p>
-          )}
-          {size.diskBus !== (vm.diskBus || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.diskBus === 'nvme' ? 'NVMe' : 'virtio'} disks will not start. If it does not, change it back here.</p>}
-          {size.netModel !== (vm.netModel || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.netModel === 'e1000' ? 'the Intel e1000' : 'a virtio'} card starts with no network at all{size.netModel === 'e1000' ? ': cloud images of Linux often leave it out' : ''}. If that happens, change it back here.</p>}
-          <p className="vm-note">It has them from its next start.</p>
+          <p className="vm-note">Processors and memory count from its next start.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy || !size.name.trim() || Object.keys(edited(vm, size)).length === 0}>Save</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
