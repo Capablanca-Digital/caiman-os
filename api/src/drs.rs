@@ -197,7 +197,7 @@ async fn account(cluster: &Cluster, most: usize) -> Value {
     json!({
         "clustered": true, "mode": set.mode, "level": set.level,
         "withinPct": effort.within_pct, "worthPct": effort.worth_pct, "lastingSecs": effort.lasting_secs, "perHour": effort.per_hour,
-        "memoryPct": set.limits.memory_pct, "vcpusPerCore": set.limits.vcpus_per_core,
+        "memoryPct": set.limits.memory_pct, "vcpusPerCore": set.limits.vcpus_per_core, "diskPct": set.limits.disk_pct,
         "apartPct": apart, "nodes": nodes, "advice": advice, "leftAlone": left_alone,
         "movedThisHour": moves_lately(cluster).await.len(),
     })
@@ -428,6 +428,10 @@ mod tests {
         for bad in [Change { memory_pct: Some(10), ..Default::default() }, Change { vcpus_per_core: Some(0), ..Default::default() }] {
             assert!(changed(now, &bad).is_err(), "{bad:?}");
         }
+        // The disk limit, which a setting kept before it existed reads as 100.
+        assert_eq!(changed(now, &Change { disk_pct: Some(150), ..Default::default() }).unwrap().limits.disk_pct, 150);
+        assert!(changed(now, &Change { disk_pct: Some(5), ..Default::default() }).is_err());
+        assert_eq!(serde_json::from_value::<Setting>(json!({ "mode": "auto", "memoryPct": 120 })).unwrap().limits.disk_pct, 100);
         // As it is kept, and read back; one kept by a version that said less,
         // or something else, still reads.
         let kept = json!(after);
