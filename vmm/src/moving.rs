@@ -286,6 +286,13 @@ static ARRIVED_BYTES: AtomicU64 = AtomicU64::new(0);
 fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<&[Vec<u64>]>, skip_zeros: bool, pack: bool, gone: &AtomicU64) -> Result<Sent> {
     let mut sent = Sent::default();
     let mut packed = if pack { vec![0u8; lz4_flex::block::get_maximum_output_size(RUN_MAX * PAGE)] } else { Vec::new() };
+    // What is packed is a copy taken first, never the guest's memory as
+    // it stands. Packing looks back at what it has already packed and
+    // says "the same as back there": done over memory the guest is
+    // writing, a page the guest left alone was put together from a
+    // neighbour that changed meanwhile. The neighbour is sent again; the
+    // page that stayed still is not, and stayed wrong at the receiver.
+    let mut still = if pack { vec![0u8; RUN_MAX * PAGE] } else { Vec::new() };
     for (index, (guest_addr, bytes)) in mem.regions().enumerate() {
         let pages = bytes.len() / PAGE;
         let wanted = |page: usize| which.is_none_or(|bits| bits[index][page / 64] >> (page % 64) & 1 == 1);
@@ -306,13 +313,14 @@ fn send_pages(out: &mut (impl Write + ?Sized), mem: &GuestMemory, which: Option<
             }
             let len = (page - start) * PAGE;
             let run = &bytes[start * PAGE..page * PAGE];
-            let smaller = if pack && !zeros {
+            let (run, smaller) = if pack && !zeros {
                 let began = Instant::now();
-                let size = lz4_flex::block::compress_into(run, &mut packed).unwrap_or(usize::MAX);
+                still[..len].copy_from_slice(run);
+                let size = lz4_flex::block::compress_into(&still[..len], &mut packed).unwrap_or(usize::MAX);
                 sent.packing_us += began.elapsed().as_micros() as u64;
-                (size <= len - len / 10).then_some(&packed[..size])
+                (&still[..len], (size <= len - len / 10).then_some(&packed[..size]))
             } else {
-                None
+                (run, None)
             };
             out.write_all(&[if zeros { ZEROS } else if smaller.is_some() { PACKED } else { PAGES }])?;
             put(out, guest_addr + (start * PAGE) as u64)?;
@@ -1034,6 +1042,54 @@ mod tests {
         while !input.is_empty() {
             assert!(matches!(take_message(&mut input, receiver, &mut buf).unwrap(), Told::More));
         }
+    }
+
+    /// The guest goes on writing while its memory is copied. A page it
+    /// writes is sent again, so what was sent of it the first time does
+    /// not matter. A page it does NOT write is never sent again, so it
+    /// must arrive exactly as it is, whatever its neighbours are doing.
+    /// Packing looks back at what it has already packed: packed straight
+    /// out of live memory, a page that stayed still was put together
+    /// from a neighbour that was changing, and arrived wrong for good.
+    #[test]
+    fn a_page_the_guest_leaves_alone_arrives_whole_while_its_neighbour_changes() {
+        let (a, b) = (Arc::new(GuestMemory::alloc(8, false).unwrap()), GuestMemory::alloc(8, false).unwrap());
+        // Two pages side by side with the same content, which nothing
+        // makes smaller except "the second is the first again".
+        let (busy, still) = (0x10_0000u64, 0x10_0000u64 + PAGE as u64);
+        let content: Vec<u8> = (0..PAGE as u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        a.write_slice(&content, busy).unwrap();
+        a.write_slice(&content, still).unwrap();
+        let (index, page) = a.regions().enumerate().find_map(|(i, (start, bytes))| (busy >= start && busy < start + bytes.len() as u64).then(|| (i, ((busy - start) as usize) / PAGE))).unwrap();
+        let mut which: Vec<Vec<u64>> = a.regions().map(|(_, bytes)| vec![0u64; bytes.len().div_ceil(PAGE).div_ceil(64)]).collect();
+        which[index][page / 64] |= 0b11 << (page % 64);
+
+        // The guest, writing the first page over and over.
+        let going = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let guest = {
+            let (a, going, content) = (Arc::clone(&a), Arc::clone(&going), content.clone());
+            std::thread::spawn(move || {
+                let other: Vec<u8> = content.iter().map(|b| !b).collect();
+                let mut at = 0usize;
+                while going.load(Ordering::Relaxed) {
+                    a.write_slice(&other[at..at + 64], busy + at as u64).unwrap();
+                    a.write_slice(&content[at..at + 64], busy + at as u64).unwrap();
+                    at = (at + 64) % PAGE;
+                }
+            })
+        };
+        let mut wrong = 0;
+        for _ in 0..3000 {
+            let mut wire = Vec::new();
+            send_pages(&mut wire, &a, Some(&which), false, true, &AtomicU64::new(0)).unwrap();
+            carry(&wire, &b);
+            if b.read_slice(still, PAGE).unwrap() != content {
+                wrong += 1;
+            }
+        }
+        going.store(false, Ordering::Relaxed);
+        guest.join().unwrap();
+        assert_eq!(wrong, 0, "the page nobody wrote arrived different {wrong} times of 3000");
     }
 
     #[test]
