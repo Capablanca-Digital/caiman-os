@@ -131,7 +131,9 @@ pub enum Vm {
     /// Let a paused machine go on.
     #[command(visible_alias = "resume")]
     Continue { vm: String },
-    /// Give a stopped machine other processors or memory.
+    /// Change a stopped machine: its processors or memory, its name, the
+    /// kind of network card or disk its system sees. Where it may be
+    /// (--apart, --nodes) can be changed while it runs.
     Set {
         vm: String,
         #[arg(long)]
@@ -139,6 +141,18 @@ pub enum Vm {
         /// In MiB, or with a unit: 512M, 2G.
         #[arg(long, value_name = "SIZE")]
         memory: Option<String>,
+        /// Another name. The name its own system uses is not touched.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The network card its system sees. e1000 only for a machine
+        /// that starts from its own disk.
+        #[arg(long, value_name = "MODEL", value_parser = ["virtio", "e1000"])]
+        net_model: Option<String>,
+        /// What its disks are on. nvme only for a machine that starts
+        /// from its own disk; a system without the driver for the new
+        /// one does not start.
+        #[arg(long, value_name = "BUS", value_parser = ["virtio", "nvme"])]
+        disk_bus: Option<String>,
         /// Keep it on another node than the other machines of this
         /// group (two replicas of one service, say). "none" takes it out
         /// of its group. Changes nothing now: it counts the next time
@@ -392,7 +406,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory, apart, nodes } => {
+        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, apart, nodes } => {
             if apart.is_some() || nodes.is_some() {
                 let mut rules = serde_json::Map::new();
                 if let Some(group) = &apart {
@@ -411,7 +425,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
                     if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
                 ));
-                if cpus.is_none() && memory.is_none() {
+                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() {
                     return Ok(());
                 }
             }
@@ -422,8 +436,17 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if let Some(memory) = &memory {
                 body.insert("memMib".into(), json!(mebibytes(memory)?));
             }
+            if let Some(name) = &name {
+                body.insert("name".into(), json!(name));
+            }
+            if let Some(model) = &net_model {
+                body.insert("netModel".into(), json!(model));
+            }
+            if let Some(bus) = &disk_bus {
+                body.insert("diskBus".into(), json!(bus));
+            }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory, --apart or --nodes"));
+                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;

@@ -68,6 +68,20 @@ function howToMove(how) {
   return sent
 }
 
+// What the Edit form changes in a machine: only what is not as it was.
+function edited(vm, form) {
+  const sent = {}
+  if (form.name.trim() && form.name.trim() !== vm.name) sent.name = form.name.trim()
+  if (Number(form.cpus) !== vm.cpus) sent.cpus = Number(form.cpus)
+  const memMib = Math.round(Number(form.memGib) * 1024)
+  if (memMib !== vm.mem) sent.memMib = memMib
+  if (vm.firmware) {
+    if (form.netModel !== (vm.netModel || 'virtio')) sent.netModel = form.netModel
+    if (form.diskBus !== (vm.diskBus || 'virtio')) sent.diskBus = form.diskBus
+  }
+  return sent
+}
+
 function Pill({ vm }) {
   const s = stateOf(vm)
   return <span className="vm-pill" style={{ color: s.color, borderColor: `color-mix(in srgb, ${s.color} 45%, transparent)` }}>{s.label}</span>
@@ -303,7 +317,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   // What the panel is asking about before doing it: 'delete', 'move',
   // 'force-stop', 'reset', 'resize' or 'clone'.
   const [asking, setAsking] = useState(null)
-  const [size, setSize] = useState({ cpus: 1, memGib: 1 })
+  const [size, setSize] = useState({ name: '', cpus: 1, memGib: 1, netModel: 'virtio', diskBus: 'virtio' })
   const [cloneName, setCloneName] = useState('')
   // Moving: only a stopped machine whose disk is on the shared store, and
   // only to a member that is responding and is not where it already is.
@@ -380,13 +394,13 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     setBusy(true)
     const more = type === 'move' ? { node: target || elsewhere[0]?.addr, ...(on ? howToMove(how) : {}) }
       : type === 'rules' ? { apart: rules.apart.trim(), nodes: rules.only }
-      : type === 'resize' ? { cpus: Number(size.cpus), memMib: Math.round(Number(size.memGib) * 1024) }
+      : type === 'resize' ? edited(vm, size)
       : type === 'clone' ? { name: cloneName.trim() }
       : undefined
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
   const ask = (what) => {
-    if (what === 'resize') setSize({ cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024 })
+    if (what === 'resize') setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024, netModel: vm.netModel || 'virtio', diskBus: vm.diskBus || 'virtio' })
     if (what === 'clone') setCloneName(`${vm.name}-copy`)
     if (what === 'move') setHow(HOW)
     if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
@@ -422,7 +436,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
       { label: 'Take a snapshot', off: 'Not available yet', run: () => {} },
     ]],
     ['Change', [
-      { label: 'Change CPU and memory', hint: 'For its next start', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
+      { label: 'Edit', hint: 'Name, processors, memory, network card and disk bus', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
       { label: 'Change where it may be', hint: 'Nodes it is kept on, machines it is kept apart from', off: members.length < 2 && 'This node is in no cluster', run: () => ask('rules') },
       { label: 'Delete', hint: 'The machine and its disk', danger: true, run: () => ask('delete') },
     ]],
@@ -537,17 +551,39 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         </div>
       ) : asking === 'resize' ? (
         <form className="vm-confirm" onSubmit={e => { e.preventDefault(); run('resize') }}>
+          <label><span>Name</span>
+            <input autoFocus required maxLength={64} value={size.name} onChange={e => setSize(v => ({ ...v, name: e.target.value }))} autoComplete="off" spellCheck={false} />
+          </label>
+          {size.name.trim() !== vm.name && <p className="vm-note">Only what Caimanos calls it changes. The host name its own system took when it was made stays.</p>}
           <div className="vm-pair">
             <label><span>vCPU</span>
-              <input autoFocus type="number" min="1" max="64" step="1" required value={size.cpus} onChange={e => setSize(v => ({ ...v, cpus: e.target.value }))} />
+              <input type="number" min="1" max="64" step="1" required value={size.cpus} onChange={e => setSize(v => ({ ...v, cpus: e.target.value }))} />
             </label>
             <label><span>Memory, GiB</span>
               <input type="number" min="0.125" max="1024" step="0.125" required value={size.memGib} onChange={e => setSize(v => ({ ...v, memGib: e.target.value }))} />
             </label>
           </div>
+          {vm.firmware ? (
+            <div className="vm-pair">
+              <label><span>Network card</span>
+                <select value={size.netModel} onChange={e => setSize(v => ({ ...v, netModel: e.target.value }))}>
+                  <option value="virtio">virtio</option><option value="e1000">Intel e1000</option>
+                </select>
+              </label>
+              <label><span>Disks on</span>
+                <select value={size.diskBus} onChange={e => setSize(v => ({ ...v, diskBus: e.target.value }))}>
+                  <option value="virtio">virtio</option><option value="nvme">NVMe</option>
+                </select>
+              </label>
+            </div>
+          ) : (
+            <p className="vm-note">It starts from the Caimanos kernel, which knows only virtio network cards and disks.</p>
+          )}
+          {size.diskBus !== (vm.diskBus || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.diskBus === 'nvme' ? 'NVMe' : 'virtio'} disks will not start. If it does not, change it back here.</p>}
+          {size.netModel !== (vm.netModel || 'virtio') && <p className="vm-note">Its system will see another network card, and may name it differently: a network set up by the card's name inside it needs looking at.</p>}
           <p className="vm-note">It has them from its next start.</p>
           <div>
-            <button type="submit" className="vm-btn primary" disabled={busy}>Save</button>
+            <button type="submit" className="vm-btn primary" disabled={busy || !size.name.trim() || Object.keys(edited(vm, size)).length === 0}>Save</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
           </div>
         </form>
@@ -708,7 +744,7 @@ export default function VMs() {
         else if (type === 'resize') await apiCall('PUT', `/api/vms/${vm.id}`, more)
         else await apiCall('POST', `/api/vms/${vm.id}/${type}`)
         if (type === 'delete') setSelectedId(null)
-        showToast(`${vm.name} ${DONE[type]}`)
+        showToast(type === 'resize' && more?.name ? `${vm.name} is now called ${more.name}` : `${vm.name} ${DONE[type]}`)
       }
       await load()
     } catch (e) {
@@ -840,6 +876,7 @@ const CSS = `
 .vm-ops { display: flex; gap: 8px; flex-wrap: wrap; }
 .vm-confirm .vm-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .vm-confirm .vm-pair label { margin-bottom: 0; }
+.vm-confirm .vm-pair { margin-bottom: 8px; }
 .vm-confirm input { width: 100%; }
 .vm-menu { position: relative; }
 .vm-menu-open { display: inline-flex; align-items: center; gap: 7px; }

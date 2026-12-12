@@ -21,6 +21,14 @@ What follows is on `main` and in no ISO yet.
   the administrator password.
 - DRS sets how much memory, processors and disk may be promised.
 - All of it was in the API and the CLI already; the console now offers it.
+- A stopped machine can be renamed and given another kind of network
+  card (virtio, e1000) or disk bus (virtio, NVMe): `PUT /api/vms/:id`
+  takes `name`, `netModel` and `diskBus`, `caimanos vm set` takes
+  `--name`, `--net-model` and `--disk-bus`, and the console has one
+  "Edit" form for these with processors and memory. The name is what
+  Caimanos calls the machine; the host name its system took when it was
+  made is not touched. Other than virtio is only for a machine that
+  starts from its own disk.
 
 ### The name
 

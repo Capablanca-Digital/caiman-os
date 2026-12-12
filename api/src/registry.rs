@@ -421,8 +421,11 @@ pub async fn redefined(state: &VmState) -> Result<()> {
     for _ in 0..5 {
         let Some(current) = cluster.get(&key).await else { return Ok(()) };
         let Some(mut record) = parse(current.clone()) else { return Ok(()) };
+        record.name = state.name.clone();
         record.cpus = state.cpus;
         record.mem_mib = state.mem_mib;
+        record.disk_bus = state.disk_bus.clone();
+        record.net_model = state.net_model.clone();
         record.definition = Some(definition_of(state));
         let reply = cluster
             .write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&record)?) })
