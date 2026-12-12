@@ -78,6 +78,15 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
             { "at": "2026-12-07T14:13:32Z", "node": "nodo-3", "level": "info", "vm": "vm-aaa", "vmName": "web", "text": "Running again on this node." },
             { "at": "2026-12-07T14:12:32Z", "node": "nodo-1", "level": "warn", "vm": null, "text": "nodo-2 stopped responding." },
         ] })).into_response(),
+        ("GET", "/api/volumes") => Json(json!([
+            { "id": "vol-1a2b3c4d", "name": "data", "backend": "shared", "bytes": 10u64 << 30, "serial": "vol-1a2b3c4d", "attachedTo": null, "withMachine": false, "path": "/var/lib/caiman/shared/volumes/vol-1a2b3c4d.img" },
+            { "id": "vol-00000001", "name": "web-disk-1", "backend": "local", "bytes": 2u64 << 30, "serial": "disk-1", "attachedTo": "vm-bbb", "attachedName": "db", "nodeName": "nodo-2", "withMachine": true },
+            { "id": "vol-00000002", "name": "lv", "backend": "device", "bytes": 1u64 << 30, "serial": "vol-00000002", "nodeName": "nodo-1", "path": "/dev/vg/lv" },
+        ])).into_response(),
+        ("POST", "/api/volumes") => (StatusCode::CREATED, Json(json!({ "id": "vol-new00000", "name": body["name"], "backend": body["backend"], "bytes": body["sizeGib"].as_u64().unwrap_or(1) << 30, "serial": "vol-new00000" }))).into_response(),
+        ("POST", "/api/volumes/vol-1a2b3c4d/attach") => Json(json!([{ "id": "boot" }, { "id": "vol-1a2b3c4d" }])).into_response(),
+        ("POST", "/api/volumes/vol-00000001/detach") => Json(json!([{ "id": "boot" }])).into_response(),
+        ("DELETE", "/api/volumes/vol-1a2b3c4d") | ("DELETE", "/api/volumes/vol-00000002") => StatusCode::NO_CONTENT.into_response(),
         _ => refuse(StatusCode::NOT_FOUND, "no such route in the fake"),
     }
 }
@@ -380,4 +389,39 @@ fn profiles_say_which_api_and_the_short_name_is_the_same_program() {
     let short = Command::new(env!("CARGO_BIN_EXE_caiman")).args(["ping", "-o", "json"]).env("CAIMANOS_API", &lab.url).env("CAIMANOS_CONFIG", &lab.config).output().unwrap();
     assert!(short.status.success());
     assert_eq!(serde_json::from_slice::<Value>(&short.stdout).unwrap()["status"], "ok");
+}
+
+#[test]
+fn volumes_are_made_attached_detached_and_deleted() {
+    let lab = Lab::new(true);
+    let table = lab.run(&["volume", "list"]);
+    assert_eq!(table.code, 0, "{}", table.err);
+    assert!(table.out.contains("vol-1a2b3c4d") && table.out.contains("10 GiB") && table.out.contains("db") && table.out.contains("nodo-2"), "{}", table.out);
+    assert!(lab.run(&["volume", "show", "web-disk-1"]).out.contains("/dev/disk/by-id/virtio-disk-1"));
+
+    let made = lab.run(&["volume", "create", "logs", "--backend", "local", "--size", "5G", "--node", "nodo-2"]);
+    assert_eq!(made.code, 0, "{}", made.err);
+    assert!(made.out.contains("Made the volume logs (vol-new00000)"), "{}", made.out);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), body), ("POST", "/api/volumes", json!({ "name": "logs", "backend": "local", "sizeGib": 5, "node": "nodo-2" })));
+    // Said wrong: the API is not asked.
+    let before = lab.asked().len();
+    assert_eq!(lab.run(&["volume", "create", "logs", "--size", "5G"]).code, 2);
+    assert_eq!(lab.asked().len(), before);
+
+    // Attached by names, sent by ids.
+    let attached = lab.run(&["volume", "attach", "data", "--to", "db"]);
+    assert_eq!(attached.code, 0, "{}", attached.err);
+    assert!(attached.out.contains("/dev/disk/by-id/virtio-vol-1a2b3c4d"), "{}", attached.out);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), body), ("POST", "/api/volumes/vol-1a2b3c4d/attach", json!({ "vm": "vm-bbb" })));
+    let detached = lab.run(&["volume", "detach", "web-disk-1"]);
+    assert!(detached.out.contains("Detached web-disk-1 (vol-00000001) from db. The volume is kept."), "{}", detached.out);
+
+    // Deleting needs a yes; a device is only forgotten.
+    assert_eq!(lab.run(&["volume", "delete", "data"]).code, 2);
+    assert!(lab.asked().iter().all(|a| a.0 != "DELETE"));
+    assert!(lab.run(&["volume", "delete", "data", "--yes"]).out.contains("Deleted the volume data"));
+    assert!(lab.run(&["volume", "rm", "lv", "--yes"]).out.contains("Forgot the volume lv"));
+    assert_eq!(lab.run(&["volume", "show", "ghost"]).code, 5);
 }

@@ -77,7 +77,7 @@ pub fn list(state: &VmState) -> Vec<Shown> {
     first.chain(more).collect()
 }
 
-fn size_of(path: &Path, device: bool) -> Option<u64> {
+pub(crate) fn size_of(path: &Path, device: bool) -> Option<u64> {
     if !device {
         return std::fs::metadata(path).ok().map(|m| m.len());
     }
@@ -129,7 +129,7 @@ pub fn add(state: &mut VmState, size_gib: Option<u64>, device: Option<String>, c
             };
             let path = dir.join(format!("{id}.img"));
             create_empty(&path, gib)?;
-            ExtraDisk { id, path: path.to_string_lossy().into_owned(), size_gib: Some(gib), device: false, cache }
+            ExtraDisk { id, path: path.to_string_lossy().into_owned(), size_gib: Some(gib), device: false, cache, volume: None }
         }
         (None, Some(device)) => {
             if state.storage.as_deref() == Some("shared") {
@@ -147,7 +147,7 @@ pub fn add(state: &mut VmState, size_gib: Option<u64>, device: Option<String>, c
             if state.disks.iter().any(same) {
                 bail!("{device} is a disk of {} already", state.name);
             }
-            ExtraDisk { id, path: device, size_gib: None, device: true, cache }
+            ExtraDisk { id, path: device, size_gib: None, device: true, cache, volume: None }
         }
         _ => bail!("give sizeGib, for a new disk, or device, for a block device of the node: one of the two"),
     };
@@ -178,7 +178,7 @@ pub fn remove(state: &mut VmState, id: &str) -> Result<ExtraDisk> {
 
 /// An empty file of `gib`, taking no room until it is written. Refused
 /// when the file system could never hold it.
-fn create_empty(path: &Path, gib: u64) -> Result<()> {
+pub(crate) fn create_empty(path: &Path, gib: u64) -> Result<()> {
     let dir = path.parent().context("no directory to put the disk in")?;
     if let Some(free) = free_bytes(dir) {
         if gib << 30 > free {
@@ -207,7 +207,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
 /// block device that nothing on the node is using. A mounted file system,
 /// a disk with a partition in use and a physical volume of an active
 /// volume group are all "in use" to the kernel, which is who is asked.
-fn usable_device(asked: &str) -> Result<PathBuf> {
+pub(crate) fn usable_device(asked: &str) -> Result<PathBuf> {
     if !asked.starts_with("/dev/") || asked.contains(',') {
         bail!("a device is given by its path under /dev, without commas: {asked:?}");
     }

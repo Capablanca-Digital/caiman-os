@@ -32,6 +32,7 @@ mod vm;
 mod node;
 mod demo;
 mod disks;
+mod volumes;
 mod events;
 mod images;
 mod guard;
@@ -510,6 +511,11 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
     if vm::runner::is_suspended(id) {
         return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was with other disks: start it and shut it down first", s.name)).into());
     }
+    if let disks::Ask::Remove { disk } = &ask {
+        if let Err(why) = volumes::http::may_remove_disk(&s, disk).await {
+            return refused(registry::Refusal::NotNow(why).into());
+        }
+    }
     let done = match ask {
         disks::Ask::Add { size_gib, device, cache } => {
             let others = VmState::list_all();
@@ -522,6 +528,13 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
         Ok(done) => done,
         Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
     };
+    // A disk given is a volume that goes with the machine; one taken away
+    // is forgotten as a volume too.
+    if added {
+        volumes::http::enter_disks_of(&volumes::book::Book::here().await, &mut s).await;
+    } else {
+        volumes::http::disk_removed(disk.volume.as_deref()).await;
+    }
     if let Err(e) = s.save() {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
@@ -720,6 +733,15 @@ async fn delete_here(id: &str) -> axum::response::Response {
     if let Ok(mut s) = VmState::load(&id) {
         if s.status == VmStatus::Active { let _ = kill_vm(&mut s); }
     }
+    // Its volumes made apart are detached and kept; those that go with it
+    // are forgotten once it is gone.
+    let going = match VmState::load(&id) {
+        Ok(s) => match volumes::http::machine_going(&s).await {
+            Ok(going) => going,
+            Err(e) => return refused(e.context("nothing was deleted")),
+        },
+        Err(_) => vec![],
+    };
     // Removing a disk from the shared store crosses the network.
     let removed = {
         let id = id.clone();
@@ -730,6 +752,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
         Ok(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("deleting the machine: {e}")).into_response(),
     }
+    volumes::http::machine_gone(going).await;
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
     // Gone from this node; now from the cluster's record, with its address.
@@ -1104,6 +1127,8 @@ async fn main() {
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
         tokio::spawn(guard::run());
+        // Disks given before volumes existed, entered as volumes.
+        tokio::spawn(volumes::http::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};
@@ -1128,6 +1153,10 @@ async fn main() {
             .route("/api/vms/:id/clone",              post(clone_vm_h))
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
+            .route("/api/volumes",                    get(volumes::http::list).post(volumes::http::create))
+            .route("/api/volumes/:id",                get(volumes::http::get).delete(volumes::http::delete))
+            .route("/api/volumes/:id/attach",         post(volumes::http::attach))
+            .route("/api/volumes/:id/detach",         post(volumes::http::detach))
             .route("/api/vms/:id/suspend",            post(suspend_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/move",               post(move_vm_h))
@@ -1186,6 +1215,9 @@ async fn main() {
             .route("/cluster/vms/:id/here", get(vm_here_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
+            .route("/cluster/vms/:id/volumes", post(volumes::http::machine_for_peers))
+            .route("/cluster/volumes", post(volumes::http::create_for_peers))
+            .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))
             .route("/cluster/storage", get(storage_for_peers));
 
         // The members' own port serves what members ask of each other and

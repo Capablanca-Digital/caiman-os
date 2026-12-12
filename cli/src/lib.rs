@@ -58,6 +58,9 @@ pub enum Command {
     /// Virtual machines.
     #[command(subcommand)]
     Vm(commands::vm::Vm),
+    /// Volumes: disks apart from any one machine, attached to one or to none.
+    #[command(subcommand)]
+    Volume(commands::volume::Volume),
     /// The nodes of the cluster.
     #[command(subcommand)]
     Node(commands::cluster::Node),
@@ -137,6 +140,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
     };
     let done = match cli.command {
         Command::Vm(c) => commands::vm::run(&mut run, c).await,
+        Command::Volume(c) => commands::volume::run(&mut run, c).await,
         Command::Node(c) => commands::cluster::node(&mut run, c).await,
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
