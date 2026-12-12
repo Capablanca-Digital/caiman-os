@@ -146,8 +146,20 @@ What follows is on `main` and in no ISO yet.
 - The disk a machine starts from stays the machine's.
 - In the cluster's record under `vol/`; a node in no cluster writes
   them in `/var/lib/caiman/volume-book`.
-- Not yet: counting disk space when placing machines, recovery asking
-  each volume's backend, volumes in Havana.
+- Disk is counted by what was promised of it, in two places: each
+  node's own disk and the shared store. Promised: the size of every
+  file volume and of the disk every machine starts from. Making a
+  volume, giving a machine a disk and making a machine are refused when
+  they would promise more than the place holds. `caimanos volume space`
+  shows each place; `caimanos drs set --disk-pct 150` lets more be
+  promised than there is (100 by default). Devices of a node are not
+  counted, nor are images, suspended machines and logs, which take room
+  all the same; the check of what is free right now stays as it was.
+- Before a machine taken from a lost node is started elsewhere, the
+  backend of each of its volumes is asked whether that node may still
+  be writing to it. For shared volumes the answer is the store's beat,
+  as for the disk the machine starts from.
+- Not yet: volumes in Havana.
 
 ### Where machines go
 

@@ -356,6 +356,17 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     // before anything is built, and the machine is entered once it runs.
     let had_prepared_disk = prepared.is_some();
     let home = crate::shared::home_for_new(req.storage.as_deref(), had_prepared_disk).await?;
+    // The disk it starts from is promised of the place it goes to: as
+    // large as the image or the machine it is copied from, or as asked.
+    if !had_prepared_disk && req.disk.is_none() {
+        let from = match &req.clone_of {
+            Some(source) => std::path::PathBuf::from(source),
+            None => crate::images::file_of(req.base_image.as_deref().unwrap_or("caiman-base-1.0.img")),
+        };
+        let copied = tokio::task::spawn_blocking(move || std::fs::metadata(from).map(|m| m.len()).unwrap_or(0)).await.unwrap_or(0);
+        let first = copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30));
+        crate::space::may_promise(home.is_some(), first).await?;
+    }
     // On an external network the address is the site's or the one asked
     // for; behind NAT it comes from the cluster's own range.
     let external = match req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default") {

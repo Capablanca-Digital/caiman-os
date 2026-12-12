@@ -193,6 +193,11 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
         }
     }
 
+    if let Source::Size(gib) = &source {
+        if let Err(e) = crate::space::may_promise(kind == Kind::Shared, gib.saturating_mul(1 << 30)).await {
+            return refused(e);
+        }
+    }
     let id = super::fresh_id();
     let made = {
         let id = id.clone();
@@ -575,6 +580,28 @@ pub async fn disk_removed(volume: Option<&str>) {
             warn!("volumes: {id} was taken away from its machine and stays in the record: {e:#}");
         }
     }
+}
+
+/// Whether the node `lost`, which had the machine of `record`, can no
+/// longer be writing to any of its volumes: each volume's backend is
+/// asked. A disk that is no volume yet is asked as the volume it would be.
+pub async fn let_go_by(cluster: &caiman_cluster::Cluster, record: &registry::VmRecord, lost: u64) -> bool {
+    let Some(state) = record.definition.clone().and_then(|d| serde_json::from_value::<VmState>(d).ok()) else { return true };
+    let book = Book::Cluster(cluster.clone());
+    let mut answers = Vec::new();
+    for disk in &state.disks {
+        let known = match &disk.volume {
+            Some(id) => book.get(id).await.map(|(_, v)| v),
+            None => None,
+        };
+        let volume = known.unwrap_or_else(|| super::of_disk(&state, disk, super::kind_of_disk(disk, crate::shared::holds), Some(lost), 0));
+        let answer = backend::of(volume.backend).previous_may_write(&volume, lost);
+        if answer != backend::StillWriting::No {
+            warn!("volumes: {} of {} may still be written to by member {lost} ({answer:?}): the machine waits", volume.id, record.id);
+        }
+        answers.push(answer);
+    }
+    backend::all_let_go(&answers)
 }
 
 /// Enter as volumes the disks of `state` given before volumes existed:

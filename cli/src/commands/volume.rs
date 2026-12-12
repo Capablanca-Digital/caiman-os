@@ -30,11 +30,22 @@ const ONE: &[Column] = &[
     ("made", &["createdAt"]),
 ];
 
+const SPACE: &[Column] = &[
+    ("place", &["place"]),
+    ("size", &["total"]),
+    ("for disks", &["forDisks"]),
+    ("promised", &["promised"]),
+    ("left", &["left"]),
+];
+
 #[derive(Subcommand)]
 pub enum Volume {
     /// Every volume of the cluster.
     #[command(visible_alias = "ls")]
     List,
+    /// How much disk each node and the shared store hold, how much of it
+    /// is promised to machines and volumes, and how much is left to promise.
+    Space,
     /// One volume, by id or by name.
     Show { volume: String },
     /// Make a volume, attached to nothing.
@@ -156,6 +167,26 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
                 run.out.say("There are no volumes yet (see: caimanos volume create).");
             }
             run.out.rows(&all, &rows, LIST);
+        }
+        Volume::Space => {
+            let answer = run.api.get("/api/volumes/space").await?;
+            let rows: Vec<Value> = answer["places"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let mut p = p.clone();
+                    for (shown, from) in [("total", "totalBytes"), ("forDisks", "forDisksBytes"), ("promised", "promisedBytes"), ("left", "leftBytes")] {
+                        p[shown] = json!(size(p[from].as_u64()));
+                    }
+                    p
+                })
+                .collect();
+            run.out.say(format!(
+                "Disk is promised up to {} % of what each place holds (caimanos drs set --disk-pct). Counted: file volumes and the disks machines start from.",
+                answer["diskPct"]
+            ));
+            run.out.rows(&answer, &rows, SPACE);
         }
         Volume::Show { volume } => {
             let found = find(run, &volume).await?;

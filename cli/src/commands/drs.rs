@@ -37,6 +37,11 @@ pub enum Drs {
         /// Processors of machines for each processor of a node.
         #[arg(long, value_name = "N")]
         vcpus_per_core: Option<u32>,
+        /// Disk that may be promised to machines and volumes, in
+        /// hundredths of what a node's disk or the shared store holds.
+        /// 100: never more than there is (see: caimanos volume space).
+        #[arg(long, value_name = "PERCENT")]
+        disk_pct: Option<u32>,
     },
 }
 
@@ -66,6 +71,9 @@ fn say(run: &mut Run, now: &Value) {
         ));
     }
     run.out.say(format!("Memory promised up to {} % of a node's; {} processors of machines for each of the node.", now["memoryPct"], now["vcpusPerCore"]));
+    if let Some(disk) = now["diskPct"].as_u64() {
+        run.out.say(format!("Disk promised up to {disk} % of what a node's disk or the shared store holds (see: caimanos volume space)."));
+    }
     for node in now["nodes"].as_array().into_iter().flatten() {
         run.out.say(format!(
             "  {:<12} {:>3} % full  {} machines, {} MiB and {} processors given{}",
@@ -126,7 +134,7 @@ pub async fn run(run: &mut Run, command: Drs) -> Done {
                 return Err(Fail::other(format!("stopped there: {why}")));
             }
         }
-        Drs::Set { mode, level, memory_pct, vcpus_per_core } => {
+        Drs::Set { mode, level, memory_pct, vcpus_per_core, disk_pct } => {
             let mut change = Map::new();
             if let Some(mode) = mode {
                 if !matches!(mode.as_str(), "off" | "recommend" | "auto") {
@@ -140,13 +148,13 @@ pub async fn run(run: &mut Run, command: Drs) -> Done {
                 }
                 change.insert("level".into(), json!(level));
             }
-            for (key, value) in [("memoryPct", memory_pct), ("vcpusPerCore", vcpus_per_core)] {
+            for (key, value) in [("memoryPct", memory_pct), ("vcpusPerCore", vcpus_per_core), ("diskPct", disk_pct)] {
                 if let Some(value) = value {
                     change.insert(key.into(), json!(value));
                 }
             }
             if change.is_empty() {
-                return Err(Fail::usage("give --mode, --level, --memory-pct or --vcpus-per-core"));
+                return Err(Fail::usage("give --mode, --level, --memory-pct, --vcpus-per-core or --disk-pct"));
             }
             run.api.put("/api/drs", Some(Value::Object(change))).await?;
             let now = run.api.get("/api/drs").await?;

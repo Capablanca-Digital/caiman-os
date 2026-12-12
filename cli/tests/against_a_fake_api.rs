@@ -83,6 +83,12 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
             { "id": "vol-00000001", "name": "web-disk-1", "backend": "local", "bytes": 2u64 << 30, "serial": "disk-1", "attachedTo": "vm-bbb", "attachedName": "db", "nodeName": "nodo-2", "withMachine": true },
             { "id": "vol-00000002", "name": "lv", "backend": "device", "bytes": 1u64 << 30, "serial": "vol-00000002", "nodeName": "nodo-1", "path": "/dev/vg/lv" },
         ])).into_response(),
+        ("GET", "/api/volumes/space") => Json(json!({ "diskPct": 100, "places": [
+            { "place": "shared store", "totalBytes": 100u64 << 30, "forDisksBytes": 100u64 << 30, "promisedBytes": 25u64 << 30, "leftBytes": 75u64 << 30 },
+            { "place": "nodo-1", "totalBytes": 40u64 << 30, "forDisksBytes": 40u64 << 30, "promisedBytes": 12u64 << 30, "leftBytes": 28u64 << 30 },
+        ] })).into_response(),
+        ("PUT", "/api/drs") => Json(json!({})).into_response(),
+        ("GET", "/api/drs") => Json(json!({ "mode": "recommend", "level": "medium", "memoryPct": 100, "vcpusPerCore": 4, "diskPct": 150, "withinPct": 20, "worthPct": 5, "nodes": [] })).into_response(),
         ("POST", "/api/volumes") => (StatusCode::CREATED, Json(json!({ "id": "vol-new00000", "name": body["name"], "backend": body["backend"], "bytes": body["sizeGib"].as_u64().unwrap_or(1) << 30, "serial": "vol-new00000" }))).into_response(),
         ("POST", "/api/volumes/vol-1a2b3c4d/attach") => Json(json!([{ "id": "boot" }, { "id": "vol-1a2b3c4d" }])).into_response(),
         ("POST", "/api/volumes/vol-00000001/detach") => Json(json!([{ "id": "boot" }])).into_response(),
@@ -424,4 +430,17 @@ fn volumes_are_made_attached_detached_and_deleted() {
     assert!(lab.run(&["volume", "delete", "data", "--yes"]).out.contains("Deleted the volume data"));
     assert!(lab.run(&["volume", "rm", "lv", "--yes"]).out.contains("Forgot the volume lv"));
     assert_eq!(lab.run(&["volume", "show", "ghost"]).code, 5);
+}
+
+#[test]
+fn disk_space_is_shown_and_its_limit_set() {
+    let lab = Lab::new(true);
+    let space = lab.run(&["volume", "space"]);
+    assert_eq!(space.code, 0, "{}", space.err);
+    assert!(space.out.contains("up to 100 %") && space.out.contains("shared store") && space.out.contains("75 GiB") && space.out.contains("nodo-1") && space.out.contains("28 GiB"), "{}", space.out);
+    let set = lab.run(&["drs", "set", "--disk-pct", "150"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert!(set.out.contains("Disk promised up to 150 %"), "{}", set.out);
+    let put = lab.asked().into_iter().find(|a| a.0 == "PUT").unwrap();
+    assert_eq!((put.1.as_str(), put.3), ("/api/drs", json!({ "diskPct": 150 })));
 }

@@ -59,11 +59,14 @@ pub struct Limits {
     pub memory_pct: u32,
     /// Processors of machines for each processor of the node.
     pub vcpus_per_core: u32,
+    /// Disk that may be promised to machines and volumes, in hundredths
+    /// of what a node's disk, or the shared store, holds (see `space`).
+    pub disk_pct: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { memory_pct: 100, vcpus_per_core: 4 }
+        Self { memory_pct: 100, vcpus_per_core: 4, disk_pct: 100 }
     }
 }
 
