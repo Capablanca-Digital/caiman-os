@@ -399,10 +399,17 @@ struct ResizeRequest {
     /// gave itself when it was made is the system's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// "virtio" or "e1000". Other than virtio only for a machine that
+    /// starts from its own disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    net_model: Option<String>,
+    /// "virtio" or "nvme", with the same condition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disk_bus: Option<String>,
 }
 
-/// `PUT /api/vms/:id`: other processors or memory, or another name, for
-/// a stopped machine.
+/// `PUT /api/vms/:id`: other processors or memory, another name, or
+/// another kind of network card or disk, for a stopped machine.
 async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(&id, "resize", serde_json::to_value(&req).ok()).await {
         return answer;
@@ -444,8 +451,8 @@ fn name_refused(name: &str) -> Option<String> {
 }
 
 async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
-    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() {
-        return refused(registry::Refusal::Invalid("give cpus, memMib or name".into()).into());
+    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() {
+        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel or diskBus".into()).into());
     }
     let name = req.name.as_deref().map(str::trim);
     if let Some(why) = size_refused(req.cpus, req.mem_mib).or_else(|| name.and_then(name_refused)) {
@@ -464,11 +471,23 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     if vm::runner::is_suspended(id) {
         return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was in a machine of another size: start it and shut it down first", s.name)).into());
     }
+    // The devices its system finds at its next start. Checked against
+    // how it starts before anything is changed.
+    let devices = match vm::runner::devices_for(req.disk_bus.as_deref(), req.net_model.as_deref(), s.firmware.is_some()) {
+        Ok(devices) => devices,
+        Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+    };
     let before = s.clone();
     s.cpus = req.cpus.unwrap_or(s.cpus);
     s.mem_mib = req.mem_mib.unwrap_or(s.mem_mib);
     if let Some(name) = name {
         s.name = name.to_string();
+    }
+    if req.disk_bus.is_some() {
+        s.disk_bus = devices.0;
+    }
+    if req.net_model.is_some() {
+        s.net_model = devices.1;
     }
     let said = changes_said(&before, &s);
     if said.is_empty() {
@@ -487,12 +506,19 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
 /// What changed between two descriptions of a machine, in words, for
 /// its history. Empty when nothing did.
 fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
+    let kind = |k: &Option<String>| k.clone().unwrap_or_else(|| "virtio".into());
     let mut said = Vec::new();
     if before.name != after.name {
         said.push(format!("called {} instead of {} (the name its own system uses is not touched)", after.name, before.name));
     }
     if (before.cpus, before.mem_mib) != (after.cpus, after.mem_mib) {
         said.push(format!("from {} vCPU and {} MiB to {} vCPU and {} MiB", before.cpus, before.mem_mib, after.cpus, after.mem_mib));
+    }
+    if before.net_model != after.net_model {
+        said.push(format!("network card {} instead of {}", kind(&after.net_model), kind(&before.net_model)));
+    }
+    if before.disk_bus != after.disk_bus {
+        said.push(format!("disks on {} instead of {}", kind(&after.disk_bus), kind(&before.disk_bus)));
     }
     said
 }

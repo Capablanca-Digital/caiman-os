@@ -239,12 +239,14 @@ fn a_stopped_machine_is_resized_and_cloned() {
     assert_eq!(body, json!({ "cpus": 4, "memMib": 8192 }));
     // Nothing to change is the user's mistake, and the API is not asked.
     assert_eq!(lab.run(&["vm", "set", "db"]).code, 2);
-    // Its name goes the same way, and only what was named is sent.
-    let set = lab.run(&["vm", "set", "db", "--name", "db main"]);
+    // Its name and the devices its system sees go the same way, and only
+    // what was named is sent.
+    let set = lab.run(&["vm", "set", "db", "--name", "db main", "--net-model", "e1000", "--disk-bus", "nvme"]);
     assert_eq!(set.code, 0, "{}", set.err);
     let (method, path, _, body) = lab.asked().pop().unwrap();
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/api/vms/vm-bbb"));
-    assert_eq!(body, json!({ "name": "db main" }));
+    assert_eq!(body, json!({ "name": "db main", "netModel": "e1000", "diskBus": "nvme" }));
+    assert_eq!(lab.run(&["vm", "set", "db", "--disk-bus", "ide"]).code, 2);
 
     let cloned = lab.run(&["vm", "clone", "db", "--name", "db-2"]);
     assert_eq!(cloned.code, 0, "{}", cloned.err);
