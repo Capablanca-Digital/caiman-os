@@ -9,6 +9,19 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Another network or address for a stopped machine
+
+- `PUT /api/vms/:id` takes `network` and `ip`, `caimanos vm set` takes
+  `--network` and `--ip`, and the console's "Edit" form has both. The new
+  address is claimed in the record before the old one is let go, the
+  machine's connection is made again, and the network part of its seed
+  is written again. Refused for an address another machine holds, one
+  outside the network, and a network the node does not carry.
+- A machine that starts from its own disk read its address once and may
+  keep the old one until it is changed inside it; all three say so.
+- A machine that starts from the Caimanos kernel on a network of the
+  site with a fixed address is now told that address at every start.
+
 ### Restarting, switching off and removing nodes
 
 - An emptied node can be restarted or switched off from any node:

@@ -325,6 +325,77 @@ async fn cni_add(
     }
 }
 
+/// Put a stopped machine on another network, or give it another address
+/// on the one it is on. `network` None is the internal network; `ip` None
+/// is whatever that network gives (one of the cluster's range inside, the
+/// site's DHCP outside).
+///
+/// The address is claimed first, then the machine's connection is made
+/// again as it is when a machine is created, and for a machine that reads
+/// a seed the network part of the seed is written again. If the
+/// connection cannot be made, the machine is left as it was.
+pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option<&str>) -> Result<()> {
+    let invalid = |why: String| crate::registry::Refusal::Invalid(why);
+    let id = state.id.clone();
+    let external = match network {
+        None => None,
+        Some(name) => {
+            let found = crate::networks::find(name).await.ok_or_else(|| invalid(format!("there is no network named {name}")))?;
+            let attach = crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(invalid)?;
+            Some((found.name, attach))
+        }
+    };
+    if let (None, Some(ip)) = (&external, ip) {
+        let n = ip.parse::<std::net::Ipv4Addr>().map(u32::from).map_err(|_| invalid(format!("{ip} is not an IPv4 address")))?;
+        let (first, last) = crate::vmnet::pool();
+        if !(first..=last).contains(&n) {
+            return Err(invalid(format!("{ip} is outside the machines' network ({})", crate::vmnet::cidr())).into());
+        }
+    }
+    let old_ip = state.ip.clone();
+    let was_external = state.network.is_some();
+    let fixed_ip = crate::registry::readdress(&id, old_ip.as_deref(), ip, external.is_none()).await?;
+
+    let net_mode = if external.is_some() { "external".to_string() } else { "nat".to_string() };
+    cni_del(&id).await;
+    let made = cni_add(&id, &net_mode, &state.uplink, fixed_ip.as_deref(), external.as_ref().map(|(_, a)| a)).await;
+    let (tap, ip_config) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            // As it was: its address back in the record, its connection
+            // made again the way a start makes it.
+            let _ = crate::registry::readdress(&id, fixed_ip.as_deref(), old_ip.as_deref(), !was_external).await;
+            let before = match &state.network {
+                Some(_) => crate::networks::carrier_here().map(|c| crate::networks::Attach { bridge: c.bridge, vlan: state.vlan, ip_config: String::new() }),
+                None => None,
+            };
+            let _ = cni_add(&id, state.net_mode.as_deref().unwrap_or("nat"), &state.uplink, old_ip.as_deref(), before.as_ref()).await;
+            return Err(e.context("the machine was left on the network it was on"));
+        }
+    };
+    state.tap = Some(tap);
+    state.net_mode = Some(net_mode);
+    state.network = external.as_ref().map(|(name, _)| name.clone());
+    state.vlan = external.as_ref().and_then(|(_, a)| a.vlan);
+    state.ip = ip_config
+        .splitn(2, '=')
+        .nth(1)
+        .and_then(|s| s.splitn(2, ':').next())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(fixed_ip);
+    if state.firmware.is_some() {
+        let dir = std::path::PathBuf::from(seed_dir_for(&id, state.disk_path.as_deref()));
+        let (mac, net) = (state.mac.clone(), super::seed::parse_ip_config(&ip_config));
+        let mtu = if external.is_none() { crate::overlay::guest_mtu() } else { None };
+        // On the shared store for a shared machine: not on a serving thread.
+        tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { super::seed::write_network(&dir, &mac, net, mtu) } else { Ok(()) })
+            .await
+            .context("writing the machine's seed")??;
+    }
+    Ok(())
+}
+
 /// Call caiman-cni DEL to cleanup network
 /// Take a machine's tap and address away on this node.
 pub async fn cni_del(vm_id: &str) {
@@ -743,6 +814,20 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             state.ip = ip_config.splitn(2, '=').nth(1)
                 .and_then(|s| s.splitn(2, ':').next())
                 .map(|s| s.to_string());
+        }
+    }
+
+    // A machine that starts from the Caimanos kernel on a network of the
+    // site, with a fixed address: nothing else tells it that address (it
+    // reads no seed, and the site's DHCP does not know it), so it goes on
+    // its command line at every start.
+    if ip_config.is_empty() && state.firmware.is_none() {
+        if let (Some(name), Some(ip)) = (&state.network, &state.ip) {
+            if let Some(network) = crate::networks::find(name).await {
+                if let Ok(attach) = crate::networks::attach(&network, Some(ip), crate::networks::carrier_here().as_ref()) {
+                    ip_config = attach.ip_config;
+                }
+            }
         }
     }
 

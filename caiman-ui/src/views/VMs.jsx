@@ -79,6 +79,25 @@ function edited(vm, form) {
     if (form.netModel !== (vm.netModel || 'virtio')) sent.netModel = form.netModel
     if (form.diskBus !== (vm.diskBus || 'virtio')) sent.diskBus = form.diskBus
   }
+  Object.assign(sent, rewired(vm, form))
+  return sent
+}
+
+// The address a machine was given, or none: one that asks the site's DHCP.
+const addressOf = (vm) => (vm.ip && vm.ip !== '\u2014' ? vm.ip : '')
+
+// Another network or another address, if the form asks for one. On
+// another network an empty address is that network's own choice; on the
+// internal network an empty address keeps the one it has.
+function rewired(vm, form) {
+  const sent = {}
+  const [net, ip] = [form.network || '', (form.ip || '').trim()]
+  if (net !== (vm.network || '')) {
+    sent.network = net || 'default'
+    if (ip && ip !== addressOf(vm)) sent.ip = ip
+  } else if (ip !== addressOf(vm) && (ip || net)) {
+    sent.ip = ip || 'auto'
+  }
   return sent
 }
 
@@ -317,7 +336,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   // What the panel is asking about before doing it: 'delete', 'move',
   // 'force-stop', 'reset', 'resize' or 'clone'.
   const [asking, setAsking] = useState(null)
-  const [size, setSize] = useState({ name: '', cpus: 1, memGib: 1, netModel: 'virtio', diskBus: 'virtio' })
+  const [size, setSize] = useState({ name: '', cpus: 1, memGib: 1, netModel: 'virtio', diskBus: 'virtio', network: '', ip: '' })
+  // The site's networks, for the Edit form.
+  const [nets, setNets] = useState([])
   const [cloneName, setCloneName] = useState('')
   // Moving: only a stopped machine whose disk is on the shared store, and
   // only to a member that is responding and is not where it already is.
@@ -400,7 +421,10 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
   const ask = (what) => {
-    if (what === 'resize') setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024, netModel: vm.netModel || 'virtio', diskBus: vm.diskBus || 'virtio' })
+    if (what === 'resize') {
+      setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024, netModel: vm.netModel || 'virtio', diskBus: vm.diskBus || 'virtio', network: vm.network || '', ip: addressOf(vm) })
+      clusterFetch('/api/networks').then(d => setNets(d?.networks || []))
+    }
     if (what === 'clone') setCloneName(`${vm.name}-copy`)
     if (what === 'move') setHow(HOW)
     if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
@@ -581,6 +605,21 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           )}
           {size.diskBus !== (vm.diskBus || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.diskBus === 'nvme' ? 'NVMe' : 'virtio'} disks will not start. If it does not, change it back here.</p>}
           {size.netModel !== (vm.netModel || 'virtio') && <p className="vm-error" role="alert">A system without the driver for {size.netModel === 'e1000' ? 'the Intel e1000' : 'a virtio'} card starts with no network at all{size.netModel === 'e1000' ? ': cloud images of Linux often leave it out' : ''}. If that happens, change it back here.</p>}
+          <div className="vm-pair">
+            <label><span>Network</span>
+              <select value={size.network} onChange={e => setSize(v => ({ ...v, network: e.target.value, ip: e.target.value === (vm.network || '') ? addressOf(vm) : '' }))}>
+                <option value="">Internal</option>
+                {nets.map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ''}</option>)}
+                {vm.network && !nets.some(n => n.name === vm.network) && <option value={vm.network}>{vm.network}</option>}
+              </select>
+            </label>
+            <label><span>Address</span>
+              <input value={size.ip} onChange={e => setSize(v => ({ ...v, ip: e.target.value }))} placeholder={size.network ? 'from the site\u2019s DHCP' : size.network === (vm.network || '') ? 'keeps its own' : 'one of the cluster\u2019s'} inputMode="decimal" autoComplete="off" spellCheck={false} />
+            </label>
+          </div>
+          {Object.keys(rewired(vm, size)).length > 0 && (vm.firmware
+            ? <p className="vm-error" role="alert">Its system read its address when it was made, and cloud-init does not read it again. If it was given a fixed one, it keeps it: it will not answer at the new address until the address is changed inside it, from its console.</p>
+            : <p className="vm-note">It is told its new address at its next start.</p>)}
           <p className="vm-note">It has them from its next start.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy || !size.name.trim() || Object.keys(edited(vm, size)).length === 0}>Save</button>

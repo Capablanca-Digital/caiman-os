@@ -151,6 +151,21 @@ pub fn write(dir: &Path, spec: &SeedSpec) -> Result<()> {
     Ok(())
 }
 
+/// Write again only what the seed says of the network: a stopped machine
+/// was put on another network or given another address. Its name, keys
+/// and password stay as written, and so does its instance id, so
+/// cloud-init does not redo its first start.
+pub fn write_network(dir: &Path, mac: &str, net: Option<StaticNet>, mtu: Option<u16>) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let spec = SeedSpec { instance_id: String::new(), hostname: String::new(), mac: mac.to_string(), net, mtu, root_password: None, ssh_keys: vec![] };
+    let path = dir.join("network-config");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true).create(true).truncate(true).mode(0o600).open(&path)
+        .with_context(|| format!("creating {}", path.display()))?;
+    file.write_all(network_config(&spec).as_bytes()).with_context(|| format!("writing {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

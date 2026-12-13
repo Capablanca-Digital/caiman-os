@@ -252,6 +252,13 @@ fn a_stopped_machine_is_resized_and_cloned() {
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/api/vms/vm-bbb"));
     assert_eq!(body, json!({ "name": "db main", "netModel": "e1000", "diskBus": "nvme" }));
     assert_eq!(lab.run(&["vm", "set", "db", "--disk-bus", "ide"]).code, 2);
+    // Its network and its address too.
+    let set = lab.run(&["vm", "set", "db", "--network", "lab", "--ip", "10.9.0.7"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert_eq!(lab.asked().pop().unwrap().3, json!({ "network": "lab", "ip": "10.9.0.7" }));
+    let set = lab.run(&["vm", "set", "db", "--ip", "auto"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert_eq!(lab.asked().pop().unwrap().3, json!({ "ip": "auto" }));
 
     let cloned = lab.run(&["vm", "clone", "db", "--name", "db-2"]);
     assert_eq!(cloned.code, 0, "{}", cloned.err);

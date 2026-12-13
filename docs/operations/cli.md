@@ -178,12 +178,24 @@ paused machine is only in memory: it is lost if its node is.
     caimanos vm set web-2 --cpus 4 --memory 8G
     caimanos vm set web-2 --name web-front   # what Caimanos calls it; its own system keeps its host name
     caimanos vm set win-1 --net-model e1000 --disk-bus nvme   # only for a machine that starts from its own disk
+    caimanos vm set web-2 --ip 10.100.0.50   # another address on the network it is on
+    caimanos vm set web-2 --network lab --ip 10.9.0.7   # another network; "default" is the internal one
     caimanos vm clone web-2 --name web-3     # a copy of its disk, same node and store
 
 A system that lacks the driver for the new card starts with no network,
 and one that lacks the driver for the new disk bus does not start: the
 cloud images of Linux, for one, often carry no e1000. Setting it back to
 `virtio` undoes it.
+
+The new address is claimed in the cluster's record before the old one is
+let go. Another network without `--ip` takes what that network gives: an
+address of the cluster's range on the internal network, the site's DHCP
+on a named one. A machine that starts from the Caimanos kernel is told
+its address at its next start. One that starts from its own disk read it
+once, from its seed, when it was made: the seed is written again, but
+cloud-init does not read it twice, so a system that was given a fixed
+address keeps it until it is changed inside it, and does not answer at
+the new one before that.
 
 The clone starts as any new machine does, with a new address and a new
 identity for cloud-init.
