@@ -147,6 +147,11 @@ async fn wanted_here(id: &str) -> bool {
 }
 
 async fn look() {
+    // The node is being restarted or switched off: what ends now is ended
+    // on purpose, and nothing is started.
+    if crate::power::going_off() {
+        return;
+    }
     let now = Instant::now();
     let alive: HashMap<String, u32> =
         VmState::list_all().into_iter().filter(|vm| vm.is_alive()).filter_map(|vm| vm.pid.map(|pid| (vm.id, pid))).collect();

@@ -379,14 +379,12 @@ pub async fn join_token() -> Result<Json<Value>, Failure> {
     Ok(Json(json!({ "joinToken": token_for(secret.trim(), cluster.addr()) })))
 }
 
-/// Who is in the cluster and how each is doing, as this node knows it.
-pub async fn members() -> Json<Value> {
-    let Some(cluster) = current().await else {
-        return Json(json!({ "clustered": false }));
-    };
+/// The members with who is answering. Only the leader knows that: asked
+/// of another member the question is passed on, so the answer does not
+/// depend on which node was asked. `responding` stays unknown if the
+/// leader does not say.
+pub async fn as_the_leader_sees_it(cluster: &Cluster) -> Status {
     let mut status = cluster.status();
-    // Only the leader knows who is answering. Asked of another member, pass
-    // the question on, so the answer does not depend on which node was asked.
     if let Some(leader) = status.members.iter().find(|m| m.leader && m.id != status.id) {
         let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
         let asked = cluster
@@ -405,6 +403,15 @@ pub async fn members() -> Json<Value> {
             }
         }
     }
+    status
+}
+
+/// Who is in the cluster and how each is doing, as this node knows it.
+pub async fn members() -> Json<Value> {
+    let Some(cluster) = current().await else {
+        return Json(json!({ "clustered": false }));
+    };
+    let status = as_the_leader_sees_it(&cluster).await;
     // What this node has seen for itself of each member on the shared store.
     let mut status = serde_json::to_value(&status).unwrap_or(Value::Null);
     if let Some(members) = status["members"].as_array_mut() {
@@ -416,6 +423,10 @@ pub async fn members() -> Json<Value> {
             // Whether it is being emptied, or was, and how that stands.
             if let (Some(fields), Some(how)) = (member.as_object_mut(), crate::drain::of(&cluster, id).await) {
                 fields.insert("drain".into(), json!(how));
+            }
+            // Whether an administrator restarted it or switched it off.
+            if let (Some(fields), Some(off)) = (member.as_object_mut(), crate::power::of(&cluster, id).await) {
+                fields.insert("off".into(), json!(off));
             }
         }
     }

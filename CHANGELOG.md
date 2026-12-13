@@ -9,6 +9,29 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Restarting, switching off and removing nodes
+
+- An emptied node can be restarted or switched off from any node:
+  `POST /api/nodes/:node/restart` and `/shutdown`, `caimanos node restart`
+  and `node shutdown`, and two buttons on Nodes. The node asks the
+  machines still on it to shut down (two minutes, then they are ended),
+  gives up the lead, notes that an administrator did it, and asks its
+  system to restart or power off. The record goes on wanting those
+  machines running, so the node starts them when it is back. It comes
+  back out of service, as an emptied node is. The other nodes show it as
+  restarting or switched off by an administrator, not as lost.
+- It is refused for a node that was not emptied, and, unless forced, when
+  the members left answering would not be a majority.
+- A member that is lost for good is taken out with `DELETE
+  /api/nodes/:node`, `caimanos node remove` or "Remove" on Nodes. Refused
+  for a member that answers, when those left would not be a majority
+  among themselves, and while the record has machines of that node; with
+  `?forget=true` (`--forget-machines`) the machines whose disk was on the
+  node are taken out of the record with it. One on the shared store is
+  never forgotten this way.
+- Switching a node on is not offered: a node that is off runs nothing
+  that could be asked.
+
 ### Havana: nodes and machines
 
 - A machine's detail sets the rules of where it may be (the nodes it is

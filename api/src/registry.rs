@@ -469,6 +469,11 @@ pub async fn exited(id: &str, ended_well: bool) {
     if crate::guard::killed_by_the_guard(id) {
         return;
     }
+    // Shut down because its node is being restarted or switched off: it
+    // is still wanted running, and is started when the node is back.
+    if crate::power::going_off() {
+        return;
+    }
     let Some(cluster) = crate::cluster::current().await else { return };
     match record(&cluster, id).await {
         Some(r) if r.owner == cluster.id() && r.desired == Desired::Running => {}

@@ -53,6 +53,33 @@ pub enum Node {
     },
     /// Put an emptied node back in service. No machine is brought back.
     Resume { node: String },
+    /// Restart an emptied node. The machines left on it are shut down
+    /// first and started again when it is back.
+    Restart {
+        node: String,
+        /// Go ahead although the cluster is left without a majority
+        /// while the node is away.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Switch off an emptied node. The machines left on it are shut down
+    /// first. It has to be switched on by hand.
+    Shutdown {
+        node: String,
+        /// Go ahead although the cluster is left without a majority
+        /// while the node is off.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Take a lost member out of the cluster, for good.
+    #[command(visible_alias = "rm")]
+    Remove {
+        node: String,
+        /// Also take out of the record the machines whose disk was on
+        /// that node: they are gone with it.
+        #[arg(long)]
+        forget_machines: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -318,6 +345,39 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
             run.out.say(format!("{node} is back in service. No machine was brought back to it."));
             return Ok(());
         }
+        Node::Restart { node, force } | Node::Shutdown { node, force } => {
+            let restart = matches!(command, Node::Restart { .. });
+            let (verb, path) = if restart { ("Restart", "restart") } else { ("Switch off", "shutdown") };
+            let after = if restart { "started again when it is back" } else { "left stopped until someone switches the node on" };
+            run.confirm(&format!("{verb} {node}? The machines still on it are shut down first and {after}."), node)?;
+            let said = run.api.post(&format!("/api/nodes/{node}/{path}"), Some(json!({ "force": force }))).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            let stopping: Vec<String> = said["stopping"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let machines = if stopping.is_empty() { "No machine was running on it.".to_string() } else { format!("Shutting down first: {}.", stopping.join(", ")) };
+            let then = if restart {
+                format!("When it is back it stays out of service (caimanos node resume {node}).")
+            } else {
+                "It has to be switched on by hand.".to_string()
+            };
+            run.out.say(format!("{node} is {}. {machines} {then}", said["state"].as_str().unwrap_or("going off")));
+            return Ok(());
+        }
+        Node::Remove { node, forget_machines } => {
+            run.confirm(&format!("Take {node} out of the cluster for good? To come back it has to join again as a new node."), node)?;
+            let query = if *forget_machines { "?forget=true" } else { "" };
+            let said = run.api.delete(&format!("/api/nodes/{node}{query}")).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            let forgotten: Vec<String> = said["forgotten"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let machines = if forgotten.is_empty() { String::new() } else { format!(" Taken out of the record with it: {}.", forgotten.join(", ")) };
+            run.out.say(format!("{node} is out of the cluster.{machines}"));
+            return Ok(());
+        }
         _ => {}
     }
     let all = run.api.get("/api/nodes").await?;
@@ -344,7 +404,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
-        Node::Drain { .. } | Node::Resume { .. } => {}
+        Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
     }
     Ok(())
 }

@@ -448,6 +448,7 @@ pub async fn run() {
                 crate::events::note(crate::events::Level::Info, None, "Its API is running again. The node is out of maintenance.");
             }
             crate::drain::after_a_restart(&cluster).await;
+            crate::power::back(&cluster).await;
             back = true;
         }
 
