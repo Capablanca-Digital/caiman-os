@@ -286,6 +286,35 @@ ask again.
 An emptied node stays out, through restarts, until it is resumed.
 Resuming brings no machine back.
 
+**Restart or switch off a node**, once it is emptied:
+
+    caimanos node restart nodo-2           # asks for the node's name, or --yes
+    caimanos node shutdown nodo-2
+
+The node asks the machines still on it to shut down, gives them two
+minutes and ends those that have not, gives up the lead, and asks its
+system to restart or power off. Those machines are still wanted running:
+the node starts them when it is back. It comes back out of service; resume
+it. Meanwhile the other nodes show it as restarting or switched off by an
+administrator, and take none of its machines.
+
+It is refused for a node that is in service, and when the members left
+answering would not be a majority: `--force` goes ahead all the same, and
+until the node is back nothing in the cluster can be changed. A node that
+is off is switched on at the machine itself; Caimanos cannot.
+
+**Take a lost node out of the cluster**, for good:
+
+    caimanos node remove nodo-2
+    caimanos node remove nodo-2 --forget-machines
+
+Only a member that does not answer, and only if those left are a majority
+among themselves. While the record has machines of that node it is
+refused. `--forget-machines` takes out of the record those whose disk was
+on the node, which are gone with it; a machine on the shared store is
+never forgotten this way: move or delete it first. To come back, that
+machine joins again as a new node.
+
 **Even the nodes out.**
 
     caimanos drs status          # how full each node is, and what is advised

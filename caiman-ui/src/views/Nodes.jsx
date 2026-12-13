@@ -10,6 +10,13 @@ const bare = (text) => String(text || '').replace(/^https?:\/\//, '')
 function standing(node, member) {
   // Whether it is the leader that has lost it or this node that cannot
   // reach it, the administrator's question is the same: is it working.
+  // Restarted or switched off by an administrator: it is away on purpose,
+  // and until it has gone it still answers.
+  const silent = node.status === 'UNREACHABLE' || member?.responding === false
+  if (member?.off) {
+    if (member.off.how === 'restart') return ['Restarting', 'wait']
+    return [silent ? 'Switched off by an administrator' : 'Shutting down', 'wait']
+  }
   // Stopped on purpose by its administrator: nobody takes its machines.
   if (member?.maintenance && (node.status === 'UNREACHABLE' || member?.responding === false)) return ['In maintenance', 'wait']
   if (node.status === 'UNREACHABLE' || member?.responding === false) return ['Not responding', 'bad']
@@ -381,7 +388,7 @@ function NodeDetail({ node, member, clustered, onClose }) {
 }
 
 export default function Nodes() {
-  const { nodes, membership, lastUpdated, unreachable, isLive, showToast } = useApp()
+  const { nodes, membership, vms, lastUpdated, unreachable, isLive, showToast } = useApp()
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
   // The node somebody is about to empty, until they say yes or no.
@@ -390,6 +397,26 @@ export default function Nodes() {
   // The node being looked at closely, by what tells it from the others.
   const [looking, setLooking] = useState(null)
   const keyOf = (node) => String(node.clusterId || node.id)
+  // The node about to be restarted, switched off or taken out, until yes or no.
+  const [power, setPower] = useState(null)
+  const [force, setForce] = useState(false)
+  const [forget, setForget] = useState(false)
+  const ask = (member, what) => { setForce(false); setForget(false); setPower({ member, what }) }
+
+  const act = async () => {
+    const { member, what } = power
+    const name = bare(nodes.find(n => String(n.clusterId) === String(member.id))?.name || member.addr)
+    const at = `/api/nodes/${encodeURIComponent(bare(member.addr))}`
+    setBusy(true)
+    const { said, error } = what === 'remove'
+      ? await change('DELETE', `${at}${forget ? '?forget=true' : ''}`)
+      : await change('POST', `${at}/${what}`, { force })
+    setBusy(false)
+    if (error) { showToast(error); return }
+    setPower(null)
+    if (what === 'remove') showToast(`${name} is out of the cluster${said.forgotten?.length ? `, and with it ${said.forgotten.join(', ')}` : ''}`)
+    else showToast(`${name} is ${said.state}${said.stopping?.length ? `. Shutting down first: ${said.stopping.join(', ')}` : ''}`)
+  }
 
   const tell = async (member, path, done) => {
     setBusy(true)
@@ -455,6 +482,8 @@ export default function Nodes() {
             {rows.map(({ node, member }) => {
               const [label, tone] = standing(node, member)
               const gone = tone === 'bad'
+              // It gives no figures: lost, or away on purpose.
+              const silent = gone || node.status === 'UNREACHABLE' || member?.responding === false
               return (
                 <tr key={node.clusterId || node.id} className={`${gone ? 'gone' : ''}${looking === keyOf(node) ? ' on' : ''}`}>
                   <td>
@@ -465,16 +494,19 @@ export default function Nodes() {
                   <td><span className={`nd-pill ${tone}`}>{label}</span></td>
                   {hasStore && <td>{onStore(member)}</td>}
                   <td>{!membership ? 'Single node' : member?.leader ? 'Leader' : 'Member'}</td>
-                  <td>{gone ? <i>no data</i> : <Meter pct={node.cpu} note={`${node.cores} threads`} />}</td>
-                  <td>{gone ? <i>no data</i> : <Meter pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
-                  <td className="num">{gone ? '' : node.vms}</td>
-                  <td>{gone ? '' : node.uptime}</td>
+                  <td>{silent ? <i>no data</i> : <Meter pct={node.cpu} note={`${node.cores} threads`} />}</td>
+                  <td>{silent ? <i>no data</i> : <Meter pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
+                  <td className="num">{silent ? '' : node.vms}</td>
+                  <td>{silent ? '' : node.uptime}</td>
                   {admin && membership && (
-                    <td>
-                      {member && !gone && !member.drain && <button type="button" className="nd-move" disabled={busy} onClick={() => setAsking(member)}>Empty</button>}
-                      {member && !gone && member.drain?.state === 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'drain/stop', () => `${bare(node.name)} moves nothing more after the machine it is moving`)}>Stop emptying</button>}
-                      {member && !gone && member.drain && member.drain.state !== 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'resume', () => `${bare(node.name)} is back in service`)}>Put back in service</button>}
-                    </td>
+                    <td><div className="nd-acts">
+                      {member && !silent && !member.drain && <button type="button" className="nd-move" disabled={busy} onClick={() => setAsking(member)}>Empty</button>}
+                      {member && !silent && member.drain?.state === 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'drain/stop', () => `${bare(node.name)} moves nothing more after the machine it is moving`)}>Stop emptying</button>}
+                      {member && !silent && !member.off && member.drain && member.drain.state !== 'draining' && <button type="button" className="nd-move" disabled={busy} onClick={() => tell(member, 'resume', () => `${bare(node.name)} is back in service`)}>Put back in service</button>}
+                      {member && !silent && !member.off && member.drain?.state === 'drained' && <button type="button" className="nd-move" disabled={busy} onClick={() => ask(member, 'restart')}>Restart</button>}
+                      {member && !silent && !member.off && member.drain?.state === 'drained' && <button type="button" className="nd-move" disabled={busy} onClick={() => ask(member, 'shutdown')}>Switch off</button>}
+                      {member && member.responding === false && membership.hasQuorum && <button type="button" className="nd-move" disabled={busy} onClick={() => ask(member, 'remove')}>Remove</button>}
+                    </div></td>
                   )}
                 </tr>
               )
@@ -498,6 +530,40 @@ export default function Nodes() {
           </div>
         </section>
       )}
+
+      {power && (() => {
+        const { member, what } = power
+        const name = bare(rows.find(r => r.member?.id === member.id)?.node.name || member.addr)
+        const running = vms.filter(v => String(v.ownerId) === String(member.id) && (v.status === 'RUNNING' || v.status === 'BOOTING')).map(v => v.name).sort()
+        const theirs = vms.filter(v => String(v.ownerId) === String(member.id)).map(v => v.name).sort()
+        // With this one away, whether those that answer are still a majority.
+        const answering = membership.members.filter(m => m.voter && m.responding !== false && m.id !== member.id).length
+        const alone = answering < needed
+        const title = what === 'restart' ? `Restart ${name}?` : what === 'shutdown' ? `Switch off ${name}?` : `Take ${name} out of the cluster?`
+        return (
+          <section className="nd-ask nd-care" role="dialog" aria-label={title}>
+            <h2>{title}</h2>
+            {what === 'restart' && <p>The node shuts down the machines still on it, hands over the lead if it has it, and restarts. When it is back it starts those machines again and stays out of service until you put it back.</p>}
+            {what === 'shutdown' && <p>The node shuts down the machines still on it, hands over the lead if it has it, and powers off. Those machines stay stopped until the node is on again. It cannot be switched on from here: that is done at the machine itself.</p>}
+            {what === 'remove' && <p>For a node that is lost for good. The cluster stops counting it as a member and stops waiting for it. To come back it has to join again as a new node.</p>}
+            {what !== 'remove' && (running.length
+              ? <p>Shut down first: <strong>{running.join(', ')}</strong>. Each is asked to shut down and given two minutes; one that has not by then is ended.</p>
+              : <p>No machine is running on it.</p>)}
+            {what !== 'remove' && alone && (
+              <label className="nd-tick"><input type="checkbox" checked={force} onChange={e => setForce(e.target.checked)} />
+                <span>With {name} away fewer than {needed} of {voters} members answer: machines go on running, but nothing can be changed and no machine of a lost node is brought back until it returns. Go ahead all the same.</span></label>
+            )}
+            {what === 'remove' && theirs.length > 0 && (
+              <label className="nd-tick"><input type="checkbox" checked={forget} onChange={e => setForget(e.target.checked)} />
+                <span>The record still has machines of this node: <strong>{theirs.join(', ')}</strong>. Those whose disk was on the node are gone with it: take them out of the record too. One on the shared store is never taken out this way; move or delete it first.</span></label>
+            )}
+            <div>
+              <button type="button" className="nd-go nd-red" disabled={busy || (what !== 'remove' && alone && !force)} onClick={act}>{busy ? 'Asking' : what === 'restart' ? 'Restart it' : what === 'shutdown' ? 'Switch it off' : 'Take it out'}</button>
+              <button type="button" className="nd-move" disabled={busy} onClick={() => setPower(null)}>Leave it</button>
+            </div>
+          </section>
+        )
+      })()}
 
       {rows.filter(r => r.member?.drain?.stays?.length).map(({ node, member }) => (
         <section key={member.id} className="nd-stays">
@@ -574,6 +640,12 @@ const CSS = `
 .nd-table td .nd-move { margin-left: 0; }
 .nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 76ch; }
 .nd-ask { border-color: var(--green); }
+.nd-ask.nd-care { border-color: var(--red); }
+.nd-ask p + p { margin-top: 8px; }
+.nd-go.nd-red { background: var(--red); border-color: var(--red); }
+.nd-tick { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; color: var(--text); }
+
+.nd-acts { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .nd-ask h2, .nd-stays h2 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
 .nd-ask p { color: var(--dim); }
 .nd-ask div { display: flex; gap: 8px; margin-top: 12px; }
@@ -604,6 +676,7 @@ const CSS = `
 .nd-form .nd-small { flex-basis: 100%; }
 .nd-form .nd-move { margin-left: 0; }
 .nd input { font: inherit; font-size: 15px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; min-width: 220px; }
+.nd .nd-tick input { margin-top: 4px; flex: none; min-width: 0; padding: 0; }
 .nd-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .nd-row .nd-move { margin-left: 0; }
 .nd-go:disabled, .nd-move:disabled { opacity: .6; cursor: default; }

@@ -26,6 +26,7 @@ mod auth;
 mod cluster;
 mod dhcp;
 mod drain;
+mod power;
 mod drs;
 mod import;
 mod vm;
@@ -1242,6 +1243,9 @@ async fn main() {
             .route("/api/nodes/:node/drain",          get(drain::status).post(drain::drain))
             .route("/api/nodes/:node/drain/stop",     post(drain::stop))
             .route("/api/nodes/:node/resume",         post(drain::resume))
+            .route("/api/nodes/:node/restart",        post(power::restart))
+            .route("/api/nodes/:node/shutdown",       post(power::shutdown))
+            .route("/api/nodes/:node",                axum::routing::delete(power::remove))
             .route("/api/cluster",                    get(get_cluster_real))
             .route("/api/cluster/members",            get(cluster::members))
             .route("/api/cluster/storage",            get(shared::status))
@@ -1280,6 +1284,7 @@ async fn main() {
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
             .route("/cluster/drain/:action", post(drain::for_peers))
+            .route("/cluster/power/:how", post(power::for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
             .route("/cluster/fit", get(fit_for_peers))
             .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))

@@ -59,6 +59,11 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         ("POST", "/api/vms/vm-aaa/move") => Json(json!({ "id": "vm-aaa", "name": "web", "node": "10.100.0.44", "carried": true, "awayMs": 7420 })).into_response(),
         ("POST", "/api/vms/vm-bbb/move") => refuse(StatusCode::CONFLICT, "db is running; stop it first"),
         ("DELETE", "/api/vms/vm-bbb") => StatusCode::NO_CONTENT.into_response(),
+        ("POST", "/api/nodes/nodo-2/restart") => Json(json!({ "state": "restarting", "stopping": ["db"], "withoutMajority": false })).into_response(),
+        ("POST", "/api/nodes/nodo-2/shutdown") => Json(json!({ "state": "shutting down", "stopping": [], "withoutMajority": false })).into_response(),
+        ("POST", "/api/nodes/nodo-1/restart") => refuse(StatusCode::CONFLICT, "this node is in service: empty it first, so that its machines go to the other nodes"),
+        ("DELETE", "/api/nodes/nodo-2") => refuse(StatusCode::CONFLICT, "it still has machines whose disk is on it (db)"),
+        ("DELETE", "/api/nodes/nodo-2?forget=true") => Json(json!({ "removed": "nodo-2", "forgotten": ["db"] })).into_response(),
         ("GET", "/api/vms/vm-aaa/console") => Json(json!(["one", "two", "three"])).into_response(),
         ("GET", "/api/cluster/members") if !fake.clustered => Json(json!({ "clustered": false })).into_response(),
         ("GET", "/api/cluster/members") => Json(json!({ "clustered": true, "status": { "id": 1, "has_quorum": true, "members": [
@@ -253,6 +258,44 @@ fn a_stopped_machine_is_resized_and_cloned() {
     assert!(cloned.out.contains("Cloned db (vm-bbb) as db-2 (vm-copy)"), "{}", cloned.out);
     let (_, path, _, body) = lab.asked().pop().unwrap();
     assert_eq!((path.as_str(), body), ("/api/vms/vm-bbb/clone", json!({ "name": "db-2" })));
+}
+
+#[test]
+fn a_node_is_restarted_switched_off_and_taken_out() {
+    let lab = Lab::new(true);
+    // None of the three without a yes.
+    for refused in [lab.run(&["node", "restart", "nodo-2"]), lab.run(&["node", "shutdown", "nodo-2"]), lab.run(&["node", "remove", "nodo-2"])] {
+        assert_eq!(refused.code, 2);
+        assert!(refused.err.contains("--yes"));
+    }
+    assert!(lab.asked().iter().all(|a| !a.1.starts_with("/api/nodes/nodo-2")));
+
+    let restarted = lab.run(&["node", "restart", "nodo-2", "--yes"]);
+    assert_eq!(restarted.code, 0, "{}", restarted.err);
+    assert!(restarted.out.contains("nodo-2 is restarting. Shutting down first: db."), "{}", restarted.out);
+    assert!(restarted.out.contains("node resume nodo-2"), "{}", restarted.out);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), body), ("POST", "/api/nodes/nodo-2/restart", json!({ "force": false })));
+
+    let off = lab.run(&["node", "shutdown", "nodo-2", "--force", "--yes"]);
+    assert_eq!(off.code, 0, "{}", off.err);
+    assert!(off.out.contains("nodo-2 is shutting down. No machine was running on it. It has to be switched on by hand."), "{}", off.out);
+    let (_, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((path.as_str(), body), ("/api/nodes/nodo-2/shutdown", json!({ "force": true })));
+
+    // What the API refuses is said as it said it.
+    let no = lab.run(&["node", "restart", "nodo-1", "--yes"]);
+    assert_ne!(no.code, 0);
+    assert!(no.err.contains("empty it first"), "{}", no.err);
+
+    let no = lab.run(&["node", "remove", "nodo-2", "--yes"]);
+    assert_ne!(no.code, 0);
+    assert!(no.err.contains("disk is on it"), "{}", no.err);
+    let gone = lab.run(&["node", "rm", "nodo-2", "--forget-machines", "--yes"]);
+    assert_eq!(gone.code, 0, "{}", gone.err);
+    assert!(gone.out.contains("nodo-2 is out of the cluster. Taken out of the record with it: db."), "{}", gone.out);
+    let (method, path, _, _) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("DELETE", "/api/nodes/nodo-2?forget=true"));
 }
 
 #[test]
