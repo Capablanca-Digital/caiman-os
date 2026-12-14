@@ -1968,6 +1968,8 @@ const STAYS_UP: Duration = Duration::from_secs(15);
 async fn start_taken(cluster: &Cluster) {
     static UP_SINCE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
     let up_since = UP_SINCE.get_or_init(Default::default);
+    static TRIES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u32>>> = std::sync::OnceLock::new();
+    let tries = TRIES.get_or_init(Default::default);
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for (was, old) in stored(cluster).await {
         let Some(lost) = old.taken_from else { continue };
@@ -1999,6 +2001,24 @@ async fn start_taken(cluster: &Cluster) {
                 if !given_up_by(cluster, lost, &old).await {
                     continue;
                 }
+                // A monitor that ends at once is never seen up, and says
+                // why in its last words: after half a minute of that, they
+                // are told, once, or nobody learns what holds the machine.
+                let tries = {
+                    let mut tries = tries.lock().unwrap();
+                    let n = tries.entry(old.id.clone()).or_insert(0u32);
+                    *n += 1;
+                    *n
+                };
+                if tries == 7 {
+                    let said = crate::monitor::last_words(&old.id);
+                    warn!("cluster: {} ({}) was given to this node and does not start. Its monitor said: {said}", old.id, old.name);
+                    note(
+                        Level::Error,
+                        Some((&old.id, &old.name)),
+                        format!("Given to this node and it does not start; it is tried again every few seconds. Its monitor said: {said}"),
+                    );
+                }
                 if let Err(e) = crate::vm::runner::restart_vm(&old.id, &hostname).await {
                     info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
                 }
@@ -2008,6 +2028,7 @@ async fn start_taken(cluster: &Cluster) {
         };
         if done {
             up_since.lock().unwrap().remove(&old.id);
+            tries.lock().unwrap().remove(&old.id);
         }
         if done {
             let mut new = old.clone();
