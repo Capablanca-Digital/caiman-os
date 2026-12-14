@@ -9,6 +9,18 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Import in the console stops pretending
+
+- The console's Import page imports a qcow2 or raw disk that is already in
+  `/var/lib/caiman/imports` on the node (`POST /api/imports`) and follows
+  the conversion by its real progress. Its "OVF / OVA File" source, which
+  did nothing, is gone.
+- The other sources list what they run and say that a machine cannot be
+  moved straight from them yet. A discovery that fails shows the error;
+  it used to show five invented machines.
+- `POST /api/import/vm` answers 501 and says what to do instead. It used
+  to answer "imported" with a made-up id, having moved nothing.
+
 ### Another network or address for a stopped machine
 
 - `PUT /api/vms/:id` takes `network` and `ip`, `caimanos vm set` takes
