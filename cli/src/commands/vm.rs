@@ -161,8 +161,9 @@ pub enum Vm {
         #[arg(long, value_name = "NAME")]
         network: Option<String>,
         /// Another address on its network, or "auto". A machine that
-        /// starts from its own disk read its address when it was made
-        /// and may keep the old one until it is changed inside it.
+        /// starts from its own disk takes it by being set up again at
+        /// its next start, the first time: new SSH host keys, and the
+        /// root password, keys and host name it was made with.
         #[arg(long, value_name = "ADDRESS")]
         ip: Option<String>,
         /// Keep it on another node than the other machines of this
@@ -469,9 +470,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
             run.out.say(format!("Changed {}.", called(&found)));
-            // A machine that reads a seed was told its address once.
+            // A machine that reads a seed takes it by reading it again.
             if (network.is_some() || ip.is_some()) && !after["firmware"].is_null() && (after["ip"] != found["ip"] || after["network"] != found["network"]) {
-                run.out.say("Its system read its address when it was made. If it kept the old one, it will not answer at the new one until the address is changed inside it.");
+                run.out.say("Its system takes this at its next start. The first time, that sets it up again: new SSH host keys, and the root password, authorized keys and host name it was made with. Its disks are not touched.");
             }
             run.out.one(if after.is_object() { &after } else { &found }, ONE);
         }

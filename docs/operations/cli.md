@@ -191,11 +191,25 @@ The new address is claimed in the cluster's record before the old one is
 let go. Another network without `--ip` takes what that network gives: an
 address of the cluster's range on the internal network, the site's DHCP
 on a named one. A machine that starts from the Caimanos kernel is told
-its address at its next start. One that starts from its own disk read it
-once, from its seed, when it was made: the seed is written again, but
-cloud-init does not read it twice, so a system that was given a fixed
-address keeps it until it is changed inside it, and does not answer at
-the new one before that.
+its address at its next start. One that starts from its own disk reads it
+from its seed, and cloud-init reads a seed's network once for each
+instance. So the first change of network or address makes the machine a
+new instance: at its next start its system is set up again, with new SSH
+host keys (whoever connected to it before is warned that they changed)
+and the root password, the authorized keys and the host name it was made
+with, whatever was changed inside it since. Its disks and what is on
+them are not touched. From then on its seed asks for the network at
+every start, as the seed of every machine made from this version does,
+and later changes only change its network.
+
+**A machine that cannot start is not made.** Without `--firmware` a
+machine starts from the kernel and the initrd in
+`/var/lib/caiman/kernels` on its node: where they are missing, creating
+it is refused and says which file is missing. A base image that cannot
+be copied fails the creation instead of leaving the machine on a disk
+shared with others. And a machine whose monitor stops within two
+seconds of being started is not listed as created: the creation fails
+with the monitor's last lines, and nothing of the machine is left.
 
 The clone starts as any new machine does, with a new address and a new
 identity for cloud-init.

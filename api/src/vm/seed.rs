@@ -80,6 +80,13 @@ pub fn meta_data(spec: &SeedSpec) -> String {
     render(&json!({ "instance-id": spec.instance_id, "local-hostname": spec.hostname }))
 }
 
+/// What tells cloud-init to apply the network of the seed at every start
+/// and not only the first: a machine given another address later takes
+/// it without being set up again.
+fn every_boot() -> Value {
+    json!({ "network": { "when": ["boot"] } })
+}
+
 pub fn user_data(spec: &SeedSpec) -> String {
     let mut cfg = Map::new();
     if let Some(password) = &spec.root_password {
@@ -98,6 +105,7 @@ pub fn user_data(spec: &SeedSpec) -> String {
             { "name": "root", "ssh_authorized_keys": spec.ssh_keys },
         ]));
     }
+    cfg.insert("updates".into(), every_boot());
     format!("#cloud-config\n{}", render(&Value::Object(cfg)))
 }
 
@@ -151,19 +159,77 @@ pub fn write(dir: &Path, spec: &SeedSpec) -> Result<()> {
     Ok(())
 }
 
-/// Write again only what the seed says of the network: a stopped machine
-/// was put on another network or given another address. Its name, keys
-/// and password stay as written, and so does its instance id, so
-/// cloud-init does not redo its first start.
-pub fn write_network(dir: &Path, mac: &str, net: Option<StaticNet>, mtu: Option<u16>) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+/// What its system does with a seed that was written again.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Taken {
+    /// It is a new instance to cloud-init, which sets the system up
+    /// again at its next start: the network, and with it new SSH host
+    /// keys, the password and keys of the seed, the name of the seed.
+    SetUpAgain,
+    /// The seed already asked for the network to be applied at every
+    /// start: only the network changes.
+    AtNextStart,
+}
+
+/// The instance id after `current` for the machine `id`: `id-2`, `id-3`.
+fn next_instance(id: &str, current: &str) -> String {
+    let n = current.strip_prefix(id).and_then(|rest| rest.strip_prefix('-')).and_then(|n| n.parse::<u32>().ok()).unwrap_or(1);
+    format!("{id}-{}", n + 1)
+}
+
+/// The user-data with the order to apply the network at every start, or
+/// None if it has it already or is not ours to read.
+fn with_every_boot(user_data: &str) -> Option<String> {
+    let body = user_data.strip_prefix("#cloud-config\n")?;
+    let mut cfg: Map<String, Value> = serde_json::from_str(body).ok()?;
+    if cfg.get("updates") == Some(&every_boot()) {
+        return None;
+    }
+    cfg.insert("updates".into(), every_boot());
+    Some(format!("#cloud-config\n{}", render(&Value::Object(cfg))))
+}
+
+/// A stopped machine was put on another network or given another
+/// address: write again what its seed says of the network, so that its
+/// system takes it.
+///
+/// cloud-init applies the network once per instance. A seed that does
+/// not yet ask for it at every start is from before that was written:
+/// the machine becomes a new instance, once, and the order is added, so
+/// that the next change is only a change of network. Its name, keys and
+/// password stay as written.
+pub fn renew(dir: &Path, id: &str, mac: &str, net: Option<StaticNet>, mtu: Option<u16>) -> Result<Taken> {
+    let put = |name: &str, text: String| -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = dir.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true).create(true).truncate(true).mode(0o600).open(&path)
+            .with_context(|| format!("creating {}", path.display()))?;
+        file.write_all(text.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    };
     let spec = SeedSpec { instance_id: String::new(), hostname: String::new(), mac: mac.to_string(), net, mtu, root_password: None, ssh_keys: vec![] };
-    let path = dir.join("network-config");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true).create(true).truncate(true).mode(0o600).open(&path)
-        .with_context(|| format!("creating {}", path.display()))?;
-    file.write_all(network_config(&spec).as_bytes()).with_context(|| format!("writing {}", path.display()))
+    put("network-config", network_config(&spec))?;
+    let user_data = std::fs::read_to_string(dir.join("user-data")).unwrap_or_default();
+    let Some(asking) = with_every_boot(&user_data) else {
+        // Already asked for at every start, or a user-data that is not
+        // ours to change: then only a new instance makes it be read.
+        if user_data.starts_with("#cloud-config\n") && serde_json::from_str::<Value>(&user_data["#cloud-config\n".len()..]).is_ok() {
+            return Ok(Taken::AtNextStart);
+        }
+        new_instance(dir, id, &put)?;
+        return Ok(Taken::SetUpAgain);
+    };
+    put("user-data", asking)?;
+    new_instance(dir, id, &put)?;
+    Ok(Taken::SetUpAgain)
+}
+
+fn new_instance(dir: &Path, id: &str, put: &dyn Fn(&str, String) -> Result<()>) -> Result<()> {
+    let mut meta: Map<String, Value> = std::fs::read_to_string(dir.join("meta-data")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let current = meta.get("instance-id").and_then(Value::as_str).unwrap_or(id).to_string();
+    meta.insert("instance-id".into(), json!(next_instance(id, &current)));
+    put("meta-data", render(&Value::Object(meta)))
 }
 
 #[cfg(test)]
@@ -238,9 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn user_data_without_credentials_is_an_empty_cloud_config() {
+    fn user_data_without_credentials_only_asks_for_the_network_at_every_start() {
         let bare = SeedSpec { root_password: None, ssh_keys: vec![], ..spec() };
-        assert_eq!(parse_cloud_config(&user_data(&bare)), json!({}));
+        assert_eq!(parse_cloud_config(&user_data(&bare)), json!({ "updates": { "network": { "when": ["boot"] } } }));
     }
 
     #[test]
@@ -274,5 +340,48 @@ mod tests {
             assert_eq!(mode, 0o600, "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_machine_given_another_address_is_a_new_instance_once() {
+        let dir = std::env::temp_dir().join(format!("caiman-seed-renew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut old = spec();
+        old.root_password = Some("secret".into());
+        write(&dir, &old).unwrap();
+        // As a seed written before the order existed.
+        let mut cfg: Map<String, Value> = serde_json::from_str(user_data(&old).strip_prefix("#cloud-config\n").unwrap()).unwrap();
+        cfg.remove("updates");
+        std::fs::write(dir.join("user-data"), format!("#cloud-config\n{}", render(&Value::Object(cfg)))).unwrap();
+
+        let net = |a: &str| Some(StaticNet { address: a.into(), prefix: 24, gateway: Some("10.100.0.1".into()) });
+        assert_eq!(renew(&dir, &old.instance_id, &old.mac, net("10.100.0.99"), None).unwrap(), Taken::SetUpAgain);
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("meta-data")).unwrap()).unwrap();
+        assert_eq!(meta["instance-id"], json!(format!("{}-2", old.instance_id)));
+        assert_eq!(meta["local-hostname"], json!(old.hostname));
+        let user = std::fs::read_to_string(dir.join("user-data")).unwrap();
+        assert!(user.contains("secret") && user.contains("\"when\""), "{user}");
+        assert!(std::fs::read_to_string(dir.join("network-config")).unwrap().contains("10.100.0.99/24"));
+
+        // The second time only the network changes.
+        assert_eq!(renew(&dir, &old.instance_id, &old.mac, net("10.100.0.77"), None).unwrap(), Taken::AtNextStart);
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("meta-data")).unwrap()).unwrap();
+        assert_eq!(meta["instance-id"], json!(format!("{}-2", old.instance_id)));
+        assert!(std::fs::read_to_string(dir.join("network-config")).unwrap().contains("10.100.0.77/24"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instances_are_counted_from_the_machine_s_own_id() {
+        assert_eq!(next_instance("vm-1a2b", "vm-1a2b"), "vm-1a2b-2");
+        assert_eq!(next_instance("vm-1a2b", "vm-1a2b-2"), "vm-1a2b-3");
+        assert_eq!(next_instance("vm-1a2b", "something-else"), "vm-1a2b-2");
+    }
+
+    #[test]
+    fn a_new_machine_s_seed_asks_for_the_network_at_every_start() {
+        assert!(user_data(&spec()).contains("\"updates\""));
+        assert_eq!(with_every_boot(&user_data(&spec())), None);
+        assert_eq!(with_every_boot("#!/bin/sh\necho"), None);
     }
 }

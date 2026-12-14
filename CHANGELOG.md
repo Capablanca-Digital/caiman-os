@@ -17,8 +17,16 @@ What follows is on `main` and in no ISO yet.
   machine's connection is made again, and the network part of its seed
   is written again. Refused for an address another machine holds, one
   outside the network, and a network the node does not carry.
-- A machine that starts from its own disk read its address once and may
-  keep the old one until it is changed inside it; all three say so.
+- A machine that starts from its own disk takes the change: the first
+  time, it is made a new instance for cloud-init, so its system is set
+  up again at its next start (new SSH host keys, and the root password,
+  authorized keys and host name it was made with; disks untouched). Its
+  seed then asks for the network at every start, as every new machine's
+  does, and later changes only change the network. All three say so.
+- Creating a machine that cannot start now fails and says why: without
+  firmware, when the node lacks the kernel or the initrd; when the base
+  image cannot be copied (it no longer falls back to a shared disk);
+  and when the monitor stops within two seconds of being started.
 - A machine that starts from the Caimanos kernel on a network of the
   site with a fixed address is now told that address at every start.
 

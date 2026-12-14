@@ -618,7 +618,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
             </label>
           </div>
           {Object.keys(rewired(vm, size)).length > 0 && (vm.firmware
-            ? <p className="vm-error" role="alert">Its system read its address when it was made, and cloud-init does not read it again. If it was given a fixed one, it keeps it: it will not answer at the new address until the address is changed inside it, from its console.</p>
+            ? <p className="vm-error" role="alert">Its system takes this at its next start. The first time, that sets it up again: it gets new SSH host keys, and the root password, authorized keys and host name it was made with, whatever was changed inside it since. Its disks and what is on them are not touched.</p>
             : <p className="vm-note">It is told its new address at its next start.</p>)}
           <p className="vm-note">It has them from its next start.</p>
           <div>

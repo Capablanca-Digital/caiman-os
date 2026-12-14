@@ -522,14 +522,21 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     if req.net_model.is_some() {
         s.net_model = devices.1;
     }
+    let mut told = None;
     // Last, because it is the one change that is made outside the
     // machine's description: its address in the record, its connection.
     if let Some((network, ip)) = wiring_asked(s.network.as_deref(), s.ip.as_deref(), req.network.as_deref(), req.ip.as_deref()) {
-        if let Err(e) = vm::runner::connect_anew(&mut s, network.as_deref(), ip.as_deref()).await {
-            return refused(e);
+        match vm::runner::connect_anew(&mut s, network.as_deref(), ip.as_deref()).await {
+            Ok(taken) => told = taken,
+            Err(e) => return refused(e),
         }
     }
-    let said = changes_said(&before, &s);
+    let mut said = changes_said(&before, &s);
+    match told {
+        Some(vm::seed::Taken::SetUpAgain) => said.push("its system is set up again at its next start, which is how it takes this: new SSH host keys, and the root password, keys and host name it was made with".into()),
+        Some(vm::seed::Taken::AtNextStart) => said.push("its system takes this at its next start".into()),
+        None => {}
+    }
     if said.is_empty() {
         return ok(s).into_response();
     }
@@ -562,9 +569,6 @@ fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
         said.push(format!("on {} instead of {}, with {}", net(&after.network), net(&before.network), addr(&after.ip)));
     } else if before.ip != after.ip {
         said.push(format!("{} instead of {}", addr(&after.ip), addr(&before.ip)));
-    }
-    if (before.network != after.network || before.ip != after.ip) && after.firmware.is_some() && (before.ip.is_some() || after.ip.is_some()) {
-        said.push("its system read its address when it was made and may keep the old one until it is changed inside it".into());
     }
     if before.disk_bus != after.disk_bus {
         said.push(format!("disks on {} instead of {}", kind(&after.disk_bus), kind(&before.disk_bus)));

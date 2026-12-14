@@ -334,7 +334,7 @@ async fn cni_add(
 /// again as it is when a machine is created, and for a machine that reads
 /// a seed the network part of the seed is written again. If the
 /// connection cannot be made, the machine is left as it was.
-pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option<&str>) -> Result<()> {
+pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option<&str>) -> Result<Option<super::seed::Taken>> {
     let invalid = |why: String| crate::registry::Refusal::Invalid(why);
     let id = state.id.clone();
     let external = match network {
@@ -389,11 +389,12 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
         let (mac, net) = (state.mac.clone(), super::seed::parse_ip_config(&ip_config));
         let mtu = if external.is_none() { crate::overlay::guest_mtu() } else { None };
         // On the shared store for a shared machine: not on a serving thread.
-        tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { super::seed::write_network(&dir, &mac, net, mtu) } else { Ok(()) })
+        let taken = tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { super::seed::renew(&dir, &id, &mac, net, mtu).map(Some) } else { Ok(None) })
             .await
             .context("writing the machine's seed")??;
+        return Ok(taken);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Call caiman-cni DEL to cleanup network
@@ -429,6 +430,9 @@ pub fn new_vm_id() -> String {
 
 pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
     check_request(&req).map_err(|e| crate::registry::Refusal::Invalid(format!("{e:#}")))?;
+    if let Some(missing) = missing_to_boot(&req, std::path::Path::new(KERNELS_DIR)) {
+        return Err(crate::registry::Refusal::Invalid(missing).into());
+    }
     let id = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
     // In a cluster the machine's address is claimed in the shared record
     // before anything is built, and the machine is entered once it runs.
@@ -483,6 +487,42 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
             Err(e)
         }
     }
+}
+
+/// Where the kernel and the initrd of machines without firmware are kept.
+const KERNELS_DIR: &str = "/var/lib/caiman/kernels";
+
+/// How long a monitor must stay up for its machine to count as made.
+const FIRST_BREATH: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a machine without firmware would start from and this node does not
+/// have, said so that the one who asked knows what to do about it.
+fn missing_to_boot(req: &CreateVmRequest, kernels: &std::path::Path) -> Option<String> {
+    if req.firmware.is_some() {
+        return None;
+    }
+    let file = |asked: &Option<String>, default: &str| asked.clone().unwrap_or_else(|| kernels.join(default).to_string_lossy().into_owned());
+    let lacking: Vec<String> = [("kernel", file(&req.kernel, "vmlinuz-alpine")), ("initrd", file(&req.initrd, "caiman-initrd.img"))]
+        .into_iter()
+        .filter(|(_, path)| !std::path::Path::new(path).is_file())
+        .map(|(what, path)| format!("the {what} {path}"))
+        .collect();
+    if lacking.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "this node does not have {}, which a machine without firmware starts from: ask for firmware (--firmware) to start it from its own disk",
+        lacking.join(" or ")
+    ))
+}
+
+/// The end of what a monitor wrote before it went, in one line.
+fn last_words(log: &str) -> Option<String> {
+    let text = std::fs::read_to_string(log).ok()?;
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let from = lines.len().saturating_sub(3);
+    let said = lines[from..].join(" | ");
+    (!said.is_empty()).then(|| said.chars().take(400).collect())
 }
 
 /// What can be told is wrong with a request from the request alone. Checked
@@ -554,10 +594,16 @@ async fn spawn_reserved(
         Err(e) if firmware.is_some() => {
             return Err(e).with_context(|| format!("cloning base image {base} for firmware boot"));
         }
-        Err(e) => {
-            warn!("Failed to clone base image {base}: {e} -- using shared disk");
-            req.disk.clone().or_else(|| Some("/var/lib/caiman/kernels/caiman-rootfs.img".into()))
-        }
+        // A disk the request named is the one it asked to start from. Without
+        // one there is nothing of its own to start from: the disk every such
+        // machine would then share is not a machine's disk.
+        Err(e) => match req.disk.clone() {
+            Some(named) => {
+                warn!("Failed to clone base image {base}: {e:#} -- using {named}, which the request named");
+                Some(named)
+            }
+            None => return Err(e).with_context(|| format!("copying base image {base} for the machine's disk")),
+        },
     };
     let initrd  = req.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());
     let uplink  = req.uplink.clone().unwrap_or_else(detect_uplink);
@@ -694,6 +740,17 @@ async fn spawn_reserved(
         .with_context(|| format!("spawning {VMM_BINARY}"))?;
 
     let pid = child.id().unwrap_or(0);
+    // A monitor that is gone at once never ran a machine: it could not take
+    // its disk, its firmware or its kernel. Said to whoever asked, with its
+    // own words, instead of a machine listed as made and found switched off.
+    if let Ok(ended) = tokio::time::timeout(FIRST_BREATH, child.wait()).await {
+        let how = ended.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+        let said = last_words(&format!("{STATE_DIR}/{id}.vmm.log"));
+        anyhow::bail!("the machine stopped as soon as it was started ({how}){}", match said {
+            Some(said) => format!(": {said}"),
+            None => ", and its monitor said nothing".to_string(),
+        });
+    }
     info!("VM {} started: pid={} name={} tap={} net={}", id, pid, req.name, tap_name, net_mode);
     match &external {
         Some((_, attach)) => crate::networks::announce(&mac, attach.vlan),
@@ -1269,6 +1326,34 @@ mod boot_args_tests {
         ] {
             assert!(checked_path("disk", bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_machine_without_firmware_needs_the_kernel_and_initrd_on_the_node() {
+        let dir = std::env::temp_dir().join(format!("caiman-kernels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut req: CreateVmRequest = serde_json::from_str(r#"{"name":"k"}"#).unwrap();
+        let said = missing_to_boot(&req, &dir).unwrap();
+        assert!(said.contains("vmlinuz-alpine") && said.contains("caiman-initrd.img") && said.contains("--firmware"), "{said}");
+        std::fs::write(dir.join("vmlinuz-alpine"), b"k").unwrap();
+        let said = missing_to_boot(&req, &dir).unwrap();
+        assert!(!said.contains("vmlinuz-alpine") && said.contains("caiman-initrd.img"), "{said}");
+        std::fs::write(dir.join("caiman-initrd.img"), b"i").unwrap();
+        assert!(missing_to_boot(&req, &dir).is_none());
+        std::fs::remove_file(dir.join("vmlinuz-alpine")).unwrap();
+        req.firmware = Some("default".into());
+        assert!(missing_to_boot(&req, &dir).is_none(), "firmware machines bring their own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_monitor_s_last_words_are_its_last_lines() {
+        let log = std::env::temp_dir().join(format!("caiman-words-{}.log", std::process::id()));
+        std::fs::write(&log, "one\n\ntwo\nthree\nError: cannot open the disk\n").unwrap();
+        assert_eq!(last_words(log.to_str().unwrap()).unwrap(), "two | three | Error: cannot open the disk");
+        std::fs::write(&log, "\n").unwrap();
+        assert!(last_words(log.to_str().unwrap()).is_none());
+        let _ = std::fs::remove_file(&log);
     }
 
     #[test]
