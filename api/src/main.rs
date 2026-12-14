@@ -407,6 +407,38 @@ struct ResizeRequest {
     /// "virtio" or "nvme", with the same condition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     disk_bus: Option<String>,
+    /// The network it is on: a named network of the site, or "default"
+    /// (or empty) for the internal one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network: Option<String>,
+    /// Its address there, or "auto" (or empty): one of the cluster's
+    /// range on the internal network, the site's DHCP on a named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ip: Option<String>,
+}
+
+/// What a request to change the network or the address of a machine
+/// comes to, given where it is now: the network and the address to
+/// connect it with, or nothing when it asks for what it already has.
+/// Another network without an address is that network's own choice;
+/// "auto" on the internal network keeps the address it has.
+fn wiring_asked(now_net: Option<&str>, now_ip: Option<&str>, network: Option<&str>, ip: Option<&str>) -> Option<(Option<String>, Option<String>)> {
+    let named = |n: &str| Some(n.trim()).filter(|n| !n.is_empty() && *n != "default").map(str::to_string);
+    let given = |ip: &str| Some(ip.trim()).filter(|ip| !ip.is_empty() && *ip != "auto").map(str::to_string);
+    let to_net = match network {
+        Some(n) => named(n),
+        None => now_net.map(str::to_string),
+    };
+    let moved = to_net.as_deref() != now_net;
+    let to_ip = match ip {
+        Some(ip) => given(ip),
+        None if moved => None,
+        None => return None,
+    };
+    if !moved && (to_ip.as_deref() == now_ip || (to_ip.is_none() && to_net.is_none())) {
+        return None;
+    }
+    Some((to_net, to_ip))
 }
 
 /// `PUT /api/vms/:id`: other processors or memory, another name, or
@@ -452,8 +484,8 @@ fn name_refused(name: &str) -> Option<String> {
 }
 
 async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
-    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() {
-        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel or diskBus".into()).into());
+    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() {
+        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network or ip".into()).into());
     }
     let name = req.name.as_deref().map(str::trim);
     if let Some(why) = size_refused(req.cpus, req.mem_mib).or_else(|| name.and_then(name_refused)) {
@@ -490,7 +522,21 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     if req.net_model.is_some() {
         s.net_model = devices.1;
     }
-    let said = changes_said(&before, &s);
+    let mut told = None;
+    // Last, because it is the one change that is made outside the
+    // machine's description: its address in the record, its connection.
+    if let Some((network, ip)) = wiring_asked(s.network.as_deref(), s.ip.as_deref(), req.network.as_deref(), req.ip.as_deref()) {
+        match vm::runner::connect_anew(&mut s, network.as_deref(), ip.as_deref()).await {
+            Ok(taken) => told = taken,
+            Err(e) => return refused(e),
+        }
+    }
+    let mut said = changes_said(&before, &s);
+    match told {
+        Some(vm::seed::Taken::SetUpAgain) => said.push("its system is set up again at its next start, which is how it takes this: new SSH host keys, and the root password, keys and host name it was made with".into()),
+        Some(vm::seed::Taken::AtNextStart) => said.push("its system takes this at its next start".into()),
+        None => {}
+    }
     if said.is_empty() {
         return ok(s).into_response();
     }
@@ -517,6 +563,12 @@ fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
     }
     if before.net_model != after.net_model {
         said.push(format!("network card {} instead of {}", kind(&after.net_model), kind(&before.net_model)));
+    }
+    let (net, addr) = (|n: &Option<String>| n.clone().unwrap_or_else(|| "the internal network".into()), |a: &Option<String>| a.clone().unwrap_or_else(|| "an address from the site's DHCP".into()));
+    if before.network != after.network {
+        said.push(format!("on {} instead of {}, with {}", net(&after.network), net(&before.network), addr(&after.ip)));
+    } else if before.ip != after.ip {
+        said.push(format!("{} instead of {}", addr(&after.ip), addr(&before.ip)));
     }
     if before.disk_bus != after.disk_bus {
         said.push(format!("disks on {} instead of {}", kind(&after.disk_bus), kind(&before.disk_bus)));
@@ -1481,7 +1533,25 @@ async fn handle_console(mut socket: axum::extract::ws::WebSocket, id: String) {
 
 #[cfg(test)]
 mod size_tests {
-    use super::{name_refused, size_refused};
+    use super::{name_refused, size_refused, wiring_asked};
+
+    #[test]
+    fn a_change_of_network_or_address_is_only_what_differs() {
+        let some = |n: Option<&str>, ip: Option<&str>| Some((n.map(str::to_string), ip.map(str::to_string)));
+        // Nothing asked, or what it has already.
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), None, None), None);
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), Some("default"), Some("10.100.0.5")), None);
+        assert_eq!(wiring_asked(Some("lab"), None, Some("lab"), Some("auto")), None);
+        // On the internal network "auto" keeps the address it has.
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), None, Some("auto")), None);
+        // Another address where it is.
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), None, Some(" 10.100.0.9 ")), some(None, Some("10.100.0.9")));
+        assert_eq!(wiring_asked(Some("lab"), Some("10.9.0.5"), None, Some("")), some(Some("lab"), None));
+        // Another network: with the address named, or that network's own.
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), Some("lab"), None), some(Some("lab"), None));
+        assert_eq!(wiring_asked(None, Some("10.100.0.5"), Some("lab"), Some("10.9.0.7")), some(Some("lab"), Some("10.9.0.7")));
+        assert_eq!(wiring_asked(Some("lab"), Some("10.9.0.5"), Some(""), None), some(None, None));
+    }
 
     #[test]
     fn a_new_size_is_checked_before_anything_is_touched() {

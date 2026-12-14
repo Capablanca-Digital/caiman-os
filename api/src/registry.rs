@@ -365,6 +365,41 @@ pub async fn reserve_given(id: &str, ip: &str) -> Result<Option<String>> {
     }
 }
 
+/// A stopped machine is given another address. The new one is claimed
+/// before the old one is let go, so a refusal leaves it as it was. `new`
+/// None on the internal network is one from the cluster's range; on an
+/// external network it is none at all (the site's DHCP). Alone, the node
+/// keeps no record and the address asked for is the answer.
+pub async fn readdress(id: &str, old: Option<&str>, new: Option<&str>, internal: bool) -> Result<Option<String>> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(new.map(str::to_string)) };
+    must_have_majority(&cluster)?;
+    match new {
+        Some(ip) => {
+            let got = if internal {
+                claim_ip(&cluster, id, Some(ip)).await.map_err(|e| Refusal::Invalid(format!("{e:#}")))?
+            } else {
+                reserve_given(id, ip).await?.unwrap_or_else(|| ip.to_string())
+            };
+            if let Some(old) = old.filter(|old| *old != got) {
+                release_ip(&cluster, id, old).await?;
+            }
+            Ok(Some(got))
+        }
+        None => {
+            // Let go first: asked for any address, the record would hand
+            // back the one this machine still held.
+            if let Some(old) = old {
+                release_ip(&cluster, id, old).await?;
+            }
+            if internal {
+                Ok(Some(claim_ip(&cluster, id, None).await?))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
 /// The external network of every machine that is on one, for counting.
 pub async fn networks_in_use() -> Vec<String> {
     match crate::cluster::current().await {
@@ -426,6 +461,8 @@ pub async fn redefined(state: &VmState) -> Result<()> {
         record.mem_mib = state.mem_mib;
         record.disk_bus = state.disk_bus.clone();
         record.net_model = state.net_model.clone();
+        record.ip = state.ip.clone();
+        record.network = state.network.clone();
         record.definition = Some(definition_of(state));
         let reply = cluster
             .write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&record)?) })

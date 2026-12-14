@@ -155,6 +155,17 @@ pub enum Vm {
         /// one does not start.
         #[arg(long, value_name = "BUS", value_parser = ["virtio", "nvme"])]
         disk_bus: Option<String>,
+        /// Put it on another network: a named network of the site, or
+        /// "default" for the internal one. Without --ip it takes the
+        /// address that network gives.
+        #[arg(long, value_name = "NAME")]
+        network: Option<String>,
+        /// Another address on its network, or "auto". A machine that
+        /// starts from its own disk takes it by being set up again at
+        /// its next start, the first time: new SSH host keys, and the
+        /// root password, keys and host name it was made with.
+        #[arg(long, value_name = "ADDRESS")]
+        ip: Option<String>,
         /// Keep it on another node than the other machines of this
         /// group (two replicas of one service, say). "none" takes it out
         /// of its group. Changes nothing now: it counts the next time
@@ -408,7 +419,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, apart, nodes } => {
+        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, network, ip, apart, nodes } => {
             if apart.is_some() || nodes.is_some() {
                 let mut rules = serde_json::Map::new();
                 if let Some(group) = &apart {
@@ -427,7 +438,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
                     if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
                 ));
-                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() {
+                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && network.is_none() && ip.is_none() {
                     return Ok(());
                 }
             }
@@ -447,12 +458,22 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if let Some(bus) = &disk_bus {
                 body.insert("diskBus".into(), json!(bus));
             }
+            if let Some(network) = &network {
+                body.insert("network".into(), json!(network));
+            }
+            if let Some(ip) = &ip {
+                body.insert("ip".into(), json!(ip));
+            }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --apart or --nodes"));
+                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --network, --ip, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
             run.out.say(format!("Changed {}.", called(&found)));
+            // A machine that reads a seed takes it by reading it again.
+            if (network.is_some() || ip.is_some()) && !after["firmware"].is_null() && (after["ip"] != found["ip"] || after["network"] != found["network"]) {
+                run.out.say("Its system takes this at its next start. The first time, that sets it up again: new SSH host keys, and the root password, authorized keys and host name it was made with. Its disks are not touched.");
+            }
             run.out.one(if after.is_object() { &after } else { &found }, ONE);
         }
         Vm::Clone { vm, name } => {
