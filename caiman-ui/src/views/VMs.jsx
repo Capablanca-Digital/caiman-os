@@ -103,7 +103,7 @@ function rewired(vm, form) {
 
 function Pill({ vm }) {
   const s = stateOf(vm)
-  return <span className="vm-pill" style={{ color: s.color, borderColor: `color-mix(in srgb, ${s.color} 45%, transparent)` }}>{s.label}</span>
+  return <span className="vm-pill" style={{ color: s.color, background: `color-mix(in srgb, ${s.color} 13%, transparent)` }}>{s.label}</span>
 }
 
 // ── New VM ────────────────────────────────────────────────────────────────
@@ -714,6 +714,63 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   )
 }
 
+// ── What the list adds up to ──────────────────────────────────────────────
+// Only what the machines themselves say: how many, what they were given
+// and where they are. What a node has left is on the Nodes page.
+const SHARE = ['var(--green)', 'var(--blue)', 'var(--amber)', 'var(--purple)']
+const ICON = {
+  vms: <><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 10h2M9 10h2"/></>,
+  cpu: <><rect x="5" y="5" width="10" height="10" rx="1.5"/><path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3"/></>,
+  mem: <><rect x="2" y="6" width="16" height="8" rx="1.500"/><path d="M6 9v2M10 9v2M14 9v2M5 14v2M15 14v2"/></>,
+  nodes: <><rect x="3" y="2.5" width="14" height="4.5" rx="1"/><rect x="3" y="8" width="14" height="4.5" rx="1"/><rect x="3" y="13.5" width="14" height="4.5" rx="1"/></>,
+}
+function Kpi({ icon, tint, ink, value, unit, title, note, children }) {
+  return (
+    <section className="vm-kpi" style={{ '--tint': `var(--tint-${tint})`, '--ink': `var(--${ink})` }}>
+      <div>
+        <i aria-hidden="true"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">{ICON[icon]}</svg></i>
+        <b>{value}{unit && <small> {unit}</small>}</b>
+      </div>
+      <h2>{title}</h2>
+      <p>{note}</p>
+      {children}
+    </section>
+  )
+}
+function Summary({ list, running, stopped, recovering, unknown, clustered }) {
+  if (list === null) return <p className="vm-note" style={{ marginBottom: 16 }}>Asking the node</p>
+  const cpus = list.reduce((a, v) => a + (Number(v.cpus) || 0), 0)
+  const mem = list.reduce((a, v) => a + (Number(v.mem) || 0), 0)
+  const [memValue, memUnit] = mem ? fmtMem(mem).split(' ') : ['0', 'MiB']
+  const per = {}
+  list.forEach(v => { if (v.node) per[v.node] = (per[v.node] || 0) + 1 })
+  const where = Object.entries(per).sort((a, b) => a[0].localeCompare(b[0]))
+  const machines = list.length === 1 ? '1 machine' : `${list.length} machines`
+  return (
+    <div className="vm-kpis">
+      <Kpi icon="vms" tint="green" ink="green" value={list.length} title="Virtual machines"
+        note={`${running} running, ${stopped} stopped${recovering ? `, ${recovering} recovering` : ''}${unknown ? `, ${unknown} unknown` : ''}`}>
+        {list.length > 0 && (
+          <div className="vm-share" role="img" aria-label={`${running} of ${list.length} running`}>
+            {running > 0 && <span style={{ flex: running, background: 'var(--green)' }} />}
+            {list.length - running > 0 && <span className="rest" style={{ flex: list.length - running }} />}
+          </div>
+        )}
+      </Kpi>
+      <Kpi icon="cpu" tint="blue" ink="blue" value={cpus} title="vCPU assigned" note={`across ${machines}`} />
+      <Kpi icon="mem" tint="purple" ink="purple" value={memValue} unit={memUnit} title="Memory assigned" note={`across ${machines}`} />
+      {clustered && where.length > 0 && (
+        <Kpi icon="nodes" tint="amber" ink="amber" value={where.length} title={where.length === 1 ? 'Node in use' : 'Nodes in use'}
+          note={where.map(([n, c]) => `${n} ${c}`).join(' · ')}>
+          <div className="vm-share" role="img" aria-label={where.map(([n, c]) => `${c} on ${n}`).join(', ')}>
+            {where.map(([n, c], i) => <span key={n} title={`${n}: ${c}`} style={{ flex: c, background: SHARE[i % SHARE.length] }} />)}
+          </div>
+        </Kpi>
+      )}
+    </div>
+  )
+}
+
 // ── The list ──────────────────────────────────────────────────────────────
 export default function VMs() {
   const { showToast, membership, nodes } = useApp()
@@ -796,13 +853,9 @@ export default function VMs() {
       <style>{CSS}</style>
 
       <div className="vm-main">
-        <header className="vm-head">
-          <div>
-            <h1>Virtual machines</h1>
-            <p>{vms === null ? 'Asking the node' : `${list.length} in all, ${running} running${recovering ? `, ${recovering} recovering` : ''}${unknown ? `, ${unknown} unknown` : ''}`}</p>
-          </div>
-          {admin && <button className="vm-btn primary" onClick={() => setCreating(true)}>New VM</button>}
-        </header>
+        <header className="vm-head"><h1>Virtual machines</h1></header>
+
+        <Summary list={vms} running={running} stopped={stopped} recovering={recovering} unknown={unknown} clustered={clustered} />
 
         <div className="vm-tools">
           <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name" aria-label="Search by name" />
@@ -811,6 +864,7 @@ export default function VMs() {
               <button key={k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{label}</button>
             ))}
           </div>
+          {admin && <button className="vm-btn primary" onClick={() => setCreating(true)}>New VM</button>}
         </div>
 
         {failed && <p className="vm-error" role="alert">The list could not be refreshed: {failed}</p>}
@@ -838,7 +892,7 @@ export default function VMs() {
                     <td className="n">{vm.cpus}</td>
                     <td className="n">{fmtMem(vm.mem)}</td>
                     <td className="m">{vm.ip}</td>
-                    <td>{bootOf(vm)}</td>
+                    <td className="d">{bootOf(vm)}</td>
                     <td className="n2">{isOn(vm) ? vm.uptime : '—'}</td>
                   </tr>
                 ))}
@@ -856,59 +910,75 @@ export default function VMs() {
 
 const CSS = `
 .vm { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
-.vm-split { grid-template-columns: minmax(0, 1fr) minmax(360px, 440px); }
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
+.vm-split { grid-template-columns: minmax(0, 1fr) minmax(340px, 400px); }
+.vm-split .vm-main { padding-right: 16px; }
 .vm h1, .vm h2, .vm p, .vm dl, .vm dd, .vm pre { margin: 0; }
-.vm-main { overflow-y: auto; padding: 20px 24px 32px; min-width: 0; }
-.vm-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.vm-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
-.vm-head p { color: var(--dim); font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.vm-main { overflow-y: auto; padding: 22px 28px 32px; min-width: 0; }
+.vm-head { margin: 0; }
+.vm-kpis { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.vm-kpi { flex: 1 1 150px; min-width: 0; background: linear-gradient(180deg, var(--tint) 0%, var(--panel) 85%); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.vm-kpi > div:first-child { display: flex; align-items: center; gap: 10px; }
+.vm-kpi i { width: 32px; height: 32px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; flex: none; color: var(--ink); }
+.vm-kpi b { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.vm-kpi b small { font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--faint); }
+.vm-kpi h2 { font-size: 13px; font-weight: 600; margin: 10px 0 2px; }
+.vm-kpi p { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-share { display: flex; gap: 3px; margin-top: 10px; height: 6px; }
+.vm-share span { height: 6px; border-radius: 3px; min-width: 6px; }
+.vm-share span.rest { background: var(--line); }
+.vm-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.vm-head p { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
 
-.vm-btn { font: inherit; font-size: 14.5px; font-weight: 500; color: var(--text); background: transparent; border: 1px solid var(--line2);
-  border-radius: 8px; padding: 7px 14px; cursor: pointer; white-space: nowrap; }
-.vm-btn:hover:not(:disabled) { border-color: var(--green); }
+.vm-btn { font: inherit; font-size: 13px; font-weight: 500; color: var(--text); background: transparent; border: 1px solid var(--line2);
+  border-radius: 8px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; background: var(--panel); font-weight: 600; }
+.vm-btn:hover:not(:disabled) { background: var(--panel2); }
 .vm-btn:disabled { opacity: .55; cursor: default; }
-.vm-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); font-weight: 700; }
+.vm-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); font-weight: 600; }
+.vm-tools .vm-btn.primary { margin-left: auto; height: 36px; }
 .vm-btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .vm-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 .vm-btn.danger:hover:not(:disabled) { border-color: var(--red); }
 .vm-btn.danger.solid { background: var(--red); border-color: var(--red); color: var(--bg); font-weight: 700; }
 .vm button:focus-visible, .vm input:focus-visible, .vm select:focus-visible, .vm-table tr:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 
-.vm-tools { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-.vm-tools input { flex: 1 1 220px; max-width: 360px; }
-.vm input, .vm select { font: inherit; font-size: 15px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 12px; min-width: 0; }
+.vm-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.vm-tools input { flex: 1 1 220px; max-width: 320px; height: 36px; padding-top: 0; padding-bottom: 0; }
+.vm input, .vm select { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 12px; min-width: 0; }
 .vm input::placeholder { color: var(--faint); }
-.vm-seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
-.vm-seg button { font: inherit; font-size: 14.5px; font-weight: 500; color: var(--dim); background: transparent; border: 0; padding: 8px 14px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.vm-seg button + button { border-left: 1px solid var(--line2); }
-.vm-seg button.on { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--text); font-weight: 700; }
+.vm-seg { display: inline-flex; gap: 2px; padding: 3px; background: color-mix(in srgb, var(--line) 75%, var(--bg)); border-radius: 9px; }
+.vm-seg button { font: inherit; font-size: 13px; font-weight: 500; color: var(--dim); background: transparent; border: 0; border-radius: 7px; height: 30px; padding: 0 12px; cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vm-seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(20,22,26,.08); }
 
-.vm-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.vm-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .vm-table { width: 100%; border-collapse: collapse; }
-.vm-table th { text-align: left; font-size: 13.5px; font-weight: 700; color: var(--dim); padding: 12px 16px; white-space: nowrap; }
-.vm-table td { padding: 12px 16px; border-top: 1px solid var(--line); white-space: nowrap; }
-.vm-table td:first-child { font-weight: 700; }
+.vm-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); padding: 10px 14px; white-space: nowrap; }
+.vm-table td { padding: 0 14px; height: 42px; border-top: 1px solid var(--line); white-space: nowrap; }
+.vm-table td:first-child { font-weight: 600; }
 .vm-table .n { text-align: right; font-variant-numeric: tabular-nums; }
 .vm-table .n2 { font-variant-numeric: tabular-nums; color: var(--dim); }
-.vm-table .m { font-family: 'Roboto Mono', monospace; font-size: 14px; color: var(--dim); }
+.vm-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: var(--dim); }
+.vm-table .d { color: var(--faint); }
 .vm-table tbody tr { cursor: pointer; }
 .vm-table tbody tr:hover td { background: var(--panel2); }
-.vm-table tbody tr.on td { background: color-mix(in srgb, var(--green) 12%, transparent); }
-.vm-pill { display: inline-block; font-size: 13px; font-weight: 700; padding: 1px 10px; border: 1px solid; border-radius: 999px; }
+.vm-table tbody tr.on td { background: color-mix(in srgb, var(--green) 7%, var(--panel)); }
+.vm-table tbody tr.on td:first-child { box-shadow: inset 3px 0 0 var(--green); }
+.vm-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; }
+.vm-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .vm-empty { color: var(--dim); padding: 28px 0; max-width: 52ch; }
 .vm-error { color: var(--red); font-weight: 500; margin: 0 0 12px; }
-.vm-note { color: var(--dim); font-size: 14px; }
+.vm-note { color: var(--dim); font-size: 13px; }
 .vm-note.pad { padding: 14px 20px; border-bottom: 1px solid var(--line); }
 
 .vm-history { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
-.vm-history h3 { margin: 0 0 4px; font-size: 15px; font-weight: 700; }
+.vm-history h3 { margin: 0 0 4px; font-size: 13px; font-weight: 700; }
 .vm-history .ev-list h2 { padding-left: 0; }
 .vm-history .ev-row { grid-template-columns: 76px 1fr; padding: 6px 0; row-gap: 2px; }
 .vm-history .ev-row p { grid-column: 1 / -1; }
-.vm-detail { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
-.vm-detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 20px 14px; }
-.vm-detail h2 { font-size: 22px; font-weight: 700; margin-bottom: 6px; overflow-wrap: anywhere; }
+.vm-detail { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 22px 28px 22px 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.vm-detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 12px; }
+.vm-detail header > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.vm-detail h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .vm-x { background: transparent; border: 0; color: var(--dim); padding: 6px; border-radius: 6px; cursor: pointer; }
 .vm-x:hover { color: var(--text); background: var(--panel2); }
 .vm-ops, .vm-confirm { padding: 0 20px 16px; }
@@ -917,15 +987,15 @@ const CSS = `
 .vm-confirm .vm-pair label { margin-bottom: 0; }
 .vm-confirm .vm-pair { margin-bottom: 8px; }
 .vm-confirm input { width: 100%; }
-.vm-menu { position: relative; }
+.vm-ops { position: relative; }
 .vm-menu-open { display: inline-flex; align-items: center; gap: 7px; }
-.vm-menu-list { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: min(330px, calc(100vw - 40px)); max-height: min(70vh, 620px); overflow-y: auto;
-  background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 6px; box-shadow: 0 14px 34px rgba(0, 0, 0, .35); }
-.vm-menu-list h3 { font-size: 12.5px; font-weight: 600; color: var(--dim); padding: 9px 10px 3px; margin: 0; }
+.vm-menu-list { position: absolute; z-index: 20; top: calc(100% - 10px); left: 18px; right: 18px; max-height: min(70vh, 620px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 10px; padding: 6px; box-shadow: var(--shadow); }
+.vm-menu-list h3 { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); padding: 8px 10px 2px; margin: 0; }
 .vm-menu-list [role="group"] + [role="group"] { border-top: 1px solid var(--line); margin-top: 5px; }
 .vm-menu-list button { display: grid; gap: 1px; width: 100%; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; }
-.vm-menu-list button span { font-size: 14.5px; font-weight: 500; }
-.vm-menu-list button small { font-size: 12.5px; color: var(--dim); }
+.vm-menu-list button span { font-size: 13px; font-weight: 500; }
+.vm-menu-list button small { font-size: 12px; color: var(--dim); }
 .vm-menu-list button:hover:not(:disabled), .vm-menu-list button:focus-visible { background: color-mix(in srgb, var(--green) 14%, transparent); outline: none; }
 .vm-menu-list button:focus-visible { box-shadow: inset 0 0 0 2px var(--green); }
 .vm-menu-list button.danger span { color: var(--red); }
@@ -935,7 +1005,7 @@ const CSS = `
 .vm-how { margin-bottom: 12px; }
 .vm-how summary { cursor: pointer; font-weight: 500; margin-bottom: 8px; }
 .vm-how .vm-seg { display: flex; margin-bottom: 10px; } .vm-how .vm-seg button { flex: 1; }
-.vm-confirm label.vm-tick { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
+.vm-confirm label.vm-tick { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .vm-confirm .vm-tick input { width: auto; margin-top: 3px; flex: none; }
 .vm-only { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
 .vm-only legend { padding: 0; margin-bottom: 6px; }
@@ -943,37 +1013,38 @@ const CSS = `
 .vm-confirm select { width: 100%; }
 .vm-confirm div { display: flex; gap: 8px; }
 .vm-tabs { display: flex; gap: 4px; padding: 0 20px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.vm-tabs button { font: inherit; font-size: 15px; font-weight: 500; color: var(--dim); background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 11px 12px 9px; cursor: pointer; }
-.vm-tabs button.on { color: var(--text); font-weight: 700; border-bottom-color: var(--green); }
+.vm-tabs button { font: inherit; font-size: 13px; font-weight: 500; color: var(--dim); background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 11px 12px 9px; cursor: pointer; }
+.vm-tabs button.on { color: var(--text); font-weight: 600; border-bottom-color: var(--green); }
 .vm-body { flex: 1; overflow-y: auto; padding: 18px 20px 24px; }
 .vm-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 18px; }
-.vm-nums span { display: block; font-size: 13.5px; color: var(--dim); }
-.vm-nums b { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.vm-nums > div { background: var(--panel2); border-radius: 8px; padding: 10px 12px; }
+.vm-nums span { display: block; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+.vm-nums b { white-space: nowrap; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .vm-meter { margin-bottom: 18px; }
-.vm-meter > div:first-child { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; margin-bottom: 6px; }
+.vm-meter > div:first-child { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; margin-bottom: 6px; }
 .vm-meter span { color: var(--dim); } .vm-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
-.vm-track { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.vm-track { height: 6px; background: var(--line); border-radius: 4px; overflow: hidden; }
 .vm-track i { display: block; height: 100%; background: var(--green); border-radius: 4px; }
-.vm-body dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-top: 1px solid var(--line); }
+.vm-body dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
 .vm-body dt { color: var(--dim); white-space: nowrap; }
 .vm-body dd { font-weight: 500; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .vm-disks { list-style: none; margin: 0; padding: 0; } .vm-disks li + li { margin-top: 2px; } .vm-disks b { font-weight: 700; }
 .vm-console { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .vm-console pre { flex: 1; overflow: auto; padding: 14px 16px; background: #020604; color: var(--green);
-  font-family: 'Roboto Mono', monospace; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+  font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vm-send { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
-.vm-send input { flex: 1; min-width: 0; padding: 8px 10px; font: inherit; font-family: 'Roboto Mono', monospace; color: var(--text);
+.vm-send input { flex: 1; min-width: 0; padding: 8px 10px; font: inherit; font-family: 'IBM Plex Mono', monospace; color: var(--text);
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .vm-send input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
-.vm-console p { padding: 8px 20px; font-size: 13.5px; color: var(--dim); border-top: 1px solid var(--line); }
+.vm-console p { padding: 8px 20px; font-size: 12.5px; color: var(--dim); border-top: 1px solid var(--line); }
 
 .vm-veil { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 5vh 16px; overflow-y: auto; }
 .vm-dialog { width: 100%; max-width: 520px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 24px; box-shadow: var(--shadow);
   display: grid; gap: 16px; }
-.vm-dialog h2 { font-size: 22px; font-weight: 700; }
-.vm-dialog label, .vm-field { display: grid; gap: 6px; font-size: 14.5px; font-weight: 500; }
+.vm-dialog h2 { font-size: 18px; font-weight: 700; }
+.vm-dialog label, .vm-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
 .vm-dialog label em { font-style: normal; font-weight: 400; color: var(--dim); }
-.vm-dialog label small { font-size: 13.5px; font-weight: 400; color: var(--dim); }
+.vm-dialog label small { font-size: 12.5px; font-weight: 400; color: var(--dim); }
 .vm-dialog input, .vm-dialog select { background: var(--bg); width: 100%; }
 .vm-dialog .vm-seg { display: flex; } .vm-dialog .vm-seg button { flex: 1; }
 .vm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -982,11 +1053,10 @@ const CSS = `
 @media (max-width: 1000px) {
   .vm-split { grid-template-columns: 1fr; }
   .vm-split .vm-main { display: none; }
-  .vm-detail { border-left: 0; }
+  .vm-detail { margin: 0; border: 0; border-radius: 0; }
 }
 @media (max-width: 600px) {
   .vm-main { padding: 16px; }
-  .vm-head h1 { font-size: 26px; }
   .vm-two { grid-template-columns: 1fr; }
 }
 `

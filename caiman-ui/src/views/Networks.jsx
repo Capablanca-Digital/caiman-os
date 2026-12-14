@@ -149,14 +149,14 @@ export default function Networks() {
 
 const CSS = `
 .nw { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .nw h1, .nw h2, .nw p { margin: 0; }
 .nw-head { margin-bottom: 16px; }
 .nw-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
 .nw-head p { color: var(--dim); font-size: 14.5px; }
 .nw-warn { border-radius: 10px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
   border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
-.nw code { font-family: 'Roboto Mono', monospace; font-size: 13.5px; }
+.nw code { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; }
 .nw-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
 .nw table { width: 100%; border-collapse: collapse; }
 .nw thead th { text-align: left; font-size: 13.5px; font-weight: 500; color: var(--dim); padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }

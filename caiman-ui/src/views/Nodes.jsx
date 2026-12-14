@@ -602,7 +602,7 @@ function Meter({ pct, note }) {
 
 const CSS = `
 .nd { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .nd h1, .nd h2, .nd p, .nd pre { margin: 0; }
 .nd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .nd-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
@@ -619,7 +619,7 @@ const CSS = `
 .nd-table td { padding: 12px 16px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
 .nd-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .nd-table td strong { display: block; font-weight: 700; }
-.nd-table td span { color: var(--dim); font-size: 13.5px; font-family: 'Roboto Mono', monospace; }
+.nd-table td span { color: var(--dim); font-size: 13.5px; font-family: 'IBM Plex Mono', monospace; }
 .nd-table td i { color: var(--faint); font-style: normal; }
 .nd-table tr.gone td strong { color: var(--dim); }
 .nd-empty { color: var(--dim); text-align: center; padding: 28px 16px; }
@@ -686,7 +686,7 @@ const CSS = `
 .nd-move:hover:not(:disabled) { border-color: var(--green); }
 .nd-move:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-addr strong { color: var(--text); font-variant-numeric: tabular-nums; }
-.nd-addr code { font-family: 'Roboto Mono', monospace; font-size: 13.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+.nd-addr code { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
 
 .nd-timing { margin-top: 28px; }
 .nd-timing h2 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
@@ -711,7 +711,7 @@ const CSS = `
 .nd-how h2 { font-size: 19px; font-weight: 700; margin-bottom: 6px; }
 .nd-how p { color: var(--dim); }
 .nd-how pre { margin: 10px 0; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-  font-family: 'Roboto Mono', monospace; font-size: 14px; overflow-x: auto; }
+  font-family: 'IBM Plex Mono', monospace; font-size: 14px; overflow-x: auto; }
 
 @media (max-width: 720px) {
   .nd { padding: 16px; }

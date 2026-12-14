@@ -141,7 +141,7 @@ export const EVENT_CSS = `
 
 const CSS = `
 .ev { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .ev h1, .ev-head p { margin: 0; }
 .ev-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .ev-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
