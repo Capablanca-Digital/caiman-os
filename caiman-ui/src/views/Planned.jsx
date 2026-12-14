@@ -88,7 +88,7 @@ export default function Planned({ id }) {
 
 const CSS = `
 .pl { height: 100%; overflow-y: auto; padding: 48px 24px; background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 16px; line-height: 1.5; }
+  font-family: Inter, system-ui, sans-serif; font-size: 16px; line-height: 1.5; }
 .pl article { max-width: 640px; }
 .pl h1, .pl p, .pl dl, .pl dd { margin: 0; }
 .pl-tag { display: inline-block; font-size: 14px; font-weight: 700; color: var(--amber); border: 1px dashed color-mix(in srgb, var(--amber) 60%, transparent);

@@ -245,7 +245,7 @@ export function PickOne({ title, view }) {
 
 const CSS = `
 .ac { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Roboto, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
 .ac h1, .ac h2, .ac p { margin: 0; }
 .ac-head { margin-bottom: 16px; }
 .ac-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
@@ -263,7 +263,7 @@ const CSS = `
 .ac td > strong { display: block; font-weight: 700; }
 .ac td > span { display: block; color: var(--dim); font-size: 13.5px; }
 .ac .num { text-align: right; font-variant-numeric: tabular-nums; }
-.ac .mono { font-family: 'Roboto Mono', monospace; font-size: 13.5px; }
+.ac .mono { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; }
 .ac .nowrap { color: var(--dim); font-variant-numeric: tabular-nums; }
 .ac-pill { display: inline-block; font-size: 13px; font-weight: 700; border-radius: 999px; padding: 1px 10px; border: 1px solid currentColor; }
 .ac-pill.good { color: var(--green); } .ac-pill.bad { color: var(--red); } .ac-pill.wait { color: var(--amber, #c58a00); } .ac-pill.off { color: var(--dim); }

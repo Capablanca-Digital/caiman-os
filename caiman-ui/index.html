@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Havana, Caimanos</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b7a34'/%3E%3Cg transform='translate(0 4)' fill='%23fff'%3E%3Cpath d='M3 17.5c2.300 0 3.500-2.600 5.400-4.900 1.800-2.200 5.300-2.600 7.500-.7 1.300 1.100 2.100 2.100 4.100 2.300l4 .2c1 0 1.400-1.300 2.700-1.300 1.400 0 2.100 1 2.600 2 .5 1 .7 2.400.7 2.400z'/%3E%3Ccircle cx='12.4' cy='14' r='2.1' fill='%230b7a34'/%3E%3Cellipse cx='12.4' cy='14' rx='.7' ry='1.65'/%3E%3Cpath d='M8 21.5h16' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' opacity='.6' fill='none'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312804a'/%3E%3Cg transform='translate(0 4)' fill='%23fff'%3E%3Cpath d='M3 17.5c2.300 0 3.500-2.600 5.400-4.900 1.800-2.200 5.300-2.600 7.500-.7 1.300 1.100 2.100 2.100 4.100 2.300l4 .2c1 0 1.400-1.300 2.700-1.300 1.400 0 2.100 1 2.600 2 .5 1 .7 2.400.7 2.400z'/%3E%3Ccircle cx='12.4' cy='14' r='2.1' fill='%2312804a'/%3E%3Cellipse cx='12.4' cy='14' rx='.7' ry='1.65'/%3E%3Cpath d='M8 21.5h16' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' opacity='.6' fill='none'/%3E%3C/g%3E%3C/svg%3E">
   <script>
     // Before anything paints: the saved theme, or the system's preference.
     (function () {
@@ -21,26 +21,31 @@
     /* Night. Also what a terminal uses in either theme. */
     :root, :root[data-theme="night"], .term {
       color-scheme: dark;
-      --bg: #040906; --side: #070f0b; --panel: #0b1611; --panel2: #10201a;
-      --line: #1d3d2e; --line2: #2f6349;
-      --text: #f4fbf7; --dim: #b4cbbf; --faint: #86a094;
-      --green: #3df07c; --green2: #1fb857; --on-green: #03130a;
-      --red: #ff7b7b; --amber: #ffc457; --blue: #6cb8ff; --purple: #b9a2ff;
+      --bg: #0b0f0d; --side: #121815; --panel: #121815; --panel2: #19211d;
+      --line: #25302a; --line2: #3a4941;
+      --text: #eef2f0; --dim: #aab6b0; --faint: #87948d;
+      --green: #3ccb7f; --green2: #1fa35b; --on-green: #04130a;
+      --red: #ff8a8e; --amber: #f2b046; --blue: #7fb0ff; --purple: #b9a2ff;
+      --nav: #070b09; --nav-text: #d5ded9; --nav-dim: #9db0a6; --nav-line: rgba(255,255,255,.10); --nav-on: #1fa35b; --nav-on-text: #04130a;
+      --tint-green: #12261b; --tint-blue: #131d30; --tint-purple: #1c1830; --tint-amber: #2a2010;
       --shadow: 0 24px 80px rgba(0,0,0,.6);
     }
+    /* Light. The green is an accent: what is chosen, the main button, what runs. */
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #eef3ef; --side: #ffffff; --panel: #ffffff; --panel2: #e6eee9;
-      --line: #cfdcd4; --line2: #9db5a7;
-      --text: #07140d; --dim: #2f463a; --faint: #5b7265;
-      --green: #0b7a34; --green2: #0b7a34; --on-green: #ffffff;
-      --red: #b3261e; --amber: #8a5300; --blue: #0f5fb5; --purple: #5b3bb0;
-      --shadow: 0 16px 48px rgba(12,40,24,.18);
+      --bg: #f3f4f8; --side: #ffffff; --panel: #ffffff; --panel2: #f7f8fa;
+      --line: #e3e6ec; --line2: #cdd2db;
+      --text: #14161a; --dim: #4a505c; --faint: #5b6270;
+      --green: #12804a; --green2: #12804a; --on-green: #ffffff;
+      --red: #b3261e; --amber: #8a5200; --blue: #2456c9; --purple: #5b3bb0;
+      --nav: #0c1f17; --nav-text: #d5ded9; --nav-dim: #9db0a6; --nav-line: rgba(255,255,255,.12); --nav-on: #12804a; --nav-on-text: #ffffff;
+      --tint-green: #e3f3ea; --tint-blue: #eaf0fc; --tint-purple: #f1ecfb; --tint-amber: #fbf0dc;
+      --shadow: 0 12px 32px rgba(20,22,26,.14);
     }
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: Roboto, system-ui, sans-serif;
+      font-family: Inter, system-ui, sans-serif;
       font-size: 14px;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }

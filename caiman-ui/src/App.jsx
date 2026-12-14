@@ -83,11 +83,9 @@ function Layout() {
 
       <aside className="sh-side">
         <div className="sh-brand">
-          <svg viewBox="0 0 32 24" fill="none" width="40" height="30" aria-hidden="true"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill={K.green}/><circle cx="11.3" cy="12.1" r="2.25" fill={K.side}/><ellipse cx="11.3" cy="12.1" rx=".65" ry="1.75" fill={K.green}/><path d="M6 20h20" stroke={K.green} strokeWidth="1.8" strokeLinecap="round" opacity=".5"/></svg>
-          <div>
-            <strong>Caimanos</strong>
-            <span>Havana</span>
-          </div>
+          <i aria-hidden="true"><svg viewBox="0 0 32 24" width="22" height="16"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="currentColor"/></svg></i>
+          <strong>Caimanos</strong>
+          <span>Havana</span>
         </div>
 
         <nav className="sh-nav" aria-label="Sections">
@@ -128,10 +126,9 @@ function Layout() {
             <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
           </button>
           <div className="sh-title">
-            <strong>Havana</strong>
-            <span>Infrastructure Command Center</span>
+            <span>{wide ? 'All clusters' : cluster?.name}{GROUPS[current?.group] ? ` / ${GROUPS[current.group]}` : ''}</span>
+            <strong>{current?.label || 'Overview'}</strong>
           </div>
-          <span className="sh-where">{wide ? 'All clusters' : cluster?.name}{' / '}{current?.label || 'Overview'}</span>
           <button className="sh-theme" onClick={switchTheme} aria-label={theme === 'night' ? 'Switch to the light theme' : 'Switch to the night theme'}>
             {theme === 'night' ? (
               <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>
@@ -142,7 +139,7 @@ function Layout() {
           </button>
           <div className="sh-user">
             <b>{who.name || 'signed in'}</b>
-            <span>{admin ? 'Administrator' : 'Read-only'}{cluster?.name ? `, ${cluster.name}` : ''}</span>
+            <span>{admin ? 'Administrator' : 'Read-only'}</span>
           </div>
           <button className="sh-theme sh-out" onClick={() => signOut()} aria-label="Sign out">
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3M12.5 6.5L16 10l-3.5 3.5M16 10H8"/></svg>
@@ -163,58 +160,75 @@ function Layout() {
 const SHELL_CSS = `
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.2} }
 @keyframes fadeIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
-.sh { display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 100vh; background: ${K.bg}; color: ${K.text};
-  font-family: Roboto, system-ui, sans-serif; }
-.sh-side { background: ${K.side}; border-right: 1px solid ${K.line}; display: flex; flex-direction: column; overflow: hidden; }
-.sh-brand { display: flex; align-items: center; gap: 12px; padding: 18px 18px 16px; border-bottom: 1px solid ${K.line}; }
-.sh-brand strong { display: block; font-family: Roboto, sans-serif; font-weight: 800; font-size: 20px; line-height: 1.1; }
-.sh-brand span { display: block; font-family: Roboto, sans-serif; font-weight: 700; font-size: 14px; color: ${K.green}; letter-spacing: 0.22em; text-transform: uppercase; margin-top: 2px; }
-.sh-nav { flex: 1; overflow-y: auto; padding: 10px 10px 16px; }
-.sh-nav h4 { font-size: 13px; font-weight: 600; color: ${K.dim}; margin: 0; padding: 14px 10px 6px; }
-.sh-nav .sh-item { width: 100%; display: flex; align-items: center; gap: 11px; padding: 8px 10px; margin: 1px 0; background: transparent; border: 1px solid transparent;
-  border-radius: 8px; color: ${K.text}; font: inherit; font-size: 15px; font-weight: 500; text-align: left; cursor: pointer; }
-.sh-nav .sh-item svg { flex: none; }
+.sh { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: 100vh; background: ${K.bg}; color: ${K.text};
+  font-family: Inter, system-ui, sans-serif; }
+
+/* The side is dark in both themes; the colour is kept for what is chosen. */
+.sh-side { background: var(--nav); color: var(--nav-text); border-right: 1px solid var(--nav-line); display: flex; flex-direction: column; overflow: hidden; }
+.sh-brand { display: flex; align-items: center; gap: 10px; height: 60px; flex: none; padding: 0 20px; }
+.sh-brand i { width: 30px; height: 30px; border-radius: 8px; background: var(--nav-on); color: #fff; display: grid; place-items: center; flex: none; }
+.sh-brand strong { font-weight: 700; font-size: 16px; letter-spacing: -0.01em; color: #fff; }
+.sh-brand span { font-weight: 600; font-size: 11px; color: var(--nav-dim); letter-spacing: 0.16em; text-transform: uppercase; }
+.sh-nav { flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: rgba(255,255,255,.18) transparent; }
+.sh-nav::-webkit-scrollbar-track { background: transparent; }
+.sh-nav::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); }
+.sh-nav h4 { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--nav-dim); margin: 0; padding: 18px 12px 6px; }
+.sh-nav .sh-item { width: 100%; display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 12px; margin: 2px 0; background: transparent; border: 0;
+  border-radius: 8px; color: var(--nav-text); font: inherit; font-size: 14px; font-weight: 500; text-align: left; cursor: pointer; }
+.sh-nav .sh-item svg { flex: none; width: 17px; height: 17px; color: var(--nav-dim); }
 .sh-nav .sh-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sh-nav .sh-item:hover { color: ${K.text}; background: ${K.panel}; }
-.sh-nav .sh-item.on { color: ${K.text}; font-weight: 600; background: color-mix(in srgb, ${K.green} 14%, transparent); border-color: ${K.green}; }
-.sh-nav .sh-item.on svg { color: ${K.green}; }
+.sh-nav .sh-item:hover { color: #fff; background: rgba(255,255,255,.07); }
+.sh-nav .sh-item.on { color: var(--nav-on-text); font-weight: 600; background: var(--nav-on); }
+.sh-nav .sh-item.on svg { color: var(--nav-on-text); }
 .sh-nav .sh-item:focus-visible, .sh-menu:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-nav .sh-item.sample { color: ${K.faint}; font-weight: 400; }
-.sh-nav .sh-item.sample.on { color: ${K.dim}; background: ${K.panel}; border-color: ${K.line}; }
-.sh-nav .sh-item.sample.on svg { color: ${K.amber}; }
-.sh-clusters { border-top: 1px solid ${K.line}; border-bottom: 1px solid ${K.line}; margin: 8px -10px 0; padding: 0 10px 6px; }
-.sh-foot { padding: 14px 18px; border-top: 1px solid ${K.line}; }
-.sh-foot p { margin: 0 0 4px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-.sh-foot p i { width: 8px; height: 8px; border-radius: 50%; background: ${K.green}; flex: none; }
-.sh-foot p.bad { color: ${K.red}; } .sh-foot p.bad i { background: ${K.red}; }
-.sh-foot small { display: block; font-size: 13px; color: ${K.dim}; font-variant-numeric: tabular-nums; }
+.sh-nav .sh-item:focus-visible { outline-color: #fff; }
+.sh-nav .sh-item.sample { height: 30px; font-size: 13px; font-weight: 400; color: var(--nav-dim); }
+.sh-nav .sh-item.sample svg { display: none; }
+.sh-nav .sh-item.sample.on { color: #fff; background: rgba(255,255,255,.10); }
+.sh-clusters { margin: 0; padding: 0; }
+.sh-side .cp-row { color: var(--nav-text); font-size: 14px; }
+.sh-side .cp-row.on { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); color: #fff; font-weight: 600; }
+.sh-side .cp-row em { color: var(--nav-dim); font-weight: 400; font-size: 12px; }
+.sh-side .cp-row i { background: var(--nav-dim); }
+.sh-side .cp-row i.good { background: #3ccb7f; } .sh-side .cp-row i.bad { background: #ff8a8e; } .sh-side .cp-row i.wait { background: #f2b046; }
+.sh-side .cp-forget { color: var(--nav-dim); } .sh-side .cp-forget:hover { color: #ff8a8e; }
+.sh-side .cp-add { color: var(--nav-dim); font-size: 13px; }
+.sh-side .cp-add:hover, .sh-side .cp-pick:hover, .sh-side button.cp-row:hover { color: #fff; }
+.sh-side .cp button:focus-visible { outline-color: #fff; }
+.sh-foot { padding: 12px 22px 14px; border-top: 1px solid var(--nav-line); }
+.sh-foot p { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: #fff; display: flex; align-items: center; gap: 8px; }
+.sh-foot p i { width: 8px; height: 8px; border-radius: 50%; background: #3ccb7f; flex: none; }
+.sh-foot p.bad { color: #ff8a8e; } .sh-foot p.bad i { background: #ff8a8e; }
+.sh-foot small { display: block; font-size: 12px; line-height: 1.6; color: var(--nav-dim); font-variant-numeric: tabular-nums; }
 
 .sh-main { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
-.sh-top { height: 60px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-bottom: 1px solid ${K.line}; background: ${K.side}; }
+.sh-top { height: 60px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 28px; border-bottom: 1px solid ${K.line}; background: ${K.panel}; }
 .sh-menu { display: none; background: transparent; border: 1px solid ${K.line2}; border-radius: 8px; color: ${K.text}; padding: 6px; cursor: pointer; }
-.sh-title { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.sh-title strong { font-family: Roboto, sans-serif; font-weight: 800; font-size: 22px; }
-.sh-title span { font-size: 15px; color: ${K.dim}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sh-where { margin-left: auto; font-size: 14.5px; color: ${K.dim}; }
-.sh-theme { display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 14px; font-weight: 500; color: ${K.text}; background: transparent;
-  border: 1px solid ${K.line2}; border-radius: 8px; padding: 6px 12px; cursor: pointer; white-space: nowrap; flex: none; }
-.sh-theme:hover { border-color: ${K.green}; }
+.sh-title { margin-right: auto; min-width: 0; line-height: 1.25; }
+.sh-title span { display: block; font-size: 12px; color: ${K.faint}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-title strong { display: block; font-weight: 700; font-size: 19px; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-theme { display: inline-flex; align-items: center; gap: 7px; height: 34px; font: inherit; font-size: 13px; font-weight: 500; color: ${K.text}; background: ${K.panel};
+  border: 1px solid ${K.line2}; border-radius: 8px; padding: 0 12px; cursor: pointer; white-space: nowrap; flex: none; }
+.sh-theme svg { width: 16px; height: 16px; color: ${K.dim}; }
+.sh-theme:hover { background: var(--panel2); }
 .sh-theme:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-user { text-align: right; line-height: 1.25; padding-left: 16px; border-left: 1px solid ${K.line}; min-width: 0; white-space: nowrap; }
-.sh-user b { display: block; font-weight: 600; font-size: 15px; }
-.sh-user span { display: block; font-size: 13px; color: ${K.dim}; overflow: hidden; text-overflow: ellipsis; }
+.sh-user { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid ${K.line}; border-radius: 17px; font-size: 13px; min-width: 0; white-space: nowrap; }
+.sh-user b { font-weight: 600; }
+.sh-user span { color: ${K.faint}; overflow: hidden; text-overflow: ellipsis; }
+.sh-user span::before { content: '· '; }
 .sh-view { flex: 1; overflow: hidden; }
-.sh-toast { position: fixed; bottom: 20px; right: 20px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 8px; padding: 10px 16px; font-size: 14.5px; color: ${K.text}; box-shadow: var(--shadow); z-index: 1000; animation: fadeIn 0.2s ease; }
+/* The bar above names the page, so the page's own title is kept for screen readers only. */
+.sh-view h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sh-toast { position: fixed; bottom: 20px; right: 20px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 10px; padding: 10px 16px; font-size: 13.5px; color: ${K.text}; box-shadow: var(--shadow); z-index: 1000; animation: fadeIn 0.2s ease; }
 
 @media (max-width: 900px) {
   .sh { grid-template-columns: 1fr; }
   .sh-side { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 50; transform: translateX(-100%); transition: transform .18s ease; }
   .sh-open .sh-side { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.6); }
   .sh-menu { display: inline-flex; }
-  .sh-top { padding: 0 16px; gap: 12px; }
-  .sh-title span, .sh-where, .sh-theme span, .sh-user span { display: none; }
-  .sh-title { margin-right: auto; }
-  .sh-theme { padding: 6px; }
+  .sh-top { padding: 0 16px; gap: 10px; }
+  .sh-title span, .sh-theme span, .sh-user span { display: none; }
+  .sh-theme { padding: 0 9px; }
   }
 @media (prefers-reduced-motion: reduce) { .sh-side, .sh-toast { transition: none; animation: none; } }
 `
