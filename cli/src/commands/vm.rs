@@ -17,7 +17,7 @@ const LIST: &[Column] = &[
     ("cpus", &["cpus"]),
     ("memory mib", &["memMib"]),
     ("network", &["network"]),
-    ("storage", &["storage"]),
+    ("storage", &["storeName", "storage"]),
 ];
 const ONE: &[Column] = &[
     ("id", &["id"]),
@@ -32,7 +32,7 @@ const ONE: &[Column] = &[
     ("cpus", &["cpus"]),
     ("memory mib", &["memMib"]),
     ("disk gib", &["diskSizeGib"]),
-    ("storage", &["storage"]),
+    ("storage", &["storeName", "storage"]),
     ("firmware", &["firmware"]),
     ("fault", &["fault", "error"]),
 ];

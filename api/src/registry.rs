@@ -1627,7 +1627,16 @@ pub async fn list() -> Option<Vec<Value>> {
         }
     });
     let remote: HashMap<u64, Option<Vec<Value>>> = futures::future::join_all(asked).await.into_iter().collect();
-    Some(merge(&records, me, &addrs, local_vms(), &remote))
+    let mut vms = merge(&records, me, &addrs, local_vms(), &remote);
+    // Which store each one is on, by the name people gave it: "shared" in
+    // `storage` only says that it is on one of the cluster's.
+    let names: HashMap<String, String> = crate::stores::entered(&cluster).await.into_iter().map(|s| (s.id, s.name)).collect();
+    for vm in &mut vms {
+        let Some(store) = records.iter().find(|r| vm["id"] == json!(r.id)).and_then(|r| stores_of(r).into_iter().next()) else { continue };
+        vm["storeName"] = json!(names.get(&store).unwrap_or(&store));
+        vm["store"] = json!(store);
+    }
+    Some(vms)
 }
 
 /// This node's own machines, for the other members.

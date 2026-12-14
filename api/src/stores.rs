@@ -627,6 +627,14 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     }
     info!("stores: {} ({}) entered as {}", store.name, store.source(), store.id);
     note(Level::Info, None, format!("The store {} ({}) was added. Every node mounts it by itself within half a minute.", store.name, store.source()));
+    // This member may not have read its own entry back yet, and would say
+    // of the store it has just mounted that the cluster has none such.
+    for _ in 0..20 {
+        if find(&cluster, &store.id).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     (axum::http::StatusCode::CREATED, Json(shown(&cluster, &store.id, Some(&store)).await)).into_response()
 }
 
