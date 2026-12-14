@@ -229,6 +229,15 @@ fn is_mounted(dir: &Path) -> bool {
     }
 }
 
+/// Whether the kernel lists something mounted at `dir`, asking nothing of
+/// whoever serves it.
+fn in_the_mount_table(dir: &Path) -> bool {
+    let wanted = dir.to_string_lossy();
+    std::fs::read_to_string("/proc/self/mounts")
+        .map(|all| all.lines().any(|line| line.split(' ').nth(1) == Some(wanted.as_ref())))
+        .unwrap_or(false)
+}
+
 /// The store's directory, if it is mounted and holds the store's mark.
 fn looked_at(dir: &Path, store: &Store) -> std::result::Result<PathBuf, String> {
     if !dir.is_dir() {
@@ -330,7 +339,14 @@ fn run_for(mut command: std::process::Command, limit: Duration) -> std::result::
 /// Mount `store` at its directory, if it is not mounted there already.
 fn mount(store: &Store) -> std::result::Result<(), String> {
     let dir = dir_of(&store.id);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} cannot be made: {e}", dir.display()))?;
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        // A mount whose server has stopped answering for it cannot be
+        // looked at, and making its directory again fails with "exists".
+        return Err(match in_the_mount_table(&dir) {
+            true => format!("it is mounted at {} and the server refuses or does not answer: {e}", dir.display()),
+            false => format!("{} cannot be made: {e}", dir.display()),
+        });
+    }
     if !must_be_mounted() || is_mounted(&dir) {
         return Ok(());
     }
