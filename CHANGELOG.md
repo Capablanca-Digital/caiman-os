@@ -9,6 +9,25 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Several stores, and Caimanos mounts the NFS ones
+
+- A cluster can have several stores. `caimanos store add nfs --name N
+  --server S --export /path` enters one; every node mounts it by itself at
+  `/var/lib/caiman/stores/<id>`, again after each restart, and says how it
+  stands (`caimanos store list`, `store show`, `GET /api/stores`). The
+  store mounted by hand at `/var/lib/caiman/shared` stays as it is and is
+  the one called `shared`.
+- `caimanos vm create --storage <store>` and `caimanos volume create
+  --backend shared --store <store>` choose the store. Space is counted
+  for each one.
+- A node that loses one store kills the machines that keep a disk on it,
+  and no others. Recovery, moves and balancing go only to nodes that have
+  every store the machine keeps a disk on.
+- A store is removed (`caimanos store remove`) only when nothing is kept
+  on it.
+- Not in the console yet. Stores on iSCSI and Fibre Channel are not here
+  yet.
+
 ### Import in the console stops pretending
 
 - The console's Import page imports a qcow2 or raw disk that is already in
