@@ -353,7 +353,13 @@ What follows is on `main` and in no ISO yet.
   backend of each of its volumes is asked whether that node may still
   be writing to it. For shared volumes the answer is the store's beat,
   as for the disk the machine starts from.
-- Not yet: volumes in Havana.
+- In Havana, Storage is a page of its own: what each place (the shared
+  store and each node) has promised and has left, and the volumes, which
+  can be made, attached to a stopped machine, detached and deleted. A
+  machine's detail lists its disks, each with whether it is deleted with
+  the machine or kept, and gives it a new disk or a free volume, detaches
+  and deletes them. The question to delete a machine names the volumes
+  that stay. What the node refuses is shown in its own words.
 
 ### Where machines go
 

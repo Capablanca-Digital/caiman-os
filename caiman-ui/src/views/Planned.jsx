@@ -8,14 +8,8 @@ export const PLANNED = {
   snapshots: {
     name: 'Snapshots',
     what: 'Keep a point-in-time copy of a virtual machine disk and go back to it.',
-    today: 'Not available. A virtual machine has one disk, a plain file on its node or on the store the nodes share.',
+    today: 'Not available. A disk or a volume is a plain file on a node or on the store the nodes share, or a whole block device.',
     when: 'Phase 1, with thin-provisioned local storage.',
-  },
-  storage: {
-    name: 'Storage',
-    what: 'Disks replicated across the nodes themselves, with no separate storage server, and thin volumes on a node.',
-    today: 'A disk is a file: on its node, or on a store every node mounts over NFS. On that store a machine can move while it runs and start again elsewhere if its node fails, and images are kept there for every node.',
-    when: 'Next on the roadmap, starting with its design.',
   },
   network: {
     name: 'Networking',
