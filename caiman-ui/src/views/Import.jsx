@@ -1,46 +1,58 @@
 import { useState } from 'react'
-import { C, Card, Btn, SectionHeader, Scroller, Badge } from '../components/UI.jsx'
+import { C, alpha, Card, Btn, Scroller, Badge } from '../components/UI.jsx'
 import { getActiveCluster } from '../components/clusters/ClusterStore.js'
 
 // ── Sources ───────────────────────────────────────────────────────────────
 const SOURCES = [
-  { id: 'proxmox',    label: 'Proxmox VE',        icon: '🔷', desc: 'Import via Proxmox API',            auth: 'api'  },
-  { id: 'vsphere',    label: 'VMware vSphere',     icon: '🟢', desc: 'Import via vCenter REST API',       auth: 'api'  },
-  { id: 'aws',        label: 'AWS EC2',            icon: '🟠', desc: 'Import via AWS credentials',        auth: 'aws'  },
-  { id: 'libvirt',    label: 'KVM / libvirt',      icon: '🐧', desc: 'Import from libvirt host',          auth: 'ssh'  },
-  { id: 'openstack',  label: 'OpenStack',          icon: '☁️',  desc: 'Import via OpenStack API',          auth: 'openstack' },
-  { id: 'oraclevm',   label: 'Oracle VM',          icon: '🔴', desc: 'Import via Oracle VM Manager API',  auth: 'api'  },
-  { id: 'olvm',       label: 'oVirt / OLVM',       icon: '🟣', desc: 'Import via oVirt REST API',         auth: 'api'  },
-  { id: 'nutanix',    label: 'Nutanix AHV',        icon: '🔵', desc: 'Import via Prism Central API',      auth: 'api'  },
-  { id: 'ovf',        label: 'OVF / OVA File',    icon: '📦', desc: 'Upload exported OVF/OVA',           auth: 'file' },
+  { id: 'proxmox',    label: 'Proxmox VE',        icon: 'PX', desc: 'Import via Proxmox API',            auth: 'api'  },
+  { id: 'vsphere',    label: 'VMware vSphere',     icon: 'VS', desc: 'Import via vCenter REST API',       auth: 'api'  },
+  { id: 'aws',        label: 'AWS EC2',            icon: 'EC', desc: 'Import via AWS credentials',        auth: 'aws'  },
+  { id: 'libvirt',    label: 'KVM / libvirt',      icon: 'KV', desc: 'Import from libvirt host',          auth: 'ssh'  },
+  { id: 'openstack',  label: 'OpenStack',          icon: 'OS',  desc: 'Import via OpenStack API',          auth: 'openstack' },
+  { id: 'oraclevm',   label: 'Oracle VM',          icon: 'OV', desc: 'Import via Oracle VM Manager API',  auth: 'api'  },
+  { id: 'olvm',       label: 'oVirt / OLVM',       icon: 'oV', desc: 'Import via oVirt REST API',         auth: 'api'  },
+  { id: 'nutanix',    label: 'Nutanix AHV',        icon: 'NX', desc: 'Import via Prism Central API',      auth: 'api'  },
+  { id: 'ovf',        label: 'OVF / OVA File',    icon: 'OF', desc: 'Upload exported OVF/OVA',           auth: 'file' },
 ]
 
-const STATUS_COLOR = { pending:'var(--faint)', discovering:'#ffb800', ready:'var(--green)', importing:'#00d4ff', done:'var(--green)', error:'#ff4466' }
+const STATUS_COLOR = { pending:'var(--faint)', discovering:'var(--amber)', ready:'var(--green)', importing:'var(--blue)', done:'var(--green)', error:'var(--red)' }
+const STATUS_WORD = { pending:'Waiting', discovering:'Looking', ready:'Ready', importing:'Importing', done:'Done', error:'Failed' }
+const CHOSEN = 'color-mix(in srgb, var(--green) 7%, var(--panel))'
+
+// The source's initials on a quiet tile, where a picture of its logo would go.
+function Mark({ children, size = 36 }) {
+  return (
+    <span aria-hidden="true" style={{ width:size, height:size, flex:'none', borderRadius:8, display:'grid', placeItems:'center',
+      background:'var(--panel2)', border:`1px solid ${C.brd}`, color:C.dim, fontSize:size > 30 ? 12 : 11, fontWeight:700, letterSpacing:'0.02em' }}>{children}</span>
+  )
+}
 
 // ── Step components ───────────────────────────────────────────────────────
 function StepSource({ onNext }) {
   const [selected, setSelected] = useState(null)
   return (
     <div>
-      <div style={{ fontSize:13, color:C.dim, marginBottom:20 }}>Select the platform you want to migrate from</div>
-      <div style={{ display:'flex', flexDirection:'column', gap:8, marginBottom:24 }}>
+      <div style={{ fontSize:13, color:C.dim, marginBottom:16 }}>Select the platform you want to migrate from</div>
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(260px, 1fr))', gap:10, marginBottom:24 }}>
         {SOURCES.map(s => (
           <button key={s.id} onClick={() => setSelected(s.id)}
-            style={{ display:'flex', alignItems:'center', gap:14, padding:'14px 16px',
-              background: selected === s.id ? '#22c55e0a' : C.bg2,
+            aria-pressed={selected === s.id}
+            style={{ display:'flex', alignItems:'center', gap:12, padding:'12px 14px', font:'inherit',
+              background: selected === s.id ? CHOSEN : C.bg2,
               border: `1px solid ${selected === s.id ? 'var(--green)' : C.brd}`,
-              borderRadius:6, cursor:'pointer', textAlign:'left', transition:'all 0.15s' }}>
-            <span style={{ fontSize:24 }}>{s.icon}</span>
+              boxShadow: selected === s.id ? 'inset 0 0 0 1px var(--green)' : 'none',
+              borderRadius:10, cursor:'pointer', textAlign:'left' }}>
+            <Mark>{s.icon}</Mark>
             <div style={{ flex:1 }}>
               <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{s.label}</div>
-              <div style={{ fontSize:11, color:C.dim, marginTop:2 }}>{s.desc}</div>
+              <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>{s.desc}</div>
             </div>
-            {selected === s.id && <span style={{ color:'var(--green)', fontSize:16 }}>✓</span>}
+            {selected === s.id && <span style={{ color:'var(--green)', fontSize:14, fontWeight:700 }}>✓</span>}
           </button>
         ))}
       </div>
       <Btn primary onClick={() => selected && onNext(SOURCES.find(s => s.id === selected))} disabled={!selected}>
-        Continue →
+        Continue
       </Btn>
     </div>
   )
@@ -50,10 +62,10 @@ function StepCredentials({ source, onNext, onBack }) {
   const [form, setForm] = useState({ host:'', user:'', pass:'', port:'', region:'', key:'', secret:'', file:null })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
-  const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--bg)',
-    border:`1px solid ${C.brd}`, color:C.txt, padding:'9px 11px',
-    fontSize:13, outline:'none', fontFamily:'Inter, system-ui, sans-serif', borderRadius:4 }
-  const labelStyle = { fontSize:10, color:C.dim, letterSpacing:'0.08em', textTransform:'uppercase', marginBottom:6, display:'block' }
+  const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--panel)',
+    border:`1px solid ${C.brd2}`, color:C.txt, height:36, padding:'0 12px',
+    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius:8 }
+  const labelStyle = { fontSize:13, fontWeight:500, color:C.txt, marginBottom:6, display:'block' }
 
   const renderFields = () => {
     if (source.auth === 'api') return (
@@ -143,9 +155,10 @@ function StepCredentials({ source, onNext, onBack }) {
     if (source.auth === 'file') return (
       <div style={{ marginBottom:14 }}>
         <label style={labelStyle}>OVF / OVA File</label>
-        <div style={{ border:`2px dashed ${C.brd}`, borderRadius:6, padding:'32px 24px', textAlign:'center', cursor:'pointer' }}
+        <div style={{ border:`1px dashed ${C.brd2}`, borderRadius:10, padding:'28px 24px', textAlign:'center', cursor:'pointer', background:'var(--panel2)',
+          display:'flex', flexDirection:'column', alignItems:'center', gap:10 }}
           onClick={() => document.getElementById('ovf-input').click()}>
-          <div style={{ fontSize:32, marginBottom:8 }}>📦</div>
+          <Mark>OF</Mark>
           <div style={{ fontSize:13, color:C.dim }}>{form.file ? form.file.name : 'Click to select OVF / OVA file'}</div>
           <input id="ovf-input" type="file" accept=".ovf,.ova,.vmdk" style={{ display:'none' }}
             onChange={e => set('file', e.target.files[0])} />
@@ -161,14 +174,14 @@ function StepCredentials({ source, onNext, onBack }) {
   return (
     <div>
       <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:20 }}>
-        <span style={{ fontSize:20 }}>{source.icon}</span>
-        <div style={{ fontSize:14, fontWeight:600, color:C.txt }}>{source.label}</div>
+        <Mark size={30}>{source.icon}</Mark>
+        <div style={{ fontSize:15, fontWeight:700, color:C.txt }}>{source.label}</div>
       </div>
       {renderFields()}
       <div style={{ display:'flex', gap:10, marginTop:8 }}>
-        <Btn onClick={onBack}>← Back</Btn>
+        <Btn onClick={onBack}>Back</Btn>
         <Btn primary onClick={() => canContinue && onNext(form)} disabled={!canContinue}>
-          Discover VMs →
+          Discover VMs
         </Btn>
       </div>
     </div>
@@ -231,8 +244,7 @@ function StepDiscover({ source, creds, onNext, onBack }) {
 
       {status === 'loading' && (
         <div style={{ textAlign:'center', padding:'48px 0' }}>
-          <div style={{ fontSize:24, marginBottom:12, animation:'pulse 1s infinite' }}>🔍</div>
-          <div style={{ fontSize:12, color:C.dim, fontFamily:'Inter, system-ui, sans-serif' }}>
+          <div style={{ fontSize:13, color:C.dim, animation:'pulse 1.4s infinite' }}>
             Scanning {source.label}...
           </div>
         </div>
@@ -241,41 +253,41 @@ function StepDiscover({ source, creds, onNext, onBack }) {
       {status === 'done' && (
         <>
           <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:12 }}>
-            <div style={{ fontSize:12, color:C.dim }}>{vms.length} VMs found</div>
+            <div style={{ fontSize:13, color:C.dim }}>{vms.length} VMs found</div>
             <Btn small onClick={toggleAll}>
               {selected.size === vms.length ? 'Deselect All' : 'Select All'}
             </Btn>
           </div>
-          <div style={{ display:'flex', flexDirection:'column', gap:4, marginBottom:20, maxHeight:320, overflowY:'auto' }}>
+          <div style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:20, maxHeight:360, overflowY:'auto' }}>
             {vms.map(vm => (
               <div key={vm.id} onClick={() => toggle(vm.id)}
                 style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
-                  background: selected.has(vm.id) ? '#22c55e0a' : C.bg2,
+                  background: selected.has(vm.id) ? CHOSEN : C.bg2,
                   border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd}`,
-                  borderRadius:4, cursor:'pointer', transition:'all 0.15s' }}>
-                <div style={{ width:16, height:16, borderRadius:3,
-                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd}`,
+                  borderRadius:10, cursor:'pointer' }}>
+                <div style={{ width:16, height:16, borderRadius:4,
+                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd2}`,
                   background: selected.has(vm.id) ? 'var(--green)' : 'transparent',
                   display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
-                  {selected.has(vm.id) && <span style={{ color:'#000', fontSize:10, fontWeight:700 }}>✓</span>}
+                  {selected.has(vm.id) && <span style={{ color:'var(--on-green)', fontSize:10, fontWeight:700 }}>✓</span>}
                 </div>
                 <div style={{ flex:1 }}>
-                  <div style={{ fontSize:12, color:C.txt, fontWeight:600 }}>{vm.name}</div>
-                  <div style={{ fontSize:10, color:C.dim, marginTop:2 }}>
+                  <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{vm.name}</div>
+                  <div style={{ fontSize:12, color:C.muted, marginTop:2, fontVariantNumeric:'tabular-nums' }}>
                     {vm.cpus}vCPU · {vm.mem_mib >= 1024 ? `${vm.mem_mib/1024}GiB` : `${vm.mem_mib}MiB`} RAM · {vm.disk_gb}GB disk · {vm.os}
                   </div>
                 </div>
                 <Badge color={vm.status === 'running' ? C.g : C.dim}>
-                  {vm.status.toUpperCase()}
+                  {vm.status === 'running' ? 'Running' : 'Stopped'}
                 </Badge>
               </div>
             ))}
           </div>
-          {error && <div style={{ color:C.red, fontSize:11, marginBottom:12 }}>{error}</div>}
+          {error && <div role="alert" style={{ color:C.red, fontSize:13, marginBottom:12 }}>{error}</div>}
           <div style={{ display:'flex', gap:10 }}>
-            <Btn onClick={onBack}>← Back</Btn>
+            <Btn onClick={onBack}>Back</Btn>
             <Btn primary onClick={() => selected.size > 0 && onNext(vms.filter(v => selected.has(v.id)))} disabled={selected.size === 0}>
-              Import {selected.size > 0 ? `${selected.size} VM${selected.size > 1 ? 's' : ''}` : ''} →
+              Import {selected.size > 0 ? `${selected.size} VM${selected.size > 1 ? 's' : ''}` : ''}
             </Btn>
           </div>
         </>
@@ -335,33 +347,30 @@ function StepImport({ source, vms, onDone }) {
   return (
     <div>
       <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:16 }}>
-        <div style={{ fontSize:12, color:C.dim }}>{done}/{jobs.length} imported · {error} errors</div>
-        {all && <Badge color={error === 0 ? C.g : C.amb}>{error === 0 ? 'ALL DONE' : 'DONE WITH ERRORS'}</Badge>}
+        <div style={{ fontSize:13, color:C.dim, fontVariantNumeric:'tabular-nums' }}>{done}/{jobs.length} imported · {error} errors</div>
+        {all && <Badge color={error === 0 ? C.g : C.amb}>{error === 0 ? 'All done' : 'Done with errors'}</Badge>}
       </div>
 
       <div style={{ display:'flex', flexDirection:'column', gap:8, marginBottom:20 }}>
         {jobs.map(job => (
           <Card key={job.id} style={{ padding:'12px 14px' }}>
             <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:8 }}>
-              <div style={{ fontSize:12, color:C.txt, fontWeight:600 }}>{job.name}</div>
-              <span style={{ fontSize:10, color: STATUS_COLOR[job.status] || C.dim,
-                fontFamily:'Inter, system-ui, sans-serif', letterSpacing:'0.06em' }}>
-                {job.status.toUpperCase()}
-              </span>
+              <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{job.name}</div>
+              <Badge color={STATUS_COLOR[job.status] || C.dim}>{STATUS_WORD[job.status] || job.status}</Badge>
             </div>
-            <div style={{ height:3, background:C.brd, borderRadius:2, marginBottom:6 }}>
-              <div style={{ height:'100%', borderRadius:2, transition:'width 0.3s ease',
+            <div style={{ height:6, background:C.brd, borderRadius:3, marginBottom:6, overflow:'hidden' }}>
+              <div style={{ height:'100%', borderRadius:3, transition:'width 0.3s ease',
                 width:`${job.progress}%`,
-                background: job.status === 'error' ? C.red : job.status === 'done' ? C.g : '#00d4ff' }} />
+                background: job.status === 'error' ? C.red : job.status === 'done' ? C.g : C.blu }} />
             </div>
-            <div style={{ fontSize:10, color:C.dim, fontFamily:'Inter, system-ui, sans-serif' }}>{job.message}</div>
+            <div style={{ fontSize:12, color:C.muted }}>{job.message}</div>
           </Card>
         ))}
       </div>
 
       {all && (
         <Btn primary onClick={onDone}>
-          {error === 0 ? '✓ View imported VMs' : 'Close'}
+          {error === 0 ? 'View imported VMs' : 'Close'}
         </Btn>
       )}
     </div>
@@ -381,38 +390,31 @@ export default function Import() {
 
   return (
     <Scroller>
-      {/* Header */}
-      <div style={{ marginBottom:24 }}>
-        <div style={{ fontFamily:'Inter, system-ui, sans-serif', fontWeight:800, fontSize:20, color:C.txt, marginBottom:4 }}>
-          Import & Migrate
-        </div>
-        <div style={{ fontSize:12, color:C.dim }}>
-          Migrate VMs from VMware, Proxmox, AWS or KVM to Caimanos
-        </div>
-      </div>
+      <h1>Import</h1>
+      <p style={{ margin:'0 0 18px', color:C.dim }}>Migrate VMs from VMware, Proxmox, AWS or KVM to Caimanos</p>
 
       {/* Steps indicator */}
-      <div style={{ display:'flex', alignItems:'center', gap:0, marginBottom:28 }}>
+      <ol style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:'8px 0', listStyle:'none', margin:'0 0 18px', padding:0 }}>
         {STEPS.map((s, i) => (
-          <div key={s} style={{ display:'flex', alignItems:'center' }}>
-            <div style={{ display:'flex', alignItems:'center', gap:7 }}>
-              <div style={{ width:24, height:24, borderRadius:'50%', display:'flex', alignItems:'center', justifyContent:'center', fontSize:11, fontWeight:700,
-                background: i < step ? C.g : i === step ? '#00d4ff' : C.bg3,
-                color: i <= step ? '#000' : C.dim,
-                border: `1px solid ${i < step ? C.g : i === step ? '#00d4ff' : C.brd}` }}>
+          <li key={s} aria-current={i === step ? 'step' : undefined} style={{ display:'flex', alignItems:'center' }}>
+            <span style={{ display:'flex', alignItems:'center', gap:8 }}>
+              <span style={{ width:24, height:24, borderRadius:'50%', display:'grid', placeItems:'center', fontSize:12, fontWeight:700, fontVariantNumeric:'tabular-nums',
+                background: i < step ? alpha(C.g, 13) : i === step ? C.g2 : 'var(--panel)',
+                color: i < step ? C.g : i === step ? 'var(--on-green)' : C.muted,
+                border: `1px solid ${i < step ? 'transparent' : i === step ? C.g2 : C.brd2}` }}>
                 {i < step ? '✓' : i + 1}
-              </div>
-              <span style={{ fontSize:11, color: i === step ? C.txt : C.dim }}>{s}</span>
-            </div>
+              </span>
+              <span style={{ fontSize:13, fontWeight: i === step ? 600 : 400, color: i === step ? C.txt : C.dim }}>{s}</span>
+            </span>
             {i < STEPS.length - 1 && (
-              <div style={{ width:32, height:1, background: i < step ? C.g : C.brd, margin:'0 10px' }} />
+              <span aria-hidden="true" style={{ width:32, height:1, background: i < step ? C.g : C.brd2, margin:'0 12px' }} />
             )}
-          </div>
+          </li>
         ))}
-      </div>
+      </ol>
 
       {/* Step content */}
-      <Card style={{ padding:24 }}>
+      <Card style={{ padding:22, maxWidth:920 }}>
         {step === 0 && (
           <StepSource onNext={src => { setSource(src); setStep(1) }} />
         )}

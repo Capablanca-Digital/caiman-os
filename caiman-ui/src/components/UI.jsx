@@ -12,12 +12,14 @@ export const C = {
 export const alpha = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`
 
 export function Card({ children, style = {} }) {
-  return <div style={{ background: C.bg2, border: `1px solid ${C.brd}`, padding: '14px', ...style }}>{children}</div>
+  return <div style={{ background: C.bg2, border: `1px solid ${C.brd}`, borderRadius: 12, padding: '14px', ...style }}>{children}</div>
 }
 
 export function Badge({ children, color = C.g, style = {} }) {
   return (
-    <span style={{ fontSize: 9, padding: '2px 6px', background: alpha(color, 12), color, border: `1px solid ${alpha(color, 30)}`, letterSpacing: '0.08em', ...style }}>
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, height: 22, fontSize: 12, fontWeight: 600, padding: '0 9px', borderRadius: 11,
+      background: alpha(color, 13), color, whiteSpace: 'nowrap', ...style }}>
+      <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />
       {children}
     </span>
   )
@@ -39,16 +41,15 @@ export function Bar({ pct, color }) {
 }
 
 export function Btn({ children, onClick, primary, danger, small, disabled, style = {} }) {
-  const bg = primary ? C.g2 : 'transparent'
-  const color = primary ? '#fff' : danger ? C.red : C.dim
-  const border = primary ? C.g2 : danger ? alpha(C.red, 35) : C.brd
+  const bg = primary ? C.g2 : 'var(--panel)'
+  const color = primary ? 'var(--on-green)' : danger ? C.red : C.txt
+  const border = primary ? C.g2 : danger ? alpha(C.red, 45) : C.brd2
   return (
     <button onClick={onClick} disabled={disabled} style={{
-      background: bg, color, border: `1px solid ${border}`,
-      padding: small ? '3px 8px' : '6px 14px',
-      fontFamily: 'Inter, system-ui, sans-serif', fontSize: small ? 10 : 11,
-      letterSpacing: '0.06em', cursor: disabled ? 'not-allowed' : 'pointer',
-      opacity: disabled ? 0.5 : 1, transition: 'all 0.15s',
+      background: bg, color, border: `1px solid ${border}`, borderRadius: 8,
+      height: small ? 28 : 34, padding: small ? '0 10px' : '0 14px',
+      fontFamily: 'Inter, system-ui, sans-serif', fontSize: small ? 12 : 13, fontWeight: 600,
+      cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1, whiteSpace: 'nowrap',
       ...style
     }}>{children}</button>
   )
@@ -74,7 +75,7 @@ export function MetricCard({ label, value, sub, color = C.g }) {
 }
 
 export function Scroller({ children, style = {} }) {
-  return <div style={{ flex: 1, overflowY: 'auto', padding: 16, ...style }}>{children}</div>
+  return <div style={{ height: '100%', overflowY: 'auto', padding: '22px 28px 32px', boxSizing: 'border-box', fontSize: 13, lineHeight: 1.45, ...style }}>{children}</div>
 }
 
 export function Table({ headers, rows, style = {} }) {
