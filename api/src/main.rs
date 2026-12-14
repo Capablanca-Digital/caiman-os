@@ -35,6 +35,7 @@ mod demo;
 mod disks;
 mod volumes;
 mod space;
+mod san;
 mod stores;
 mod events;
 mod images;
@@ -1253,6 +1254,8 @@ async fn main() {
         // How this node's disk stands, for the other nodes to show.
         tokio::spawn(space::run());
         tokio::spawn(stores::run());
+        // What this node sees of a SAN, and its sessions to the cluster's targets.
+        tokio::spawn(san::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};
@@ -1299,6 +1302,11 @@ async fn main() {
             .route("/api/cluster/storage",            get(stores::status))
             .route("/api/stores",                     get(stores::list).post(stores::add))
             .route("/api/stores/:id",                 delete(stores::remove))
+            .route("/api/san/nodes",                  get(san::nodes))
+            .route("/api/san/luns",                   get(san::all_luns))
+            .route("/api/san/targets",                get(san::list_targets).post(san::add_target))
+            .route("/api/san/targets/:id",            delete(san::remove_target))
+            .route("/api/san/rescan",                 post(san::rescan_all))
             .route("/api/events",                     get(events::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))

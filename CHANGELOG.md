@@ -9,6 +9,28 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The cluster sees a SAN and logs in to iSCSI targets
+
+- `caimanos san nodes` shows what each node is to a SAN: its iSCSI
+  initiator name and the WWPNs of its Fibre Channel ports, to give to the
+  array, and its sessions. `caimanos san luns` shows every LUN any node
+  sees, by its WWID, with the paths each node has to it and whether every
+  node sees it (`GET /api/san/nodes`, `/api/san/luns`).
+- `caimanos san target add --name N --portal ADDRESS[:PORT]` (once for
+  each portal) enters an iSCSI target for the cluster. Every node logs in
+  to it by itself, again after each restart, and says so
+  (`caimanos san target list`). CHAP: `--chap-user U --chap-secret-file
+  FILE`; the secret is kept in the cluster's record and no answer of the
+  API carries it. `san target remove` only when nothing of it is in use.
+- A node that has no `/etc/multipath.conf` is given a small one
+  (names by WWID, a LUN that lost every path fails after a minute) and
+  multipath is started. A file that is already there is never touched.
+- `caimanos san rescan` has every node look again for LUNs.
+- The installer adds `multipath-tools`, `sg3-utils` and `lvm2`.
+- Nothing writes to a LUN yet: stores on LUNs come next. Fibre Channel is
+  read the same way and has not been tried on real hardware. Not in the
+  console yet.
+
 ### Several stores, and Caimanos mounts the NFS ones
 
 - A cluster can have several stores. `caimanos store add nfs --name N
@@ -31,8 +53,8 @@ What follows is on `main` and in no ISO yet.
 - A machine given to a node that cannot start it says why in the events.
 - A store is removed (`caimanos store remove`) only when nothing is kept
   on it.
-- Not in the console yet. Stores on iSCSI and Fibre Channel are not here
-  yet.
+- Not in the console yet. Stores on iSCSI and Fibre Channel LUNs are not
+  here yet.
 
 ### Import in the console stops pretending
 
