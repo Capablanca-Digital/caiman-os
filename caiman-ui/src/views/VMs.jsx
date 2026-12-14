@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import VmDisks from './VmDisks.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -50,7 +51,6 @@ const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(
 
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
 const fmtDate = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—'
-const sizeOf = (bytes) => bytes ? `${(bytes / 2 ** 30).toFixed(bytes % 2 ** 30 ? 1 : 0)} GiB` : 'size unknown'
 // A move as the API makes it when nothing else is asked.
 const HOW = { way: 'live', downtimeMs: '', allowStop: false, noCompress: false, verify: false }
 const bootOf = (vm) => vm.firmware ? 'Own disk (UEFI)' : 'Caimanos kernel'
@@ -357,15 +357,11 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   const [typed, setTyped] = useState('')
 
   useEffect(() => { setTab('details'); setAsking(null); setLines([]) }, [vm.id])
-  // Its disks beyond the first, asked of its node. A machine made before
-  // there could be more than one answers with one, or not at all.
-  const [disks, setDisks] = useState([])
-  useEffect(() => {
-    let mine = true
-    setDisks([])
-    clusterFetch(`/api/vms/${vm.id}/disks`).then(d => { if (mine && Array.isArray(d)) setDisks(d) })
-    return () => { mine = false }
-  }, [vm.id, vm.status])
+  // Its volumes, as its list of disks found them: the ones made apart stay
+  // when the machine is deleted, and the question to delete it says so.
+  const [volumes, setVolumes] = useState([])
+  useEffect(() => { setVolumes([]) }, [vm.id])
+  const kept = volumes.filter(v => !v.withMachine)
 
   useEffect(() => {
     if (tab !== 'console') return
@@ -462,7 +458,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ['Change', [
       { label: 'Edit', hint: 'Name, processors, memory, network card and disk bus', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
       { label: 'Change where it may be', hint: 'Nodes it is kept on, machines it is kept apart from', off: members.length < 2 && 'This node is in no cluster', run: () => ask('rules') },
-      { label: 'Delete', hint: 'The machine and its disk', danger: true, run: () => ask('delete') },
+      { label: 'Delete', hint: 'The machine and the disks made with it', danger: true, run: () => ask('delete') },
     ]],
   ]
 
@@ -477,15 +473,6 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ...(vm.apart ? [['Kept apart from', `the other machines of the group ${vm.apart}`]] : []),
     ['Boot', bootOf(vm)],
     vm.firmware ? ['Disk', vm.diskBus === 'nvme' ? 'NVMe' : 'virtio'] : ['Kernel', (vm.kernel || '—').split('/').pop()],
-    ...(disks.length > 1 ? [['Disks', (
-      <ul className="vm-disks">
-        {disks.map(d => (
-          <li key={d.id}>
-            <b>{d.boot ? 'boot' : d.id}</b> {sizeOf(d.bytes)}{d.kind === 'device' ? `, device ${d.path}` : ''}{d.cache === 'direct' ? ', past the node\u2019s cache' : ''}
-          </li>
-        ))}
-      </ul>
-    )]] : []),
     ['Network card', vm.netModel === 'e1000' ? 'Intel e1000' : 'virtio'],
     ['Network', vm.network ? `${vm.network}${vm.vlan ? `, VLAN ${vm.vlan}` : ''}` : 'Its node\u2019s own, behind NAT'],
     ['Created', fmtDate(vm.createdAt)],
@@ -518,6 +505,9 @@ function Detail({ vm, admin, members, onAction, onClose }) {
       ) : asking === 'delete' ? (
         <div className="vm-confirm" role="alert">
           <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
+          <p className="vm-note">{kept.length === 0
+            ? 'Its disks are deleted with it.'
+            : `Its disks are deleted with it, except ${kept.length === 1 ? 'the volume' : 'the volumes'} ${kept.map(v => v.name).join(', ')}, made apart: ${kept.length === 1 ? 'it is' : 'they are'} detached and kept in Storage.`}</p>
           <div>
             <button className="vm-btn danger solid" onClick={() => run('delete')} disabled={busy}>Delete</button>
             <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Keep it</button>
@@ -694,6 +684,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           <dl>
             {facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           </dl>
+          <VmDisks vm={vm} admin={admin} onVolumes={setVolumes} />
           <History vmId={vm.id} />
         </div>
       ) : (
@@ -1028,7 +1019,6 @@ const CSS = `
 .vm-body dl > div { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); }
 .vm-body dt { color: var(--dim); white-space: nowrap; }
 .vm-body dd { font-weight: 500; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.vm-disks { list-style: none; margin: 0; padding: 0; } .vm-disks li + li { margin-top: 2px; } .vm-disks b { font-weight: 700; }
 .vm-console { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .vm-console pre { flex: 1; overflow: auto; padding: 14px 16px; background: #020604; color: var(--green);
   font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
