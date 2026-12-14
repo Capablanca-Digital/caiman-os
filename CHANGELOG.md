@@ -23,6 +23,12 @@ What follows is on `main` and in no ISO yet.
 - A node that loses one store kills the machines that keep a disk on it,
   and no others. Recovery, moves and balancing go only to nodes that have
   every store the machine keeps a disk on.
+- A machine killed because its node lost the store it starts from is
+  taken by another node that reaches that store, as if its node were lost:
+  after the same wait, and only by a node that has every store the machine
+  keeps a disk on. The node that lost the store keeps its other machines.
+  If no node can take it, its own node starts it again once it has had the
+  store back for a while. It used to stay switched off.
 - A store is removed (`caimanos store remove`) only when nothing is kept
   on it.
 - Not in the console yet. Stores on iSCSI and Fibre Channel are not here
