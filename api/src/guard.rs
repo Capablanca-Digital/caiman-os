@@ -162,50 +162,112 @@ impl Watch {
     }
 }
 
-fn watch() -> &'static Mutex<Watch> {
-    static WATCH: std::sync::OnceLock<Mutex<Watch>> = std::sync::OnceLock::new();
-    WATCH.get_or_init(Default::default)
+/// What this node knows of one store: what it has seen of the others'
+/// beats there, when it last wrote its own, and what is still on its way.
+#[derive(Default)]
+struct AtStore {
+    watch: Watch,
+    /// When this node last wrote its own beat there.
+    last_written: Option<Instant>,
+    /// When this node first had a beat to write there.
+    trying_since: Option<Instant>,
+    /// One write of this node's beat at a time, and one look at each other
+    /// node's: on a store that stopped answering they do not return, and
+    /// must not pile up. Each is on its own, so that a look that waits on
+    /// a dead node holds up neither this node's beat nor the look at the
+    /// others.
+    writing: bool,
+    looking_at: std::collections::HashSet<u64>,
 }
 
-/// When this node last wrote its own beat.
-static LAST_WRITTEN: Mutex<Option<Instant>> = Mutex::new(None);
-/// One write of this node's beat at a time, and one look at each other
-/// node's: on a store that stopped answering they do not return, and must
-/// not pile up. Each is on its own, so that a look that waits on a dead
-/// node holds up neither this node's beat nor the look at the others.
-static AT_THE_STORE: AtomicBool = AtomicBool::new(false);
-static LOOKING_AT: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
-
-/// For how long this node has seen `id` write nothing to the store.
-pub fn silent_on_the_store(id: u64) -> Option<Duration> {
-    watch().lock().unwrap().still_for(id, Instant::now())
+/// Every store this node writes its beat to, by its id. Each is guarded
+/// on its own: a node that loses one store has lost that one.
+fn at_stores() -> &'static Mutex<std::collections::BTreeMap<String, AtStore>> {
+    static AT: std::sync::OnceLock<Mutex<std::collections::BTreeMap<String, AtStore>>> = std::sync::OnceLock::new();
+    AT.get_or_init(Default::default)
 }
 
-/// Whether this node is itself reaching the store right now. What it sees
-/// of the others means something only then: a node that cannot reach the
-/// store sees every beat stand still.
-pub fn i_reach_the_store() -> bool {
-    LAST_WRITTEN.lock().unwrap().is_some_and(|at| at.elapsed() < crate::timing::now().beat * 2 + Duration::from_secs(2))
+fn at<R>(store: &str, with: impl FnOnce(&mut AtStore) -> R) -> R {
+    with(at_stores().lock().unwrap().entry(store.to_string()).or_default())
 }
 
-/// Whether `id` was seen writing to the store just now.
-pub fn writing_to_the_store(id: u64) -> bool {
-    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still < crate::timing::now().beat * 3)
+/// What is known of `store`, without beginning to keep anything of a
+/// store that is only asked about.
+fn seen_at<R>(store: &str, with: impl FnOnce(&AtStore) -> R) -> Option<R> {
+    at_stores().lock().unwrap().get(store).map(with)
+}
+
+fn reached(at: &AtStore, now: Instant) -> bool {
+    at.last_written.is_some_and(|written| now.duration_since(written) < crate::timing::now().beat * 2 + Duration::from_secs(2))
+}
+
+/// For how long this node has seen `id` write nothing to `store`.
+pub fn silent_on(store: &str, id: u64) -> Option<Duration> {
+    seen_at(store, |at| at.watch.still_for(id, Instant::now())).flatten()
+}
+
+/// Whether this node is itself reaching `store` right now. What it sees
+/// of the others there means something only then: a node that cannot
+/// reach a store sees every beat on it stand still.
+pub fn i_reach(store: &str) -> bool {
+    seen_at(store, |at| reached(at, Instant::now())).unwrap_or(false)
+}
+
+/// Whether `id` was seen writing to `store` just now.
+pub fn writing_to(store: &str, id: u64) -> bool {
+    i_reach(store) && silent_on(store, id).is_some_and(|still| still < crate::timing::now().beat * 3)
 }
 
 /// Whether this node has seen for itself that `id` is no longer writing to
-/// the store, for long enough that its machines can be taken.
+/// `store`, for long enough that its machines there can be taken.
+pub fn gone_from(store: &str, id: u64) -> bool {
+    i_reach(store) && silent_on(store, id).is_some_and(|still| still >= crate::timing::now().take_after)
+}
+
+/// The stores this node is reaching right now.
+fn stores_i_reach() -> Vec<String> {
+    let now = Instant::now();
+    at_stores().lock().unwrap().iter().filter(|(_, at)| reached(at, now)).map(|(id, _)| id.clone()).collect()
+}
+
+/// For how long this node has seen `id` write nothing to any store: the
+/// shortest of what it saw on each store it reaches.
+pub fn silent_on_the_store(id: u64) -> Option<Duration> {
+    stores_i_reach().iter().filter_map(|store| silent_on(store, id)).min()
+}
+
+/// Whether this node is reaching any store of the cluster.
+pub fn i_reach_the_store() -> bool {
+    !stores_i_reach().is_empty()
+}
+
+/// Whether `id` was seen writing just now to some store: it is alive and
+/// has storage, whatever the cluster's network says.
+pub fn writing_to_the_store(id: u64) -> bool {
+    stores_i_reach().iter().any(|store| writing_to(store, id))
+}
+
+/// Whether this node has seen `id` gone from every store it reaches
+/// itself, and reaches at least one. A node that still writes to any of
+/// them is not gone.
 pub fn gone_from_the_store(id: u64) -> bool {
-    i_reach_the_store() && silent_on_the_store(id).is_some_and(|still| still >= crate::timing::now().take_after)
+    let mine = stores_i_reach();
+    !mine.is_empty() && mine.iter().all(|store| gone_from(store, id))
+}
+
+/// Whether `id` was seen writing just now to every one of `stores`; of
+/// this node itself, whether it reaches them all.
+pub fn has_all(stores: &[String], id: u64, me: u64) -> bool {
+    stores.iter().all(|store| if id == me { i_reach(store) } else { writing_to(store, id) })
 }
 
 /// `mark` is the store's mark as the cluster knows it. This node writes its
 /// beat only into a directory that holds that mark. Everything that touches
 /// the store happens here, off the loop: on a store that stopped answering
 /// these calls do not return, and the loop must go on counting.
-fn round_at_the_store(store: PathBuf, id: u64, addr: String, mark: Option<String>) {
+fn round_at_the_store(name: String, store: PathBuf, id: u64, addr: String, mark: Option<String>) {
     static BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if AT_THE_STORE.swap(true, Ordering::SeqCst) {
+    if at(&name, |at| std::mem::replace(&mut at.writing, true)) {
         return;
     }
     tokio::task::spawn_blocking(move || {
@@ -218,31 +280,34 @@ fn round_at_the_store(store: PathBuf, id: u64, addr: String, mark: Option<String
             match write_beat(&store, id, &addr, beat) {
                 Ok(()) => {
                     let now = Instant::now();
-                    *LAST_WRITTEN.lock().unwrap() = Some(now);
-                    watch().lock().unwrap().note(&HashMap::from([(id, beat)]), now);
+                    at(&name, |at| {
+                        at.last_written = Some(now);
+                        at.watch.note(&HashMap::from([(id, beat)]), now);
+                    });
                 }
-                Err(e) => warn!("guard: this node's beat could not be written to the store: {e}"),
+                Err(e) => warn!("guard: this node's beat could not be written to the store {name}: {e}"),
             }
         }
-        AT_THE_STORE.store(false, Ordering::SeqCst);
+        at(&name, |at| at.writing = false);
     });
 }
 
-/// Look at the beats of the other members, each on its own.
-fn look_at_the_others(store: &Path, others: Vec<u64>) {
-    watch().lock().unwrap().begin(Instant::now());
+/// Look at the beats of the other members on one store, each on its own.
+fn look_at_the_others(name: &str, store: &Path, others: Vec<u64>) {
+    at(name, |at| at.watch.begin(Instant::now()));
     for id in others {
-        if !LOOKING_AT.lock().unwrap().get_or_insert_with(Default::default).insert(id) {
+        if !at(name, |at| at.looking_at.insert(id)) {
             continue; // the last look at this one has not come back
         }
-        let store = store.to_path_buf();
+        let (name, store) = (name.to_string(), store.to_path_buf());
         tokio::task::spawn_blocking(move || {
-            if let Some(beat) = look_at_beat(&store, id) {
-                watch().lock().unwrap().note(&HashMap::from([(id, beat)]), Instant::now());
-            }
-            if let Some(looking) = LOOKING_AT.lock().unwrap().as_mut() {
-                looking.remove(&id);
-            }
+            let beat = look_at_beat(&store, id);
+            at(&name, |at| {
+                if let Some(beat) = beat {
+                    at.watch.note(&HashMap::from([(id, beat)]), Instant::now());
+                }
+                at.looking_at.remove(&id);
+            });
         });
     }
 }
@@ -421,20 +486,41 @@ pub async fn going_down() {
 
 /// What this node knows of a member, for whoever looks at the cluster.
 pub async fn about(cluster: &Cluster, id: u64) -> Value {
+    let mut stores = serde_json::Map::new();
+    for store in stores_i_reach() {
+        stores.insert(store.clone(), json!({ "silentSecs": silent_on(&store, id).map(|d| d.as_secs()), "gone": gone_from(&store, id) }));
+    }
     json!({
         "storeSilentSecs": silent_on_the_store(id).map(|d| d.as_secs()),
         "goneFromStore": gone_from_the_store(id),
+        "stores": stores,
         "maintenance": in_maintenance(cluster, id).await,
     })
+}
+
+/// What a person calls a store, in a sentence.
+fn called(store: &str, names: &std::collections::BTreeMap<String, String>) -> String {
+    match names.get(store) {
+        _ if store == crate::stores::DEFAULT => "the shared store".to_string(),
+        Some(name) => format!("the store {name}"),
+        None => format!("the store {store}"),
+    }
+}
+
+/// Which of the stores that machines run from here must have their
+/// machines killed: those this node has not written its beat to for its
+/// own limit. `since`: for each store in use, how many machines use it and
+/// the time since this node last wrote its beat there.
+fn stores_to_kill(since: &std::collections::BTreeMap<String, (usize, Duration)>, own_limit: Duration) -> Vec<String> {
+    since.iter().filter(|(_, (running, since_beat))| verdict(*running, *since_beat, own_limit) == Verdict::Kill).map(|(store, _)| store.clone()).collect()
 }
 
 // ---- the round ---------------------------------------------------------------------------
 
 /// Runs for the life of the API.
 pub async fn run() {
-    let mut trying_since: Option<Instant> = None;
     let mut back = false;
-    let mut said_kill = false;
+    let mut said_kill: std::collections::BTreeSet<String> = Default::default();
     loop {
         tokio::time::sleep(crate::timing::now().beat).await;
         let Some(cluster) = crate::cluster::current().await else {
@@ -453,59 +539,85 @@ pub async fn run() {
         }
 
         let running = shared_machines_running();
-        // Only a cluster that has a store has anything to guard.
-        let mark = cluster.get("store/shared").await.and_then(|m| m.as_str().map(str::to_string));
-        if mark.is_some() || !running.is_empty() {
+        // Every store of the cluster is guarded on its own. A machine
+        // needs every store it keeps a disk on; one whose stores cannot be
+        // told from its disks is taken to be on the hand-mounted one.
+        let marks = crate::stores::marks(&cluster).await;
+        let uses: Vec<Vec<String>> = running
+            .iter()
+            .map(|vm| match crate::stores::used_by_state(vm) {
+                used if used.is_empty() => vec![crate::stores::DEFAULT.to_string()],
+                used => used,
+            })
+            .collect();
+        let mut tended: std::collections::BTreeSet<String> = marks.keys().cloned().collect();
+        tended.extend(uses.iter().flatten().cloned());
+        let me = cluster.id();
+        let others: Vec<u64> = cluster.status().members.iter().map(|m| m.id).filter(|id| *id != me).collect();
+        for store in &tended {
             // The limit counts from the first time this node had a beat to
-            // write, not from when its API started: a node that ran for an
-            // hour before its cluster got a store has not been failing to
-            // reach it for an hour.
-            trying_since.get_or_insert_with(Instant::now);
-            let store = crate::shared::dir();
-            let me = cluster.id();
-            look_at_the_others(&store, cluster.status().members.iter().map(|m| m.id).filter(|id| *id != me).collect());
-            round_at_the_store(store, me, cluster.addr().to_string(), mark);
+            // write there, not from when its API started: a node that ran
+            // for an hour before its cluster got a store has not been
+            // failing to reach it for an hour.
+            at(store, |at| {
+                at.trying_since.get_or_insert_with(Instant::now);
+            });
+            let dir = crate::stores::dir_of(store);
+            look_at_the_others(store, &dir, others.clone());
+            round_at_the_store(store.clone(), dir, me, cluster.addr().to_string(), marks.get(store).cloned());
         }
+        // A store that is no longer the cluster's, and that nothing here
+        // runs from, is no longer watched.
+        at_stores().lock().unwrap().retain(|store, _| tended.contains(store));
 
-        let since_beat = LAST_WRITTEN.lock().unwrap().or(trying_since).map(|at| at.elapsed()).unwrap_or_default();
-        match verdict(running.len(), since_beat, crate::timing::now().own_limit) {
-            Verdict::Idle => {
-                release_watchdog();
-                calm_a_watchdog_left_counting();
-                said_kill = false;
-            }
-            Verdict::Guarding => {
-                feed_watchdog();
-                said_kill = false;
-            }
-            Verdict::Kill => {
-                if !said_kill {
+        let mut since: std::collections::BTreeMap<String, (usize, Duration)> = Default::default();
+        for store in uses.iter().flatten() {
+            let since_beat = seen_at(store, |at| at.last_written.or(at.trying_since).map(|t| t.elapsed())).flatten().unwrap_or_default();
+            since.entry(store.clone()).or_insert((0, since_beat)).0 += 1;
+        }
+        let lost = stores_to_kill(&since, crate::timing::now().own_limit);
+        if running.is_empty() {
+            release_watchdog();
+            calm_a_watchdog_left_counting();
+            said_kill.clear();
+        } else if lost.is_empty() {
+            feed_watchdog();
+            said_kill.clear();
+        } else {
+            let names: std::collections::BTreeMap<String, String> = crate::stores::entered(&cluster).await.into_iter().map(|s| (s.id, s.name)).collect();
+            said_kill.retain(|store| lost.contains(store));
+            for store in &lost {
+                if said_kill.insert(store.clone()) {
+                    let (count, since_beat) = since[store];
                     error!(
-                        "guard: this node has not reached the shared store for {}s. Its {} machine(s) from the store are \
+                        "guard: this node has not reached {} for {}s. Its {count} machine(s) from it are \
                          being killed, so that another node can run them safely",
-                        since_beat.as_secs(),
-                        running.len()
+                        called(store, &names),
+                        since_beat.as_secs()
                     );
-                    said_kill = true;
                 }
-                for mut vm in running {
-                    if killed().lock().unwrap().insert(vm.id.clone()) {
-                        crate::events::note(
-                            crate::events::Level::Error,
-                            Some((&vm.id, &vm.name)),
-                            format!(
-                                "The node could not reach the shared store for {} s and killed this machine, so that another node can run it safely.",
-                                since_beat.as_secs()
-                            ),
-                        );
-                    }
-                    let _ = crate::vm::runner::kill_vm(&mut vm);
+            }
+            for (mut vm, used) in running.into_iter().zip(uses) {
+                // The first of its stores that is lost is the one named.
+                let Some(store) = used.iter().find(|store| lost.contains(store)) else { continue };
+                if killed().lock().unwrap().insert(vm.id.clone()) {
+                    crate::events::note(
+                        crate::events::Level::Error,
+                        Some((&vm.id, &vm.name)),
+                        format!(
+                            "The node could not reach {} for {} s and killed this machine, so that another node can run it safely.",
+                            called(store, &names),
+                            since[store].1.as_secs()
+                        ),
+                    );
                 }
-                // The watchdog is fed only once they are really gone; if
-                // they cannot be killed, the kernel takes the node down.
-                if shared_machines_running().is_empty() {
-                    feed_watchdog();
-                }
+                let _ = crate::vm::runner::kill_vm(&mut vm);
+            }
+            // The watchdog is fed only once they are really gone; if they
+            // cannot be killed, the kernel takes the node down.
+            let left = shared_machines_running().iter().any(|vm| crate::stores::used_by_state(vm).iter().any(|store| lost.contains(store)) || (crate::stores::used_by_state(vm).is_empty() && lost.iter().any(|s| s == crate::stores::DEFAULT)));
+            if !left {
+                feed_watchdog();
             }
         }
     }
@@ -557,6 +669,59 @@ mod tests {
         assert_eq!(watch.still_for(2, at(52)), Some(Duration::from_secs(2)));
         // A node with no beat at all: silent for as long as this one watched.
         assert_eq!(watch.still_for(3, at(60)), Some(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_node_that_loses_one_store_kills_only_what_runs_from_it() {
+        let limit = Duration::from_secs(20);
+        let secs = Duration::from_secs;
+        let since = std::collections::BTreeMap::from([
+            ("shared".to_string(), (2usize, secs(3))),
+            ("st-0000abcd".to_string(), (1usize, secs(25))),
+        ]);
+        assert_eq!(stores_to_kill(&since, limit), vec!["st-0000abcd".to_string()]);
+        // Both fresh: nothing dies. Both stale: both do.
+        let fresh = std::collections::BTreeMap::from([("shared".to_string(), (2usize, secs(3))), ("st-0000abcd".to_string(), (1usize, secs(4)))]);
+        assert!(stores_to_kill(&fresh, limit).is_empty());
+        let stale = std::collections::BTreeMap::from([("shared".to_string(), (2usize, secs(30))), ("st-0000abcd".to_string(), (1usize, secs(40)))]);
+        assert_eq!(stores_to_kill(&stale, limit).len(), 2);
+        assert!(stores_to_kill(&Default::default(), limit).is_empty());
+    }
+
+    #[test]
+    fn each_store_is_watched_on_its_own() {
+        // Names no other test uses: what is kept of stores is one for the process.
+        let (a, b) = ("test-store-a", "test-store-b");
+        let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(3600)).expect("the clock has run for an hour");
+        // This node writes to both; node 7 writes to a and has never been seen on b.
+        for store in [a, b] {
+            at(store, |at| {
+                at.last_written = Some(now);
+                at.watch.began = Some(long_ago);
+                at.watch.note(&HashMap::from([(1u64, 1u64)]), now);
+            });
+        }
+        at(a, |at| at.watch.note(&HashMap::from([(7u64, 5u64)]), now));
+        assert!(i_reach(a) && i_reach(b));
+        assert!(writing_to(a, 7) && !gone_from(a, 7));
+        assert!(!writing_to(b, 7) && gone_from(b, 7));
+        // It has storage, so it is alive; and it is not gone, though one store lost it.
+        assert!(writing_to_the_store(7));
+        assert!(!gone_from_the_store(7));
+        assert!(has_all(&[a.to_string()], 7, 1));
+        assert!(!has_all(&[a.to_string(), b.to_string()], 7, 1));
+        assert!(has_all(&[a.to_string(), b.to_string()], 1, 1));
+        // A node seen on neither is gone from both.
+        assert!(gone_from(a, 9) && gone_from(b, 9));
+        // A store this node cannot reach says nothing about anyone.
+        at(b, |at| at.last_written = Some(long_ago));
+        assert!(!i_reach(b) && !gone_from(b, 9) && !writing_to(b, 1));
+        assert!(!has_all(&[b.to_string()], 1, 1));
+        // And one that is only asked about is not kept.
+        assert!(!i_reach("test-store-none") && silent_on("test-store-none", 7).is_none());
+        assert!(seen_at("test-store-none", |_| ()).is_none());
+        at_stores().lock().unwrap().retain(|store, _| store != a && store != b);
     }
 
     #[test]

@@ -183,8 +183,12 @@ impl VmState {
     /// Remove a machine for good: what this node keeps of it, and its disk
     /// on the shared store if it has one.
     pub fn delete(id: &str) -> Result<()> {
+        // Which store it is on is told by its disk, read before what this
+        // node keeps of it goes. No other store is looked at: one that
+        // stopped answering would hold this up for nothing.
+        let store = Self::load(id).ok().and_then(|s| crate::stores::of_machine(s.disk_path.as_deref())).unwrap_or_else(|| crate::stores::DEFAULT.to_string());
         Self::forget_here(id)?;
-        let shared = crate::shared::dir().join(id);
+        let shared = crate::stores::dir_of(&store).join(id);
         if shared.exists() {
             std::fs::remove_dir_all(&shared).with_context(|| format!("removing {}", shared.display()))?;
         }

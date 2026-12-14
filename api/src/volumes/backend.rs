@@ -76,15 +76,31 @@ pub fn local_dir() -> PathBuf {
     std::env::var_os("CAIMAN_VOLUMES_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/caiman/volumes"))
 }
 
-/// Where the files of shared volumes are kept on the store.
-pub fn shared_dir() -> PathBuf {
-    crate::shared::dir().join("volumes")
+/// Where the files of shared volumes are kept on a store of the cluster.
+pub fn shared_dir_on(store: &str) -> PathBuf {
+    crate::stores::dir_of(store).join("volumes")
+}
+
+/// Where the shared volumes are kept on the store `path` is on; on the
+/// hand-mounted one when `path` is on none.
+pub fn shared_dir_of(path: &str) -> PathBuf {
+    shared_dir_on(&store_of(path))
+}
+
+/// The store a shared volume is on, by its path.
+pub fn store_of(path: &str) -> String {
+    crate::stores::id_of_path(path).unwrap_or_else(|| crate::stores::DEFAULT.to_string())
+}
+
+/// The backend that makes shared volumes on one store.
+pub fn shared_on(store: &str) -> Box<dyn Backend> {
+    Box::new(Files { dir: shared_dir_on(store), kind: Kind::Shared })
 }
 
 /// The backend of a kind.
 pub fn of(kind: Kind) -> Box<dyn Backend> {
     match kind {
-        Kind::Shared => Box::new(Files { dir: shared_dir(), kind }),
+        Kind::Shared => shared_on(crate::stores::DEFAULT),
         Kind::Local => Box::new(Files { dir: local_dir(), kind }),
         Kind::Device => Box::new(Devices),
     }
@@ -125,10 +141,11 @@ impl Backend for Files {
         Ok(())
     }
 
-    fn previous_may_write(&self, _volume: &Volume, previous: u64) -> StillWriting {
+    fn previous_may_write(&self, volume: &Volume, previous: u64) -> StillWriting {
         match self.kind {
-            // What the store's beat says, as for a machine's first disk.
-            Kind::Shared if crate::guard::gone_from_the_store(previous) => StillWriting::No,
+            // What the beat says on the store the volume is on, as for a
+            // machine's first disk.
+            Kind::Shared if crate::guard::gone_from(&store_of(&volume.path), previous) => StillWriting::No,
             Kind::Shared => StillWriting::Maybe,
             _ => StillWriting::NotApplicable,
         }

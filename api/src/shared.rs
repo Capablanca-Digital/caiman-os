@@ -56,7 +56,7 @@ pub fn mark_at(dir: &Path) -> Option<String> {
 /// The mark of the store at `dir`, leaving one if it has none. Creating it
 /// is exclusive, so of two members that arrive together one writes and the
 /// other reads what was written.
-fn mark_of(dir: &Path) -> Result<String> {
+pub(crate) fn mark_of(dir: &Path) -> Result<String> {
     if let Some(mark) = read_mark(dir) {
         return Ok(mark);
     }
@@ -137,42 +137,44 @@ async fn ready_at(cluster: &Cluster, dir: &Path, must_be_mounted: bool) -> Resul
     }
 }
 
-/// Where a new machine's disk goes: Some(directory of the store) or None
-/// for this node's own disk. `asked` is the request's `storage`.
+/// Where a new machine's disk goes: Some(directory of a store) or None
+/// for this node's own disk. `asked` is the request's `storage`: "local",
+/// "shared", or another store by its name or id.
 pub async fn home_for_new(asked: Option<&str>, imported: bool) -> Result<Option<PathBuf>> {
     let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
-    if !matches!(asked, None | Some("shared") | Some("local")) {
-        return Err(invalid("storage must be \"shared\" or \"local\"".into()));
-    }
-    let wants_shared = asked == Some("shared");
+    let asked = asked.map(str::trim).filter(|a| !a.is_empty());
     if asked == Some("local") {
         return Ok(None);
     }
     if imported {
-        return if wants_shared {
-            Err(invalid("an imported disk stays on its node for now; it cannot be created on the shared store".into()))
+        return if asked.is_some() {
+            Err(invalid("an imported disk stays on its node for now; it cannot be created on a store of the cluster".into()))
         } else {
             Ok(None)
         };
     }
     let Some(cluster) = crate::cluster::current().await else {
-        return if wants_shared {
-            Err(invalid("this node is in no cluster, so it has no shared store".into()))
-        } else {
-            Ok(None)
-        };
+        return if asked.is_some() { Err(invalid("this node is in no cluster, so it has no stores".into())) } else { Ok(None) };
     };
-    match ready(&cluster).await {
-        Ok(dir) => Ok(Some(dir)),
-        Err(e) if wants_shared => Err(invalid(format!("the shared store cannot be used: {e:#}"))),
-        // Not asked for: a cluster without a store keeps machines local.
-        Err(_) => Ok(None),
+    match asked {
+        // Not asked for: the hand-mounted store when the cluster has it,
+        // and otherwise the machine stays local.
+        None => Ok(ready(&cluster).await.ok()),
+        Some(name) => {
+            let id = crate::stores::id_called(&cluster, name).await?;
+            match crate::stores::ready(&cluster, &id).await {
+                Ok(dir) => Ok(Some(dir)),
+                Err(e) if id == crate::stores::DEFAULT => Err(invalid(format!("the shared store cannot be used: {e:#}"))),
+                Err(e) => Err(invalid(format!("{e:#}"))),
+            }
+        }
     }
 }
 
-/// Whether `path` is inside the store.
+/// Whether `path` is inside a store of the cluster: this one or one of
+/// those the members mount themselves.
 pub fn holds(path: &str) -> bool {
-    Path::new(path).starts_with(dir())
+    crate::stores::id_of_path(path).is_some()
 }
 
 fn space(dir: &Path) -> Option<(u64, u64)> {

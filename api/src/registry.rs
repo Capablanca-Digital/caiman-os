@@ -98,6 +98,15 @@ pub struct VmRecord {
     pub only_on: Option<Vec<u64>>,
 }
 
+/// The stores a machine in the record keeps disks on. One that is on a
+/// store and whose disks do not say which is on the hand-mounted one.
+pub fn stores_of(r: &VmRecord) -> Vec<String> {
+    match crate::stores::used_by_definition(r.definition.as_ref()) {
+        used if used.is_empty() && r.storage.as_deref() == Some("shared") => vec![crate::stores::DEFAULT.to_string()],
+        used => used,
+    }
+}
+
 /// What placement needs to know of a machine in the record.
 fn to_place(r: &VmRecord) -> Wanted<'_> {
     Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.as_deref(), only_on: r.only_on.as_deref() }
@@ -643,6 +652,9 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
             able.push(m.id);
         }
     }
+    // Only where every store it keeps a disk on is.
+    let needs = stores_of(r);
+    able.retain(|id| crate::guard::has_all(&needs, *id, me));
     if let Some(network) = match &r.network {
         Some(name) => crate::networks::find(name).await,
         None => None,
@@ -689,8 +701,14 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
             continue;
         }
-        // Only where its network is, and only where it was tied to.
+        // Only where its network is, only where it was tied to, and only
+        // where every store it keeps a disk on is.
         let mut only_on = r.only_on.clone();
+        let needs = stores_of(r);
+        if needs.iter().any(|store| store != crate::stores::DEFAULT) || !able.iter().all(|id| crate::guard::has_all(&needs, *id, me)) {
+            let have: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
+            only_on = Some(only_on.map_or_else(|| have.clone(), |tied| tied.into_iter().filter(|id| have.contains(id)).collect()));
+        }
         if let Some(network) = match &r.network {
             Some(name) => crate::networks::find(name).await,
             None => None,
@@ -797,7 +815,16 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
     if req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat")) {
         return Ok(Placed::Here(None));
     }
-    if crate::shared::ready(&cluster).await.is_err() {
+    // The store asked for, or the hand-mounted one. One that is not there
+    // is refused where the machine is made, which says why.
+    let store = match req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => crate::stores::DEFAULT.to_string(),
+        Some(asked) => match crate::stores::id_called(&cluster, asked).await {
+            Ok(id) => id,
+            Err(_) => return Ok(Placed::Here(None)),
+        },
+    };
+    if crate::stores::ready(&cluster, &store).await.is_err() {
         return Ok(Placed::Here(None));
     }
     let image = req.base_image.as_deref().unwrap_or("caiman-base-1.0.img");
@@ -808,7 +835,9 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
     let members = cluster.status().members;
     let mut able = Vec::new();
     for m in &members {
-        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(&cluster, m.id).await && !crate::drain::is_out(&cluster, m.id).await {
+        // Where the store it goes to is, and the one its image is read from.
+        let stores = [store.clone(), crate::stores::DEFAULT.to_string()];
+        if crate::guard::has_all(&stores, m.id, me) && !crate::guard::in_maintenance(&cluster, m.id).await && !crate::drain::is_out(&cluster, m.id).await {
             able.push(m.id);
         }
     }
@@ -925,9 +954,17 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         .json::<Value>()
         .await
         .unwrap_or_default();
-    if store["shared"]["available"] != json!(true) {
-        let why = store["shared"]["reason"].as_str().unwrap_or("it did not say why");
-        return Err(not_now(format!("the node at {addr} cannot use the shared store: {why}")));
+    // Every store the machine keeps a disk on: its own and its volumes'.
+    for needed in crate::stores::used_by_state(&state) {
+        let (there, called) = if needed == crate::stores::DEFAULT {
+            (&store["shared"], "the shared store".to_string())
+        } else {
+            (&store["stores"][needed.as_str()], format!("the store {}", crate::stores::name_of(&cluster, &needed).await))
+        };
+        if there["available"] != json!(true) {
+            let why = there["reason"].as_str().unwrap_or("it did not say, and may run a version that knows only the shared store");
+            return Err(not_now(format!("the node at {addr} cannot use {called}: {why}")));
+        }
     }
     let target = target.id;
     Ok(Destination { cluster, key, current, old, addr, target, state })
@@ -1434,9 +1471,11 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
     let Some(definition) = record.definition.clone() else { return Ok(false) };
     let mut state: VmState = serde_json::from_value(definition).context("the record's description cannot be read")?;
     let Some(disk) = state.disk_path.clone().filter(|d| crate::shared::holds(d)) else {
-        bail!("its disk is not on the shared store");
+        bail!("its disk is not on a store of the cluster");
     };
-    crate::shared::ready(cluster).await.context("this node cannot use the shared store")?;
+    for store in crate::stores::used_by_state(&state) {
+        crate::stores::ready(cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
+    }
     // The image may still be held by the node that died; asking the store
     // about it can wait until the store gives that node up. Not on the
     // threads that serve requests.
@@ -1797,9 +1836,16 @@ async fn take_over(cluster: &Cluster) {
             continue;
         }
         let lost = old.owner;
-        if able.contains(&lost) || !crate::guard::gone_from_the_store(lost) || crate::guard::in_maintenance(cluster, lost).await {
+        // Gone from the store the machine starts from, which is the one
+        // its node would have to reach to go on running it. Its volumes on
+        // other stores are asked about before it is started.
+        let needs = stores_of(&old);
+        let Some(first) = needs.first() else { continue };
+        if able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await {
             continue;
         }
+        // Only a node that has every store the machine keeps a disk on.
+        let able: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
         // A machine of an external network goes only where that network is.
         let able = match &old.network {
             None => able.clone(),
@@ -1839,9 +1885,10 @@ async fn take_over(cluster: &Cluster) {
                     Level::Warn,
                     Some((&old.id, &old.name)),
                     format!(
-                        "{} wrote nothing to the shared store for {} s and is taken for lost. This machine is given to {}.",
+                        "{} wrote nothing to {} for {} s and is taken for lost. This machine is given to {}.",
                         node_name(cluster, lost).await,
-                        crate::guard::silent_on_the_store(lost).map(|d| d.as_secs()).unwrap_or(0),
+                        if first == crate::stores::DEFAULT { "the shared store".to_string() } else { format!("the store {}", crate::stores::name_of(cluster, first).await) },
+                        crate::guard::silent_on(first, lost).map(|d| d.as_secs()).unwrap_or(0),
                         node_name(cluster, target).await
                     ),
                 );
@@ -1860,7 +1907,7 @@ async fn given_up_by(cluster: &Cluster, lost: u64, record: &VmRecord) -> bool {
     let id = record.id.as_str();
     // Gone from the store, it no longer writes to the disk the machine
     // starts from; each of its volumes is asked of its own backend.
-    if crate::guard::gone_from_the_store(lost) && crate::volumes::http::let_go_by(cluster, record, lost).await {
+    if stores_of(record).first().is_some_and(|first| crate::guard::gone_from(first, lost)) && crate::volumes::http::let_go_by(cluster, record, lost).await {
         return true;
     }
     let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
@@ -2451,10 +2498,12 @@ pub async fn expect(id: &str, expected: Expect) -> Result<Option<String>> {
     if VmState::load(id).is_ok() {
         return Err(Refusal::NotNow(format!("this node already has a machine {id}")).into());
     }
-    crate::shared::ready(&cluster).await.context("this node cannot use the shared store")?;
     let mut state: VmState = serde_json::from_value(expected.definition).context("the description of the machine cannot be read")?;
     if !state.disk_path.as_deref().is_some_and(crate::shared::holds) {
-        bail!("its disk is not on the shared store");
+        bail!("its disk is not on a store of the cluster");
+    }
+    for store in crate::stores::used_by_state(&state) {
+        crate::stores::ready(&cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
     }
     in_hand().lock().unwrap().insert(id.to_string());
     let prepared = async {
@@ -2811,7 +2860,7 @@ async fn settle(cluster: &Cluster, record: &VmRecord) -> Settled {
         // No answer. A member gone from the store has killed whatever it
         // ran from it, or is dead; one that still writes there may be
         // running the machine, and is waited for.
-        None if crate::guard::gone_from_the_store(there) => restart_what_stayed(cluster, &key, record).await,
+        None if { let needs = stores_of(&record); !needs.is_empty() && needs.iter().all(|store| crate::guard::gone_from(store, there)) } => restart_what_stayed(cluster, &key, record).await,
         None => Settled::NotYet,
     }
 }

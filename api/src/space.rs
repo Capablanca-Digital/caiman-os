@@ -114,15 +114,19 @@ pub async fn of_this_node(book: &Book) -> Option<Use> {
     .flatten()
 }
 
-/// The shared store, if this node can use it.
-pub async fn of_the_store(cluster: &Cluster) -> Option<Use> {
-    let store = crate::shared::ready(cluster).await.ok()?;
-    let volumes: u64 = Book::Cluster(cluster.clone()).all().await.iter().filter(|v| v.backend == Kind::Shared).map(|v| v.bytes).sum();
+/// One store of the cluster, if this node can use it: what it holds and
+/// what is promised of it, to machines and to volumes kept there.
+pub async fn of_the_store(cluster: &Cluster, id: &str) -> Option<Use> {
+    let store = crate::stores::ready(cluster, id).await.ok()?;
+    let here = |path: &str| crate::stores::id_of_path(path).as_deref() == Some(id);
+    let volumes: u64 = Book::Cluster(cluster.clone()).all().await.iter().filter(|v| v.backend == Kind::Shared && here(&v.path)).map(|v| v.bytes).sum();
     let machines: Vec<VmState> = crate::registry::records(cluster)
         .await
         .into_iter()
         .filter(|r| r.storage.as_deref() == Some("shared"))
-        .filter_map(|r| r.definition.and_then(|d| serde_json::from_value(d).ok()))
+        .filter_map(|r| r.definition.and_then(|d| serde_json::from_value::<VmState>(d).ok()))
+        // A machine of another store promises nothing here.
+        .filter(|s| crate::stores::of_machine(s.disk_path.as_deref()).as_deref() == Some(id))
         .collect();
     // Asking the store can wait: off the threads that serve requests.
     tokio::task::spawn_blocking(move || {
@@ -142,17 +146,19 @@ async fn disk_pct(book: &Book) -> u32 {
     }
 }
 
-/// Before `more` bytes are promised, on the shared store or on this node.
-/// A place whose size cannot be read is not counted against.
-pub async fn may_promise(shared: bool, more: u64) -> Result<()> {
+/// Before `more` bytes are promised: of a store of the cluster, by its
+/// id, or of this node. A place whose size cannot be read is not counted
+/// against.
+pub async fn may_promise(store: Option<&str>, more: u64) -> Result<()> {
     let book = Book::here().await;
-    let (place, has) = match (shared, book.cluster()) {
-        (true, Some(cluster)) => ("the shared store", of_the_store(cluster).await),
-        (true, None) => return Ok(()),
-        (false, _) => ("this node", of_this_node(&book).await),
+    let (place, has) = match (store, book.cluster()) {
+        (Some(id), Some(cluster)) if id == crate::stores::DEFAULT => ("the shared store".to_string(), of_the_store(cluster, id).await),
+        (Some(id), Some(cluster)) => (format!("the store {}", crate::stores::name_of(cluster, id).await), of_the_store(cluster, id).await),
+        (Some(_), None) => return Ok(()),
+        (None, _) => ("this node".to_string(), of_this_node(&book).await),
     };
     let Some(has) = has else { return Ok(()) };
-    match refused(place, &has, more, disk_pct(&book).await) {
+    match refused(&place, &has, more, disk_pct(&book).await) {
         Some(why) => Err(Refusal::NotNow(why).into()),
         None => Ok(()),
     }
@@ -176,8 +182,13 @@ pub async fn get() -> axum::Json<Value> {
             }
         }
         Some(cluster) => {
-            if let Some(has) = of_the_store(cluster).await {
+            if let Some(has) = of_the_store(cluster, crate::stores::DEFAULT).await {
                 places.push(shown("shared store".into(), has));
+            }
+            for store in crate::stores::entered(cluster).await {
+                if let Some(has) = of_the_store(cluster, &store.id).await {
+                    places.push(shown(format!("store {}", store.name), has));
+                }
             }
             for member in cluster.status().members {
                 // This node's as it is now; the others' as each last said.

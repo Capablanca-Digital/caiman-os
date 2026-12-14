@@ -117,6 +117,7 @@ autoinstall:
     - qemu-utils
     - nvme-cli
     - open-iscsi
+    - nfs-common
     - jq
 
   # ── SSH ────────────────────────────────────────────────────────────────
