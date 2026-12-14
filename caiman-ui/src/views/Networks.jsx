@@ -148,30 +148,30 @@ export default function Networks() {
 }
 
 const CSS = `
-.nw { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+.nw { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: var(--bg); color: var(--text);
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .nw h1, .nw h2, .nw p { margin: 0; }
 .nw-head { margin-bottom: 16px; }
-.nw-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
-.nw-head p { color: var(--dim); font-size: 14.5px; }
-.nw-warn { border-radius: 10px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
+.nw-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.nw-head p { color: var(--dim); font-size: 13px; }
+.nw-warn { border-radius: 12px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
   border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
-.nw code { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; }
-.nw-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.nw code { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; }
+.nw-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
 .nw table { width: 100%; border-collapse: collapse; }
-.nw thead th { text-align: left; font-size: 13.5px; font-weight: 500; color: var(--dim); padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.nw thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .nw tbody th, .nw tbody td { padding: 12px 14px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; }
 .nw tbody tr:first-child th, .nw tbody tr:first-child td { border-top: 0; }
 .nw tbody th { font-weight: 700; }
-.nw td small { display: block; color: var(--dim); font-size: 13px; }
-.nw button { font: inherit; font-size: 14px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
+.nw td small { display: block; color: var(--dim); font-size: 12px; }
+.nw button { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 5px 12px; cursor: pointer; }
 .nw button:disabled { opacity: .5; cursor: default; }
 .nw button:focus-visible, .nw input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nw-new { margin-top: 26px; max-width: 880px; }
-.nw-new h2 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
+.nw-new h2 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
 .nw-new > p { color: var(--dim); max-width: 76ch; margin-bottom: 14px; }
 .nw-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-.nw label { display: flex; flex-direction: column; gap: 5px; font-size: 14px; font-weight: 500; }
+.nw label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 500; }
 .nw label em { font-style: normal; font-weight: 400; color: var(--dim); }
 .nw input { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--panel); color: var(--text); min-width: 0; }
 .nw-new button[type=submit] { font-weight: 700; padding: 8px 16px; border-color: var(--green); }

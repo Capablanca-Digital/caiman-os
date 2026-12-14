@@ -88,18 +88,18 @@ export default function Planned({ id }) {
 
 const CSS = `
 .pl { height: 100%; overflow-y: auto; padding: 48px 24px; background: var(--bg); color: var(--text);
-  font-family: Inter, system-ui, sans-serif; font-size: 16px; line-height: 1.5; }
+  font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
 .pl article { max-width: 640px; }
 .pl h1, .pl p, .pl dl, .pl dd { margin: 0; }
-.pl-tag { display: inline-block; font-size: 14px; font-weight: 700; color: var(--amber); border: 1px dashed color-mix(in srgb, var(--amber) 60%, transparent);
+.pl-tag { display: inline-block; font-size: 13px; font-weight: 700; color: var(--amber); border: 1px dashed color-mix(in srgb, var(--amber) 60%, transparent);
   border-radius: 999px; padding: 2px 12px; margin-bottom: 16px; }
 .pl h1 { font-size: 34px; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 10px; }
-.pl-what { font-size: 19px; color: var(--text); margin-bottom: 28px; }
+.pl-what { font-size: 15px; color: var(--text); margin-bottom: 28px; }
 .pl dl > div { padding: 16px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: 9.5em 1fr; gap: 16px; }
 .pl dt { font-weight: 700; }
 .pl dd { color: var(--dim); }
 .pl-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
-.pl-links button { font: inherit; font-size: 15px; font-weight: 700; color: var(--on-green); background: var(--green); border: 0; border-radius: 8px; padding: 8px 16px; cursor: pointer; }
+.pl-links button { font: inherit; font-size: 13px; font-weight: 700; color: var(--on-green); background: var(--green); border: 0; border-radius: 8px; padding: 8px 16px; cursor: pointer; }
 .pl-links a { color: var(--green); font-weight: 500; text-underline-offset: 3px; }
 .pl-links button:focus-visible, .pl-links a:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 @media (max-width: 600px) { .pl { padding: 28px 16px; } .pl dl > div { grid-template-columns: 1fr; gap: 4px; } .pl h1 { font-size: 28px; } }

@@ -228,7 +228,7 @@ export default function Dashboard() {
                     return (
                       <tr key={v.id} onClick={() => setView('vms')}>
                         <td>{v.name}</td>
-                        <td><span className="hv-pill" style={{ color: st.color, borderColor: `color-mix(in srgb, ${st.color} 45%, transparent)` }}>{st.label}</span></td>
+                        <td><span className="hv-pill" style={{ color: st.color }}>{st.label}</span></td>
                         <td className="n">{v.cpus}</td>
                         <td className="n">{fmtMem(v.mem)}</td>
                         <td className="m">{v.ip}</td>
@@ -278,40 +278,40 @@ export default function Dashboard() {
 }
 
 const CSS = `
-.hv { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: ${T.bg}; color: ${T.text};
-  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+.hv { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: ${T.bg}; color: ${T.text};
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .hv h1, .hv h2, .hv h3, .hv p, .hv ul, .hv dl, .hv dd { margin: 0; padding: 0; }
 .hv ul { list-style: none; }
 .hv-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.hv-head h1 { font-family: Inter, system-ui, sans-serif; font-weight: 800; font-size: 30px; letter-spacing: -0.01em; }
-.hv-state { color: ${T.dim}; font-size: 14px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.hv-head h1 { font-family: Inter, system-ui, sans-serif; font-weight: 700; font-size: 20px; letter-spacing: -0.01em; }
+.hv-state { color: ${T.dim}; font-size: 13px; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .hv-state i { width: 8px; height: 8px; border-radius: 50%; background: ${T.green}; }
 .hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
 
 .hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
-.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 132px; }
-.hv-tile h3 { font-size: 15px; font-weight: 600; color: ${T.text}; }
-.hv-figure { font-family: Inter, system-ui, sans-serif; font-size: 40px; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.hv-figure span { font-size: 18px; font-weight: 500; color: ${T.dim}; }
-.hv-detail { font-size: 14px; color: ${T.dim}; position: relative; z-index: 1; }
+.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 12px; padding: 14px 16px 16px; overflow: hidden; min-height: 116px; }
+.hv-tile h3 { font-size: 13px; font-weight: 600; color: ${T.text}; }
+.hv-figure { font-family: Inter, system-ui, sans-serif; font-size: 28px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.hv-figure span { font-size: 14px; font-weight: 500; color: ${T.dim}; }
+.hv-detail { font-size: 13px; color: ${T.dim}; position: relative; z-index: 1; }
 .hv-spark { position: absolute; left: 0; right: 0; bottom: 0; height: 38px; opacity: .9; pointer-events: none; }
 
 .hv-row { display: grid; gap: 12px; margin-bottom: 12px; }
 .hv-row-a { grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr) minmax(260px, 1fr); }
 .hv-row-b { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start; }
 .hv-stack { display: grid; gap: 12px; }
-.hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 16px; min-width: 0; }
-.hv-panel h2 { font-family: Inter, system-ui, sans-serif; font-size: 19px; font-weight: 800; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
-.hv-panel h2 small { font-family: Inter, system-ui, sans-serif; font-size: 13.5px; font-weight: 400; color: ${T.dim}; }
-.hv-empty { color: ${T.dim}; font-size: 14.5px; max-width: 46ch; }
+.hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 12px; padding: 16px; min-width: 0; }
+.hv-panel h2 { font-family: Inter, system-ui, sans-serif; font-size: 15px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
+.hv-panel h2 small { font-family: Inter, system-ui, sans-serif; font-size: 12.5px; font-weight: 400; color: ${T.dim}; }
+.hv-empty { color: ${T.dim}; font-size: 13px; max-width: 46ch; }
 
 .hv-row-a > .hv-panel { display: flex; flex-direction: column; }
 .hv-health { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px 18px; flex: 1; }
 .hv-ring { width: 124px; flex: none; }
-.hv-ring-n { fill: ${T.text}; font-family: Inter, system-ui, sans-serif; font-weight: 800; font-size: 26px; }
-.hv-ring-l { fill: ${T.dim}; font-size: 13px; }
+.hv-ring-n { fill: ${T.text}; font-family: Inter, system-ui, sans-serif; font-weight: 700; font-size: 22px; }
+.hv-ring-l { fill: ${T.dim}; font-size: 12px; }
 .hv-health ul { flex: 1 1 190px; min-width: 190px; }
-.hv-health li { display: flex; align-items: center; gap: 8px; padding: 7px 0; font-size: 15px; font-weight: 500; }
+.hv-health li { display: flex; align-items: center; gap: 8px; padding: 7px 0; font-size: 13px; font-weight: 500; }
 .hv-health li + li { border-top: 1px solid ${T.line}; }
 .hv-health li span { flex: 1; }
 .hv-health li b { font-weight: 400; color: ${T.dim}; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -319,45 +319,51 @@ const CSS = `
 .hv-health i.ok { background: ${T.green}; } .hv-health i.bad { background: ${T.red}; }
 
 .hv-chart { flex: 1; min-height: 176px; }
-.hv-legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: ${T.text}; font-size: 14px; font-variant-numeric: tabular-nums; }
+.hv-legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; color: ${T.text}; font-size: 13px; font-variant-numeric: tabular-nums; }
 .hv-legend i { width: 10px; height: 3px; border-radius: 2px; margin-left: 12px; } .hv-legend i:first-child { margin-left: 0; }
 
 .hv-meter { margin-bottom: 14px; }
-.hv-meter > div:first-child { display: flex; justify-content: space-between; font-size: 15px; font-weight: 500; margin-bottom: 6px; }
+.hv-meter > div:first-child { display: flex; justify-content: space-between; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
 .hv-meter b { font-weight: 700; font-variant-numeric: tabular-nums; }
 .hv-track { height: 8px; background: ${T.line}; border-radius: 3px; overflow: hidden; }
 .hv-track i { display: block; height: 100%; border-radius: 3px; }
-.hv-meter small { display: block; margin-top: 5px; color: ${T.dim}; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.hv-meter small { display: block; margin-top: 5px; color: ${T.dim}; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .hv-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 14px; border-top: 1px solid ${T.line}; }
-.hv-facts dt { color: ${T.dim}; font-size: 13.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15.5px; }
+.hv-facts dt { color: ${T.dim}; font-size: 12.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 14px; }
 
-.hv-btn { margin-left: auto; font: inherit; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-weight: 600; color: var(--on-green);
-  background: ${T.green}; border: 1px solid ${T.green}; border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+.hv-btn { margin-left: auto; font: inherit; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-weight: 600; color: var(--on-green);
+  background: ${T.green}; border: 1px solid ${T.green}; border-radius: 8px; height: 32px; padding: 0 14px; cursor: pointer; }
 .hv-btn:hover { filter: brightness(1.1); }
 .hv-btn:focus-visible, .hv-table tr:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; }
 .hv-scroll { overflow-x: auto; margin: 0 -16px -6px; padding: 0 16px; }
-.hv-table { width: 100%; border-collapse: collapse; font-size: 15px; }
-.hv-table th { text-align: left; font-weight: 600; color: ${T.dim}; font-size: 13.5px; padding: 0 12px 8px 0; white-space: nowrap; }
+.hv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.hv-table th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 0 12px 8px 0; white-space: nowrap; }
 .hv-table td:first-child { font-weight: 600; }
 .hv-table td { padding: 10px 12px 10px 0; border-top: 1px solid ${T.line}; white-space: nowrap; }
 .hv-table .n { text-align: right; font-variant-numeric: tabular-nums; }
-.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; color: ${T.dim}; }
+.hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: ${T.dim}; }
 .hv-table tbody tr { cursor: pointer; } .hv-table tbody tr:hover td { background: ${T.panel2}; }
-.hv-pill { display: inline-block; font-size: 13px; font-weight: 600; padding: 1px 10px; border: 1px solid; border-radius: 999px; }
+.hv-table th { background: none !important; padding-left: 0; }
+.hv-tile:nth-child(1) { background: linear-gradient(180deg, var(--tint-blue) 0%, var(--panel) 85%); }
+.hv-tile:nth-child(2) { background: linear-gradient(180deg, var(--tint-purple) 0%, var(--panel) 85%); }
+.hv-tile:nth-child(3) { background: linear-gradient(180deg, var(--tint-green) 0%, var(--panel) 85%); }
+.hv-tile:nth-child(4) { background: linear-gradient(180deg, var(--tint-amber) 0%, var(--panel) 85%); }
+.hv-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; border: 0; background: color-mix(in srgb, currentColor 13%, transparent); }
+.hv-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
-.hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 15px; }
+.hv-events li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 13px; }
 .hv-events li span { overflow-wrap: anywhere; }
 .hv-events li.hv-warn span { border-left: 3px solid var(--amber, #c58a00); padding-left: 8px; }
 .hv-events li.hv-error span { border-left: 3px solid var(--red); padding-left: 8px; }
-.hv-more { float: right; font: inherit; font-size: 13.5px; font-weight: 500; color: inherit; opacity: .75; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.hv-more { float: right; font: inherit; font-size: 12.5px; font-weight: 500; color: inherit; opacity: .75; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .hv-more:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .hv-events li + li { border-top: 1px solid ${T.line}; }
-.hv-events time { color: ${T.dim}; font-size: 13.5px; white-space: nowrap; }
+.hv-events time { color: ${T.dim}; font-size: 12.5px; white-space: nowrap; }
 .hv-planned { border-style: dashed; background: transparent; }
 .hv-planned h2 { color: ${T.amber}; }
-.hv-planned li, .hv-cluster li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 6px 0; font-size: 14.5px; color: ${T.dim}; }
+.hv-planned li, .hv-cluster li { display: grid; grid-template-columns: 11em 1fr; gap: 10px; padding: 6px 0; font-size: 13px; color: ${T.dim}; }
 .hv-planned li b, .hv-cluster li b { font-weight: 600; color: ${T.text}; }
-.hv-cluster p { margin-top: 12px; font-size: 13.5px; color: ${T.dim}; max-width: 52ch; }
+.hv-cluster p { margin-top: 12px; font-size: 12.5px; color: ${T.dim}; max-width: 52ch; }
 .hv-cluster li button { font: inherit; font-weight: 600; color: ${T.green}; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
 .hv-cluster li button:hover { text-decoration: underline; }
 .hv-cluster li button:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; border-radius: 3px; }

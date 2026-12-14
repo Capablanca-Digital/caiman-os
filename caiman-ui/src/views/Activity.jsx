@@ -121,18 +121,19 @@ export default function Activity() {
 
 export const EVENT_CSS = `
 .ev-list { list-style: none; margin: 0; padding: 0; }
-.ev-list h2 { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--dim); padding: 14px 16px 6px; }
+.ev-list h2 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); padding: 14px 16px 6px; }
 .ev-list li + li.first { border-top: 1px solid var(--line); }
 .ev-row { display: grid; grid-template-columns: 84px 92px 1fr; column-gap: 12px; align-items: baseline; padding: 8px 16px; }
-.ev-row time { font-variant-numeric: tabular-nums; color: var(--dim); font-size: 14px; }
+.ev-row time { font-variant-numeric: tabular-nums; color: var(--dim); font-size: 13px; }
 .ev-row p { margin: 0; overflow-wrap: anywhere; max-width: 78ch; }
 .ev-row p button { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 0; margin-right: 8px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
 .ev-row p button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 2px; }
-.ev-row small { display: block; color: var(--faint); font-size: 13px; }
-.ev-pill { justify-self: start; font-size: 12.5px; font-weight: 700; padding: 1px 9px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
-.ev-pill.good { color: var(--green); border-color: color-mix(in srgb, var(--green) 55%, transparent); }
-.ev-pill.wait { color: var(--amber, #c58a00); border-color: color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); }
-.ev-pill.bad { color: var(--red); border-color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.ev-row small { display: block; color: var(--faint); font-size: 12px; }
+.ev-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; border: 0; background: color-mix(in srgb, currentColor 13%, transparent); justify-self: start; white-space: nowrap; }
+.ev-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ev-pill.good { color: var(--green); }
+.ev-pill.wait { color: var(--amber, #c58a00); }
+.ev-pill.bad { color: var(--red); }
 @media (max-width: 720px) {
   .ev-row { grid-template-columns: 84px 1fr; row-gap: 2px; }
   .ev-row p { grid-column: 1 / -1; }
@@ -140,20 +141,19 @@ export const EVENT_CSS = `
 `
 
 const CSS = `
-.ev { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+.ev { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: var(--bg); color: var(--text);
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .ev h1, .ev-head p { margin: 0; }
 .ev-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
-.ev-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
-.ev-head p { color: var(--dim); font-size: 14.5px; }
-.ev-filter { display: flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; margin-top: 8px; }
-.ev-filter button { font: inherit; font-size: 14px; padding: 6px 14px; background: none; border: 0; color: var(--dim); cursor: pointer; }
-.ev-filter button + button { border-left: 1px solid var(--line2); }
-.ev-filter button[aria-pressed="true"] { background: var(--panel); color: var(--text); font-weight: 700; }
+.ev-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.ev-head p { color: var(--dim); font-size: 13px; }
+.ev-filter { display: flex; gap: 2px; padding: 3px; background: color-mix(in srgb, var(--line) 75%, var(--bg)); border-radius: 9px; }
+.ev-filter button { font: inherit; font-size: 13px; height: 30px; padding: 0 12px; border-radius: 7px; background: none; border: 0; color: var(--dim); cursor: pointer; }
+.ev-filter button[aria-pressed="true"] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(20,22,26,.08); }
 .ev-filter button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
-.ev-warn { border-radius: 10px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;
+.ev-warn { border-radius: 12px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;
   border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
-.ev-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding-bottom: 8px; }
+.ev-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding-bottom: 8px; }
 .ev-empty { color: var(--dim); max-width: 60ch; margin: 0; }
 @media (max-width: 720px) { .ev { padding: 16px; } .ev-head { flex-direction: column; gap: 8px; } }
 ${EVENT_CSS}

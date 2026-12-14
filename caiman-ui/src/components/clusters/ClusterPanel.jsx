@@ -149,19 +149,19 @@ button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-add:hover, .cp-pick:hover, button.cp-row:hover { color: var(--text); }
 .cp button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .cp-veil { position: fixed; inset: 0; z-index: 1000; background: rgba(10, 20, 14, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
-.cp-dialog { width: 480px; max-width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line2, var(--line)); border-radius: 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 15px; line-height: 1.45; box-shadow: 0 18px 50px rgba(0,0,0,0.25); }
-.cp-dialog h2 { margin: 0; font-size: 20px; font-weight: 700; }
+.cp-dialog { width: 480px; max-width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line2, var(--line)); border-radius: 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.45; box-shadow: 0 18px 50px rgba(0,0,0,0.25); }
+.cp-dialog h2 { margin: 0; font-size: 17px; font-weight: 700; }
 .cp-dialog p { margin: 0; color: var(--dim); }
-.cp-dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 13.5px; font-weight: 500; color: var(--dim); }
-.cp-dialog input { font: inherit; font-size: 15px; color: var(--text); background: var(--bg); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 8px 10px; }
+.cp-dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--dim); }
+.cp-dialog input { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 8px 10px; }
 .cp-dialog input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .cp-dialog input:disabled { color: var(--dim); }
 .cp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cp-error { color: var(--red) !important; }
 .cp-do { display: flex; gap: 8px; margin-top: 2px; }
-.cp-go { font: inherit; font-weight: 700; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 8px; padding: 7px 18px; cursor: pointer; }
-.cp-no { font: inherit; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 7px 14px; cursor: pointer; }
+.cp-go { font: inherit; font-weight: 600; color: var(--on-green); background: var(--green); border: 1px solid var(--green); border-radius: 8px; padding: 7px 18px; cursor: pointer; }
+.cp-no { font: inherit; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 7px 14px; cursor: pointer; }
 .cp-go:disabled, .cp-no:disabled { opacity: 0.6; cursor: default; }
-.cp-dialog small { color: var(--dim); font-size: 13px; }
+.cp-dialog small { color: var(--dim); font-size: 12px; }
 @media (max-width: 520px) { .cp-two { grid-template-columns: 1fr; } }
 `

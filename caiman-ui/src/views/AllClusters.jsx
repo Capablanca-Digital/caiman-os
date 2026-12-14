@@ -244,39 +244,40 @@ export function PickOne({ title, view }) {
 }
 
 const CSS = `
-.ac { height: 100%; overflow-y: auto; padding: 20px 24px 32px; background: var(--bg); color: var(--text);
-  font-family: Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+.ac { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: var(--bg); color: var(--text);
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .ac h1, .ac h2, .ac p { margin: 0; }
 .ac-head { margin-bottom: 16px; }
-.ac-head h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
-.ac-head p { color: var(--dim); font-size: 14.5px; }
+.ac-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.ac-head p { color: var(--dim); font-size: 13px; }
 .ac-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-.ac-tiles > div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; }
-.ac-tiles span { font-weight: 700; font-size: 14.5px; }
-.ac-tiles strong { font-size: 40px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.ac-tiles strong em { font-style: normal; font-size: 18px; font-weight: 500; }
-.ac-tiles small { color: var(--dim); font-size: 14px; }
-.ac-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.ac-tiles > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; }
+.ac-tiles span { font-weight: 700; font-size: 13px; }
+.ac-tiles strong { font-size: 28px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.ac-tiles strong em { font-style: normal; font-size: 14px; font-weight: 500; }
+.ac-tiles small { color: var(--dim); font-size: 13px; }
+.ac-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
 .ac table { width: 100%; border-collapse: collapse; }
-.ac th { text-align: left; font-size: 13.5px; font-weight: 700; color: var(--dim); padding: 12px 16px; white-space: nowrap; }
+.ac th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 12px 16px; white-space: nowrap; }
 .ac td { padding: 12px 16px; border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 .ac td > strong { display: block; font-weight: 700; }
-.ac td > span { display: block; color: var(--dim); font-size: 13.5px; }
+.ac td > span { display: block; color: var(--dim); font-size: 12.5px; }
 .ac .num { text-align: right; font-variant-numeric: tabular-nums; }
-.ac .mono { font-family: 'IBM Plex Mono', monospace; font-size: 13.5px; }
+.ac .mono { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; }
 .ac .nowrap { color: var(--dim); font-variant-numeric: tabular-nums; }
-.ac-pill { display: inline-block; font-size: 13px; font-weight: 700; border-radius: 999px; padding: 1px 10px; border: 1px solid currentColor; }
+.ac-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; border: 0; background: color-mix(in srgb, currentColor 13%, transparent); }
+.ac-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .ac-pill.good { color: var(--green); } .ac-pill.bad { color: var(--red); } .ac-pill.wait { color: var(--amber, #c58a00); } .ac-pill.off { color: var(--dim); }
 .ac-meter { display: grid; grid-template-columns: minmax(70px, 130px) auto; gap: 10px; align-items: center; }
 .ac-meter > div { height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .ac-meter i { display: block; height: 100%; background: var(--green); border-radius: 4px; }
-.ac-meter em { font-style: normal; font-size: 13.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.ac-meter em { font-style: normal; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .ac-last { white-space: normal !important; max-width: 46ch; }
-.ac-last span { display: block; font-size: 14px; color: var(--text) !important; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ac-last span { display: block; font-size: 13px; color: var(--text) !important; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ac-last span.warn, .ac-what.warn { color: var(--amber, #c58a00) !important; }
-.ac-last time { color: var(--dim); font-size: 13px; }
+.ac-last time { color: var(--dim); font-size: 12px; }
 .ac-what { white-space: normal !important; min-width: 36ch; }
-.ac-btn { font: inherit; font-size: 14px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 3px 12px; cursor: pointer; }
+.ac-btn { font: inherit; font-size: 13px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 3px 12px; cursor: pointer; }
 .ac-btn:hover:not(:disabled) { border-color: var(--green); }
 .ac-btn:disabled { opacity: 0.6; cursor: default; }
 .ac-link { font: inherit; font-weight: 700; color: var(--green); background: none; border: 0; padding: 0; cursor: pointer; }
@@ -284,18 +285,18 @@ const CSS = `
 .ac button:focus-visible, .ac input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .ac-acts { text-align: right; } .ac-acts .ac-btn { margin-left: 6px; }
 .ac-find { font: inherit; width: 100%; max-width: 420px; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
-.ac-warn { border-radius: 10px; padding: 10px 14px; margin-bottom: 12px !important; max-width: 86ch; border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
-.ac-note { color: var(--dim); font-size: 14px; margin-top: 10px !important; max-width: 86ch; }
+.ac-warn { border-radius: 12px; padding: 10px 14px; margin-bottom: 12px !important; max-width: 86ch; border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
+.ac-note { color: var(--dim); font-size: 13px; margin-top: 10px !important; max-width: 86ch; }
 .ac-empty, .ac-quiet { color: var(--dim); }
 .ac-empty { text-align: center; padding: 26px !important; }
 .ac-group { margin-bottom: 22px; }
-.ac-group h2 { font-size: 19px; font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
+.ac-group h2 { font-size: 15px; font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
 .ac-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-.ac-tabs button { font: inherit; font-size: 14px; font-weight: 700; color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px; cursor: pointer; }
+.ac-tabs button { font: inherit; font-size: 13px; font-weight: 700; color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px; cursor: pointer; }
 .ac-tabs button.on { color: var(--text); border-color: var(--green); background: var(--panel); }
 .ac-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; max-width: 900px; }
-.ac-pick button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.ac-pick button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
 .ac-pick button:hover { border-color: var(--green); }
-.ac-pick strong { font-size: 17px; } .ac-pick span { color: var(--dim); font-size: 14px; }
+.ac-pick strong { font-size: 15px; } .ac-pick span { color: var(--dim); font-size: 13px; }
 @media (max-width: 900px) { .ac { padding: 16px; } .ac-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 `
