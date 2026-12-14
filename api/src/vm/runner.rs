@@ -447,7 +447,8 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         };
         let copied = tokio::task::spawn_blocking(move || std::fs::metadata(from).map(|m| m.len()).unwrap_or(0)).await.unwrap_or(0);
         let first = copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30));
-        crate::space::may_promise(home.is_some(), first).await?;
+        let store = home.as_ref().and_then(|dir| crate::stores::id_of_path(&dir.join("disk.img").to_string_lossy()));
+        crate::space::may_promise(store.as_deref(), first).await?;
     }
     // On an external network the address is the site's or the one asked
     // for; behind NAT it comes from the cluster's own range.

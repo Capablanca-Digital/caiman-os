@@ -60,15 +60,16 @@ fn elsewhere(book: &Book, volume: &Volume) -> Option<std::result::Result<String,
     Some(addr_of(book, member).ok_or_else(|| not_now(format!("{} is on member {member}, which is no longer in the cluster", volume.name))))
 }
 
-/// The shared store, when a shared volume is to be touched.
-async fn store_ready(book: &Book) -> Result<()> {
+/// The store a shared volume is on, or is to be made on, when it is to
+/// be touched.
+async fn store_ready(book: &Book, store: &str) -> Result<()> {
     match book.cluster() {
-        Some(cluster) => crate::shared::ready(cluster).await.map(|_| ()).context("this node cannot use the shared store"),
+        Some(cluster) if store == crate::stores::DEFAULT => crate::shared::ready(cluster).await.map(|_| ()).context("this node cannot use the shared store"),
+        Some(cluster) => crate::stores::ready(cluster, store).await.map(|_| ()),
         None => Err(Refusal::Invalid("this node is in no cluster, so it has no shared store".into()).into()),
     }
 }
 
-/// A volume as it is shown: with the name of its node and of its machine.
 async fn shown(book: &Book, volume: &Volume) -> Value {
     let mut v = serde_json::to_value(volume).unwrap_or_default();
     let node = match (book.cluster(), volume.node) {
@@ -83,6 +84,14 @@ async fn shown(book: &Book, volume: &Volume) -> Value {
         (None, _) => None,
     };
     v["attachedName"] = json!(machine);
+    if volume.backend == Kind::Shared {
+        let store = backend::store_of(&volume.path);
+        v["storeName"] = json!(match book.cluster() {
+            Some(cluster) => crate::stores::name_of(cluster, &store).await,
+            None => store.clone(),
+        });
+        v["store"] = json!(store);
+    }
     v
 }
 
@@ -123,6 +132,10 @@ pub struct CreateRequest {
     pub cache: Option<String>,
     /// For a volume of one node: which. This node when absent.
     pub node: Option<String>,
+    /// For a shared volume: the store it is kept on, by name or id. The
+    /// hand-mounted one when absent.
+    #[serde(default)]
+    pub store: Option<String>,
 }
 
 /// `POST /api/volumes`
@@ -177,8 +190,18 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
         (_, Some(gib), None) => Source::Size(gib),
         (_, _, _) => return invalid(format!("a {} volume is given by sizeGib, and no device", kind.name())),
     };
+    let asked_store = req.store.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let store = match (kind, asked_store, book.cluster()) {
+        (Kind::Shared, Some(asked), Some(cluster)) => match crate::stores::id_called(cluster, asked).await {
+            Ok(id) => id,
+            Err(e) => return refused(e),
+        },
+        (Kind::Shared, _, _) => crate::stores::DEFAULT.to_string(),
+        (_, Some(_), _) => return invalid(format!("store is where a shared volume is kept; a {} volume is on its node", kind.name())),
+        (_, None, _) => String::new(),
+    };
     if kind == Kind::Shared {
-        if let Err(e) = store_ready(book).await {
+        if let Err(e) = store_ready(book, &store).await {
             return refused(e);
         }
     }
@@ -194,14 +217,14 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
     }
 
     if let Source::Size(gib) = &source {
-        if let Err(e) = crate::space::may_promise(kind == Kind::Shared, gib.saturating_mul(1 << 30)).await {
+        if let Err(e) = crate::space::may_promise((kind == Kind::Shared).then_some(store.as_str()), gib.saturating_mul(1 << 30)).await {
             return refused(e);
         }
     }
     let id = super::fresh_id();
     let made = {
-        let id = id.clone();
-        off(move || backend::of(kind).create(&id, source)).await
+        let (id, store) = (id.clone(), store.clone());
+        off(move || if kind == Kind::Shared { backend::shared_on(&store) } else { backend::of(kind) }.create(&id, source)).await
     };
     let made = match made {
         Ok(made) => made,
@@ -277,7 +300,7 @@ async fn delete_here(book: &Book, id: &str) -> Response {
         return not_now(format!("{} is a file of another node, and only that node can delete it", volume.name));
     }
     if volume.backend == Kind::Shared {
-        if let Err(e) = store_ready(book).await {
+        if let Err(e) = store_ready(book, &backend::store_of(&volume.path)).await {
             return refused(e);
         }
     }
@@ -378,7 +401,7 @@ async fn attach_here(book: &Book, state: &mut VmState, id: &str) -> Response {
         ));
     }
     if volume.backend == Kind::Shared {
-        if let Err(e) = store_ready(book).await {
+        if let Err(e) = store_ready(book, &backend::store_of(&volume.path)).await {
             return refused(e);
         }
     }
@@ -433,15 +456,15 @@ async fn detach_here(book: &Book, state: &mut VmState, id: &str) -> Response {
         return not_now(format!("{id} is attached to {} and is not in the record: it will be entered again in a moment; try then", state.name));
     };
     if volume.backend == Kind::Shared {
-        if let Err(e) = store_ready(book).await {
+        if let Err(e) = store_ready(book, &backend::store_of(&volume.path)).await {
             return refused(e);
         }
     }
     // A disk given before volumes is in a directory of its machine, which
     // goes when the machine does: kept, it moves beside the other volumes.
-    let dirs = super::machine_dirs(&state.id, &crate::shared::dir());
+    let dirs = super::machine_dirs(&state.id, &crate::stores::dir_of(&backend::store_of(state.disk_path.as_deref().unwrap_or(""))));
     let volumes_dir = match volume.backend {
-        Kind::Shared => backend::shared_dir(),
+        Kind::Shared => backend::shared_dir_of(&volume.path),
         _ => backend::local_dir(),
     };
     let way_out = super::way_out(&volume, &dirs, &volumes_dir);
@@ -522,8 +545,8 @@ pub async fn machine_going(state: &VmState) -> Result<Vec<String>> {
             going.push(id.clone());
             continue;
         }
-        let dirs = super::machine_dirs(&state.id, &crate::shared::dir());
-        let volumes_dir = if volume.backend == Kind::Shared { backend::shared_dir() } else { backend::local_dir() };
+        let dirs = super::machine_dirs(&state.id, &crate::stores::dir_of(&backend::store_of(state.disk_path.as_deref().unwrap_or(""))));
+        let volumes_dir = if volume.backend == Kind::Shared { backend::shared_dir_of(&volume.path) } else { backend::local_dir() };
         let mut moved_to = None;
         if let Some(to) = super::way_out(&volume, &dirs, &volumes_dir) {
             let (from, dir, target) = (PathBuf::from(&volume.path), volumes_dir.clone(), to.clone());

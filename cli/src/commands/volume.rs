@@ -13,6 +13,7 @@ const LIST: &[Column] = &[
     ("backend", &["backend"]),
     ("size", &["size"]),
     ("node", &["nodeName"]),
+    ("store", &["storeName"]),
     ("attached to", &["attachedName", "attachedTo"]),
     ("goes with it", &["withMachine"]),
 ];
@@ -22,6 +23,7 @@ const ONE: &[Column] = &[
     ("backend", &["backend"]),
     ("size", &["size"]),
     ("node", &["nodeName"]),
+    ("store", &["storeName"]),
     ("path", &["path"]),
     ("cache", &["cache"]),
     ("guest sees", &["guestSees"]),
@@ -71,6 +73,10 @@ pub enum Volume {
         /// node the API is asked through.
         #[arg(long, value_name = "NODE")]
         node: Option<String>,
+        /// For a shared volume: the store it is kept on (see: caimanos
+        /// store list). Without it: the store called shared.
+        #[arg(long, value_name = "STORE")]
+        store: Option<String>,
     },
     /// Delete a volume attached to nothing. A file goes with what it holds;
     /// a device is forgotten and left as it is.
@@ -192,8 +198,11 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
             let found = find(run, &volume).await?;
             run.out.one(&for_people(&found), ONE);
         }
-        Volume::Create { name, backend, size, device, cache, node } => {
-            let body = request(&name, backend.as_deref(), size.as_deref(), device.as_deref(), cache.as_deref(), node.as_deref())?;
+        Volume::Create { name, backend, size, device, cache, node, store } => {
+            let mut body = request(&name, backend.as_deref(), size.as_deref(), device.as_deref(), cache.as_deref(), node.as_deref())?;
+            if let Some(store) = store {
+                body["store"] = json!(store);
+            }
             let made = run.api.post("/api/volumes", Some(body)).await?;
             run.out.say(format!("Made the volume {}.", called(&made)));
             run.out.one(&for_people(&made), ONE);

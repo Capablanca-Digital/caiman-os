@@ -35,6 +35,7 @@ mod demo;
 mod disks;
 mod volumes;
 mod space;
+mod stores;
 mod events;
 mod images;
 mod guard;
@@ -638,7 +639,7 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
         }
     }
     if let disks::Ask::Add { size_gib: Some(gib), device: None, .. } = &ask {
-        if let Err(e) = space::may_promise(s.storage.as_deref() == Some("shared"), gib.saturating_mul(1 << 30)).await {
+        if let Err(e) = space::may_promise(stores::of_machine(s.disk_path.as_deref()).as_deref(), gib.saturating_mul(1 << 30)).await {
             return refused(e);
         }
     }
@@ -727,7 +728,9 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     }
     let request = CreateVmRequest {
         node: None,
-        storage: Some(if s.storage.as_deref() == Some("shared") { "shared" } else { "local" }.into()),
+        // A clone goes where the machine it is made from is: the same
+        // store, or this node.
+        storage: Some(stores::of_machine(Some(&disk)).unwrap_or_else(|| "local".into())),
         name: req.name,
         cpus: Some(s.cpus),
         mem_mib: Some(s.mem_mib),
@@ -1049,14 +1052,6 @@ async fn vm_move_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String
     move_here(&id, &req.node, &req.how).await
 }
 
-/// Whether this member can use the shared store, for a member about to
-/// hand it a machine.
-async fn storage_for_peers(headers: axum::http::HeaderMap) -> axum::response::Response {
-    if !registry::is_from_a_member(&headers).await {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    shared::status().await.into_response()
-}
 
 /// What another member reads from one of this node's machines.
 async fn vm_read_for_peers(headers: axum::http::HeaderMap, Path((id, what)): Path<(String, String)>) -> axum::response::Response {
@@ -1257,6 +1252,7 @@ async fn main() {
         tokio::spawn(volumes::http::run());
         // How this node's disk stands, for the other nodes to show.
         tokio::spawn(space::run());
+        tokio::spawn(stores::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};
@@ -1300,7 +1296,9 @@ async fn main() {
             .route("/api/nodes/:node",                axum::routing::delete(power::remove))
             .route("/api/cluster",                    get(get_cluster_real))
             .route("/api/cluster/members",            get(cluster::members))
-            .route("/api/cluster/storage",            get(shared::status))
+            .route("/api/cluster/storage",            get(stores::status))
+            .route("/api/stores",                     get(stores::list).post(stores::add))
+            .route("/api/stores/:id",                 delete(stores::remove))
             .route("/api/events",                     get(events::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
@@ -1351,7 +1349,7 @@ async fn main() {
             .route("/cluster/vms/:id/volumes", post(volumes::http::machine_for_peers))
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))
-            .route("/cluster/storage", get(storage_for_peers));
+            .route("/cluster/storage", get(stores::for_peers));
 
         // The members' own port serves what members ask of each other and
         // nothing else.
