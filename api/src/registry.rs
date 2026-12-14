@@ -701,6 +701,11 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
             continue;
         }
+        // A volume on a LUN is active on one node, and is not handed over
+        // while its machine runs.
+        if crate::lvm::in_definition(r.definition.as_ref()) {
+            continue;
+        }
         // Only where its network is, only where it was tied to, and only
         // where every store it keeps a disk on is.
         let mut only_on = r.only_on.clone();
@@ -955,7 +960,7 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         .await
         .unwrap_or_default();
     // Every store the machine keeps a disk on: its own and its volumes'.
-    for needed in crate::stores::used_by_state(&state) {
+    for needed in crate::stores::used_by_state(&state).into_iter().chain(crate::lvm::stores_of_state(&state)) {
         let (there, called) = if needed == crate::stores::DEFAULT {
             (&store["shared"], "the shared store".to_string())
         } else {
@@ -976,6 +981,13 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
 pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
     let d = destination(id, to).await?;
     if d.state.is_alive() {
+        if !crate::lvm::used_by_state(&d.state).is_empty() {
+            return Err(Refusal::NotNow(format!(
+                "{} has a volume on a store that is on a LUN, which is active on one node and is not handed over while the machine runs. Shut it down and move it stopped",
+                d.state.name
+            ))
+            .into());
+        }
         return carry(d, how).await;
     }
     if crate::vm::runner::is_suspended(id) {
@@ -1473,7 +1485,7 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
     let Some(disk) = state.disk_path.clone().filter(|d| crate::shared::holds(d)) else {
         bail!("its disk is not on a store of the cluster");
     };
-    for store in crate::stores::used_by_state(&state) {
+    for store in crate::stores::used_by_state(&state).into_iter().chain(crate::lvm::stores_of_state(&state)) {
         crate::stores::ready(cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
     }
     // The image may still be held by the node that died; asking the store
@@ -2618,7 +2630,7 @@ pub async fn expect(id: &str, expected: Expect) -> Result<Option<String>> {
     if !state.disk_path.as_deref().is_some_and(crate::shared::holds) {
         bail!("its disk is not on a store of the cluster");
     }
-    for store in crate::stores::used_by_state(&state) {
+    for store in crate::stores::used_by_state(&state).into_iter().chain(crate::lvm::stores_of_state(&state)) {
         crate::stores::ready(&cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
     }
     in_hand().lock().unwrap().insert(id.to_string());

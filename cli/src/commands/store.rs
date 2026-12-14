@@ -68,6 +68,22 @@ pub enum Add {
         #[arg(long, value_name = "OPTIONS")]
         options: Option<String>,
     },
+    /// A LUN that every node sees by iSCSI or Fibre Channel (see:
+    /// caimanos san luns). A volume group is made on it, and each volume
+    /// of the store is a logical volume, active only where its machine
+    /// runs.
+    Lun {
+        /// Lower-case letters, digits and hyphens.
+        #[arg(long)]
+        name: String,
+        /// The LUN, as caimanos san luns shows it.
+        #[arg(long)]
+        wwid: String,
+        /// Destroy what the LUN holds, if it holds something. Asks for
+        /// the WWID again.
+        #[arg(long)]
+        erase: bool,
+    },
 }
 
 fn size(bytes: Option<u64>) -> Option<String> {
@@ -77,8 +93,9 @@ fn size(bytes: Option<u64>) -> Option<String> {
 /// A store as the API gave it, with what a person reads added.
 fn for_people(s: &Value) -> Value {
     let mut s = s.clone();
-    s["from"] = match (s["server"].as_str(), s["export"].as_str()) {
-        (Some(server), Some(export)) => json!(format!("{server}:{export}")),
+    s["from"] = match (s["wwid"].as_str(), s["server"].as_str(), s["export"].as_str()) {
+        (Some(wwid), _, _) => json!(format!("LUN {wwid}")),
+        (_, Some(server), Some(export)) => json!(format!("{server}:{export}")),
         _ => json!("mounted by hand on each node"),
     };
     s["ready"] = json!(format!("{} of {} nodes", s["readyOn"], s["nodes"]));
@@ -152,10 +169,30 @@ pub async fn run(run: &mut Run, command: Store) -> Done {
             ));
             show(run, &made);
         }
+        Store::Add(Add::Lun { name, wwid, erase }) => {
+            let mut body = json!({ "name": name, "protocol": "lun", "wwid": wwid });
+            if erase {
+                run.confirm(&format!("Whatever the LUN {wwid} holds will be destroyed, on every node that sees it."), &wwid)?;
+                body["erase"] = json!(wwid);
+            }
+            let made = run.api.post("/api/stores", Some(body)).await?;
+            run.out.say(format!(
+                "Added the store {} ({}) on the LUN {wwid}. Volumes are made on it with: caimanos volume create NAME --backend shared --store {} --size 10G",
+                made["name"].as_str().unwrap_or("?"),
+                made["id"].as_str().unwrap_or("?"),
+                made["name"].as_str().unwrap_or("?")
+            ));
+            show(run, &made);
+        }
         Store::Remove { store } => {
             let found = find(run, &store).await?;
             let name = found["name"].as_str().unwrap_or("?").to_string();
-            run.confirm(&format!("The store {name} will be removed from the cluster and unmounted on every node. What is on the server stays as it is."), &name)?;
+            let what = if found["protocol"] == json!("lun") {
+                format!("The store {name} will be removed from the cluster and its volume group taken off the LUN, which is left free.")
+            } else {
+                format!("The store {name} will be removed from the cluster and unmounted on every node. What is on the server stays as it is.")
+            };
+            run.confirm(&what, &name)?;
             run.api.delete(&format!("/api/stores/{}", found["id"].as_str().unwrap_or_default())).await?;
             run.out.say(format!("Removed the store {name}."));
         }
@@ -176,6 +213,7 @@ mod tests {
         assert_eq!(entered["free"], "2.5 GiB");
         let by_hand = for_people(&json!({ "id": "shared", "name": "shared", "readyOn": 3, "nodes": 3 }));
         assert_eq!(by_hand["from"], "mounted by hand on each node");
+        assert_eq!(for_people(&json!({ "id": "st-2", "name": "cabina", "protocol": "lun", "wwid": "36001405aaaa", "readyOn": 3, "nodes": 3 }))["from"], "LUN 36001405aaaa");
         assert_eq!(by_hand["size"], Value::Null);
     }
 }

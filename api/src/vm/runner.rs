@@ -840,6 +840,8 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     if state.is_alive() {
         return Err(crate::registry::Refusal::NotNow(format!("{} is already running", state.name)).into());
     }
+    // Its volumes on a LUN are active only where it runs, and from now.
+    crate::lvm::activate_for(&state).await?;
 
     let kernel   = state.kernel.clone();
     let initrd   = state.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());
