@@ -178,6 +178,8 @@ struct AtStore {
     /// others.
     writing: bool,
     looking_at: std::collections::HashSet<u64>,
+    /// Since when this node has been reaching the store without a break.
+    reached_since: Option<Instant>,
 }
 
 /// Every store this node writes its beat to, by its id. Each is guarded
@@ -220,8 +222,13 @@ pub fn writing_to(store: &str, id: u64) -> bool {
 
 /// Whether this node has seen for itself that `id` is no longer writing to
 /// `store`, for long enough that its machines there can be taken.
+///
+/// A node that has only just got the store back has not looked yet: the
+/// beats it remembers are from before, and every one of them looks still.
+/// What it sees counts once it has been reaching the store for a while.
 pub fn gone_from(store: &str, id: u64) -> bool {
-    i_reach(store) && silent_on(store, id).is_some_and(|still| still >= crate::timing::now().take_after)
+    let looked = reaching_for(store).is_some_and(|d| d >= crate::timing::now().beat * 2 + Duration::from_secs(2));
+    i_reach(store) && looked && silent_on(store, id).is_some_and(|still| still >= crate::timing::now().take_after)
 }
 
 /// The stores this node is reaching right now.
@@ -347,6 +354,40 @@ fn shared_machines_running() -> Vec<VmState> {
 fn killed() -> &'static Mutex<std::collections::HashSet<String>> {
     static KILLED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     KILLED.get_or_init(Default::default)
+}
+
+/// The machines this guard killed and nobody has started again since.
+pub fn killed_and_down() -> Vec<String> {
+    killed().lock().unwrap().iter().cloned().collect()
+}
+
+/// For how long this node has been reaching `store` again without a
+/// break. A node that has just got a store back waits before it starts
+/// anything from it: the others must first have seen its beat move, or
+/// one of them could be taking the machine at that very moment.
+pub fn reaching_for(store: &str) -> Option<Duration> {
+    seen_at(store, |at| at.reached_since.map(|since| since.elapsed())).flatten()
+}
+
+/// How long a node that got a store back waits before it starts again a
+/// machine it killed and nobody took: long enough for every other node to
+/// have looked at its beat more than once.
+pub fn settled_after() -> Duration {
+    crate::timing::now().beat * 4 + Duration::from_secs(2)
+}
+
+/// For tests elsewhere: this node reaches `store` (or does not), and has
+/// just seen `writing` write there; anyone else has been still for an hour.
+#[cfg(test)]
+pub(crate) fn pretend(store: &str, reached: bool, writing: &[u64]) {
+    let now = Instant::now();
+    let long_ago = now.checked_sub(Duration::from_secs(3600)).expect("the clock has run for an hour");
+    at(store, |at| {
+        at.last_written = Some(if reached { now } else { long_ago });
+        at.reached_since = reached.then_some(long_ago);
+        at.watch.began = Some(long_ago);
+        at.watch.note(&writing.iter().map(|id| (*id, 1u64)).collect(), now);
+    });
 }
 
 /// The machine is being started again: what the guard did to it before is
@@ -569,6 +610,17 @@ pub async fn run() {
         // A store that is no longer the cluster's, and that nothing here
         // runs from, is no longer watched.
         at_stores().lock().unwrap().retain(|store, _| tended.contains(store));
+        {
+            let now = Instant::now();
+            for at in at_stores().lock().unwrap().values_mut() {
+                match reached(at, now) {
+                    true => {
+                        at.reached_since.get_or_insert(now);
+                    }
+                    false => at.reached_since = None,
+                }
+            }
+        }
 
         let mut since: std::collections::BTreeMap<String, (usize, Duration)> = Default::default();
         for store in uses.iter().flatten() {
@@ -605,7 +657,7 @@ pub async fn run() {
                         crate::events::Level::Error,
                         Some((&vm.id, &vm.name)),
                         format!(
-                            "The node could not reach {} for {} s and killed this machine, so that another node can run it safely.",
+                            "The node could not reach {} for {} s and killed this machine, so that nothing writes to a disk it cannot be sure of. It is started again here when the store is back.",
                             called(store, &names),
                             since[store].1.as_secs()
                         ),
@@ -698,6 +750,7 @@ mod tests {
         for store in [a, b] {
             at(store, |at| {
                 at.last_written = Some(now);
+                at.reached_since = Some(long_ago);
                 at.watch.began = Some(long_ago);
                 at.watch.note(&HashMap::from([(1u64, 1u64)]), now);
             });
@@ -714,6 +767,11 @@ mod tests {
         assert!(has_all(&[a.to_string(), b.to_string()], 1, 1));
         // A node seen on neither is gone from both.
         assert!(gone_from(a, 9) && gone_from(b, 9));
+        // Having only just got a store back, this node has not looked yet.
+        at(a, |at| at.reached_since = Some(now));
+        assert!(i_reach(a) && !gone_from(a, 9), "what it remembers is from before");
+        at(a, |at| at.reached_since = Some(long_ago));
+        assert!(gone_from(a, 9));
         // A store this node cannot reach says nothing about anyone.
         at(b, |at| at.last_written = Some(long_ago));
         assert!(!i_reach(b) && !gone_from(b, 9) && !writing_to(b, 1));

@@ -23,6 +23,12 @@ What follows is on `main` and in no ISO yet.
 - A node that loses one store kills the machines that keep a disk on it,
   and no others. Recovery, moves and balancing go only to nodes that have
   every store the machine keeps a disk on.
+- A machine killed because its node lost the store it starts from is
+  started again by that node once it has had the store back for a while.
+  It used to stay switched off. It is not given to another node while its
+  own is still in the cluster: on NFS the server keeps the lock on its
+  disk for a node it still hears from.
+- A machine given to a node that cannot start it says why in the events.
 - A store is removed (`caimanos store remove`) only when nothing is kept
   on it.
 - Not in the console yet. Stores on iSCSI and Fibre Channel are not here

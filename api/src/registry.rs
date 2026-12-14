@@ -1850,6 +1850,12 @@ async fn take_over(cluster: &Cluster) {
         // other stores are asked about before it is started.
         let needs = stores_of(&old);
         let Some(first) = needs.first() else { continue };
+        // A node that is still there and has lost only this store has
+        // killed what it ran from it, and starts it again itself when it
+        // has the store back (`start_killed`). Its machine is not taken:
+        // on NFS the server goes on holding the lock on the image for a
+        // node it still hears from, and whoever took the machine could
+        // not start it.
         if able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await {
             continue;
         }
@@ -1956,6 +1962,8 @@ const STAYS_UP: Duration = Duration::from_secs(15);
 async fn start_taken(cluster: &Cluster) {
     static UP_SINCE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
     let up_since = UP_SINCE.get_or_init(Default::default);
+    static TRIES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, u32>>> = std::sync::OnceLock::new();
+    let tries = TRIES.get_or_init(Default::default);
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for (was, old) in stored(cluster).await {
         let Some(lost) = old.taken_from else { continue };
@@ -1987,6 +1995,24 @@ async fn start_taken(cluster: &Cluster) {
                 if !given_up_by(cluster, lost, &old).await {
                     continue;
                 }
+                // A monitor that ends at once is never seen up, and says
+                // why in its last words: after half a minute of that, they
+                // are told, once, or nobody learns what holds the machine.
+                let tries = {
+                    let mut tries = tries.lock().unwrap();
+                    let n = tries.entry(old.id.clone()).or_insert(0u32);
+                    *n += 1;
+                    *n
+                };
+                if tries == 7 {
+                    let said = crate::monitor::last_words(&old.id);
+                    warn!("cluster: {} ({}) was given to this node and does not start. Its monitor said: {said}", old.id, old.name);
+                    note(
+                        Level::Error,
+                        Some((&old.id, &old.name)),
+                        format!("Given to this node and it does not start; it is tried again every few seconds. Its monitor said: {said}"),
+                    );
+                }
                 if let Err(e) = crate::vm::runner::restart_vm(&old.id, &hostname).await {
                     info!("cluster: {} ({}) cannot be started yet: {e:#}", old.id, old.name);
                 }
@@ -1996,11 +2022,61 @@ async fn start_taken(cluster: &Cluster) {
         };
         if done {
             up_since.lock().unwrap().remove(&old.id);
+            tries.lock().unwrap().remove(&old.id);
         }
         if done {
             let mut new = old.clone();
             new.taken_from = None;
             let _ = replace(cluster, was, &new).await;
+        }
+    }
+}
+
+/// Machines this node killed because it lost their store, that nobody
+/// took, now that it has the store back. A node that is still in the
+/// cluster keeps its machines when it loses a store, so nobody else will
+/// start them: they are still wanted running, and this is where they are.
+///
+/// Not at once: another node may be taking one at this very moment, on
+/// what it saw before this node's beat moved again. So the store has to
+/// have been reached without a break for a while, and the record is
+/// written to first: if anyone took the machine, that write fails.
+async fn start_killed(cluster: &Cluster) {
+    let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+    for id in crate::guard::killed_and_down() {
+        let Ok(state) = VmState::load(&id) else {
+            // Let go of: another node has it.
+            crate::guard::starting(&id);
+            continue;
+        };
+        if state.is_alive() {
+            continue;
+        }
+        let Some((was, record)) = stored(cluster).await.into_iter().find(|(_, r)| r.id == id) else { continue };
+        if record.owner != cluster.id() {
+            continue; // `let_go` has it next
+        }
+        if record.desired != Desired::Running {
+            crate::guard::starting(&id);
+            continue;
+        }
+        if record.taken_from.is_some() || record.moving_to.is_some() {
+            continue;
+        }
+        let needs = stores_of(&record);
+        if needs.is_empty() || !needs.iter().all(|store| crate::guard::reaching_for(store).is_some_and(|d| d >= crate::guard::settled_after())) {
+            continue;
+        }
+        match replace(cluster, was, &record).await {
+            Ok(true) => {}
+            _ => continue,
+        }
+        match crate::vm::runner::restart_vm(&id, &hostname).await {
+            Ok(_) => {
+                info!("cluster: {} ({}) started again here: this node has its store back and nobody took it", record.id, record.name);
+                note(Level::Info, Some((&record.id, &record.name)), "Started again by its node, which has the store back. No other node had taken it.");
+            }
+            Err(e) => warn!("cluster: {} should be running, its store is back and it could not be started: {e:#}", record.id),
         }
     }
 }
@@ -2100,7 +2176,7 @@ async fn let_go(cluster: &Cluster) {
                 note(
                     Level::Info,
                     Some((&state.id, &state.name)),
-                    format!("This node is back and found the machine given to {}. It let go of it.", node_name(cluster, record.owner).await),
+                    format!("The record gives this machine to {} now. This node let go of it.", node_name(cluster, record.owner).await),
                 );
             }
             Err(e) => warn!("cluster: {} is another node's now and could not be let go of: {e:#}", state.id),
@@ -2166,6 +2242,7 @@ pub async fn run() {
         who_is_there(&cluster).await;
         take_over(&cluster).await;
         start_taken(&cluster).await;
+        start_killed(&cluster).await;
         crate::drs::tick(&cluster).await;
         adopt(&cluster).await;
     }
@@ -2229,6 +2306,36 @@ mod tests {
         let mut old = serde_json::to_value(rec("vm-a", 1, None)).unwrap();
         old.as_object_mut().unwrap().remove("moving_to");
         assert_eq!(parse(old).unwrap().moving_to, None);
+    }
+
+    #[tokio::test]
+    async fn a_machine_is_taken_from_a_node_gone_from_its_store_and_only_seen_from_that_store() {
+        let (cluster, dir) = alone().await;
+        let me = cluster.id();
+        let (seen, unseen) = ("st-taketest1", "st-taketest2");
+        // This node reaches the first store and node 9 does not write there.
+        // It does not reach the second: what it sees there says nothing.
+        crate::guard::pretend(seen, true, &[me]);
+        crate::guard::pretend(unseen, false, &[me]);
+        let on = |id: &str, owner: u64, store: &str| {
+            let mut r = rec(id, owner, None);
+            r.storage = Some("shared".into());
+            r.definition = Some(json!({ "diskPath": crate::stores::dir_of(store).join(id).join("disk.img") }));
+            r
+        };
+        for r in [on("vm-lost", 9, seen), on("vm-unseen", 9, unseen), on("vm-mine", me, seen)] {
+            assert_eq!(stores_of(&r), vec![crate::stores::of_machine(r.definition.as_ref().unwrap()["diskPath"].as_str()).unwrap()]);
+            cluster.write(Command::Put { key: format!("{VM}{}", r.id), value: serde_json::to_value(&r).unwrap() }).await.unwrap();
+        }
+        take_over(&cluster).await;
+        let lost = record(&cluster, "vm-lost").await.unwrap();
+        assert_eq!((lost.owner, lost.taken_from), (me, Some(9)), "gone from the store it starts from: taken");
+        let unseen_one = record(&cluster, "vm-unseen").await.unwrap();
+        assert_eq!((unseen_one.owner, unseen_one.taken_from), (9, None), "a store this node cannot reach: left alone");
+        let mine = record(&cluster, "vm-mine").await.unwrap();
+        assert_eq!((mine.owner, mine.taken_from), (me, None));
+        cluster.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
