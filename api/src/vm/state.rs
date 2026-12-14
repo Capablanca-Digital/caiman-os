@@ -189,21 +189,9 @@ impl VmState {
         let store = Self::load(id).ok().and_then(|s| crate::stores::of_machine(s.disk_path.as_deref())).unwrap_or_else(|| crate::stores::DEFAULT.to_string());
         // The disk first, and what this node keeps of the machine only once
         // that is gone: if it cannot be removed the machine is still whole
-        // here, and can be deleted again. On NFS a file that a process
-        // killed a moment ago still holds open is not removed but renamed,
-        // and its directory is "not empty" until that process is gone.
+        // here, and can be deleted again.
         let shared = crate::stores::dir_of(&store).join(id);
-        let mut tries = 0;
-        while shared.exists() {
-            match std::fs::remove_dir_all(&shared) {
-                Ok(()) => break,
-                Err(e) if tries < 20 && matches!(e.raw_os_error(), Some(libc::ENOTEMPTY) | Some(libc::EBUSY)) => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                }
-                Err(e) => return Err(e).with_context(|| format!("removing {}", shared.display())),
-            }
-        }
+        Self::remove_dir(&shared).with_context(|| format!("removing {}", shared.display()))?;
         Self::forget_here(id)
     }
 
@@ -211,8 +199,24 @@ impl VmState {
     /// shared store alone: the machine goes on living on another node.
     pub fn forget_here(id: &str) -> Result<()> {
         let dir = Self::dir(id);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+        Self::remove_dir(&dir).with_context(|| format!("removing {}", dir.display()))
+    }
+
+    /// Remove a machine's directory, with what a process that was killed a
+    /// moment ago may still be doing in it: a file it writes while the
+    /// directory is being emptied, or one NFS renames because it is still
+    /// open, leaves it "not empty". Tried again for ten seconds.
+    fn remove_dir(dir: &Path) -> std::io::Result<()> {
+        let mut tries = 0;
+        while dir.exists() {
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => break,
+                Err(e) if tries < 20 && matches!(e.raw_os_error(), Some(libc::ENOTEMPTY) | Some(libc::EBUSY)) => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }
