@@ -1,6 +1,6 @@
 //! import/mod.rs -- VM import engine
 //! POST /api/import/discover  -- scan source, return VM list
-//! POST /api/import/vm        -- import a single VM
+//! POST /api/import/vm        -- answers 501: moving a machine straight from its source is not built
 
 pub mod local;
 
@@ -29,12 +29,6 @@ pub struct Credentials {
     pub region: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ImportVmRequest {
-    pub source: String,
-    pub vm:     SourceVm,
-}
-
 // ── Response types ────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -53,14 +47,6 @@ pub struct SourceVm {
 pub struct DiscoverResponse {
     pub source: String,
     pub vms:    Vec<SourceVm>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ImportResult {
-    pub vm_id:   String,
-    pub name:    String,
-    pub status:  String,
-    pub message: String,
 }
 
 // ── Discover handler ──────────────────────────────────────────────────────
@@ -89,25 +75,19 @@ pub async fn discover(Json(req): Json<DiscoverRequest>) -> impl IntoResponse {
 
 // ── Import handler ────────────────────────────────────────────────────────
 
-pub async fn import_vm(Json(req): Json<ImportVmRequest>) -> impl IntoResponse {
-    let result = match req.source.as_str() {
-        "proxmox"   => import_from_proxmox(&req.vm).await,
-        "vsphere"   => import_from_vsphere(&req.vm).await,
-        "libvirt"   => import_from_libvirt(&req.vm).await,
-        "aws"       => import_from_aws(&req.vm).await,
-        "openstack" => import_from_openstack(&req.vm).await,
-        "ovirt"     => import_from_ovirt(&req.vm).await,
-        "olvm"      => import_from_ovirt(&req.vm).await,
-        "nutanix"   => import_from_nutanix(&req.vm).await,
-        "oraclevm"  => import_from_oraclevm(&req.vm).await,
-        "harvester" => import_from_harvester(&req.vm).await,
-        other       => Err(format!("unknown source: {other}")),
-    };
+/// Why a machine cannot be brought straight from where it runs, and what to
+/// do instead. This route used to answer "imported" having moved nothing.
+pub fn not_built(source: &str) -> String {
+    format!(
+        "moving a virtual machine straight from {source} is not built yet: nothing was imported. \
+         Export its disk as qcow2 or raw, copy it to {} on a node and import that image (POST /api/imports)",
+        local::IMPORTS_DIR
+    )
+}
 
-    match result {
-        Ok(r)  => (StatusCode::CREATED, Json(r)).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
-    }
+pub async fn import_vm(Json(req): Json<serde_json::Value>) -> impl IntoResponse {
+    let source = req.get("source").and_then(|s| s.as_str()).unwrap_or("that source");
+    (StatusCode::NOT_IMPLEMENTED, Json(json!({ "error": not_built(source) }))).into_response()
 }
 
 // ── Proxmox connector ─────────────────────────────────────────────────────
@@ -169,25 +149,6 @@ async fn discover_proxmox(creds: &Credentials) -> Result<Vec<SourceVm>, String> 
     Ok(vms)
 }
 
-async fn import_from_proxmox(vm: &SourceVm) -> Result<ImportResult, String> {
-    // Phase 1: trigger qemu-img conversion on the node
-    // Full implementation: ssh to proxmox, export disk, qemu-img convert, register in caiman
-    // For now: placeholder that returns success structure
-    tracing::info!("import_from_proxmox: starting import of VM {} ({})", vm.name, vm.source_id);
-
-    // TODO: implement full disk transfer pipeline
-    // 1. SSH to proxmox node
-    // 2. `qemu-img convert -f qcow2 -O qcow2 /var/lib/vz/images/{vmid}/vm-{vmid}-disk-0.qcow2 /tmp/{name}.qcow2`
-    // 3. rsync /tmp/{name}.qcow2 to caiman node
-    // 4. Register VM via caiman-vmm
-
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered in Caimanos. Disk transfer queued.".to_string(),
-    })
-}
 
 // ── vSphere connector ─────────────────────────────────────────────────────
 
@@ -243,19 +204,6 @@ async fn discover_vsphere(creds: &Credentials) -> Result<Vec<SourceVm>, String> 
     Ok(vms)
 }
 
-async fn import_from_vsphere(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_vsphere: VM {} ({})", vm.name, vm.source_id);
-    // TODO: use VMware OVF Tool or vSphere Content Library API
-    // 1. Export VM as OVF via vSphere API
-    // 2. qemu-img convert vmdk -> qcow2
-    // 3. Register in caiman
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. OVF export queued.".to_string(),
-    })
-}
 
 // ── libvirt connector ─────────────────────────────────────────────────────
 
@@ -329,16 +277,6 @@ async fn discover_libvirt(creds: &Credentials) -> Result<Vec<SourceVm>, String> 
     Ok(vms)
 }
 
-async fn import_from_libvirt(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_libvirt: VM {}", vm.name);
-    // TODO: rsync disk image + parse XML config
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. Disk rsync queued.".to_string(),
-    })
-}
 
 // ── AWS connector ─────────────────────────────────────────────────────────
 
@@ -391,16 +329,6 @@ async fn discover_aws(creds: &Credentials) -> Result<Vec<SourceVm>, String> {
     Ok(vms)
 }
 
-async fn import_from_aws(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_aws: VM {}", vm.source_id);
-    // TODO: aws ec2 create-snapshot + export-image + qemu-img convert
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. AMI export queued.".to_string(),
-    })
-}
 
 // ── OpenStack connector ───────────────────────────────────────────────────
 
@@ -480,16 +408,6 @@ pub async fn discover_openstack(creds: &Credentials) -> Result<Vec<SourceVm>, St
     Ok(vms)
 }
 
-pub async fn import_from_openstack(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_openstack: VM {}", vm.name);
-    // TODO: nova image-create + glance download + qemu-img convert
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. Glance export queued.".to_string(),
-    })
-}
 
 // ── oVirt / OLVM connector ────────────────────────────────────────────────
 
@@ -533,16 +451,6 @@ pub async fn discover_ovirt(creds: &Credentials) -> Result<Vec<SourceVm>, String
     Ok(vms)
 }
 
-pub async fn import_from_ovirt(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_ovirt: VM {}", vm.name);
-    // TODO: oVirt export domain -> qemu-img convert
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. oVirt export queued.".to_string(),
-    })
-}
 
 // ── Nutanix AHV connector ─────────────────────────────────────────────────
 
@@ -588,16 +496,6 @@ pub async fn discover_nutanix(creds: &Credentials) -> Result<Vec<SourceVm>, Stri
     Ok(vms)
 }
 
-pub async fn import_from_nutanix(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_nutanix: VM {}", vm.name);
-    // TODO: Nutanix image service -> qemu-img convert
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. Nutanix image export queued.".to_string(),
-    })
-}
 
 // ── Oracle VM connector ───────────────────────────────────────────────────
 
@@ -641,15 +539,6 @@ pub async fn discover_oraclevm(creds: &Credentials) -> Result<Vec<SourceVm>, Str
     Ok(vms)
 }
 
-pub async fn import_from_oraclevm(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_oraclevm: VM {}", vm.name);
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. Oracle VM export queued.".to_string(),
-    })
-}
 
 
 pub async fn discover_harvester(creds: &Credentials) -> Result<Vec<SourceVm>, String> {
@@ -716,12 +605,16 @@ fn parse_k8s_mem(s: &str) -> u32 {
     }
 }
 
-pub async fn import_from_harvester(vm: &SourceVm) -> Result<ImportResult, String> {
-    tracing::info!("import_from_harvester: VM {}", vm.name);
-    Ok(ImportResult {
-        vm_id:   uuid::Uuid::new_v4().to_string(),
-        name:    vm.name.clone(),
-        status:  "imported".to_string(),
-        message: "VM registered. Harvester export queued (KubeVirt -> qemu-img convert).".to_string(),
-    })
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn importing_straight_from_a_source_says_it_is_not_built() {
+        let answer = import_vm(Json(json!({ "source": "proxmox", "vm": { "name": "web" } }))).await.into_response();
+        assert_eq!(answer.status(), StatusCode::NOT_IMPLEMENTED);
+        let why = not_built("proxmox");
+        assert!(why.contains("proxmox") && why.contains("nothing was imported") && why.contains("/var/lib/caiman/imports"));
+    }
 }

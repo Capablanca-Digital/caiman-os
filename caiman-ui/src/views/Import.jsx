@@ -1,22 +1,23 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { useApp } from '../store.jsx'
 import { C, alpha, Card, Btn, Scroller, Badge } from '../components/UI.jsx'
 import { getActiveCluster } from '../components/clusters/ClusterStore.js'
 
 // ── Sources ───────────────────────────────────────────────────────────────
+// The first is the only one that brings a machine over today. The rest can
+// be asked what they run, and no more: the API moves no disk from them yet.
 const SOURCES = [
-  { id: 'proxmox',    label: 'Proxmox VE',        icon: 'PX', desc: 'Import via Proxmox API',            auth: 'api'  },
-  { id: 'vsphere',    label: 'VMware vSphere',     icon: 'VS', desc: 'Import via vCenter REST API',       auth: 'api'  },
-  { id: 'aws',        label: 'AWS EC2',            icon: 'EC', desc: 'Import via AWS credentials',        auth: 'aws'  },
-  { id: 'libvirt',    label: 'KVM / libvirt',      icon: 'KV', desc: 'Import from libvirt host',          auth: 'ssh'  },
-  { id: 'openstack',  label: 'OpenStack',          icon: 'OS',  desc: 'Import via OpenStack API',          auth: 'openstack' },
-  { id: 'oraclevm',   label: 'Oracle VM',          icon: 'OV', desc: 'Import via Oracle VM Manager API',  auth: 'api'  },
-  { id: 'olvm',       label: 'oVirt / OLVM',       icon: 'oV', desc: 'Import via oVirt REST API',         auth: 'api'  },
-  { id: 'nutanix',    label: 'Nutanix AHV',        icon: 'NX', desc: 'Import via Prism Central API',      auth: 'api'  },
-  { id: 'ovf',        label: 'OVF / OVA File',    icon: 'OF', desc: 'Upload exported OVF/OVA',           auth: 'file' },
+  { id: 'image',      label: 'Disk image on the node', icon: 'IM', desc: 'A qcow2 or raw disk already copied to the node', auth: 'image' },
+  { id: 'proxmox',    label: 'Proxmox VE',        icon: 'PX', desc: 'List its machines through the Proxmox API',   auth: 'api'  },
+  { id: 'vsphere',    label: 'VMware vSphere',     icon: 'VS', desc: 'List its machines through vCenter',           auth: 'api'  },
+  { id: 'aws',        label: 'AWS EC2',            icon: 'EC', desc: 'List its instances with AWS credentials',     auth: 'aws'  },
+  { id: 'libvirt',    label: 'KVM / libvirt',      icon: 'KV', desc: 'List the machines of a libvirt host',         auth: 'ssh'  },
+  { id: 'openstack',  label: 'OpenStack',          icon: 'OS', desc: 'List its servers through the OpenStack API',  auth: 'openstack' },
+  { id: 'oraclevm',   label: 'Oracle VM',          icon: 'OV', desc: 'List its machines through Oracle VM Manager', auth: 'api'  },
+  { id: 'olvm',       label: 'oVirt / OLVM',       icon: 'oV', desc: 'List its machines through the oVirt API',     auth: 'api'  },
+  { id: 'nutanix',    label: 'Nutanix AHV',        icon: 'NX', desc: 'List its machines through Prism Central',     auth: 'api'  },
 ]
 
-const STATUS_COLOR = { pending:'var(--faint)', discovering:'var(--amber)', ready:'var(--green)', importing:'var(--blue)', done:'var(--green)', error:'var(--red)' }
-const STATUS_WORD = { pending:'Waiting', discovering:'Looking', ready:'Ready', importing:'Importing', done:'Done', error:'Failed' }
 const CHOSEN = 'color-mix(in srgb, var(--green) 7%, var(--panel))'
 
 // The source's initials on a quiet tile, where a picture of its logo would go.
@@ -32,7 +33,7 @@ function StepSource({ onNext }) {
   const [selected, setSelected] = useState(null)
   return (
     <div>
-      <div style={{ fontSize:13, color:C.dim, marginBottom:16 }}>Select the platform you want to migrate from</div>
+      <div style={{ fontSize:13, color:C.dim, marginBottom:16 }}>Where the virtual machine comes from</div>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(260px, 1fr))', gap:10, marginBottom:24 }}>
         {SOURCES.map(s => (
           <button key={s.id} onClick={() => setSelected(s.id)}
@@ -59,7 +60,7 @@ function StepSource({ onNext }) {
 }
 
 function StepCredentials({ source, onNext, onBack }) {
-  const [form, setForm] = useState({ host:'', user:'', pass:'', port:'', region:'', key:'', secret:'', file:null })
+  const [form, setForm] = useState({ host:'', user:'', pass:'', port:'', region:'', key:'', secret:'' })
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
   const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--panel)',
@@ -71,13 +72,13 @@ function StepCredentials({ source, onNext, onBack }) {
     if (source.auth === 'api') return (
       <>
         <div style={{ marginBottom:14 }}>
-          <label style={labelStyle}>{source.id === 'vsphere' ? 'vCenter URL' : 'Proxmox Host'}</label>
-          <input style={inputStyle} placeholder={source.id === 'vsphere' ? 'https://vcenter.company.com' : 'https://proxmox.local:8006'} value={form.host} onChange={e => set('host', e.target.value)} />
+          <label style={labelStyle}>{source.id === 'vsphere' ? 'vCenter URL' : source.id === 'proxmox' ? 'Proxmox host' : 'Address'}</label>
+          <input style={inputStyle} placeholder={source.id === 'vsphere' ? 'https://vcenter.company.com' : source.id === 'proxmox' ? 'https://proxmox.local:8006' : 'https://manager.company.com'} value={form.host} onChange={e => set('host', e.target.value)} />
         </div>
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:12, marginBottom:14 }}>
           <div>
             <label style={labelStyle}>Username</label>
-            <input style={inputStyle} placeholder={source.id === 'vsphere' ? 'administrator@vsphere.local' : 'root@pam'} value={form.user} onChange={e => set('user', e.target.value)} />
+            <input style={inputStyle} placeholder={source.id === 'vsphere' ? 'administrator@vsphere.local' : source.id === 'proxmox' ? 'root@pam' : 'admin'} value={form.user} onChange={e => set('user', e.target.value)} />
           </div>
           <div>
             <label style={labelStyle}>Password</label>
@@ -152,23 +153,9 @@ function StepCredentials({ source, onNext, onBack }) {
         </div>
       </>
     )
-    if (source.auth === 'file') return (
-      <div style={{ marginBottom:14 }}>
-        <label style={labelStyle}>OVF / OVA File</label>
-        <div style={{ border:`1px dashed ${C.brd2}`, borderRadius:10, padding:'28px 24px', textAlign:'center', cursor:'pointer', background:'var(--panel2)',
-          display:'flex', flexDirection:'column', alignItems:'center', gap:10 }}
-          onClick={() => document.getElementById('ovf-input').click()}>
-          <Mark>OF</Mark>
-          <div style={{ fontSize:13, color:C.dim }}>{form.file ? form.file.name : 'Click to select OVF / OVA file'}</div>
-          <input id="ovf-input" type="file" accept=".ovf,.ova,.vmdk" style={{ display:'none' }}
-            onChange={e => set('file', e.target.files[0])} />
-        </div>
-      </div>
-    )
   }
 
-  const canContinue = source.auth === 'file' ? !!form.file :
-    source.auth === 'aws' ? (form.key && form.secret && form.region) :
+  const canContinue = source.auth === 'aws' ? (form.key && form.secret && form.region) :
     (form.host && form.user && form.pass)
 
   return (
@@ -181,114 +168,111 @@ function StepCredentials({ source, onNext, onBack }) {
       <div style={{ display:'flex', gap:10, marginTop:8 }}>
         <Btn onClick={onBack}>Back</Btn>
         <Btn primary onClick={() => canContinue && onNext(form)} disabled={!canContinue}>
-          Discover VMs
+          List its VMs
         </Btn>
       </div>
     </div>
   )
 }
 
-function StepDiscover({ source, creds, onNext, onBack }) {
-  const [status, setStatus]   = useState('idle') // idle | loading | done | error
-  const [vms, setVms]         = useState([])
-  const [selected, setSelected] = useState(new Set())
-  const [error, setError]     = useState('')
+// What the node answered, in its own words when it gave any.
+async function ask(cluster, path, body) {
+  const res = await fetch(`${cluster.url}${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type':'application/json', Authorization:`Bearer ${cluster.token}` },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await res.json().catch(() => null)
+  if (!res.ok) throw new Error((data && data.error) || `The node answered ${res.status}`)
+  return data
+}
+
+const size = bytes => {
+  if (bytes == null) return ''
+  const gib = bytes / 2 ** 30
+  return gib >= 1 ? `${+gib.toFixed(1)} GiB` : `${Math.max(1, Math.round(bytes / 2 ** 20))} MiB`
+}
+
+function Problem({ children }) {
+  return (
+    <div role="alert" style={{ color:C.red, background:alpha(C.red, 8), border:`1px solid ${alpha(C.red, 30)}`,
+      borderRadius:8, padding:'10px 12px', fontSize:13, marginBottom:16, overflowWrap:'anywhere' }}>{children}</div>
+  )
+}
+
+// ── A remote source: what it runs, and how to bring one over ─────────────
+function StepDiscover({ source, creds, onBack, onImage }) {
+  const [status, setStatus] = useState('loading') // loading | done | error
+  const [vms, setVms]       = useState([])
+  const [error, setError]   = useState('')
   const cluster = getActiveCluster()
 
   const discover = async () => {
-    if (!cluster) { setError('No cluster connected'); return }
+    if (!cluster) { setError('No cluster connected'); setStatus('error'); return }
     setStatus('loading'); setError('')
     try {
-      const res = await fetch(`${cluster.url}/api/import/discover`, {
-        method: 'POST',
-        headers: { 'Content-Type':'application/json', Authorization:`Bearer ${cluster.token}` },
-        body: JSON.stringify({ source: source.id, credentials: creds }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Discovery failed')
-      setVms(data.vms || [])
+      const data = await ask(cluster, '/api/import/discover', { source: source.id, credentials: creds })
+      setVms(data?.vms || [])
       setStatus('done')
-    } catch(e) {
-      // Demo fallback -- simulated VMs for UI development
-      setVms([
-        { id:'vm-001', name:'web-server-01',  cpus:2, mem_mib:2048,  disk_gb:40,  os:'Ubuntu 22.04',  status:'running', source_id:'vm-001' },
-        { id:'vm-002', name:'db-postgres-01', cpus:4, mem_mib:8192,  disk_gb:200, os:'Debian 11',     status:'stopped', source_id:'vm-002' },
-        { id:'vm-003', name:'app-backend-01', cpus:2, mem_mib:4096,  disk_gb:80,  os:'CentOS 7',      status:'running', source_id:'vm-003' },
-        { id:'vm-004', name:'redis-cache-01', cpus:1, mem_mib:1024,  disk_gb:20,  os:'Alpine Linux',  status:'running', source_id:'vm-004' },
-        { id:'vm-005', name:'worker-node-01', cpus:8, mem_mib:16384, disk_gb:500, os:'Ubuntu 20.04',  status:'stopped', source_id:'vm-005' },
-      ])
-      setStatus('done')
+    } catch (e) {
+      setError(e.message || 'The node could not be reached')
+      setStatus('error')
     }
   }
-
-  const toggle = (id) => {
-    const s = new Set(selected)
-    s.has(id) ? s.delete(id) : s.add(id)
-    setSelected(s)
-  }
-
-  const toggleAll = () => {
-    selected.size === vms.length ? setSelected(new Set()) : setSelected(new Set(vms.map(v => v.id)))
-  }
+  useEffect(() => { discover() }, [])
 
   return (
     <div>
-      {status === 'idle' && (
-        <div style={{ textAlign:'center', padding:'32px 0' }}>
-          <div style={{ fontSize:13, color:C.dim, marginBottom:20 }}>
-            Ready to scan {source.label} for VMs
-          </div>
-          <Btn primary onClick={discover}>Start Discovery</Btn>
-        </div>
+      {status === 'loading' && (
+        <div style={{ textAlign:'center', padding:'48px 0', fontSize:13, color:C.dim }}>Asking {source.label} what it runs…</div>
       )}
 
-      {status === 'loading' && (
-        <div style={{ textAlign:'center', padding:'48px 0' }}>
-          <div style={{ fontSize:13, color:C.dim, animation:'pulse 1.4s infinite' }}>
-            Scanning {source.label}...
+      {status === 'error' && (
+        <>
+          <div style={{ fontSize:14, fontWeight:600, marginBottom:10 }}>{source.label} could not be listed</div>
+          <Problem>{error}</Problem>
+          <div style={{ display:'flex', gap:10 }}>
+            <Btn onClick={onBack}>Back</Btn>
+            <Btn primary onClick={discover}>Try again</Btn>
           </div>
-        </div>
+        </>
       )}
 
       {status === 'done' && (
         <>
-          <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:12 }}>
-            <div style={{ fontSize:13, color:C.dim }}>{vms.length} VMs found</div>
-            <Btn small onClick={toggleAll}>
-              {selected.size === vms.length ? 'Deselect All' : 'Select All'}
-            </Btn>
+          <div style={{ fontSize:13, color:C.dim, marginBottom:12 }}>
+            {vms.length === 0 ? `${source.label} answered, and has no virtual machines.`
+              : `${vms.length} virtual ${vms.length === 1 ? 'machine' : 'machines'} on ${source.label}`}
           </div>
-          <div style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:20, maxHeight:360, overflowY:'auto' }}>
-            {vms.map(vm => (
-              <div key={vm.id} onClick={() => toggle(vm.id)}
-                style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
-                  background: selected.has(vm.id) ? CHOSEN : C.bg2,
-                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd}`,
-                  borderRadius:10, cursor:'pointer' }}>
-                <div style={{ width:16, height:16, borderRadius:4,
-                  border:`1px solid ${selected.has(vm.id) ? 'var(--green)' : C.brd2}`,
-                  background: selected.has(vm.id) ? 'var(--green)' : 'transparent',
-                  display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
-                  {selected.has(vm.id) && <span style={{ color:'var(--on-green)', fontSize:10, fontWeight:700 }}>✓</span>}
-                </div>
-                <div style={{ flex:1 }}>
-                  <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{vm.name}</div>
-                  <div style={{ fontSize:12, color:C.muted, marginTop:2, fontVariantNumeric:'tabular-nums' }}>
-                    {vm.cpus}vCPU · {vm.mem_mib >= 1024 ? `${vm.mem_mib/1024}GiB` : `${vm.mem_mib}MiB`} RAM · {vm.disk_gb}GB disk · {vm.os}
+          {vms.length > 0 && (
+            <div style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:16, maxHeight:320, overflowY:'auto' }}>
+              {vms.map(vm => (
+                <div key={vm.id} style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
+                  background:C.bg2, border:`1px solid ${C.brd}`, borderRadius:10 }}>
+                  <div style={{ flex:1, minWidth:0 }}>
+                    <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{vm.name}</div>
+                    <div style={{ fontSize:12, color:C.muted, marginTop:2, fontVariantNumeric:'tabular-nums' }}>
+                      {vm.cpus} vCPU · {vm.mem_mib >= 1024 ? `${+(vm.mem_mib / 1024).toFixed(1)} GiB` : `${vm.mem_mib} MiB`} RAM · {vm.disk_gb} GB disk · {vm.os}
+                    </div>
                   </div>
+                  <Badge color={vm.status === 'running' ? C.g : C.dim}>
+                    {vm.status === 'running' ? 'Running' : 'Stopped'}
+                  </Badge>
                 </div>
-                <Badge color={vm.status === 'running' ? C.g : C.dim}>
-                  {vm.status === 'running' ? 'Running' : 'Stopped'}
-                </Badge>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+          <div style={{ background:'var(--tint-amber)', border:`1px solid ${alpha(C.amb, 30)}`, borderRadius:8,
+            padding:'12px 14px', fontSize:13, marginBottom:20 }}>
+            <b>Caimanos cannot yet move a machine straight from {source.label}.</b>
+            <div style={{ color:C.dim, marginTop:4 }}>
+              To bring one over: shut it down, export its disk as qcow2 or raw, copy the file
+              to <code>/var/lib/caiman/imports</code> on a node, and import it there as a disk image.
+            </div>
           </div>
-          {error && <div role="alert" style={{ color:C.red, fontSize:13, marginBottom:12 }}>{error}</div>}
           <div style={{ display:'flex', gap:10 }}>
             <Btn onClick={onBack}>Back</Btn>
-            <Btn primary onClick={() => selected.size > 0 && onNext(vms.filter(v => selected.has(v.id)))} disabled={selected.size === 0}>
-              Import {selected.size > 0 ? `${selected.size} VM${selected.size > 1 ? 's' : ''}` : ''}
-            </Btn>
+            <Btn primary onClick={onImage}>Import a disk image</Btn>
           </div>
         </>
       )}
@@ -296,106 +280,236 @@ function StepDiscover({ source, creds, onNext, onBack }) {
   )
 }
 
-function StepImport({ source, vms, onDone }) {
+// ── A disk image already on the node ──────────────────────────────────────
+function StepImage({ onNext, onBack }) {
   const cluster = getActiveCluster()
-  const [jobs, setJobs] = useState(vms.map(vm => ({
-    ...vm, status:'pending', progress:0, message:'Waiting...'
-  })))
+  const [status, setStatus] = useState('loading') // loading | done | error
+  const [dir, setDir]       = useState('/var/lib/caiman/imports')
+  const [files, setFiles]   = useState([])
+  const [error, setError]   = useState('')
+  const [refused, setRefused] = useState('')
+  const [busy, setBusy]     = useState(false)
+  const [image, setImage]   = useState(null)
+  const [form, setForm]     = useState({ name:'', cpus:'2', mem:'2048', firmware:'default' })
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }))
 
-  const updateJob = (id, patch) => setJobs(j => j.map(job => job.id === id ? { ...job, ...patch } : job))
+  const load = async () => {
+    if (!cluster) { setError('No cluster connected'); setStatus('error'); return }
+    setStatus('loading'); setError('')
+    try {
+      const data = await ask(cluster, '/api/imports/files')
+      setDir(data?.directory || dir)
+      setFiles(data?.files || [])
+      setStatus('done')
+    } catch (e) {
+      setError(e.message || 'The node could not be reached')
+      setStatus('error')
+    }
+  }
+  useEffect(() => { load() }, [])
 
-  const runImport = async () => {
-    for (const vm of vms) {
-      updateJob(vm.id, { status:'importing', message:'Starting import...' })
-      try {
-        if (cluster) {
-          // Simulate progress while API processes
-          for (let p = 0; p <= 80; p += 10) {
-            await new Promise(r => setTimeout(r, 300))
-            updateJob(vm.id, { progress: p, message: p < 30 ? 'Converting disk...' : p < 60 ? 'Transferring...' : 'Registering VM...' })
-          }
-          const res = await fetch(`${cluster.url}/api/import/vm`, {
-            method: 'POST',
-            headers: { 'Content-Type':'application/json', Authorization:`Bearer ${cluster.token}` },
-            body: JSON.stringify({ source: source.id, vm }),
-          })
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          updateJob(vm.id, { status:'done', progress:100, message:'Import complete' })
-        } else {
-          // Demo simulation
-          for (let p = 0; p <= 100; p += 5) {
-            await new Promise(r => setTimeout(r, 150))
-            updateJob(vm.id, {
-              progress: p,
-              message: p < 25 ? 'Exporting disk image...' : p < 50 ? 'Converting to qcow2...' : p < 75 ? 'Transferring to node...' : 'Registering in Caimanos...'
-            })
-          }
-          updateJob(vm.id, { status:'done', progress:100, message:'Import complete' })
-        }
-      } catch(e) {
-        updateJob(vm.id, { status:'error', message: e.message })
-      }
+  const choose = f => {
+    setImage(f.name); setRefused('')
+    // The file's name without its ending is a fair first guess.
+    set('name', f.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9-]+/g, '-'))
+  }
+
+  const cpus = Number(form.cpus), mem = Number(form.mem)
+  const ready = image && form.name.trim() && Number.isInteger(cpus) && cpus >= 1 && Number.isInteger(mem) && mem >= 128
+
+  const start = async () => {
+    setBusy(true); setRefused('')
+    try {
+      const job = await ask(cluster, '/api/imports', { image, name: form.name.trim(), cpus, memMib: mem, firmware: form.firmware })
+      onNext(job)
+    } catch (e) {
+      setRefused(e.message || 'The node could not be reached')
+      setBusy(false)
     }
   }
 
-  useState(() => { runImport() }, [])
-
-  const done  = jobs.filter(j => j.status === 'done').length
-  const error = jobs.filter(j => j.status === 'error').length
-  const all   = jobs.every(j => j.status === 'done' || j.status === 'error')
+  const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--panel)',
+    border:`1px solid ${C.brd2}`, color:C.txt, height:36, padding:'0 12px',
+    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius:8 }
+  const labelStyle = { fontSize:13, fontWeight:500, color:C.txt, marginBottom:6, display:'block' }
 
   return (
     <div>
-      <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:16 }}>
-        <div style={{ fontSize:13, color:C.dim, fontVariantNumeric:'tabular-nums' }}>{done}/{jobs.length} imported · {error} errors</div>
-        {all && <Badge color={error === 0 ? C.g : C.amb}>{error === 0 ? 'All done' : 'Done with errors'}</Badge>}
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:12, marginBottom:14 }}>
+        <div style={{ fontSize:13, color:C.dim }}>
+          Images in <code>{dir}</code> on the node this console is connected to.
+        </div>
+        <Btn small onClick={load} disabled={status === 'loading'}>Refresh</Btn>
       </div>
 
-      <div style={{ display:'flex', flexDirection:'column', gap:8, marginBottom:20 }}>
-        {jobs.map(job => (
-          <Card key={job.id} style={{ padding:'12px 14px' }}>
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:8 }}>
-              <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{job.name}</div>
-              <Badge color={STATUS_COLOR[job.status] || C.dim}>{STATUS_WORD[job.status] || job.status}</Badge>
+      {status === 'loading' && <div style={{ padding:'32px 0', textAlign:'center', color:C.dim }}>Looking…</div>}
+      {status === 'error' && <Problem>{error}</Problem>}
+      {status === 'done' && files.length === 0 && (
+        <div style={{ border:`1px dashed ${C.brd2}`, borderRadius:10, padding:'24px', textAlign:'center', color:C.dim, marginBottom:16, background:'var(--panel2)' }}>
+          No image there yet. Copy a qcow2 or raw disk to <code>{dir}</code> on the node, then refresh.
+        </div>
+      )}
+
+      {status === 'done' && files.length > 0 && (
+        <div role="radiogroup" aria-label="Image" style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:20 }}>
+          {files.map(f => {
+            const on = image === f.name, usable = !!f.format
+            return (
+              <button key={f.name} role="radio" aria-checked={on} disabled={!usable} onClick={() => choose(f)}
+                style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px', font:'inherit', textAlign:'left',
+                  background: on ? CHOSEN : C.bg2, border:`1px solid ${on ? 'var(--green)' : C.brd}`,
+                  boxShadow: on ? 'inset 0 0 0 1px var(--green)' : 'none',
+                  borderRadius:10, cursor: usable ? 'pointer' : 'not-allowed', opacity: usable ? 1 : 0.7 }}>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <div style={{ fontSize:13, color:C.txt, fontWeight:600, overflowWrap:'anywhere' }}>{f.name}</div>
+                  <div style={{ fontSize:12, color: usable ? C.muted : C.red, marginTop:2, fontVariantNumeric:'tabular-nums' }}>
+                    {usable ? `${size(f.sizeBytes)} file · ${size(f.virtualSizeBytes)} disk` : `Cannot be imported: ${f.error}`}
+                  </div>
+                </div>
+                {usable && <Badge color={C.dim}>{f.format}</Badge>}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {image && (
+        <>
+          <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(180px, 1fr))', gap:12, marginBottom:8 }}>
+            <div>
+              <label style={labelStyle} htmlFor="imp-name">Name of the new machine</label>
+              <input id="imp-name" style={inputStyle} value={form.name} onChange={e => set('name', e.target.value)} />
             </div>
-            <div style={{ height:6, background:C.brd, borderRadius:3, marginBottom:6, overflow:'hidden' }}>
-              <div style={{ height:'100%', borderRadius:3, transition:'width 0.3s ease',
-                width:`${job.progress}%`,
-                background: job.status === 'error' ? C.red : job.status === 'done' ? C.g : C.blu }} />
+            <div>
+              <label style={labelStyle} htmlFor="imp-cpus">vCPUs</label>
+              <input id="imp-cpus" style={inputStyle} type="number" min="1" value={form.cpus} onChange={e => set('cpus', e.target.value)} />
             </div>
-            <div style={{ fontSize:12, color:C.muted }}>{job.message}</div>
-          </Card>
-        ))}
+            <div>
+              <label style={labelStyle} htmlFor="imp-mem">Memory (MiB)</label>
+              <input id="imp-mem" style={inputStyle} type="number" min="128" step="128" value={form.mem} onChange={e => set('mem', e.target.value)} />
+            </div>
+            <div>
+              <label style={labelStyle} htmlFor="imp-fw">Firmware</label>
+              <select id="imp-fw" style={inputStyle} value={form.firmware} onChange={e => set('firmware', e.target.value)}>
+                <option value="default">UEFI</option>
+                <option value="compat">UEFI for older boot loaders</option>
+              </select>
+            </div>
+          </div>
+          <div style={{ fontSize:12, color:C.muted, marginBottom:16 }}>
+            The image is converted into the machine's disk and the machine is started. The file itself is left where it is.
+          </div>
+        </>
+      )}
+
+      {refused && <Problem>{refused}</Problem>}
+      <div style={{ display:'flex', gap:10 }}>
+        <Btn onClick={onBack}>Back</Btn>
+        <Btn primary onClick={start} disabled={!ready || busy}>{busy ? 'Starting…' : 'Import'}</Btn>
+      </div>
+    </div>
+  )
+}
+
+const STAGE = {
+  converting: ['Converting the disk', C.blu],
+  creating:   ['Creating the machine', C.blu],
+  done:       ['Imported', C.g],
+  failed:     ['Failed', C.red],
+}
+
+// Follows one import by asking the node, once a second, how far it is.
+function StepProgress({ first, onAgain }) {
+  const cluster = getActiveCluster()
+  const { setView } = useApp()
+  const [job, setJob]   = useState(first)
+  const [lost, setLost] = useState('')
+  const over = job.stage === 'done' || job.stage === 'failed'
+  const timer = useRef(null)
+
+  useEffect(() => {
+    if (over) return
+    let alive = true
+    const look = async () => {
+      try {
+        const now = await ask(cluster, `/api/imports/${first.id}`)
+        if (!alive) return
+        setJob(now); setLost('')
+        if (now.stage === 'done' || now.stage === 'failed') return
+      } catch (e) {
+        if (!alive) return
+        setLost(e.message || 'The node could not be reached')
+      }
+      timer.current = setTimeout(look, 1000)
+    }
+    timer.current = setTimeout(look, 600)
+    return () => { alive = false; clearTimeout(timer.current) }
+  }, [over])
+
+  const [word, color] = STAGE[job.stage] || [job.stage, C.dim]
+  const pct = job.stage === 'done' ? 100 : job.totalBytes ? Math.min(100, (job.doneBytes / job.totalBytes) * 100) : 0
+
+  return (
+    <div>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:12, marginBottom:10 }}>
+        <div style={{ minWidth:0 }}>
+          <div style={{ fontSize:14, fontWeight:600 }}>{job.name}</div>
+          <div style={{ fontSize:12, color:C.muted, marginTop:2 }}>from {job.image}</div>
+        </div>
+        <Badge color={color}>{word}</Badge>
+      </div>
+      <div role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(pct)}
+        style={{ height:6, background:C.brd, borderRadius:3, marginBottom:6, overflow:'hidden' }}>
+        <div style={{ height:'100%', borderRadius:3, transition:'width 0.3s ease', width:`${pct}%`, background: color }} />
+      </div>
+      <div style={{ fontSize:12, color:C.muted, marginBottom:16, fontVariantNumeric:'tabular-nums' }}>
+        {size(job.doneBytes)} of {size(job.totalBytes)} read
+        {job.writtenBytes != null && ` · ${size(job.writtenBytes)} of real data written`}
       </div>
 
-      {all && (
-        <Btn primary onClick={onDone}>
-          {error === 0 ? 'View imported VMs' : 'Close'}
-        </Btn>
+      {job.stage === 'failed' && <Problem>{job.error || 'The node gave no reason.'}</Problem>}
+      {lost && !over && <Problem>Lost sight of the import, still asking: {lost}</Problem>}
+      {job.stage === 'done' && (
+        <div style={{ fontSize:13, color:C.dim, marginBottom:16 }}>
+          The machine <b style={{ color:C.txt }}>{job.name}</b> ({job.vmId}) was created and started.
+        </div>
+      )}
+
+      {over && (
+        <div style={{ display:'flex', gap:10 }}>
+          <Btn onClick={onAgain}>Import another</Btn>
+          {job.stage === 'done' && <Btn primary onClick={() => setView('vms')}>View virtual machines</Btn>}
+        </div>
       )}
     </div>
   )
 }
 
 // ── Main Wizard ───────────────────────────────────────────────────────────
-const STEPS = ['Source', 'Credentials', 'Discover', 'Import']
+const STEPS = {
+  image:  ['Source', 'Image', 'Import'],
+  remote: ['Source', 'Credentials', 'Machines'],
+}
+const IMAGE = SOURCES[0]
 
 export default function Import() {
   const [step, setStep]     = useState(0)
   const [source, setSource] = useState(null)
   const [creds, setCreds]   = useState(null)
-  const [selectedVMs, setSelectedVMs] = useState([])
+  const [job, setJob]       = useState(null)
 
-  const reset = () => { setStep(0); setSource(null); setCreds(null); setSelectedVMs([]) }
+  const reset = () => { setStep(0); setSource(null); setCreds(null); setJob(null) }
+  const image = !source || source.auth === 'image'
+  const steps = image ? STEPS.image : STEPS.remote
 
   return (
     <Scroller>
       <h1>Import</h1>
-      <p style={{ margin:'0 0 18px', color:C.dim }}>Migrate VMs from VMware, Proxmox, AWS or KVM to Caimanos</p>
+      <p style={{ margin:'0 0 18px', color:C.dim }}>Bring a virtual machine to Caimanos from a disk image</p>
 
       {/* Steps indicator */}
       <ol style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:'8px 0', listStyle:'none', margin:'0 0 18px', padding:0 }}>
-        {STEPS.map((s, i) => (
+        {steps.map((s, i) => (
           <li key={s} aria-current={i === step ? 'step' : undefined} style={{ display:'flex', alignItems:'center' }}>
             <span style={{ display:'flex', alignItems:'center', gap:8 }}>
               <span style={{ width:24, height:24, borderRadius:'50%', display:'grid', placeItems:'center', fontSize:12, fontWeight:700, fontVariantNumeric:'tabular-nums',
@@ -406,7 +520,7 @@ export default function Import() {
               </span>
               <span style={{ fontSize:13, fontWeight: i === step ? 600 : 400, color: i === step ? C.txt : C.dim }}>{s}</span>
             </span>
-            {i < STEPS.length - 1 && (
+            {i < steps.length - 1 && (
               <span aria-hidden="true" style={{ width:32, height:1, background: i < step ? C.g : C.brd2, margin:'0 12px' }} />
             )}
           </li>
@@ -418,18 +532,21 @@ export default function Import() {
         {step === 0 && (
           <StepSource onNext={src => { setSource(src); setStep(1) }} />
         )}
-        {step === 1 && source && (
+        {step === 1 && source && image && (
+          <StepImage onBack={() => setStep(0)} onNext={j => { setJob(j); setStep(2) }} />
+        )}
+        {step === 2 && image && job && (
+          <StepProgress key={job.id} first={job} onAgain={reset} />
+        )}
+        {step === 1 && source && !image && (
           <StepCredentials source={source} creds={creds}
             onBack={() => setStep(0)}
             onNext={c => { setCreds(c); setStep(2) }} />
         )}
-        {step === 2 && source && (
+        {step === 2 && source && !image && (
           <StepDiscover source={source} creds={creds}
             onBack={() => setStep(1)}
-            onNext={vms => { setSelectedVMs(vms); setStep(3) }} />
-        )}
-        {step === 3 && (
-          <StepImport source={source} vms={selectedVMs} onDone={reset} />
+            onImage={() => { setSource(IMAGE); setCreds(null); setStep(1) }} />
         )}
       </Card>
     </Scroller>
