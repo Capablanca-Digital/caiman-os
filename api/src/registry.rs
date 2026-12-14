@@ -1823,6 +1823,10 @@ async fn take_over(cluster: &Cluster) {
     // each machine goes to whoever writes first.
     let me = cluster.id();
     let leading = status.leader == Some(me);
+    let leader_gone = status.leader.is_some_and(|l| l != me && crate::guard::gone_from_the_store(l));
+    if !leading && !leader_gone {
+        return;
+    }
     let all = stored(cluster).await;
     let (capacity, mut load) = picture(cluster, &all).await;
     let limits = crate::drs::limits(cluster).await;
@@ -1830,7 +1834,6 @@ async fn take_over(cluster: &Cluster) {
     for m in &status.members {
         // Who is responding is the leader's to know; another member can
         // only vouch for itself.
-        // A leader that lost a store goes on leading, and still knows.
         let here = m.id == me || (leading && m.responding == Some(true));
         // Nor is anything put on a node that is being emptied.
         if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
@@ -1847,21 +1850,15 @@ async fn take_over(cluster: &Cluster) {
         // other stores are asked about before it is started.
         let needs = stores_of(&old);
         let Some(first) = needs.first() else { continue };
-        // A node that still answers and has lost that one store has killed
-        // what it ran from it, the same as one that is gone altogether:
-        // its other machines are left where they are.
-        if lost == me || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await {
+        // A node that is still there and has lost only this store has
+        // killed what it ran from it, and starts it again itself when it
+        // has the store back (`start_killed`). Its machine is not taken:
+        // on NFS the server goes on holding the lock on the image for a
+        // node it still hears from, and whoever took the machine could
+        // not start it.
+        if able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await {
             continue;
         }
-        // The leader shares the machines out. If the leader is itself the
-        // node that is gone from the store, it cannot see who else is: any
-        // member that sees it gone takes the machine for itself. Two that
-        // do it at once are no harm, each machine goes to whoever writes
-        // first.
-        if !leading && !status.leader.is_some_and(|l| l != me && crate::guard::gone_from(first, l)) {
-            continue;
-        }
-        let still_there = able.contains(&lost);
         // Only a node that has every store the machine keeps a disk on.
         let able: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
         // A machine of an external network goes only where that network is.
@@ -1889,9 +1886,7 @@ async fn take_over(cluster: &Cluster) {
                         }
                         format!("it needs {} MiB and {} processors, and none has room ({})", old.mem_mib, old.cpus, crate::placement::said(&why_not, |id| names.get(&id).cloned().unwrap_or_else(|| id.to_string())))
                     };
-                    let what = if still_there { "has lost the store this machine starts from" } else { "is lost" };
-                    let then = if still_there { " It is started again where it was if that node gets the store back first." } else { "" };
-                    note(Level::Error, Some((&old.id, &old.name)), format!("{} {what} and no other node can take this machine: {why}.{then}", node_name(cluster, lost).await));
+                    note(Level::Error, Some((&old.id, &old.name)), format!("{} is lost and no other node can take this machine: {why}.", node_name(cluster, lost).await));
                 }
                 continue;
             }
@@ -1905,11 +1900,10 @@ async fn take_over(cluster: &Cluster) {
                     Level::Warn,
                     Some((&old.id, &old.name)),
                     format!(
-                        "{} wrote nothing to {} for {} s {}. This machine is given to {}.",
+                        "{} wrote nothing to {} for {} s and is taken for lost. This machine is given to {}.",
                         node_name(cluster, lost).await,
                         if first == crate::stores::DEFAULT { "the shared store".to_string() } else { format!("the store {}", crate::stores::name_of(cluster, first).await) },
                         crate::guard::silent_on(first, lost).map(|d| d.as_secs()).unwrap_or(0),
-                        if still_there { "and has lost that store, though the node itself is there" } else { "and is taken for lost" },
                         node_name(cluster, target).await
                     ),
                 );
@@ -1985,7 +1979,7 @@ async fn start_taken(cluster: &Cluster) {
                     note(
                         Level::Info,
                         Some((&old.id, &old.name)),
-                        format!("Running again on this node, after {} was lost or lost the store it starts from.", node_name(cluster, lost).await),
+                        format!("Running again on this node, after {} was lost.", node_name(cluster, lost).await),
                     );
                 }
                 stayed
@@ -2039,9 +2033,9 @@ async fn start_taken(cluster: &Cluster) {
 }
 
 /// Machines this node killed because it lost their store, that nobody
-/// took, now that it has the store back: no other node could take them,
-/// or the store was gone for all at once. They are still wanted running,
-/// and this is where they are.
+/// took, now that it has the store back. A node that is still in the
+/// cluster keeps its machines when it loses a store, so nobody else will
+/// start them: they are still wanted running, and this is where they are.
 ///
 /// Not at once: another node may be taking one at this very moment, on
 /// what it saw before this node's beat moved again. So the store has to

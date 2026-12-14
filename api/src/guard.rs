@@ -657,7 +657,7 @@ pub async fn run() {
                         crate::events::Level::Error,
                         Some((&vm.id, &vm.name)),
                         format!(
-                            "The node could not reach {} for {} s and killed this machine, so that another node that reaches it can run it safely.",
+                            "The node could not reach {} for {} s and killed this machine, so that nothing writes to a disk it cannot be sure of. It is started again here when the store is back.",
                             called(store, &names),
                             since[store].1.as_secs()
                         ),
