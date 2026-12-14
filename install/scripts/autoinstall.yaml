@@ -117,6 +117,9 @@ autoinstall:
     - qemu-utils
     - nvme-cli
     - open-iscsi
+    - multipath-tools
+    - sg3-utils
+    - lvm2
     - nfs-common
     - jq
 

@@ -4,6 +4,7 @@ pub mod drs;
 pub mod events;
 pub mod image;
 pub mod network;
+pub mod san;
 pub mod store;
 pub mod vm;
 pub mod volume;

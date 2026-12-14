@@ -64,6 +64,10 @@ pub enum Command {
     /// Stores: where the disks that any node may run are kept.
     #[command(subcommand)]
     Store(commands::store::Store),
+    /// The SAN: what the nodes see by iSCSI and Fibre Channel, and the
+    /// iSCSI targets they log in to.
+    #[command(subcommand)]
+    San(commands::san::San),
     /// The nodes of the cluster.
     #[command(subcommand)]
     Node(commands::cluster::Node),
@@ -145,6 +149,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Vm(c) => commands::vm::run(&mut run, c).await,
         Command::Volume(c) => commands::volume::run(&mut run, c).await,
         Command::Store(c) => commands::store::run(&mut run, c).await,
+        Command::San(c) => commands::san::run(&mut run, c).await,
         Command::Node(c) => commands::cluster::node(&mut run, c).await,
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
