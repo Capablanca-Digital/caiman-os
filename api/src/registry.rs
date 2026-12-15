@@ -120,6 +120,12 @@ pub fn needs_of(r: &VmRecord) -> Vec<String> {
     needs
 }
 
+/// Whether a machine that needs `store` was taken from `node` and is not
+/// yet running where it was given.
+pub async fn being_taken_from(cluster: &Cluster, node: u64, store: &str) -> bool {
+    stored(cluster).await.iter().any(|(_, r)| r.taken_from == Some(node) && needs_of(r).iter().any(|s| s == store))
+}
+
 /// What placement needs to know of a machine in the record.
 fn to_place(r: &VmRecord) -> Wanted<'_> {
     Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.as_deref(), only_on: r.only_on.as_deref() }
@@ -1829,7 +1835,15 @@ fn no_taker() -> &'static std::sync::Mutex<BTreeSet<String>> {
 /// network is what broke.
 async fn take_over(cluster: &Cluster) {
     let status = cluster.status();
-    if !crate::guard::i_reach_the_store() {
+    // Stores with files are judged by the beats written to them, which
+    // this node must be reading. Stores on a LUN have no beats: there the
+    // leader goes by who responds and who says it can use the store, and
+    // the node a machine is taken from is put out of the LUN before the
+    // machine is started (`crate::pr`).
+    let file_ok = crate::guard::i_reach_the_store();
+    let on_luns: Vec<String> = crate::stores::entered(cluster).await.into_iter().filter(|s| s.is_lun()).map(|s| s.id).collect();
+    crate::pr::watch(cluster, &on_luns);
+    if !file_ok && on_luns.is_empty() {
         return;
     }
     // The leader shares the machines out. If the leader is itself the node
@@ -1838,7 +1852,7 @@ async fn take_over(cluster: &Cluster) {
     // each machine goes to whoever writes first.
     let me = cluster.id();
     let leading = status.leader == Some(me);
-    let leader_gone = status.leader.is_some_and(|l| l != me && crate::guard::gone_from_the_store(l));
+    let leader_gone = file_ok && status.leader.is_some_and(|l| l != me && crate::guard::gone_from_the_store(l));
     if !leading && !leader_gone {
         return;
     }
@@ -1846,13 +1860,18 @@ async fn take_over(cluster: &Cluster) {
     let (capacity, mut load) = picture(cluster, &all).await;
     let limits = crate::drs::limits(cluster).await;
     let mut able: Vec<u64> = Vec::new();
+    // Those that are there, whether or not they write to a store of files.
+    let mut there: Vec<u64> = Vec::new();
     for m in &status.members {
         // Who is responding is the leader's to know; another member can
         // only vouch for itself.
         let here = m.id == me || (leading && m.responding == Some(true));
         // Nor is anything put on a node that is being emptied.
-        if here && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
-            able.push(m.id);
+        if here && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
+            there.push(m.id);
+            if file_ok && crate::guard::writing_to_the_store(m.id) {
+                able.push(m.id);
+            }
         }
     }
     for (was, old) in all {
@@ -1871,12 +1890,25 @@ async fn take_over(cluster: &Cluster) {
         // on NFS the server goes on holding the lock on the image for a
         // node it still hears from, and whoever took the machine could
         // not start it.
-        if able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await {
+        //
+        // One that starts from a LUN is taken, by the leader alone, from
+        // a node that has not responded or has not had the LUN for long
+        // enough. Whoever takes it puts that node out of the LUN first, so
+        // it does not matter what the node believes.
+        let on_lun = on_luns.contains(first);
+        let why_lun = match on_lun {
+            true if leading && !crate::guard::in_maintenance(cluster, lost).await => crate::pr::lost_to(first, lost),
+            _ => None,
+        };
+        if on_lun && why_lun.is_none() {
+            continue;
+        }
+        if !on_lun && (!file_ok || able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await) {
             continue;
         }
         // Only a node that has every store the machine keeps a disk on.
         let needs = needs_of(&old);
-        let able: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
+        let able: Vec<u64> = if on_lun { &there } else { &able }.iter().copied().filter(|id| *id != lost && crate::guard::has_all(&needs, *id, me)).collect();
         // A machine of an external network goes only where that network is.
         let able = match &old.network {
             None => able.clone(),
@@ -1893,7 +1925,9 @@ async fn take_over(cluster: &Cluster) {
             Err(why_not) => {
                 warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
                 if no_taker().lock().unwrap().insert(old.id.clone()) {
-                    let why = if why_not.is_empty() {
+                    let why = if why_not.is_empty() && on_lun {
+                        "none is both responding and able to use its store".to_string()
+                    } else if why_not.is_empty() {
                         "none is both responding and writing to the shared store".to_string()
                     } else {
                         let mut names = BTreeMap::new();
@@ -1912,6 +1946,19 @@ async fn take_over(cluster: &Cluster) {
                 crate::placement::put(&mut load, target, old.cpus as u32, old.mem_mib, old.apart.as_deref());
                 no_taker().lock().unwrap().remove(&old.id);
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
+                if let Some(why) = &why_lun {
+                    note(
+                        Level::Warn,
+                        Some((&old.id, &old.name)),
+                        format!(
+                            "{} {why}. This machine, which starts from the store {}, is given to {}, which puts that node out of the store before it starts it.",
+                            node_name(cluster, lost).await,
+                            crate::stores::name_of(cluster, first).await,
+                            node_name(cluster, target).await
+                        ),
+                    );
+                    continue;
+                }
                 note(
                     Level::Warn,
                     Some((&old.id, &old.name)),
@@ -1938,7 +1985,8 @@ async fn given_up_by(cluster: &Cluster, lost: u64, record: &VmRecord) -> bool {
     let id = record.id.as_str();
     // Gone from the store, it no longer writes to the disk the machine
     // starts from; each of its volumes is asked of its own backend.
-    if stores_of(record).first().is_some_and(|first| crate::guard::gone_from(first, lost)) && crate::volumes::http::let_go_by(cluster, record, lost).await {
+    // One whose key this node took off the LUN writes nothing there either.
+    if stores_of(record).first().is_some_and(|first| crate::guard::gone_from(first, lost) || crate::pr::put_out_by_me(first, lost)) && crate::volumes::http::let_go_by(cluster, record, lost).await {
         return true;
     }
     let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
@@ -2008,7 +2056,28 @@ async fn start_taken(cluster: &Cluster) {
                         old.id, old.name, crate::monitor::last_words(&old.id)
                     );
                 }
-                if !given_up_by(cluster, lost, &old).await {
+                // What it has on a LUN: the node it was taken from is put
+                // out of that LUN, and seen out, before anything else.
+                let mut out = true;
+                for store in needs_of(&old) {
+                    let Some(entry) = crate::stores::find(cluster, &store).await.filter(|s| s.is_lun()) else { continue };
+                    match crate::pr::expel(cluster, &entry, lost).await {
+                        Ok(()) => crate::lvm::forget_claims_of(cluster, &store, lost).await,
+                        Err(why) => {
+                            out = false;
+                            warn!("cluster: {} ({}) waits: node {lost} could not be put out of the store {}: {why}", old.id, old.name, entry.name);
+                            static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+                            if SAID.lock().unwrap().insert(format!("{}{why}", old.id)) {
+                                note(
+                                    Level::Error,
+                                    Some((&old.id, &old.name)),
+                                    format!("Given to this node, and not started: {} could not be put out of the store {} ({why}). It is tried again every few seconds.", node_name(cluster, lost).await, entry.name),
+                                );
+                            }
+                        }
+                    }
+                }
+                if !out || !given_up_by(cluster, lost, &old).await {
                     continue;
                 }
                 // A monitor that ends at once is never seen up, and says
@@ -2058,6 +2127,7 @@ async fn start_taken(cluster: &Cluster) {
 /// have been reached without a break for a while, and the record is
 /// written to first: if anyone took the machine, that write fails.
 async fn start_killed(cluster: &Cluster) {
+    // (see also `being_taken_from`, which a node put out of a LUN asks)
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     for id in crate::guard::killed_and_down() {
         let Ok(state) = VmState::load(&id) else {
@@ -2079,10 +2149,15 @@ async fn start_killed(cluster: &Cluster) {
         if record.taken_from.is_some() || record.moving_to.is_some() {
             continue;
         }
-        // The stores it was killed for are those with files: one on a LUN
-        // has no beats to wait for.
-        let needs: Vec<String> = stores_of(&record).into_iter().filter(|store| crate::lvm::usable_on(store, cluster.id()).is_none()).collect();
-        if needs.is_empty() || !needs.iter().all(|store| crate::guard::reaching_for(store).is_some_and(|d| d >= crate::guard::settled_after())) {
+        // Every store it has a disk on must have been back for a while:
+        // one with files by this node's beats there, one on a LUN by its
+        // key being on the LUN.
+        let needs = needs_of(&record);
+        let back = |store: &String| match crate::lvm::usable_on(store, cluster.id()) {
+            None => crate::guard::reaching_for(store),
+            Some(_) => crate::pr::settled_for(store),
+        };
+        if needs.is_empty() || !needs.iter().all(|store| back(store).is_some_and(|d| d >= crate::guard::settled_after())) {
             continue;
         }
         match replace(cluster, was, &record).await {

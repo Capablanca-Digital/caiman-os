@@ -36,6 +36,7 @@ mod disks;
 mod volumes;
 mod space;
 mod lvm;
+mod pr;
 mod san;
 mod stores;
 mod events;

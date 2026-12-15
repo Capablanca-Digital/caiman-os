@@ -65,7 +65,7 @@ pub struct Target {
 
 // ---- what is asked of the node -----------------------------------------------------
 
-fn sys() -> PathBuf {
+pub(crate) fn sys() -> PathBuf {
     std::env::var_os("CAIMAN_SYS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/sys"))
 }
 

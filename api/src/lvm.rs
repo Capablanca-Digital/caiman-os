@@ -25,9 +25,8 @@
 //! active on both: the node it goes to holds `lun/arriving/<store>/<lv>`
 //! until the machine is its own, and only one of the two writes.
 //!
-//! What this does not do yet: a machine here is not started elsewhere
-//! when its node is lost. That needs the node that had it to be kept from
-//! the LUN for certain, which is what SCSI reservations are for.
+//! A machine here is started elsewhere when its node is lost, once that
+//! node has been kept from the LUN for certain: see [`crate::pr`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -316,6 +315,19 @@ async fn claim(cluster: &Cluster, store: &str, volume: &str) -> Result<()> {
     }
 }
 
+/// A node that was put out of a store no longer has anything active
+/// there that counts: what the record says it has is given up for it.
+pub async fn forget_claims_of(cluster: &Cluster, store: &str, lost: u64) {
+    let theirs = json!(lost.to_string());
+    for prefix in [ACTIVE, ARRIVING] {
+        for (key, held) in cluster.list(&format!("{prefix}{store}/")).await {
+            if held == theirs {
+                let _ = cluster.write(Command::Swap { key, expect: Some(theirs.clone()), value: None }).await;
+            }
+        }
+    }
+}
+
 async fn release(cluster: &Cluster, store: &str, volume: &str) {
     let me = json!(cluster.id().to_string());
     let _ = cluster.write(Command::Swap { key: format!("{ACTIVE}{store}/{volume}"), expect: Some(me), value: None }).await;
@@ -356,6 +368,11 @@ pub async fn activate_for(state: &VmState, arriving: bool) -> Result<()> {
     for (store, volume) in wanted {
         let name = crate::stores::name_of(&cluster, &store).await;
         crate::stores::ready(&cluster, &store).await.map_err(|e| anyhow!("{} has the volume {volume} on the store {name}: {e:#}", state.name))?;
+        // Nothing is started from a LUN this node has no key on: it
+        // would run and none of what it writes would arrive.
+        if let Some(entry) = crate::stores::find(&cluster, &store).await {
+            crate::pr::tend(&cluster, &entry).await.map_err(|why| anyhow!("{} has the volume {volume} on the store {name}, which this node may not write to now: {why}", state.name))?;
+        }
         if arriving {
             claim_arriving(&cluster, &store, &volume).await?;
         } else {
@@ -628,8 +645,10 @@ pub fn boot_exists(state: &VmState) -> Option<bool> {
 /// Deactivate what is active here and no running machine of this node
 /// has, and give back in the record what this node no longer has active.
 async fn round(cluster: &Cluster) {
-    let stores: Vec<String> = crate::stores::entered(cluster).await.into_iter().filter(|s| s.is_lun()).map(|s| s.id).collect();
+    let on_luns: Vec<crate::stores::Store> = crate::stores::entered(cluster).await.into_iter().filter(|s| s.is_lun()).collect();
+    let stores: Vec<String> = on_luns.iter().map(|s| s.id.clone()).collect();
     look_who_can_use(cluster, &stores).await;
+    crate::pr::round(cluster, &on_luns).await;
     if stores.is_empty() {
         return;
     }
