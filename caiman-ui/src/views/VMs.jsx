@@ -117,10 +117,14 @@ function NewVm({ onClose, onCreated, members }) {
   const [form, setForm] = useState({
     node: '', name: '', cpus: 2, mem: 2048, boot: 'firmware', image: 'debian-12.img',
     kernel: '/var/lib/caiman/kernels/vmlinuz', disk_bus: 'virtio', net_model: 'virtio',
-    net_mode: 'nat', ssh_key: '', password: '', network: '', ip: '',
+    net_mode: 'nat', ssh_key: '', password: '', network: '', ip: '', storage: '',
   })
   const [networks, setNetworks] = useState([])
+  const [stores, setStores] = useState([])
   useEffect(() => { clusterFetch('/api/networks').then(d => setNetworks(d?.networks || [])) }, [])
+  // Where its disk can be kept: the stores the cluster has, or the node.
+  useEffect(() => { clusterFetch('/api/stores').then(d => setStores(d?.stores || [])) }, [])
+  const onStore = stores.find(s => s.name === form.storage)
   const chosen = networks.find(n => n.name === form.network)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -146,6 +150,7 @@ function NewVm({ onClose, onCreated, members }) {
         Object.assign(body, { firmware: 'default', baseImage: form.image.trim(), diskBus: form.disk_bus, netModel: form.net_model })
         if (form.password) body.rootPassword = form.password
         if (form.ssh_key.trim()) body.sshKeys = [form.ssh_key.trim()]
+        if (form.storage) body.storage = form.storage
       } else {
         body.kernel = form.kernel
       }
@@ -232,6 +237,18 @@ function NewVm({ onClose, onCreated, members }) {
               <input value={form.image} onChange={set('image')} placeholder="debian-12.img" />
               <small>A file in the image store. It is cloned for this VM and booted unmodified.</small>
             </label>
+            {stores.length > 0 && (
+              <label>Disk kept on
+                <select value={form.storage} onChange={set('storage')}>
+                  <option value="">{stores.some(s => s.id === 'shared') ? 'The store shared, if this node can use it' : 'The node it is made on'}</option>
+                  {stores.map(s => <option key={s.id} value={s.name} disabled={!s.readyOn}>Store {s.name} ({s.protocol === 'lun' ? 'on a LUN' : 'NFS'}{s.readyOn ? '' : ', no node can use it now'})</option>)}
+                  <option value="local">The node it is made on, only</option>
+                </select>
+                <small>{form.storage === 'local' ? 'It runs on that node only: it cannot move, and is not started elsewhere if the node is lost.'
+                  : onStore?.protocol === 'lun' ? 'Its disk is a logical volume on the LUN, and the whole image is copied onto it: making the machine takes as long as that copy, a minute or more for a large image.'
+                  : 'On a store, any node can run it: it can move, and is started elsewhere if its node is lost.'}</small>
+              </label>
+            )}
             <div className="vm-two">
               <div className="vm-field"><span>Disk</span><Choice field="disk_bus" options={[['virtio', 'virtio'], ['nvme', 'NVMe']]} /></div>
               <div className="vm-field"><span>Network card</span><Choice field="net_model" options={[['virtio', 'virtio'], ['e1000', 'e1000']]} /></div>
@@ -468,7 +485,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
     ['Address', vm.ip && vm.ip !== '—' ? vm.ip : 'none'],
     ['MAC', vm.mac || '—'],
     ['Node', vm.node],
-    ...(members.length > 1 ? [['Disk kept', shared ? 'On the shared store' : 'On its node only']] : []),
+    ...(members.length > 1 ? [['Disk kept', shared ? `On the store ${vm.storeName || 'shared'}` : 'On its node only']] : []),
     ...(vm.onlyOn?.length ? [['Only on', vm.onlyOn.map(id => members.find(m => m.id === id)?.name || `member ${id}`).join(', ')]] : []),
     ...(vm.apart ? [['Kept apart from', `the other machines of the group ${vm.apart}`]] : []),
     ['Boot', bootOf(vm)],

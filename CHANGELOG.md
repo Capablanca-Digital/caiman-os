@@ -9,6 +9,32 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: stores and the SAN on the Storage page
+
+- Storage has three tabs. Volumes is what it was. Stores lists the
+  cluster's stores with their kind, where they come from, on how many
+  nodes each is ready, size and free room, and, opened, how each node
+  stands and why one is not ready. SAN lists the iSCSI targets with each
+  node's sessions, each node's initiator name, Fibre Channel ports and
+  multipath, and every LUN by WWID with who sees it, by how many paths,
+  and what uses it.
+- A store is added from Havana: by NFS (server, export, options), or on
+  a LUN chosen among those every node sees and none uses. A LUN that
+  holds something is only taken with "erase" ticked and its WWID typed
+  again. A store is removed when empty; the node's refusal is shown as
+  it comes.
+- An iSCSI target is added (portals, target name if the portal offers
+  more than one, CHAP if it asks for it) and removed, and the nodes are
+  told to look at the SAN again. A CHAP secret is sent once and never
+  shown.
+- A new volume chooses its store among all of them, and a new machine
+  chooses where its disk is kept: a store, on a LUN too, or its node.
+- `GET /api/stores` says of a store on a LUN whether it is reserved, how
+  many nodes have their key on it, which node holds the reservation and
+  which nodes are put out and by whom (`reservation`), from what each
+  node last read of the LUN. Each node asks its LUN who holds the
+  reservation every round now, not only when it is about to reserve.
+
 ### A LUN only the cluster's nodes write to, and machines taken from a node that is lost
 
 - Every node registers a key of its own on the LUN of each store, by

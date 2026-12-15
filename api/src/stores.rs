@@ -530,10 +530,11 @@ pub async fn standing(cluster: &Cluster, id: &str) -> Value {
         return match ready(cluster, id).await {
             Ok(device) => {
                 let id = id.to_string();
-                let (total, free) = tokio::task::spawn_blocking(move || crate::lvm::sizes(&id)).await.ok().flatten().unwrap_or((0, 0));
-                json!({ "available": true, "path": device, "totalBytes": total, "freeBytes": free })
+                let sized = id.clone();
+                let (total, free) = tokio::task::spawn_blocking(move || crate::lvm::sizes(&sized)).await.ok().flatten().unwrap_or((0, 0));
+                json!({ "available": true, "path": device, "totalBytes": total, "freeBytes": free, "reservation": crate::pr::said(&id) })
             }
-            Err(e) => json!({ "available": false, "reason": format!("{e:#}") }),
+            Err(e) => json!({ "available": false, "reason": format!("{e:#}"), "reservation": crate::pr::said(id) }),
         };
     }
     match ready(cluster, id).await {
@@ -609,8 +610,44 @@ async fn shown(cluster: &Cluster, id: &str, store: Option<&Store>) -> Value {
     shown["nodes"] = json!(nodes.len());
     shown["totalBytes"] = sized.map(|n| n["totalBytes"].clone()).unwrap_or(Value::Null);
     shown["freeBytes"] = sized.map(|n| n["freeBytes"].clone()).unwrap_or(Value::Null);
+    if store.is_some_and(Store::is_lun) {
+        shown["reservation"] = reservation(cluster, id, &nodes).await;
+    }
     shown["onNodes"] = json!(nodes);
     shown
+}
+
+/// Who may write to the LUN of a store, from what each node last read of
+/// it and from the record of who was put out.
+async fn reservation(cluster: &Cluster, id: &str, nodes: &[Value]) -> Value {
+    let said = |node: &Value, what: &str| node["reservation"][what].clone();
+    let reserved = if nodes.iter().any(|n| said(n, "reserved") == json!(true)) {
+        json!(true)
+    } else if nodes.iter().any(|n| said(n, "reserved") == json!(false)) {
+        json!(false)
+    } else {
+        Value::Null
+    };
+    let holder = nodes.iter().find_map(|n| said(n, "holder").as_str().and_then(|h| h.parse::<u64>().ok()));
+    let mut out = Vec::new();
+    for (key, put) in cluster.list(&format!("lun/out/{id}/")).await {
+        let Some(node) = key.rsplit('/').next().and_then(|n| n.parse::<u64>().ok()) else { continue };
+        let by = match put["by"].as_u64() {
+            Some(by) => json!(registry::node_name(cluster, by).await),
+            None => Value::Null,
+        };
+        out.push(json!({ "node": registry::node_name(cluster, node).await, "nodeId": node.to_string(), "by": by, "at": put["at"] }));
+    }
+    json!({
+        "reserved": reserved,
+        "holder": match holder {
+            Some(holder) => json!(registry::node_name(cluster, holder).await),
+            None => Value::Null,
+        },
+        "registered": nodes.iter().filter(|n| said(n, "registered") == json!(true)).count(),
+        "nodes": nodes.len(),
+        "out": out,
+    })
 }
 
 /// `GET /api/stores`.

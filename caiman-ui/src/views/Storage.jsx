@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useApp, normalizeVm } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import Stores, { PROTOCOL } from './Stores.jsx'
+import San from './San.jsx'
 
-// Volumes: disks that are objects of their own, made apart from a machine
+// Three things under one page: volumes, the cluster's stores, and the SAN
+// the nodes see. Volumes: disks that are objects of their own, made apart from a machine
 // or with it, and the disk space each place has promised. The page decides
 // nothing: the node says what there is and refuses what cannot be done, and
 // its words are shown as they come.
@@ -13,7 +16,9 @@ export const gib = (bytes) => {
   const n = bytes / G
   return n >= 100 || Number.isInteger(n) ? String(Math.round(n)) : n.toFixed(1)
 }
-export const BACKEND = { shared: 'Shared store', local: 'A node’s disk', device: 'Block device' }
+export const BACKEND = { shared: 'A store of the cluster', lun: 'A store on a LUN', local: 'A node’s disk', device: 'Block device' }
+// A place whose space is counted is a store or a node's own disk.
+const isStore = (place) => place === 'shared store' || place.startsWith('store ')
 
 // One request to the node signed in to. `status` goes with the error, so a
 // node that has no volumes at all can be told from one that refused.
@@ -40,7 +45,7 @@ export const whyNot = (vm) =>
   !vm ? '' : isOn(vm) ? `${vm.name} is running. Shut it down first` : isSuspended(vm) ? `${vm.name} is suspended. Start it and shut it down first` : ''
 
 function Place({ place, pct }) {
-  const shared = place.place === 'shared store'
+  const shared = isStore(place.place)
   const room = place.forDisksBytes || 0
   const part = room > 0 ? Math.min(100, (place.promisedBytes / room) * 100) : 0
   const over = place.leftBytes <= 0
@@ -54,7 +59,7 @@ function Place({ place, pct }) {
         </svg></i>
         <b>{gib(Math.max(0, place.leftBytes))}<small> GiB left</small></b>
       </div>
-      <h2>{shared ? 'Shared store' : place.place}</h2>
+      <h2>{place.place === 'shared store' ? 'Store shared' : shared ? `Store ${place.place.slice(6)}` : place.place}</h2>
       <p>{gib(place.promisedBytes)} GiB promised of {gib(room)}{pct !== 100 ? ` (${pct} % of ${gib(place.totalBytes)})` : ''}</p>
       <div className="st-bar" role="img" aria-label={`${Math.round(part)} % promised`}>
         <span style={{ width: `${part}%`, background: over ? 'var(--red)' : part > 85 ? 'var(--amber)' : 'var(--ink)' }} />
@@ -63,8 +68,11 @@ function Place({ place, pct }) {
   )
 }
 
-function Create({ nodes, hasStore, onDone, onClose }) {
-  const [form, setForm] = useState({ name: '', backend: hasStore ? 'shared' : 'local', size: '10', device: '', node: nodes[0] || '' })
+function Create({ nodes, stores, onDone, onClose }) {
+  const usable = stores.filter(s => s.readyOn > 0)
+  const hasStore = usable.length > 0
+  const [form, setForm] = useState({ name: '', backend: hasStore ? 'shared' : 'local', store: usable[0]?.name || '', size: '10', device: '', node: nodes[0] || '' })
+  const onStore = stores.find(s => s.name === form.store)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
@@ -77,6 +85,7 @@ function Create({ nodes, hasStore, onDone, onClose }) {
       const body = { name: form.name.trim(), backend: form.backend }
       if (form.backend === 'device') body.device = form.device.trim(); else body.sizeGib = Number(form.size)
       if (ofNode && nodes.length > 1 && form.node) body.node = form.node
+      if (!ofNode && form.store) body.store = form.store
       const made = await storageCall('POST', '/api/volumes', body)
       onDone(`Made the volume ${made?.name || body.name}`)
     } catch (err) { setError(err.message); setBusy(false) }
@@ -88,16 +97,25 @@ function Create({ nodes, hasStore, onDone, onClose }) {
         <label>Name<input autoFocus value={form.name} onChange={set('name')} placeholder="data-1" required /></label>
         <div className="st-field"><span>Kept on</span>
           <div className="st-seg">
-            {[['shared', 'Shared store'], ['local', 'A node’s disk'], ['device', 'Block device']].map(([id, label]) => (
+            {[['shared', 'A store'], ['local', 'A node’s disk'], ['device', 'Block device']].map(([id, label]) => (
               <button key={id} type="button" className={form.backend === id ? 'on' : ''} disabled={id === 'shared' && !hasStore}
-                title={id === 'shared' && !hasStore ? 'This node has no shared store' : undefined}
+                title={id === 'shared' && !hasStore ? 'The cluster has no store that a node can use' : undefined}
                 onClick={() => setForm(f => ({ ...f, backend: id }))}>{label}</button>
             ))}
           </div>
-          <small>{form.backend === 'shared' ? 'A file on the store every node mounts. A machine with it can still move and start again elsewhere.'
+          <small>{form.backend === 'shared' ? (onStore?.protocol === 'lun'
+              ? 'A logical volume on the store’s LUN, active only where its machine runs. A machine with it can still move and start again elsewhere.'
+              : 'A file on a store every node mounts. A machine with it can still move and start again elsewhere.')
             : form.backend === 'local' ? 'A file on one node. Only machines of that node, kept on that node, can have it.'
             : 'A disk or partition of one node, handed over whole. What is on it is left as it is.'}</small>
         </div>
+        {form.backend === 'shared' && (
+          <label>Store
+            <select value={form.store} onChange={set('store')}>
+              {stores.map(s => <option key={s.id} value={s.name} disabled={!s.readyOn}>{s.name} ({PROTOCOL[s.protocol] || s.protocol}{s.readyOn ? `, ${gib(s.freeBytes)} GiB free` : ', no node can use it now'})</option>)}
+            </select>
+          </label>
+        )}
         {form.backend === 'device'
           ? <label>Device<input value={form.device} onChange={set('device')} placeholder="/dev/disk/by-id/…" spellCheck={false} /></label>
           : <label>Size, GiB<input value={form.size} onChange={set('size')} inputMode="numeric" /></label>}
@@ -183,6 +201,8 @@ export default function Storage() {
   const [vms, setVms] = useState([])
   const [failed, setFailed] = useState(null)     // { status, message }
   const [asking, setAsking] = useState(null)     // { what, volume } or 'create'
+  const [stores, setStores] = useState([])
+  const [tab, setTab] = useState('volumes')
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
 
@@ -193,6 +213,7 @@ export default function Storage() {
       setFailed(null)
     } catch (e) { setFailed({ status: e.status, message: e.message }); return }
     storageCall('GET', '/api/volumes/space').then(setSpace).catch(() => {})
+    storageCall('GET', '/api/stores').then(d => setStores(d?.stores || [])).catch(() => {})
     storageCall('GET', '/api/vms').then(d => setVms(Array.isArray(d) ? d.map(normalizeVm) : [])).catch(() => {})
   }
   useEffect(() => {
@@ -204,8 +225,7 @@ export default function Storage() {
   const done = (said) => { setAsking(null); showToast(said); load() }
   const places = space?.places || []
   const pct = space?.diskPct ?? 100
-  const hasStore = places.some(p => p.place === 'shared store')
-  const nodes = places.filter(p => p.place !== 'shared store').map(p => p.place)
+  const nodes = places.filter(p => !isStore(p.place)).map(p => p.place)
   const attached = (volumes || []).filter(v => v.attachedTo).length
 
   let summary
@@ -220,10 +240,20 @@ export default function Storage() {
       <header className="st-head">
         <div>
           <h1>Storage</h1>
-          <p>{summary}</p>
+          <p>{tab === 'volumes' ? summary : tab === 'stores' ? 'Where disks are kept that every node reaches.' : 'What the nodes see by iSCSI and Fibre Channel.'}</p>
         </div>
-        {admin && volumes && <button className="st-btn primary" onClick={() => setAsking('create')}>New volume</button>}
+        {admin && volumes && tab === 'volumes' && <button className="st-btn primary" onClick={() => setAsking('create')}>New volume</button>}
       </header>
+
+      <div className="st-tabs" role="tablist" aria-label="Storage">
+        {[['volumes', 'Volumes'], ['stores', 'Stores'], ['san', 'SAN']].map(([id, label]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
+        ))}
+      </div>
+
+      {tab === 'stores' && <Stores admin={admin} showToast={showToast} />}
+      {tab === 'san' && <San admin={admin} showToast={showToast} />}
+      {tab === 'volumes' && <>
 
       {failed && (failed.status === 404 ? (
         <p className="st-warn" role="status">
@@ -255,9 +285,9 @@ export default function Storage() {
                 return (
                   <tr key={v.id}>
                     <th scope="row">{v.name}<small><code>{v.id}</code></small></th>
-                    <td>{BACKEND[v.backend] || v.backend}{v.backend === 'device' && <small><code>{v.path}</code></small>}</td>
+                    <td>{v.storeName ? `Store ${v.storeName}` : BACKEND[v.backend] || v.backend}{v.backend === 'device' && <small><code>{v.path}</code></small>}{v.backend === 'lun' && <small>A logical volume on its LUN</small>}</td>
                     <td>{gib(v.bytes)} GiB</td>
-                    <td>{v.nodeName || (v.backend === 'shared' ? 'any' : '—')}</td>
+                    <td>{v.nodeName || (v.backend === 'shared' || v.backend === 'lun' ? 'any' : '—')}</td>
                     <td>{v.attachedTo ? (v.attachedName || v.attachedTo) : <span className="st-dim">none</span>}</td>
                     <td>{v.withMachine ? 'Deleted with it' : 'Kept'}</td>
                     {admin && (
@@ -287,7 +317,9 @@ export default function Storage() {
         <p className="st-foot">Not here yet: disks replicated across the nodes themselves, snapshots, changing a volume's size, and attaching to a running machine.</p>
       )}
 
-      {asking === 'create' && <Create nodes={nodes} hasStore={hasStore} onDone={done} onClose={() => setAsking(null)} />}
+      </>}
+
+      {asking === 'create' && <Create nodes={nodes} stores={stores} onDone={done} onClose={() => setAsking(null)} />}
       {asking && asking !== 'create' && <Ask what={asking.what} volume={asking.volume} vms={vms} onDone={done} onClose={() => setAsking(null)} />}
     </div>
   )
@@ -353,5 +385,31 @@ const CSS = `
 .st-seg button.on { background: var(--green); color: var(--on-green); font-weight: 600; }
 .st-seg button:disabled { opacity: .5; cursor: default; }
 .st-ends { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 760px) { .st { padding: 16px; } }
+.st-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.st-tabs button { font: inherit; font-size: 13px; font-weight: 600; color: var(--dim); background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; margin-bottom: -1px; cursor: pointer; }
+.st-tabs button.on { color: var(--text); border-bottom-color: var(--green); }
+.st-sub { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; min-height: 34px; }
+.st-sub p { margin-right: auto; color: var(--dim); max-width: 86ch; }
+.st-h { font-size: 14px; font-weight: 700; margin: 22px 0 10px !important; }
+.st-h:first-of-type { margin-top: 4px !important; }
+.st-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--faint); }
+.st-dot.ok { background: var(--green); } .st-dot.some { background: var(--amber); } .st-dot.none { background: var(--red); }
+.st-amber { color: var(--amber) !important; } .st-red { color: var(--red) !important; }
+.st-link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; white-space: nowrap; }
+.st-line { white-space: nowrap; } .st-line small { white-space: normal; }
+.st tr.st-inner td { background: var(--panel2); padding: 8px 14px 10px 28px; }
+.st-nodes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.st-nodes li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.st-nodes li b { min-width: 9ch; }
+.st-dialog.wide { max-width: 620px; }
+.st-dialog em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 6px; }
+.st-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.st-picks { display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
+.st-pick { display: flex !important; grid-template-columns: none; align-items: flex-start; gap: 10px !important; border: 1px solid var(--line2); border-radius: 8px; padding: 9px 11px; cursor: pointer; }
+.st-pick.on { border-color: var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.st-pick.off { opacity: .6; cursor: default; }
+.st-pick input, .st-check input { width: auto !important; margin-top: 3px; }
+.st-pick span { display: grid; gap: 2px; min-width: 0; } .st-pick code { word-break: break-all; }
+.st-check { display: flex !important; align-items: flex-start; gap: 8px !important; font-weight: 500; }
+@media (max-width: 760px) { .st { padding: 16px; } .st-two { grid-template-columns: 1fr; } }
 `
