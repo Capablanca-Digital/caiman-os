@@ -640,6 +640,20 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
             return refused(registry::Refusal::NotNow(why).into());
         }
     }
+    if let disks::Ask::Add { size_gib: Some(_), device: None, .. } = &ask {
+        // A disk made this way is a file beside the machine's own, and a
+        // machine on a LUN has no directory to put one in.
+        if let Some((store, _)) = lvm::boot_of(&s) {
+            let name = match cluster::current().await {
+                Some(cluster) => stores::name_of(&cluster, &store).await,
+                None => store,
+            };
+            return refused(registry::Refusal::Invalid(format!(
+                "{} is on the store {name}, which is on a LUN: make a volume there and attach it (caimanos volume create NAME --backend shared --store {name} --size 10G, caimanos volume attach NAME --to {})",
+                s.name, s.name
+            )).into());
+        }
+    }
     if let disks::Ask::Add { size_gib: Some(gib), device: None, .. } = &ask {
         if let Err(e) = space::may_promise(stores::of_machine(s.disk_path.as_deref()).as_deref(), gib.saturating_mul(1 << 30)).await {
             return refused(e);
@@ -873,6 +887,13 @@ async fn delete_here(id: &str) -> axum::response::Response {
         },
         Err(_) => vec![],
     };
+    // One that starts from a volume on a LUN: that volume and the one of
+    // its seed go first, and if they cannot the machine stays whole.
+    if let Ok(s) = VmState::load(&id) {
+        if let Err(e) = lvm::remove_boot_of(&s).await {
+            return refused(e.context("the machine was not deleted"));
+        }
+    }
     // Removing a disk from the shared store crosses the network.
     let removed = {
         let id = id.clone();

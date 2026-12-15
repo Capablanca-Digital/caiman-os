@@ -17,10 +17,17 @@
 //!   and a node that finds another's name there does not activate it.
 //!   Nothing is activated by itself when a node starts.
 //!
-//! What this does not do yet: a machine with such a volume is not moved
-//! while it runs, and is not started elsewhere when its node is lost. Both
-//! need the node that had it to be kept from the LUN for certain, which
-//! is what SCSI reservations are for, and they come with them.
+//! A machine made on such a store starts from a logical volume named
+//! after it, and keeps its cloud-init seed in a small one beside it,
+//! `<machine id>-seed`: a store on a LUN has no directories.
+//!
+//! While a running machine is carried to another node its volumes are
+//! active on both: the node it goes to holds `lun/arriving/<store>/<lv>`
+//! until the machine is its own, and only one of the two writes.
+//!
+//! What this does not do yet: a machine here is not started elsewhere
+//! when its node is lost. That needs the node that had it to be kept from
+//! the LUN for certain, which is what SCSI reservations are for.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -38,6 +45,9 @@ use crate::vm::state::VmState;
 
 const LOCK: &str = "lun/lock/";
 const ACTIVE: &str = "lun/active/";
+const ARRIVING: &str = "lun/arriving/";
+/// The size of the volume a machine's seed is kept in: one extent.
+const SEED_MIB: u64 = 4;
 /// A lock older than this was left by a node that stopped half way.
 const LOCK_LASTS: Duration = Duration::from_secs(120);
 
@@ -60,12 +70,29 @@ pub fn of_path(path: &str) -> Option<(String, String)> {
     (parts.next().is_none() && plain(store) && plain(volume)).then(|| (format!("st-{store}"), volume.to_string()))
 }
 
-/// Every logical volume a machine has among its disks: (store, volume).
-pub fn used_by_state(state: &VmState) -> Vec<(String, String)> {
-    state.disks.iter().filter_map(|d| of_path(&d.path)).collect()
+/// The logical volume a machine starts from, if it starts from one.
+pub fn boot_of(state: &VmState) -> Option<(String, String)> {
+    state.disk_path.as_deref().and_then(of_path)
 }
 
-/// The stores on a LUN a machine keeps a volume on.
+/// The name of the volume that keeps the seed of the machine `id`.
+pub fn seed_name(id: &str) -> String {
+    format!("{id}-seed")
+}
+
+/// Every logical volume a machine has: the one it starts from, with the
+/// one of its seed, and its volumes. (store, volume).
+pub fn used_by_state(state: &VmState) -> Vec<(String, String)> {
+    let mut used = Vec::new();
+    if let Some((store, volume)) = boot_of(state) {
+        used.push((store.clone(), seed_name(&state.id)));
+        used.push((store, volume));
+    }
+    used.extend(state.disks.iter().filter_map(|d| of_path(&d.path)));
+    used
+}
+
+/// The stores on a LUN a machine keeps a disk on.
 pub fn stores_of_state(state: &VmState) -> Vec<String> {
     let mut stores: Vec<String> = used_by_state(state).into_iter().map(|(store, _)| store).collect();
     stores.sort();
@@ -73,12 +100,29 @@ pub fn stores_of_state(state: &VmState) -> Vec<String> {
     stores
 }
 
-/// Whether a machine, as the record describes it, has a volume on a LUN.
-pub fn in_definition(definition: Option<&Value>) -> bool {
-    definition
-        .and_then(|d| d.get("disks"))
-        .and_then(Value::as_array)
-        .is_some_and(|disks| disks.iter().any(|d| d.get("path").and_then(Value::as_str).is_some_and(|p| of_path(p).is_some())))
+// ---- which node can use which store ------------------------------------------------
+
+/// The stores on a LUN, and the members that last said they can use each.
+/// Kept from the record by [`round`], for those who cannot wait to ask.
+static USABLE: Mutex<BTreeMap<String, BTreeSet<u64>>> = Mutex::new(BTreeMap::new());
+
+/// Of a store on a LUN, whether the member `id` last said it can use it.
+/// None of a store that is not on a LUN, or not known here yet.
+pub fn usable_on(store: &str, id: u64) -> Option<bool> {
+    USABLE.lock().unwrap().get(store).map(|nodes| nodes.contains(&id))
+}
+
+async fn look_who_can_use(cluster: &Cluster, stores: &[String]) {
+    let mut usable: BTreeMap<String, BTreeSet<u64>> = stores.iter().map(|s| (s.clone(), BTreeSet::new())).collect();
+    for m in cluster.status().members {
+        let Some(said) = cluster.get(&format!("node/{}/stores", m.id)).await else { continue };
+        for (store, nodes) in usable.iter_mut() {
+            if said[store.as_str()]["available"] == json!(true) {
+                nodes.insert(m.id);
+            }
+        }
+    }
+    *USABLE.lock().unwrap() = usable;
 }
 
 // ---- what is asked of LVM ----------------------------------------------------------
@@ -172,6 +216,19 @@ pub fn create(store: &str, volume: &str, gib: u64) -> std::result::Result<u64, S
     Ok(gib << 30)
 }
 
+/// Make a logical volume that holds at least `bytes`, and leave it
+/// inactive. Nothing of it is zeroed: it is for what is copied over it.
+pub fn create_for(store: &str, volume: &str, bytes: u64) -> std::result::Result<(), String> {
+    let vg = vg_of(store);
+    let mib = bytes.div_ceil(1 << 20).max(1);
+    tool("lvcreate", &["-y", "-Wn", "-Zn", "-L", &format!("{mib}m"), "-n", volume, &vg], 120)?;
+    if let Err(why) = deactivate(store, volume) {
+        let _ = tool("lvremove", &["-y", &format!("{vg}/{volume}")], 60);
+        return Err(format!("it was made and could not be left inactive: {why}"));
+    }
+    Ok(())
+}
+
 pub fn remove(store: &str, volume: &str) -> std::result::Result<(), String> {
     match tool("lvremove", &["-y", &format!("{}/{volume}", vg_of(store))], 60) {
         Err(why) if why.contains("Failed to find") || why.contains("not found") => Ok(()),
@@ -246,7 +303,7 @@ async fn claim(cluster: &Cluster, store: &str, volume: &str) -> Result<()> {
                     return Ok(());
                 }
             }
-            Some(held) if began.elapsed() >= Duration::from_secs(25) => {
+            Some(held) if began.elapsed() >= Duration::from_secs(40) => {
                 let other = match held.as_str().and_then(|n| n.parse::<u64>().ok()) {
                     Some(id) => crate::registry::node_name(cluster, id).await,
                     None => "another node".to_string(),
@@ -264,46 +321,314 @@ async fn release(cluster: &Cluster, store: &str, volume: &str) {
     let _ = cluster.write(Command::Swap { key: format!("{ACTIVE}{store}/{volume}"), expect: Some(me), value: None }).await;
 }
 
+/// What is being filled here for a machine that is being made: active,
+/// and no machine has it yet, for as long as the copy takes.
+static FILLING: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+
 /// What was activated here a moment ago for a machine that is starting:
 /// it has no monitor yet, and is not to be taken for something left over.
 static STARTING: Mutex<BTreeMap<(String, String), Instant>> = Mutex::new(BTreeMap::new());
 
+/// Activate a volume here for a machine that has no monitor yet, and
+/// keep it from being taken for something left over meanwhile.
+async fn activate_here(store: &str, volume: &str, name: &str) -> Result<()> {
+    STARTING.lock().unwrap().insert((store.to_string(), volume.to_string()), Instant::now());
+    let done = {
+        let (store, volume) = (store.to_string(), volume.to_string());
+        tokio::task::spawn_blocking(move || activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })).await
+    };
+    if let Err(why) = done.unwrap_or_else(|e| Err(e.to_string())) {
+        bail!("the volume {volume} of the store {name} could not be activated on this node: {why}");
+    }
+    Ok(())
+}
+
 /// Before a machine's monitor starts: activate here every volume it has
-/// on a LUN, each one claimed in the record first.
-pub async fn activate_for(state: &VmState) -> Result<()> {
+/// on a LUN, each one claimed in the record first. For a monitor that
+/// waits for the machine to arrive running from another node, `arriving`,
+/// the node it runs on keeps its claim and this one enters a second.
+pub async fn activate_for(state: &VmState, arriving: bool) -> Result<()> {
     let wanted = used_by_state(state);
     if wanted.is_empty() {
         return Ok(());
     }
-    let Some(cluster) = crate::cluster::current().await else { bail!("{} has a volume on a store of a cluster, and this node is in none", state.name) };
+    let Some(cluster) = crate::cluster::current().await else { bail!("{} has a disk on a store of a cluster, and this node is in none", state.name) };
     for (store, volume) in wanted {
         let name = crate::stores::name_of(&cluster, &store).await;
         crate::stores::ready(&cluster, &store).await.map_err(|e| anyhow!("{} has the volume {volume} on the store {name}: {e:#}", state.name))?;
-        claim(&cluster, &store, &volume).await?;
-        STARTING.lock().unwrap().insert((store.clone(), volume.clone()), Instant::now());
-        let done = {
-            let (store, volume) = (store.clone(), volume.clone());
-            tokio::task::spawn_blocking(move || activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })).await
-        };
-        if let Err(why) = done.unwrap_or_else(|e| Err(e.to_string())) {
-            bail!("the volume {volume} of the store {name} could not be activated on this node: {why}");
+        if arriving {
+            claim_arriving(&cluster, &store, &volume).await?;
+        } else {
+            claim(&cluster, &store, &volume).await?;
         }
-        info!("lvm: {store}/{volume} active here for {}", state.id);
+        activate_here(&store, &volume, &name).await?;
+        info!("lvm: {store}/{volume} active here for {}{}", state.id, if arriving { ", which is to arrive" } else { "" });
+    }
+    // Its seed is read from its volume into this node's copy, which is
+    // what the monitor is given. One that waits for the machine to arrive
+    // is built like the one it comes from, seed and all.
+    if let Some((store, _)) = boot_of(state) {
+        let (id, dir) = (state.id.clone(), crate::vm::runner::seed_dir_of(state));
+        tokio::task::spawn_blocking(move || load_seed(&store, &id, std::path::Path::new(&dir)))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .map_err(|why| anyhow!("the seed of {} could not be read from its volume: {why}", state.name))?;
     }
     Ok(())
+}
+
+async fn claim_arriving(cluster: &Cluster, store: &str, volume: &str) -> Result<()> {
+    let key = format!("{ARRIVING}{store}/{volume}");
+    let me = json!(cluster.id().to_string());
+    match cluster.get(&key).await {
+        Some(held) if held == me => Ok(()),
+        None if cluster.write(Command::Swap { key, expect: None, value: Some(me) }).await.map_err(anyhow::Error::from)?.applied => Ok(()),
+        _ => Err(Refusal::NotNow(format!("the volume {volume} is being taken to another node already")).into()),
+    }
+}
+
+// ---- the disk a machine starts from, and its seed ----------------------------------
+
+/// What `tar` leaves of a seed on its volume, and takes back from it.
+fn save_seed(store: &str, id: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
+    let device = path_of(store, &seed_name(id));
+    if dir.is_dir() {
+        tool("tar", &["-C", &dir.to_string_lossy(), "-cf", &device, "."], 60).map(|_| ())
+    } else {
+        // No seed: an archive with nothing in it, which is two empty blocks.
+        tool("dd", &["if=/dev/zero", &format!("of={device}"), "bs=1M", "count=1", "conv=fsync", "status=none"], 60).map(|_| ())
+    }
+}
+
+fn load_seed(store: &str, id: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
+    let device = path_of(store, &seed_name(id));
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
+    tool("tar", &["-C", &dir.to_string_lossy(), "-xf", &device], 60)?;
+    // A machine without a seed has none here either.
+    if std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(false) {
+        let _ = std::fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
+/// Before a machine's seed is written again on this node: have this
+/// node's copy of it, read from its volume if it is not here.
+pub async fn fetch_seed(state: &VmState) -> Result<()> {
+    let Some((store, _)) = boot_of(state) else { return Ok(()) };
+    let dir = crate::vm::runner::seed_dir_of(state);
+    if std::path::Path::new(&dir).is_dir() {
+        return Ok(());
+    }
+    let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    let (volume, name) = (seed_name(&state.id), crate::stores::name_of(&cluster, &store).await);
+    claim(&cluster, &store, &volume).await?;
+    activate_here(&store, &volume, &name).await?;
+    let id = state.id.clone();
+    let read = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || load_seed(&store, &id, std::path::Path::new(&dir))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    STARTING.lock().unwrap().remove(&(store, volume));
+    read.map_err(|why| anyhow!("the seed of {} could not be read from its volume: {why}", state.name))
+}
+
+/// After a machine's seed was written again on this node: keep it on its
+/// volume, which is where another node reads it from.
+pub async fn keep_seed(state: &VmState) -> Result<()> {
+    let Some((store, _)) = boot_of(state) else { return Ok(()) };
+    let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    let (volume, name) = (seed_name(&state.id), crate::stores::name_of(&cluster, &store).await);
+    claim(&cluster, &store, &volume).await?;
+    activate_here(&store, &volume, &name).await?;
+    let (id, dir) = (state.id.clone(), crate::vm::runner::seed_dir_of(state));
+    let kept = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || save_seed(&store, &id, std::path::Path::new(&dir))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    // A machine that is not running has no use for it active: the next
+    // round deactivates it and gives the claim back.
+    STARTING.lock().unwrap().remove(&(store, volume));
+    kept.map_err(|why| anyhow!("the seed of {} could not be kept on its volume: {why}", state.name))
+}
+
+/// Make the disk a new machine starts from, on a store that is on a LUN:
+/// a logical volume of at least `bytes`, filled with a copy of `source`,
+/// and beside it the one for its seed. Both are left active here, for the
+/// monitor that is about to start. Gives the device of the disk.
+pub async fn make_boot(store: &str, id: &str, bytes: u64, source: std::path::PathBuf, hold_source: bool) -> Result<String> {
+    let Some(cluster) = crate::cluster::current().await else { bail!("this node is in no cluster") };
+    let name = crate::stores::name_of(&cluster, store).await;
+    crate::stores::ready(&cluster, store).await?;
+    let seed = seed_name(id);
+    let held = lock(&cluster, store).await?;
+    let made = {
+        let (store, id, seed) = (store.to_string(), id.to_string(), seed.clone());
+        tokio::task::spawn_blocking(move || {
+            create_for(&store, &id, bytes)?;
+            create_for(&store, &seed, SEED_MIB << 20).inspect_err(|_| {
+                let _ = remove(&store, &id);
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    unlock(&cluster, store, held).await;
+    if let Err(why) = made {
+        return Err(Refusal::NotNow(format!("the disk of the machine could not be made on the store {name}: {why}")).into());
+    }
+    let filled = async {
+        for volume in [id, seed.as_str()] {
+            claim(&cluster, store, volume).await?;
+            activate_here(store, volume, &name).await?;
+        }
+        let both = [(store.to_string(), id.to_string()), (store.to_string(), seed.clone())];
+        FILLING.lock().unwrap().extend(both.iter().cloned());
+        let copied = {
+            let (store, id) = (store.to_string(), id.to_string());
+            tokio::task::spawn_blocking(move || fill(&path_of(&store, &id), &source, hold_source).and_then(|()| save_seed(&store, &id, std::path::Path::new("/nonexistent"))))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        };
+        // From here they wait for the monitor like any that is starting.
+        for one in both {
+            STARTING.lock().unwrap().insert(one.clone(), Instant::now());
+            FILLING.lock().unwrap().remove(&one);
+        }
+        copied.map_err(|why| anyhow!("copying the machine's disk to the store {name}: {why}"))
+    };
+    match filled.await {
+        Ok(()) => Ok(path_of(store, id)),
+        Err(e) => {
+            unmake_boot(&cluster, store, id).await;
+            Err(e)
+        }
+    }
+}
+
+/// Copy `source` over a device, whole. With `hold`, the source is another
+/// machine's disk and is held for the copy the way a monitor holds it.
+fn fill(device: &str, source: &std::path::Path, hold: bool) -> std::result::Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let held = match hold {
+        false => None,
+        true => {
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(source).map_err(|e| format!("opening the disk to copy, {}: {e}", source.display()))?;
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err("the disk to copy is in use: stop its machine first".into());
+            }
+            Some(file)
+        }
+    };
+    // Every block, holes too: what the volume held before is not zeros.
+    let done = tool("dd", &[&format!("if={}", source.display()), &format!("of={device}"), "bs=4M", "conv=notrunc,fsync", "status=none"], 6 * 3600).map(|_| ());
+    drop(held);
+    done
+}
+
+/// Take away the volumes a machine starts from, whatever was made of
+/// them. Says which could not be removed, and why.
+pub async fn remove_boot(cluster: &Cluster, store: &str, id: &str) -> Vec<String> {
+    let seed = seed_name(id);
+    for volume in [id, seed.as_str()] {
+        STARTING.lock().unwrap().remove(&(store.to_string(), volume.to_string()));
+    }
+    let held = match lock(cluster, store).await {
+        Ok(held) => held,
+        Err(e) => return vec![format!("{e:#}")],
+    };
+    let failed = {
+        let (store, id, seed) = (store.to_string(), id.to_string(), seed.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut failed = Vec::new();
+            for volume in [id, seed] {
+                if !exists(&store, &volume) {
+                    continue;
+                }
+                // A monitor that was killed a moment ago may still hold it.
+                let mut gone = Err(String::new());
+                for _ in 0..6 {
+                    gone = deactivate(&store, &volume).and_then(|()| remove(&store, &volume));
+                    if gone.is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                if let Err(why) = gone {
+                    failed.push(format!("the volume {volume} could not be removed: {why}"));
+                }
+            }
+            failed
+        })
+        .await
+        .unwrap_or_else(|e| vec![e.to_string()])
+    };
+    unlock(cluster, store, held).await;
+    if failed.is_empty() {
+        for volume in [id, seed.as_str()] {
+            release(cluster, store, volume).await;
+        }
+    }
+    failed
+}
+
+async fn unmake_boot(cluster: &Cluster, store: &str, id: &str) {
+    for why in remove_boot(cluster, store, id).await {
+        warn!("lvm: of {id}, which was not made, {why}");
+        note(Level::Error, None, format!("A machine could not be made on the store {} and left something there: {why}. Remove it by hand: lvremove {}/VOLUME.", crate::stores::name_of(cluster, store).await, vg_of(store)));
+    }
+}
+
+/// After a machine could not be made on `store`: nothing of it stays.
+pub async fn unmade(store: &str, id: &str) {
+    if let Some(cluster) = crate::cluster::current().await {
+        unmake_boot(&cluster, store, id).await;
+    }
+}
+
+/// When a machine is deleted: the volumes it started from go with it. Its
+/// volumes of data are volumes of the cluster, and are not touched here.
+pub async fn remove_boot_of(state: &VmState) -> Result<()> {
+    let Some((store, _)) = boot_of(state) else { return Ok(()) };
+    let Some(cluster) = crate::cluster::current().await else { bail!("{} is on a store of a cluster, and this node is in none", state.name) };
+    match remove_boot(&cluster, &store, &state.id).await {
+        failed if failed.is_empty() => Ok(()),
+        failed => bail!("{} is on the store {}, and {}", state.name, crate::stores::name_of(&cluster, &store).await, failed.join("; ")),
+    }
+}
+
+/// The store on a LUN whose device directory `home` is, if it is one.
+pub fn store_of_home(home: &std::path::Path) -> Option<String> {
+    of_path(&home.join("x").to_string_lossy()).map(|(store, _)| store)
+}
+
+/// Whether the disk a machine starts from is there, as LVM says here.
+pub fn boot_exists(state: &VmState) -> Option<bool> {
+    boot_of(state).map(|(store, volume)| exists(&store, &volume))
 }
 
 /// Deactivate what is active here and no running machine of this node
 /// has, and give back in the record what this node no longer has active.
 async fn round(cluster: &Cluster) {
     let stores: Vec<String> = crate::stores::entered(cluster).await.into_iter().filter(|s| s.is_lun()).map(|s| s.id).collect();
+    look_who_can_use(cluster, &stores).await;
     if stores.is_empty() {
         return;
     }
-    STARTING.lock().unwrap().retain(|_, at| at.elapsed() < Duration::from_secs(90));
-    let starting: BTreeSet<(String, String)> = STARTING.lock().unwrap().keys().cloned().collect();
     let looked = tokio::task::spawn_blocking(move || {
-        let in_use: BTreeSet<(String, String)> = VmState::list_all().iter().filter(|vm| vm.is_alive()).flat_map(used_by_state).collect();
+        let machines = VmState::list_all();
+        let in_use: BTreeSet<(String, String)> = machines.iter().filter(|vm| vm.is_alive()).flat_map(used_by_state).collect();
+        // What was activated for a start is kept for a minute and a half,
+        // and only for twenty seconds once this node has no machine with
+        // it: one that was to arrive and did not, or was not made.
+        let known: BTreeSet<(String, String)> = machines.iter().flat_map(used_by_state).collect();
+        STARTING.lock().unwrap().retain(|one, at| at.elapsed() < Duration::from_secs(if known.contains(one) { 90 } else { 20 }));
+        let mut starting: BTreeSet<(String, String)> = STARTING.lock().unwrap().keys().cloned().collect();
+        starting.extend(FILLING.lock().unwrap().iter().cloned());
         let mut still = BTreeSet::new();
         let mut said = Vec::new();
         for store in &stores {
@@ -346,6 +671,28 @@ async fn round(cluster: &Cluster) {
             release(cluster, store, volume).await;
         }
     }
+    // What this node activated for a machine that was to arrive running.
+    // Once the node it came from has let go, the claim is this node's
+    // like any other; if the machine did not come, nothing is kept.
+    for (key, held) in cluster.list(ARRIVING).await {
+        if held != me {
+            continue;
+        }
+        let Some((store, volume)) = key.strip_prefix(ARRIVING).and_then(|rest| rest.split_once('/')) else { continue };
+        let mine_now = match still.contains(&(store.to_string(), volume.to_string())) {
+            false => true,
+            true => {
+                let active = format!("{ACTIVE}{store}/{volume}");
+                match cluster.get(&active).await {
+                    Some(held) => held == me,
+                    None => cluster.write(Command::Swap { key: active, expect: None, value: Some(me.clone()) }).await.is_ok_and(|r| r.applied),
+                }
+            }
+        };
+        if mine_now {
+            let _ = cluster.write(Command::Swap { key, expect: Some(me.clone()), value: None }).await;
+        }
+    }
 }
 
 /// Runs for the life of the API.
@@ -371,14 +718,22 @@ mod tests {
             assert_eq!(of_path(other), None, "{other}");
         }
         let mut vm: VmState = serde_json::from_value(crate::vm::state::tests_support::minimal("a")).unwrap();
-        assert!(used_by_state(&vm).is_empty() && !in_definition(serde_json::to_value(&vm).ok().as_ref()));
+        assert!(used_by_state(&vm).is_empty() && boot_of(&vm).is_none());
         for (id, path) in [("vol-1", "/dev/caiman-st-1a2b3c4d/vol-1"), ("vol-2", "/dev/caiman-st-1a2b3c4d/vol-2"), ("disk-1", "/dev/sdb")] {
             vm.disks.push(crate::vm::state::ExtraDisk { id: id.into(), path: path.into(), size_gib: None, device: true, cache: None, volume: None });
         }
         assert_eq!(used_by_state(&vm).len(), 2);
         assert_eq!(stores_of_state(&vm), ["st-1a2b3c4d"]);
-        assert!(in_definition(serde_json::to_value(&vm).ok().as_ref()));
         // The guard of stores watches files, and is not told of these.
-        assert!(crate::stores::used_by_state(&vm).is_empty());
+        assert!(crate::stores::used_by_state(&vm).is_empty() && crate::guard::watched_for(&vm) == [crate::stores::DEFAULT]);
+        // One that starts from a volume has that one and the one of its seed.
+        vm.id = "vm-0a0a0a0a".into();
+        vm.disk_path = Some("/dev/caiman-st-9z9z9z9z/vm-0a0a0a0a".into());
+        assert_eq!(boot_of(&vm), Some(("st-9z9z9z9z".to_string(), "vm-0a0a0a0a".to_string())));
+        assert_eq!(used_by_state(&vm)[..2], [("st-9z9z9z9z".to_string(), "vm-0a0a0a0a-seed".to_string()), ("st-9z9z9z9z".to_string(), "vm-0a0a0a0a".to_string())]);
+        assert_eq!(stores_of_state(&vm), ["st-1a2b3c4d", "st-9z9z9z9z"]);
+        // The store of its disk is the first of its stores, and is not one the guard watches.
+        assert_eq!(crate::stores::used_by_state(&vm), ["st-9z9z9z9z"]);
+        assert!(crate::guard::watched_for(&vm).is_empty());
     }
 }

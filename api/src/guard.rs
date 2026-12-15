@@ -265,7 +265,25 @@ pub fn gone_from_the_store(id: u64) -> bool {
 /// Whether `id` was seen writing just now to every one of `stores`; of
 /// this node itself, whether it reaches them all.
 pub fn has_all(stores: &[String], id: u64, me: u64) -> bool {
-    stores.iter().all(|store| if id == me { i_reach(store) } else { writing_to(store, id) })
+    stores.iter().all(|store| match crate::lvm::usable_on(store, id) {
+        // One on a LUN has no beats: what the node last said of it counts.
+        Some(usable) => usable,
+        None if id == me => i_reach(store),
+        None => writing_to(store, id),
+    })
+}
+
+/// The stores this guard watches for a machine: those it keeps a file on.
+/// A disk that is a logical volume on a LUN is not one: there is nowhere
+/// to write a beat there, and nothing here stops a machine for it. One
+/// whose stores cannot be told from its disks is on the hand-mounted one.
+pub fn watched_for(vm: &VmState) -> Vec<String> {
+    let files = |path: &&str| crate::lvm::of_path(path).is_none();
+    let used = crate::stores::used_by(vm.disk_path.as_deref().filter(files), vm.disks.iter().filter(|d| !d.device).map(|d| d.path.as_str()).filter(files));
+    if used.is_empty() && crate::lvm::boot_of(vm).is_none() {
+        return vec![crate::stores::DEFAULT.to_string()];
+    }
+    used
 }
 
 /// `mark` is the store's mark as the cluster knows it. This node writes its
@@ -584,13 +602,7 @@ pub async fn run() {
         // needs every store it keeps a disk on; one whose stores cannot be
         // told from its disks is taken to be on the hand-mounted one.
         let marks = crate::stores::marks(&cluster).await;
-        let uses: Vec<Vec<String>> = running
-            .iter()
-            .map(|vm| match crate::stores::used_by_state(vm) {
-                used if used.is_empty() => vec![crate::stores::DEFAULT.to_string()],
-                used => used,
-            })
-            .collect();
+        let uses: Vec<Vec<String>> = running.iter().map(watched_for).collect();
         let mut tended: std::collections::BTreeSet<String> = marks.keys().cloned().collect();
         tended.extend(uses.iter().flatten().cloned());
         let me = cluster.id();
@@ -667,7 +679,7 @@ pub async fn run() {
             }
             // The watchdog is fed only once they are really gone; if they
             // cannot be killed, the kernel takes the node down.
-            let left = shared_machines_running().iter().any(|vm| crate::stores::used_by_state(vm).iter().any(|store| lost.contains(store)) || (crate::stores::used_by_state(vm).is_empty() && lost.iter().any(|s| s == crate::stores::DEFAULT)));
+            let left = shared_machines_running().iter().any(|vm| watched_for(vm).iter().any(|store| lost.contains(store)));
             if !left {
                 feed_watchdog();
             }
