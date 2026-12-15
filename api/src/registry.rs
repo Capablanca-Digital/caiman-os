@@ -873,8 +873,8 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
         let named = crate::stores::name_of(&cluster, &store).await;
         return Err(Refusal::NotNow(format!(
             "no node can make this machine now: none is in service with the store {named} ready{}{}. A store just added takes up to half a minute to be ready on every node (see: caimanos store list)",
-            if store == crate::stores::DEFAULT { "" } else { " and the store shared, where its image is read from," },
-            if req.network.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && n != "default") { " and carries its network" } else { "" },
+            if store == crate::stores::DEFAULT { "" } else { " and with the store shared, where its image is read from" },
+            if req.network.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && n != "default") { ", and carries its network" } else { "" },
         ))
         .into());
     }
