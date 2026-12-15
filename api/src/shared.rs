@@ -162,6 +162,13 @@ pub async fn home_for_new(asked: Option<&str>, imported: bool) -> Result<Option<
         None => Ok(ready(&cluster).await.ok()),
         Some(name) => {
             let id = crate::stores::id_called(&cluster, name).await?;
+            // A store on a LUN has no directories: what it gives is a
+            // device, and a machine's own disk is not made on one yet.
+            if crate::stores::find(&cluster, &id).await.is_some_and(|s| s.is_lun()) {
+                return Err(invalid(format!(
+                    "the store {name} is on a LUN and holds volumes only, for now: make the machine on another store and give it a volume of this one (caimanos volume create NAME --backend shared --store {name} --size 10G)"
+                )));
+            }
             match crate::stores::ready(&cluster, &id).await {
                 Ok(dir) => Ok(Some(dir)),
                 Err(e) if id == crate::stores::DEFAULT => Err(invalid(format!("the shared store cannot be used: {e:#}"))),

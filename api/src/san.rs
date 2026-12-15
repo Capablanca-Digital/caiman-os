@@ -87,12 +87,12 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-fn installed(program: &str) -> Option<PathBuf> {
+pub(crate) fn installed(program: &str) -> Option<PathBuf> {
     ["/usr/sbin", "/sbin", "/usr/bin", "/bin", "/lib/udev", "/usr/lib/udev"].iter().map(|dir| Path::new(dir).join(program)).find(|p| p.exists())
 }
 
 /// Run a command that may never return; what it wrote, or why it failed.
-fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
+pub(crate) fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     use std::io::Read;
     let Some(path) = installed(program) else { return Err(format!("{program} is not installed on this node")) };
     let mut child = std::process::Command::new(path)
@@ -639,7 +639,7 @@ async fn here() -> Value {
 }
 
 /// What every member sees: this one as it is now, the others as they last said.
-async fn on_the_nodes(cluster: &Cluster) -> Vec<Value> {
+pub(crate) async fn on_the_nodes(cluster: &Cluster) -> Vec<Value> {
     let mut nodes = Vec::new();
     for member in cluster.status().members {
         let seen = if member.id == cluster.id() { Some(here().await) } else { cluster.get(&format!("node/{}/san", member.id)).await };
@@ -889,6 +889,12 @@ async fn in_use(cluster: &Cluster, target: &Target, nodes: &[Value]) -> Vec<Stri
             if lun["inUse"] == json!(true) {
                 used.push(format!("the LUN {wwid} is in use on {}", node["node"].as_str().unwrap_or("a node")));
             }
+        }
+    }
+    // A store made on one of its LUNs, whether a volume of it is active or not.
+    for store in crate::stores::entered(cluster).await {
+        if store.wwid.as_ref().is_some_and(|wwid| wwids.contains(wwid)) {
+            used.push(format!("the store {} is on the LUN {}", store.name, store.wwid.as_deref().unwrap_or("?")));
         }
     }
     // A volume that is a device of this target, attached or not: the names

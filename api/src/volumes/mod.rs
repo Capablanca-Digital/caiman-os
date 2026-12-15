@@ -43,6 +43,9 @@ pub enum Kind {
     Local,
     /// A block device of one node, made by its administrator.
     Device,
+    /// A logical volume of a store on a LUN that every member sees: any
+    /// member can use it, one at a time (see [`crate::lvm`]).
+    Lun,
 }
 
 impl Kind {
@@ -51,6 +54,7 @@ impl Kind {
             "shared" => Ok(Kind::Shared),
             "local" => Ok(Kind::Local),
             "device" => Ok(Kind::Device),
+            "lun" => Ok(Kind::Lun),
             other => bail!("a volume's backend is shared, local or device, not {other:?}"),
         }
     }
@@ -60,12 +64,18 @@ impl Kind {
             Kind::Shared => "shared",
             Kind::Local => "local",
             Kind::Device => "device",
+            Kind::Lun => "lun",
         }
     }
 
     /// Whether the volume is on one node only, which ties its machine there.
     pub fn of_one_node(self) -> bool {
-        !matches!(self, Kind::Shared)
+        !matches!(self, Kind::Shared | Kind::Lun)
+    }
+
+    /// Whether the machine is given a block device, not a file.
+    pub fn is_a_device(self) -> bool {
+        matches!(self, Kind::Device | Kind::Lun)
     }
 }
 
@@ -178,7 +188,7 @@ pub fn plug(state: &mut VmState, volume: &Volume, path: &str) -> Result<()> {
         id: volume.serial.clone(),
         path: path.to_string(),
         size_gib: Some(volume.bytes >> 30).filter(|gib| gib << 30 == volume.bytes),
-        device: volume.backend == Kind::Device,
+        device: volume.backend.is_a_device(),
         cache: volume.cache.clone(),
         volume: Some(volume.id.clone()),
     });
@@ -205,7 +215,7 @@ pub fn machine_dirs(vm: &str, shared_dir: &Path) -> [PathBuf; 2] {
 /// it is detached and kept: beside the other volumes of its backend. None
 /// when it is not in a directory of its machine, or is a device.
 pub fn way_out(volume: &Volume, dirs: &[PathBuf], volumes_dir: &Path) -> Option<PathBuf> {
-    if volume.backend == Kind::Device {
+    if volume.backend.is_a_device() {
         return None;
     }
     let path = Path::new(&volume.path);

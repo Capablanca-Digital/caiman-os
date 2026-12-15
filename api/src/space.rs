@@ -119,7 +119,13 @@ pub async fn of_this_node(book: &Book) -> Option<Use> {
 pub async fn of_the_store(cluster: &Cluster, id: &str) -> Option<Use> {
     let store = crate::stores::ready(cluster, id).await.ok()?;
     let here = |path: &str| crate::stores::id_of_path(path).as_deref() == Some(id);
-    let volumes: u64 = Book::Cluster(cluster.clone()).all().await.iter().filter(|v| v.backend == Kind::Shared && here(&v.path)).map(|v| v.bytes).sum();
+    let volumes: u64 = Book::Cluster(cluster.clone()).all().await.iter().filter(|v| matches!(v.backend, Kind::Shared | Kind::Lun) && here(&v.path)).map(|v| v.bytes).sum();
+    // A store on a LUN holds volumes only, and is as large as its volume group.
+    if crate::stores::find(cluster, id).await.is_some_and(|s| s.is_lun()) {
+        let id = id.to_string();
+        let (total_bytes, _) = tokio::task::spawn_blocking(move || crate::lvm::sizes(&id)).await.ok().flatten()?;
+        return Some(Use { total_bytes, promised_bytes: volumes });
+    }
     let machines: Vec<VmState> = crate::registry::records(cluster)
         .await
         .into_iter()

@@ -84,7 +84,7 @@ async fn shown(book: &Book, volume: &Volume) -> Value {
         (None, _) => None,
     };
     v["attachedName"] = json!(machine);
-    if volume.backend == Kind::Shared {
+    if matches!(volume.backend, Kind::Shared | Kind::Lun) {
         let store = backend::store_of(&volume.path);
         v["storeName"] = json!(match book.cluster() {
             Some(cluster) => crate::stores::name_of(cluster, &store).await,
@@ -174,7 +174,7 @@ pub async fn create_for_peers(headers: HeaderMap, Json(req): Json<CreateRequest>
     create_here(&Book::here().await, req, kind).await
 }
 
-async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
+async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Response {
     if let Some(why) = super::name_refused(&req.name) {
         return invalid(why);
     }
@@ -192,15 +192,28 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
     };
     let asked_store = req.store.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let store = match (kind, asked_store, book.cluster()) {
-        (Kind::Shared, Some(asked), Some(cluster)) => match crate::stores::id_called(cluster, asked).await {
+        (Kind::Shared | Kind::Lun, Some(asked), Some(cluster)) => match crate::stores::id_called(cluster, asked).await {
             Ok(id) => id,
             Err(e) => return refused(e),
         },
+        (Kind::Lun, _, _) => return invalid("a volume on a LUN is made on a store of the cluster that is on one: name the store"),
         (Kind::Shared, _, _) => crate::stores::DEFAULT.to_string(),
         (_, Some(_), _) => return invalid(format!("store is where a shared volume is kept; a {} volume is on its node", kind.name())),
         (_, None, _) => String::new(),
     };
-    if kind == Kind::Shared {
+    // A shared volume asked for on a store that is on a LUN is a logical
+    // volume there, which is another backend.
+    let on_a_lun = match book.cluster() {
+        Some(cluster) if kind != Kind::Local && kind != Kind::Device => crate::stores::find(cluster, &store).await.is_some_and(|s| s.is_lun()),
+        _ => false,
+    };
+    match (kind, on_a_lun) {
+        (Kind::Shared, true) => kind = Kind::Lun,
+        (Kind::Lun, false) => return invalid("that store keeps files, not logical volumes: a volume on it is a shared one"),
+        _ => {}
+    }
+    let shared = matches!(kind, Kind::Shared | Kind::Lun);
+    if shared {
         if let Err(e) = store_ready(book, &store).await {
             return refused(e);
         }
@@ -217,15 +230,34 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
     }
 
     if let Source::Size(gib) = &source {
-        if let Err(e) = crate::space::may_promise((kind == Kind::Shared).then_some(store.as_str()), gib.saturating_mul(1 << 30)).await {
+        if let Err(e) = crate::space::may_promise(shared.then_some(store.as_str()), gib.saturating_mul(1 << 30)).await {
             return refused(e);
         }
     }
     let id = super::fresh_id();
+    // The volume group of a store on a LUN is changed by one node at a time.
+    let held = match (kind, book.cluster()) {
+        (Kind::Lun, Some(cluster)) => match crate::lvm::lock(cluster, &store).await {
+            Ok(held) => Some(held),
+            Err(e) => return refused(e),
+        },
+        _ => None,
+    };
     let made = {
         let (id, store) = (id.clone(), store.clone());
-        off(move || if kind == Kind::Shared { backend::shared_on(&store) } else { backend::of(kind) }.create(&id, source)).await
+        off(move || {
+            match kind {
+                Kind::Shared => backend::shared_on(&store),
+                Kind::Lun => backend::on_a_lun(&store),
+                _ => backend::of(kind),
+            }
+            .create(&id, source)
+        })
+        .await
     };
+    if let (Some(held), Some(cluster)) = (held, book.cluster()) {
+        crate::lvm::unlock(cluster, &store, held).await;
+    }
     let made = match made {
         Ok(made) => made,
         Err(e) => return invalid(format!("{e:#}")),
@@ -247,7 +279,7 @@ async fn create_here(book: &Book, req: CreateRequest, kind: Kind) -> Response {
         Ok(true) => {}
         failed => {
             let undo = volume.clone();
-            let _ = off(move || backend::of(undo.backend).delete(&undo)).await;
+            let _ = off(move || backend::for_volume(&undo).delete(&undo)).await;
             return match failed {
                 Err(e) => refused(e.context("the volume could not be written down, and was not made")),
                 _ => not_now("a volume with the same id was made meanwhile; try again"),
@@ -299,19 +331,48 @@ async fn delete_here(book: &Book, id: &str) -> Response {
     if volume.backend == Kind::Local && volume.node != book.me() {
         return not_now(format!("{} is a file of another node, and only that node can delete it", volume.name));
     }
-    if volume.backend == Kind::Shared {
+    if matches!(volume.backend, Kind::Shared | Kind::Lun) {
         if let Err(e) = store_ready(book, &backend::store_of(&volume.path)).await {
             return refused(e);
         }
     }
+    // A logical volume is removed when no node has it active, by a node
+    // that holds its store's lock.
+    let mut held = None;
+    if let (Kind::Lun, Some(cluster), Some((store, lv))) = (volume.backend, book.cluster(), crate::lvm::of_path(&volume.path)) {
+        if let Some(node) = crate::lvm::active_on(cluster, &store, &lv).await {
+            return not_now(format!(
+                "{} is still active on {}, which lets go of it a few seconds after its machine stops; try again",
+                volume.name,
+                registry::node_name(cluster, node).await
+            ));
+        }
+        held = match crate::lvm::lock(cluster, &store).await {
+            Ok(held) => Some((store, held)),
+            Err(e) => return refused(e),
+        };
+    }
+    let give_back = |held: Option<(String, Value)>| async {
+        if let (Some((store, held)), Some(cluster)) = (held, book.cluster()) {
+            crate::lvm::unlock(cluster, &store, held).await;
+        }
+    };
     // Out of the record first: from here nobody can attach it.
     match book.swap(id, Some(&kept), None).await {
         Ok(true) => {}
-        Ok(false) => return not_now(format!("{} changed meanwhile; try again", volume.name)),
-        Err(e) => return refused(e),
+        Ok(false) => {
+            give_back(held).await;
+            return not_now(format!("{} changed meanwhile; try again", volume.name));
+        }
+        Err(e) => {
+            give_back(held).await;
+            return refused(e);
+        }
     }
     let gone = volume.clone();
-    if let Err(e) = off(move || backend::of(gone.backend).delete(&gone)).await {
+    let deleted = off(move || backend::for_volume(&gone).delete(&gone)).await;
+    give_back(held).await;
+    if let Err(e) = deleted {
         warn!("volumes: {} was forgotten and its file could not be deleted: {e:#}", volume.id);
         return refused(e.context(format!("{} was forgotten, and {} is still there", volume.name, volume.path)));
     }
@@ -400,7 +461,7 @@ async fn attach_here(book: &Book, state: &mut VmState, id: &str) -> Response {
             volume.name, state.name
         ));
     }
-    if volume.backend == Kind::Shared {
+    if matches!(volume.backend, Kind::Shared | Kind::Lun) {
         if let Err(e) = store_ready(book, &backend::store_of(&volume.path)).await {
             return refused(e);
         }
@@ -428,7 +489,7 @@ async fn attach_here(book: &Book, state: &mut VmState, id: &str) -> Response {
     };
     let connected = {
         let v = claimed.clone();
-        off(move || backend::of(v.backend).connect(&v)).await
+        off(move || backend::for_volume(&v).connect(&v)).await
     };
     let path = match connected {
         Ok(c) => c.path,
@@ -497,7 +558,7 @@ async fn detach_here(book: &Book, state: &mut VmState, id: &str) -> Response {
     }
     let disconnected = {
         let v = volume.clone();
-        off(move || backend::of(v.backend).disconnect(&v)).await
+        off(move || backend::for_volume(&v).disconnect(&v)).await
     };
     if let Err(e) = disconnected {
         warn!("volumes: {id} was detached from {} and its backend could not let go of it: {e:#}", state.id);
@@ -577,7 +638,7 @@ pub async fn machine_gone(going: Vec<String>) {
         // One that was not in a directory of the machine is deleted here;
         // deleting one that went with them does nothing.
         let v = volume.clone();
-        if let Err(e) = off(move || backend::of(v.backend).delete(&v)).await {
+        if let Err(e) = off(move || backend::for_volume(&v).delete(&v)).await {
             warn!("volumes: {id} went with its machine and its file stays: {e:#}");
         }
     }
@@ -618,7 +679,7 @@ pub async fn let_go_by(cluster: &caiman_cluster::Cluster, record: &registry::VmR
             None => None,
         };
         let volume = known.unwrap_or_else(|| super::of_disk(&state, disk, super::kind_of_disk(disk, crate::shared::holds), Some(lost), 0));
-        let answer = backend::of(volume.backend).previous_may_write(&volume, lost);
+        let answer = backend::for_volume(&volume).previous_may_write(&volume, lost);
         if answer != backend::StillWriting::No {
             warn!("volumes: {} of {} may still be written to by member {lost} ({answer:?}): the machine waits", volume.id, record.id);
         }

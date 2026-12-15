@@ -53,20 +53,35 @@ pub struct Store {
     /// `st-1a2b3c4d`.
     pub id: String,
     pub name: String,
-    /// "nfs".
+    /// "nfs", or "lun" for a volume group on a LUN (see [`crate::lvm`]).
     pub protocol: String,
+    /// Of an NFS store; empty for one on a LUN.
+    #[serde(default)]
     pub server: String,
+    #[serde(default)]
     pub export: String,
+    #[serde(default)]
     pub options: String,
+    /// Of a store on a LUN: the LUN, as every node knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wwid: Option<String>,
     /// What its directory must hold for a member to use it.
     pub mark: String,
     pub created_at: DateTime<Utc>,
 }
 
 impl Store {
-    /// What is mounted: `server:/export`.
+    /// What is mounted: `server:/export`, or the LUN.
     pub fn source(&self) -> String {
-        format!("{}:{}", self.server, self.export)
+        match &self.wwid {
+            Some(wwid) => format!("LUN {wwid}"),
+            None => format!("{}:{}", self.server, self.export),
+        }
+    }
+
+    /// A volume group on a LUN: nothing is mounted, and there are no files.
+    pub fn is_lun(&self) -> bool {
+        self.protocol == "lun"
     }
 }
 
@@ -86,6 +101,9 @@ pub fn dir_of(id: &str) -> PathBuf {
 
 /// Which store `path` is in, by where it is. Looks at nothing.
 pub fn id_of_path(path: &str) -> Option<String> {
+    if let Some((store, _)) = crate::lvm::of_path(path) {
+        return Some(store);
+    }
     let path = Path::new(path);
     if path.starts_with(crate::shared::dir()) {
         return Some(DEFAULT.to_string());
@@ -173,7 +191,8 @@ pub async fn marks(cluster: &Cluster) -> BTreeMap<String, String> {
     if let Some(mark) = cluster.get("store/shared").await.and_then(|m| m.as_str().map(str::to_string)) {
         marks.insert(DEFAULT.to_string(), mark);
     }
-    for store in entered(cluster).await {
+    // A store on a LUN has no files, so no beat is kept on it.
+    for store in entered(cluster).await.into_iter().filter(|s| !s.is_lun()) {
         marks.insert(store.id, store.mark);
     }
     marks
@@ -186,8 +205,20 @@ pub async fn ready(cluster: &Cluster, id: &str) -> Result<PathBuf> {
         return crate::shared::ready(cluster).await;
     }
     let Some(store) = find(cluster, id).await else { bail!("the cluster has no store {id}") };
-    let dir = dir_of(id);
     let name = store.name.clone();
+    if store.is_lun() {
+        // Its volume group, read from the LUN now, must be the one that
+        // was made for the store.
+        let (id, mark) = (id.to_string(), store.mark.clone());
+        let read = tokio::time::timeout(Duration::from_secs(25), tokio::task::spawn_blocking(move || crate::lvm::vg_uuid(&id).map(|uuid| (uuid == mark, id)))).await;
+        return match read {
+            Ok(Ok(Ok((true, id)))) => Ok(PathBuf::from(format!("/dev/{}", crate::lvm::vg_of(&id)))),
+            Ok(Ok(Ok((false, _)))) => bail!("the store {name} cannot be used here: the volume group this node finds under its name is not the one made for it"),
+            Ok(Ok(Err(why))) => bail!("the store {name} cannot be used here: its volume group cannot be read from the LUN ({why})"),
+            _ => bail!("the store {name} cannot be used here: LVM did not answer in 25 s"),
+        };
+    }
+    let dir = dir_of(id);
     // Off the threads that serve requests, and one look at a time: a store
     // whose server stopped answering holds a look for as long as it likes.
     // Whoever asks meanwhile is told so at once, and waits for nothing.
@@ -399,7 +430,7 @@ fn try_for(id: &str, work: impl FnOnce() + Send + 'static) {
 async fn round(cluster: &Cluster, said: &mut Option<Value>) {
     let stores = entered(cluster).await;
     let known: Vec<String> = stores.iter().map(|s| s.id.clone()).collect();
-    for store in stores {
+    for store in stores.into_iter().filter(|s| !s.is_lun()) {
         let id = store.id.clone();
         try_for(&id, move || {
             let was = last_failure(&store.id);
@@ -445,6 +476,22 @@ async fn round(cluster: &Cluster, said: &mut Option<Value>) {
         }
         mine.insert(id.clone(), standing(cluster, &id).await);
     }
+    // A store on a LUN is not mounted, so nothing above says when this
+    // node loses it or has it back.
+    static LOST: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    for store in entered(cluster).await.into_iter().filter(|s| s.is_lun()) {
+        let Some(stands) = mine.get(&store.id) else { continue };
+        if stands["available"] == json!(true) {
+            if LOST.lock().unwrap().remove(&store.id).is_some() {
+                note(Level::Info, None, format!("This node can use the store {} ({}) again.", store.name, store.source()));
+            }
+        } else {
+            let why = stands["reason"].as_str().unwrap_or("it did not say why").to_string();
+            if LOST.lock().unwrap().insert(store.id.clone(), why.clone()).is_none() {
+                note(Level::Error, None, format!("This node cannot use the store {} ({}): {why}. The machines with a volume on it are not stopped; what they write to it fails.", store.name, store.source()));
+            }
+        }
+    }
     let mine = Value::Object(mine);
     // Sizes move all the time: the record is written when what a person
     // would read changed, which the free room rounded to a GiB is part of.
@@ -479,6 +526,16 @@ fn space(dir: &Path) -> Option<(u64, u64)> {
 /// How a store stands on this member: usable or why not, and its room.
 pub async fn standing(cluster: &Cluster, id: &str) -> Value {
     let path = dir_of(id);
+    if find(cluster, id).await.is_some_and(|s| s.is_lun()) {
+        return match ready(cluster, id).await {
+            Ok(device) => {
+                let id = id.to_string();
+                let (total, free) = tokio::task::spawn_blocking(move || crate::lvm::sizes(&id)).await.ok().flatten().unwrap_or((0, 0));
+                json!({ "available": true, "path": device, "totalBytes": total, "freeBytes": free })
+            }
+            Err(e) => json!({ "available": false, "reason": format!("{e:#}") }),
+        };
+    }
     match ready(cluster, id).await {
         Ok(dir) => {
             let (total, free) = tokio::time::timeout(LOOK_LIMIT, tokio::task::spawn_blocking(move || space(&dir))).await.ok().and_then(|sized| sized.ok()).flatten().unwrap_or((0, 0));
@@ -537,13 +594,17 @@ async fn shown(cluster: &Cluster, id: &str, store: Option<&Store>) -> Value {
     let ready = nodes.iter().filter(|n| n["available"] == json!(true)).count();
     let sized = nodes.iter().find(|n| n["available"] == json!(true));
     let mut shown = match store {
+        Some(s) if s.is_lun() => json!({ "id": s.id, "name": s.name, "protocol": s.protocol, "wwid": s.wwid, "mountedBy": "caimanos", "createdAt": s.created_at }),
         Some(s) => json!({
             "id": s.id, "name": s.name, "protocol": s.protocol, "server": s.server, "export": s.export, "options": s.options,
             "mountedBy": "caimanos", "createdAt": s.created_at,
         }),
         None => json!({ "id": DEFAULT, "name": DEFAULT, "protocol": "nfs", "mountedBy": "administrator" }),
     };
-    shown["path"] = json!(dir_of(id));
+    shown["path"] = match store {
+        Some(s) if s.is_lun() => json!(format!("/dev/{}", crate::lvm::vg_of(&s.id))),
+        _ => json!(dir_of(id)),
+    };
     shown["readyOn"] = json!(ready);
     shown["nodes"] = json!(nodes.len());
     shown["totalBytes"] = sized.map(|n| n["totalBytes"].clone()).unwrap_or(Value::Null);
@@ -573,10 +634,19 @@ pub struct AddRequest {
     pub name: String,
     #[serde(default)]
     pub protocol: Option<String>,
+    #[serde(default)]
     pub server: String,
+    #[serde(default)]
     pub export: String,
     #[serde(default)]
     pub options: Option<String>,
+    /// For a store on a LUN: the LUN, by its WWID.
+    #[serde(default)]
+    pub wwid: Option<String>,
+    /// For a store on a LUN that holds something: its WWID again, to say
+    /// that what it holds may be destroyed.
+    #[serde(default)]
+    pub erase: Option<String>,
 }
 
 /// `POST /api/stores`: this member mounts it first. Only a store that
@@ -586,12 +656,15 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     let Some(cluster) = crate::cluster::current().await else {
         return invalid("this node is in no cluster, so it has no stores: its machines' disks are on its own disk");
     };
-    if !matches!(req.protocol.as_deref(), None | Some("nfs")) {
-        return invalid("the protocol of a store is nfs; stores on iSCSI and Fibre Channel are not here yet");
+    if !matches!(req.protocol.as_deref(), None | Some("nfs") | Some("lun")) {
+        return invalid("the protocol of a store is nfs, or lun for one on a LUN that every node sees by iSCSI or Fibre Channel");
     }
     let name = req.name.trim().to_string();
     if let Some(why) = crate::volumes::name_refused(&name).map(|w| w.replace("a volume's name", "a store's name")) {
         return invalid(why);
+    }
+    if req.protocol.as_deref() == Some("lun") {
+        return add_on_a_lun(&cluster, name, req).await;
     }
     let (server, export) = (req.server.trim().to_string(), req.export.trim().trim_end_matches('/').to_string());
     if let Some(why) = server_refused(&server).or_else(|| export_refused(&export)) {
@@ -608,7 +681,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     if let Some(same) = all.iter().find(|s| s.server == server && s.export == export) {
         return invalid(format!("{server}:{export} is the store {} already", same.name));
     }
-    let mut store = Store { id: fresh_id(), name, protocol: "nfs".into(), server, export, options, mark: String::new(), created_at: Utc::now() };
+    let mut store = Store { id: fresh_id(), name, protocol: "nfs".into(), server, export, options, wwid: None, mark: String::new(), created_at: Utc::now() };
     let tried = {
         let store = store.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
@@ -654,6 +727,101 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     (axum::http::StatusCode::CREATED, Json(shown(&cluster, &store.id, Some(&store)).await)).into_response()
 }
 
+/// `POST /api/stores` with the protocol `lun`: a volume group is made on
+/// a LUN that every node sees and none uses, by this member.
+async fn add_on_a_lun(cluster: &Cluster, name: String, req: AddRequest) -> Response {
+    let wwid = req.wwid.as_deref().map(str::trim).unwrap_or("").to_string();
+    let plain = !wwid.is_empty() && wwid.len() <= 128 && !wwid.starts_with('-') && wwid.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !plain {
+        return invalid("a store on a LUN is given the LUN's WWID, as caimanos san luns shows it");
+    }
+    let all = entered(cluster).await;
+    if name == DEFAULT || all.iter().any(|s| s.name == name) {
+        return invalid(format!("there is a store called {name} already"));
+    }
+    if let Some(same) = all.iter().find(|s| s.wwid.as_deref() == Some(wwid.as_str())) {
+        return invalid(format!("the LUN {wwid} is the store {} already", same.name));
+    }
+    // Every node must see it, by a path that answers, and none may be
+    // using it: asked of what each node says of the SAN.
+    let nodes = crate::san::on_the_nodes(cluster).await;
+    let mut here = None;
+    let mut wrong = Vec::new();
+    for node in &nodes {
+        let called = node["node"].as_str().unwrap_or("a node");
+        let Some(lun) = node["luns"].as_array().into_iter().flatten().find(|l| l["wwid"] == json!(wwid)) else {
+            wrong.push(format!("{called} does not see it"));
+            continue;
+        };
+        if lun["pathsAlive"].as_u64().unwrap_or(0) == 0 {
+            wrong.push(format!("{called} has no path to it that answers"));
+        } else if lun["inUse"] != json!(false) {
+            wrong.push(format!("{called} is using it"));
+        }
+        if node["nodeId"] == json!(cluster.id().to_string()) {
+            here = lun["device"].as_str().map(str::to_string);
+        }
+    }
+    if !wrong.is_empty() {
+        return not_now(format!("the LUN {wwid} cannot be a store of the cluster: {} (see: caimanos san luns)", wrong.join(", ")));
+    }
+    let Some(device) = here else { return not_now(format!("this node does not see the LUN {wwid}")) };
+    let found = {
+        let device = device.clone();
+        tokio::task::spawn_blocking(move || crate::lvm::found_on(&device)).await.unwrap_or_else(|e| Err(e.to_string()))
+    };
+    let erase = match (found, req.erase.as_deref()) {
+        (Err(why), _) => return not_now(format!("the LUN {wwid} could not be looked at on this node: {why}")),
+        (Ok(None), _) => false,
+        (Ok(Some(_)), Some(again)) if again == wwid => true,
+        (Ok(Some(what)), _) => {
+            return invalid(format!(
+                "the LUN {wwid} holds {what}, and making a store on it destroys that. If it is to be destroyed, say so: erase, with the WWID again"
+            ))
+        }
+    };
+    let mut store = Store {
+        id: fresh_id(),
+        name,
+        protocol: "lun".into(),
+        server: String::new(),
+        export: String::new(),
+        options: String::new(),
+        wwid: Some(wwid.clone()),
+        mark: String::new(),
+        created_at: Utc::now(),
+    };
+    let made = {
+        let (id, device) = (store.id.clone(), device.clone());
+        tokio::task::spawn_blocking(move || crate::lvm::make(&id, &device, erase)).await.unwrap_or_else(|e| Err(e.to_string()))
+    };
+    store.mark = match made {
+        Ok(uuid) => uuid,
+        Err(why) => return not_now(format!("a volume group could not be made on the LUN {wwid} ({device}), and the store was not entered: {why}")),
+    };
+    let Ok(value) = serde_json::to_value(&store) else { return refused(anyhow::anyhow!("the store cannot be written down")) };
+    match cluster.write(Command::Swap { key: format!("{KEY}{}", store.id), expect: None, value: Some(value) }).await {
+        Ok(reply) if reply.applied => {}
+        failed => {
+            let id = store.id.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::lvm::unmake(&id)).await;
+            return match failed {
+                Err(e) => refused(e.into()),
+                _ => not_now("the store was entered by someone else meanwhile; look at the list"),
+            };
+        }
+    }
+    info!("stores: {} (LUN {wwid}) entered as {}", store.name, store.id);
+    note(Level::Info, None, format!("The store {} was added on the LUN {wwid}{}. Its volumes are logical volumes, active only where their machine runs.", store.name, if erase { ", and what the LUN held was erased" } else { "" }));
+    for _ in 0..20 {
+        if find(cluster, &store.id).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    (axum::http::StatusCode::CREATED, Json(shown(cluster, &store.id, Some(&store)).await)).into_response()
+}
+
 /// What is kept on a store, in a person's words; empty when nothing is.
 async fn kept_on(cluster: &Cluster, id: &str) -> Vec<String> {
     let mut kept = Vec::new();
@@ -689,10 +857,30 @@ pub async fn remove(UrlPath(asked): UrlPath<String>) -> Response {
         return not_now(format!("{} still holds {}{more}. A store is removed when nothing is kept on it", store.name, kept[..kept.len().min(5)].join(", ")));
     }
     let Ok(value) = serde_json::to_value(&store) else { return refused(anyhow::anyhow!("the store cannot be read")) };
+    if store.is_lun() {
+        // Its volume group goes first, by this member and under the
+        // store's lock: with no entry nobody would know what to remove.
+        let held = match crate::lvm::lock(&cluster, &id).await {
+            Ok(held) => held,
+            Err(e) => return refused(e),
+        };
+        let gone = {
+            let id = id.clone();
+            tokio::task::spawn_blocking(move || crate::lvm::unmake(&id)).await.unwrap_or_else(|e| Err(e.to_string()))
+        };
+        crate::lvm::unlock(&cluster, &id, held).await;
+        if let Err(why) = gone {
+            return not_now(format!("the volume group of {} could not be taken off its LUN, and the store stays: {why}", store.name));
+        }
+    }
     match cluster.write(Command::Swap { key: format!("{KEY}{id}"), expect: Some(value), value: None }).await {
         Ok(reply) if reply.applied => {}
         Ok(_) => return not_now("the store changed meanwhile; try again"),
         Err(e) => return refused(e.into()),
+    }
+    if store.is_lun() {
+        note(Level::Info, None, format!("The store {} ({}) was removed, and its volume group taken off the LUN, which is free again.", store.name, store.source()));
+        return Json(json!({ "removed": store.name, "id": id })).into_response();
     }
     note(Level::Info, None, format!("The store {} ({}) was removed. Every node unmounts it by itself; what is on the server stays as it is.", store.name, store.source()));
     Json(json!({ "removed": store.name, "id": id })).into_response()
@@ -782,9 +970,16 @@ mod tests {
             server: "10.0.0.1".into(),
             export: "/srv/second".into(),
             options: DEFAULT_OPTIONS.into(),
+            wwid: None,
             mark: "the-mark".into(),
             created_at: Utc::now(),
         };
+        // A store on a LUN is read back whole, an old entry has no WWID,
+        // and a volume on one is told by its path like any other.
+        let on_a_lun: Store = serde_json::from_value(json!({ "id": "st-0000ffff", "name": "cabina", "protocol": "lun", "wwid": "36001405aaaa", "mark": "uuid", "createdAt": Utc::now() })).unwrap();
+        assert!(on_a_lun.is_lun() && on_a_lun.source() == "LUN 36001405aaaa" && on_a_lun.server.is_empty());
+        assert!(!store.is_lun() && !serde_json::to_string(&store).unwrap().contains("wwid"));
+        assert_eq!(id_of_path("/dev/caiman-st-0000ffff/vol-1").as_deref(), Some("st-0000ffff"));
         assert!(looked_at(&dir, &store).unwrap_err().contains("no directory"));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(looked_at(&dir, &store).unwrap_err().contains("holds no mark"));

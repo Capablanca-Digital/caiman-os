@@ -103,6 +103,65 @@ pub fn of(kind: Kind) -> Box<dyn Backend> {
         Kind::Shared => shared_on(crate::stores::DEFAULT),
         Kind::Local => Box::new(Files { dir: local_dir(), kind }),
         Kind::Device => Box::new(Devices),
+        // Which store is told by a volume's path: see `for_volume`.
+        Kind::Lun => Box::new(Lvm { store: String::new() }),
+    }
+}
+
+/// The backend that has a volume.
+pub fn for_volume(volume: &Volume) -> Box<dyn Backend> {
+    match volume.backend {
+        Kind::Lun => Box::new(Lvm { store: store_of(&volume.path) }),
+        kind => of(kind),
+    }
+}
+
+/// The backend that makes volumes on one store on a LUN.
+pub fn on_a_lun(store: &str) -> Box<dyn Backend> {
+    Box::new(Lvm { store: store.to_string() })
+}
+
+/// Logical volumes of a store on a LUN. Whoever calls `create` and
+/// `delete` holds the store's lock in the record.
+pub struct Lvm {
+    pub store: String,
+}
+
+impl Backend for Lvm {
+    fn create(&self, id: &str, source: Source) -> Result<Made> {
+        let Source::Size(gib) = source else {
+            bail!("a volume on a LUN store is made by its size");
+        };
+        if !(1..=LARGEST_GIB).contains(&gib) {
+            bail!("sizeGib must be between 1 and {LARGEST_GIB}");
+        }
+        let bytes = crate::lvm::create(&self.store, id, gib).map_err(|why| anyhow::anyhow!("the logical volume could not be made: {why}"))?;
+        Ok(Made { path: crate::lvm::path_of(&self.store, id), bytes })
+    }
+
+    fn delete(&self, volume: &Volume) -> Result<()> {
+        let Some((store, lv)) = crate::lvm::of_path(&volume.path) else { bail!("{} is not a volume of a store on a LUN", volume.path) };
+        crate::lvm::remove(&store, &lv).map_err(|why| anyhow::anyhow!("the logical volume could not be removed: {why}"))
+    }
+
+    /// Nothing is activated when a volume is attached: that is done where
+    /// and when its machine starts.
+    fn connect(&self, volume: &Volume) -> Result<Connected> {
+        let Some((store, lv)) = crate::lvm::of_path(&volume.path) else { bail!("{} is not a volume of a store on a LUN", volume.path) };
+        if !crate::lvm::exists(&store, &lv) {
+            bail!("this node does not find the logical volume {lv} on the store");
+        }
+        Ok(Connected { path: volume.path.clone() })
+    }
+
+    fn disconnect(&self, _volume: &Volume) -> Result<()> {
+        Ok(())
+    }
+
+    /// Nothing keeps a node that stopped answering from the LUN yet, so
+    /// there is no telling: its machine is not started elsewhere.
+    fn previous_may_write(&self, _volume: &Volume, _previous: u64) -> StillWriting {
+        StillWriting::Maybe
     }
 }
 

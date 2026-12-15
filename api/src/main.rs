@@ -35,6 +35,7 @@ mod demo;
 mod disks;
 mod volumes;
 mod space;
+mod lvm;
 mod san;
 mod stores;
 mod events;
@@ -1256,6 +1257,8 @@ async fn main() {
         tokio::spawn(stores::run());
         // What this node sees of a SAN, and its sessions to the cluster's targets.
         tokio::spawn(san::run());
+        // Volumes on a LUN are active only where their machine runs.
+        tokio::spawn(lvm::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};

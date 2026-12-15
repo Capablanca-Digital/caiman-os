@@ -9,6 +9,31 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Stores on a LUN, for volumes
+
+- `caimanos store add lun --name N --wwid W` makes a store on a LUN that
+  every node sees and none uses (`caimanos san luns`). Caimanos makes a
+  volume group on it. A LUN that holds something is refused unless
+  `--erase` is said and the WWID typed again.
+- `caimanos volume create NAME --backend shared --store N --size 10G`
+  makes a logical volume there, of its whole size. It is attached and
+  detached like any volume.
+- A logical volume is active on one node only: where its machine runs,
+  from just before it starts until a few seconds after it ends. Which
+  node has it is in the cluster's record, and a second node is refused.
+  Nothing is activated when a node starts.
+- The volume group is changed by one node at a time, under a lock in the
+  cluster's record.
+- Not yet: a machine with such a volume is not moved while it runs
+  (shut it down and move it stopped), is not moved by balancing, and is
+  not started on another node when its node is lost. The disk a machine
+  starts from cannot be on a LUN. A volume is not grown.
+- A node that loses the LUN says so in the events and does not stop the
+  machines.
+- `caimanos store remove` takes the volume group off the LUN when the
+  store holds nothing. A target with a store on one of its LUNs is not
+  removed.
+
 ### The cluster sees a SAN and logs in to iSCSI targets
 
 - `caimanos san nodes` shows what each node is to a SAN: its iSCSI
