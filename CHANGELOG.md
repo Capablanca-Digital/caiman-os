@@ -9,6 +9,27 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Machines that start from a store on a LUN
+
+- `caimanos vm create NAME --storage N`, with N a store on a LUN, makes
+  the disk the machine starts from as a logical volume there, as large
+  as the image or as `--disk` says, and copies the image into it block
+  by block: making such a machine takes as long as writing the whole
+  image to the LUN. Its cloud-init seed is kept in a second, small
+  logical volume beside it, which is where another node reads it from.
+- A machine with a disk or a volume on a LUN is moved while it runs,
+  like any other: by hand, by balancing and when its node is emptied.
+  For the length of the move its logical volumes are active on both
+  nodes, and only the one that has the machine writes.
+- `caimanos volume space` counts what the logical volumes of such a
+  store take, machines' disks included.
+- Deleting the machine removes both logical volumes. If they cannot be
+  removed the machine is not deleted, and the answer says why.
+- Not yet: such a machine is not started on another node when its node
+  is lost, and is not stopped when its node loses the LUN. It is not
+  cloned, its disk is not grown, and it is given no disk of its own
+  with `caimanos vm disk add`: make a volume on the store and attach it.
+
 ### Stores on a LUN, for volumes
 
 - `caimanos store add lun --name N --wwid W` makes a store on a LUN that
@@ -24,10 +45,8 @@ What follows is on `main` and in no ISO yet.
   Nothing is activated when a node starts.
 - The volume group is changed by one node at a time, under a lock in the
   cluster's record.
-- Not yet: a machine with such a volume is not moved while it runs
-  (shut it down and move it stopped), is not moved by balancing, and is
-  not started on another node when its node is lost. The disk a machine
-  starts from cannot be on a LUN. A volume is not grown.
+- Not yet: a machine with such a volume is not started on another node
+  when its node is lost. A volume is not grown.
 - A node that loses the LUN says so in the events and does not stop the
   machines.
 - `caimanos store remove` takes the volume group off the LUN when the

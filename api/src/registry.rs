@@ -107,6 +107,19 @@ pub fn stores_of(r: &VmRecord) -> Vec<String> {
     }
 }
 
+/// Every store a node must be able to use to run the machine: those of
+/// [`stores_of`], and the stores on a LUN its volumes are on.
+pub fn needs_of(r: &VmRecord) -> Vec<String> {
+    let mut needs = stores_of(r);
+    let volumes = r.definition.as_ref().and_then(|d| d.get("disks")).and_then(Value::as_array).map(|d| d.as_slice()).unwrap_or(&[]);
+    for (store, _) in volumes.iter().filter_map(|d| d.get("path").and_then(Value::as_str)).filter_map(crate::lvm::of_path) {
+        if !needs.contains(&store) {
+            needs.push(store);
+        }
+    }
+    needs
+}
+
 /// What placement needs to know of a machine in the record.
 fn to_place(r: &VmRecord) -> Wanted<'_> {
     Wanted { vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.as_deref(), only_on: r.only_on.as_deref() }
@@ -653,7 +666,7 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
         }
     }
     // Only where every store it keeps a disk on is.
-    let needs = stores_of(r);
+    let needs = needs_of(r);
     able.retain(|id| crate::guard::has_all(&needs, *id, me));
     if let Some(network) = match &r.network {
         Some(name) => crate::networks::find(name).await,
@@ -701,15 +714,10 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
             continue;
         }
-        // A volume on a LUN is active on one node, and is not handed over
-        // while its machine runs.
-        if crate::lvm::in_definition(r.definition.as_ref()) {
-            continue;
-        }
         // Only where its network is, only where it was tied to, and only
         // where every store it keeps a disk on is.
         let mut only_on = r.only_on.clone();
-        let needs = stores_of(r);
+        let needs = needs_of(r);
         if needs.iter().any(|store| store != crate::stores::DEFAULT) || !able.iter().all(|id| crate::guard::has_all(&needs, *id, me)) {
             let have: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
             only_on = Some(only_on.map_or_else(|| have.clone(), |tied| tied.into_iter().filter(|id| have.contains(id)).collect()));
@@ -829,8 +837,7 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
             Err(_) => return Ok(Placed::Here(None)),
         },
     };
-    // One on a LUN is refused too, for now, and the same way.
-    if crate::stores::ready(&cluster, &store).await.is_err() || crate::stores::find(&cluster, &store).await.is_some_and(|s| s.is_lun()) {
+    if crate::stores::ready(&cluster, &store).await.is_err() {
         return Ok(Placed::Here(None));
     }
     let image = req.base_image.as_deref().unwrap_or("caiman-base-1.0.img");
@@ -982,13 +989,6 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
 pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
     let d = destination(id, to).await?;
     if d.state.is_alive() {
-        if !crate::lvm::used_by_state(&d.state).is_empty() {
-            return Err(Refusal::NotNow(format!(
-                "{} has a volume on a store that is on a LUN, which is active on one node and is not handed over while the machine runs. Shut it down and move it stopped",
-                d.state.name
-            ))
-            .into());
-        }
         return carry(d, how).await;
     }
     if crate::vm::runner::is_suspended(id) {
@@ -1014,7 +1014,7 @@ pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
         return Err(not_now(format!("the record of {id} changed meanwhile; try again")));
     }
     info!("cluster: {id} ({}) moved to {addr}", state.name);
-    note(Level::Info, Some((id, &state.name)), format!("Moved by an administrator to {}. Its disk stayed on the shared store.", node_name(&cluster, target).await));
+    note(Level::Info, Some((id, &state.name)), format!("Moved by an administrator to {}. Its disk stayed on its store.", node_name(&cluster, target).await));
 
     // What this node kept of it. The disk and the seed stay on the store.
     crate::vm::runner::cni_del(id).await;
@@ -1493,8 +1493,10 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
     // about it can wait until the store gives that node up. Not on the
     // threads that serve requests.
     let there = {
-        let disk = disk.clone();
-        tokio::task::spawn_blocking(move || std::path::Path::new(&disk).is_file()).await.unwrap_or(false)
+        let (disk, state) = (disk.clone(), state.clone());
+        // One that is a logical volume is not active here yet, and has no
+        // device: LVM is asked whether the store has it.
+        tokio::task::spawn_blocking(move || crate::lvm::boot_exists(&state).unwrap_or_else(|| std::path::Path::new(&disk).is_file())).await.unwrap_or(false)
     };
     if !there {
         bail!("its disk {disk} is not there");
@@ -1873,6 +1875,7 @@ async fn take_over(cluster: &Cluster) {
             continue;
         }
         // Only a node that has every store the machine keeps a disk on.
+        let needs = needs_of(&old);
         let able: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
         // A machine of an external network goes only where that network is.
         let able = match &old.network {
@@ -2076,7 +2079,9 @@ async fn start_killed(cluster: &Cluster) {
         if record.taken_from.is_some() || record.moving_to.is_some() {
             continue;
         }
-        let needs = stores_of(&record);
+        // The stores it was killed for are those with files: one on a LUN
+        // has no beats to wait for.
+        let needs: Vec<String> = stores_of(&record).into_iter().filter(|store| crate::lvm::usable_on(store, cluster.id()).is_none()).collect();
         if needs.is_empty() || !needs.iter().all(|store| crate::guard::reaching_for(store).is_some_and(|d| d >= crate::guard::settled_after())) {
             continue;
         }

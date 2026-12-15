@@ -132,7 +132,13 @@ fn device_args(disk_bus: Option<&str>, net_model: Option<&str>) -> Vec<String> {
 }
 
 /// The cloud-init seed lives beside the disk, so it travels with it: on the
-/// node for a local machine, on the shared store for a shared one.
+/// node for a local machine, on the shared store for a shared one. Of a
+/// machine on a LUN, where there are no directories, this is the node's
+/// copy of what its seed volume keeps (see `lvm::keep_seed`).
+pub fn seed_dir_of(state: &VmState) -> String {
+    seed_dir_for(&state.id, state.disk_path.as_deref())
+}
+
 fn seed_dir_for(id: &str, disk: Option<&str>) -> String {
     match disk.and_then(|d| std::path::Path::new(d).parent()) {
         Some(home) if home.ends_with(id) => home.join("seed").to_string_lossy().into_owned(),
@@ -389,9 +395,14 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
         let (mac, net) = (state.mac.clone(), super::seed::parse_ip_config(&ip_config));
         let mtu = if external.is_none() { crate::overlay::guest_mtu() } else { None };
         // On the shared store for a shared machine: not on a serving thread.
+        // Of a machine on a LUN this node may not have read the seed yet.
+        crate::lvm::fetch_seed(state).await?;
         let taken = tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { super::seed::renew(&dir, &id, &mac, net, mtu).map(Some) } else { Ok(None) })
             .await
             .context("writing the machine's seed")??;
+        if taken.is_some() {
+            crate::lvm::keep_seed(state).await?;
+        }
         return Ok(taken);
     }
     Ok(None)
@@ -468,6 +479,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
             None => None,
         },
     };
+    let on_a_lun = home.as_deref().and_then(crate::lvm::store_of_home);
     match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home, external).await {
         Ok(state) => {
             crate::registry::created(&state, fixed_ip.as_deref()).await;
@@ -481,6 +493,9 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
             if had_prepared_disk {
                 let _ = std::fs::remove_file(format!("{STATE_DIR}/{id}/state.json"));
             } else {
+                if let Some(store) = on_a_lun {
+                    crate::lvm::unmade(&store, &id).await;
+                }
                 let _ = delete_vm(&id);
             }
             cni_del(&id).await;
@@ -573,6 +588,23 @@ async fn spawn_reserved(
     // cluster's own heartbeats among them.
     let cloned = match prepared {
         Some(p) => Ok(p.path),
+        // On a LUN the disk is a logical volume, as large as what is
+        // copied into it or as asked, and every block of it is written.
+        None if home.as_deref().and_then(crate::lvm::store_of_home).is_some() => {
+            let store = home.as_deref().and_then(crate::lvm::store_of_home).unwrap_or_default();
+            let source = match &req.clone_of {
+                Some(source) => std::path::PathBuf::from(source),
+                None => crate::images::file_of(&base),
+            };
+            let copied = {
+                let source = source.clone();
+                tokio::task::spawn_blocking(move || std::fs::metadata(source).map(|m| m.len())).await.context("asking the image its size")?
+            };
+            match copied {
+                Ok(copied) => crate::lvm::make_boot(&store, &id, copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30)), source, req.clone_of.is_some()).await,
+                Err(e) => Err(anyhow::anyhow!("{} cannot be read: {e}", source.display())),
+            }
+        }
         None => {
             let (home, id, base, clone_of) = (home.clone(), id.clone(), base.clone(), req.clone_of.clone());
             tokio::task::spawn_blocking(move || {
@@ -617,6 +649,8 @@ async fn spawn_reserved(
         }
         // Only a disk of the VM's own: the shared fallback image is not ours to resize.
         match disk.as_deref() {
+            // A logical volume was made of that size.
+            Some(path) if crate::lvm::of_path(path).is_some() => {}
             Some(path) if path.starts_with(&format!("/var/lib/caiman/vms/{id}/")) || crate::shared::holds(path) => VmState::grow_disk(path, gib)?,
             _ => anyhow::bail!("diskGib needs a disk of the VM's own (a base image)"),
         }
@@ -714,6 +748,9 @@ async fn spawn_reserved(
                 root_password: req.root_password.clone(),
                 ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
             })?;
+            // Of a machine on a LUN, kept on its volume too: that is where
+            // another node reads it from.
+            crate::lvm::keep_seed(&state).await?;
             Some(dir)
         }
         None => None,
@@ -841,7 +878,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         return Err(crate::registry::Refusal::NotNow(format!("{} is already running", state.name)).into());
     }
     // Its volumes on a LUN are active only where it runs, and from now.
-    crate::lvm::activate_for(&state).await?;
+    crate::lvm::activate_for(&state, incoming.is_some()).await?;
 
     let kernel   = state.kernel.clone();
     let initrd   = state.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());
