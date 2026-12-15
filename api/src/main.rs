@@ -217,7 +217,14 @@ async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
             if let Some(why) = placed_because {
                 events::note(events::Level::Info, Some((&s.id, &s.name)), format!("Made on this node: {why}."));
             }
-            (StatusCode::CREATED, ok(s)).into_response()
+            // Which store its disk went to, by the name people gave it, as
+            // the list of machines says it: `storage` only says "shared".
+            let mut made = serde_json::to_value(&s).unwrap_or(json!({}));
+            if let (Some(store), Some(cluster)) = (stores::of_machine(s.disk_path.as_deref()), cluster::current().await) {
+                made["storeName"] = json!(stores::name_of(&cluster, &store).await);
+                made["store"] = json!(store);
+            }
+            (StatusCode::CREATED, Json(made)).into_response()
         }
         Err(e) => refused(e),
     }

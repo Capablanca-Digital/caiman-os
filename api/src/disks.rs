@@ -62,7 +62,10 @@ pub fn list(state: &VmState) -> Vec<Shown> {
         id: "boot".into(),
         path: path.clone(),
         kind: "file",
-        bytes: size_of(Path::new(path), false),
+        // A machine on a store on a LUN starts from a logical volume, which
+        // is there only while it is active on this node: when it is not,
+        // what the machine was made with is what there is to say.
+        bytes: size_of(Path::new(path), false).or_else(|| state.disk_size_gib.map(|gib| gib << 30)),
         cache: "host".into(),
         boot: true,
     });
@@ -79,7 +82,13 @@ pub fn list(state: &VmState) -> Vec<Shown> {
 
 pub(crate) fn size_of(path: &Path, device: bool) -> Option<u64> {
     if !device {
-        return std::fs::metadata(path).ok().map(|m| m.len());
+        use std::os::unix::fs::FileTypeExt;
+        let found = std::fs::metadata(path).ok()?;
+        // What is given as a file may be a logical volume: the length of
+        // a block device is not in its metadata.
+        if !found.file_type().is_block_device() {
+            return Some(found.len());
+        }
     }
     // A block device's size is in /sys, in sectors of 512 bytes.
     let name = std::fs::canonicalize(path).ok()?.file_name()?.to_str()?.to_string();
