@@ -579,9 +579,8 @@ everything it did give.
 The command line covers what the API does today. There are no commands
 for things the API cannot do:
 
-- storage volumes, snapshots and backup;
-- micro-segmentation;
-- live migration.
+- snapshots and backup;
+- micro-segmentation.
 
 They will be added together with the API for each. Also not here yet: the
 interactive console of a machine, imports from other platforms, and
