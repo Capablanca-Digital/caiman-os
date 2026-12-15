@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use caiman_cluster::types::Command;
 use caiman_cluster::Cluster;
-use serde_json::json;
+use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::events::{note, Level};
@@ -40,9 +40,12 @@ const OUT: &str = "lun/out/";
 /// "Write exclusive, registrants only".
 const TYPE: &str = "--prout-type=5";
 
+/// How the key of a member begins.
+const PREFIX: u64 = 0xCA1;
+
 /// The key of a member: told from anyone else's by how it begins.
 pub fn key_of(id: u64) -> u64 {
-    0xCA1u64 << 52 | (id & 0x000F_FFFF_FFFF_FFFF)
+    PREFIX << 52 | (id & 0x000F_FFFF_FFFF_FFFF)
 }
 
 fn hex(key: u64) -> String {
@@ -209,6 +212,18 @@ static REACHED: Mutex<BTreeMap<String, (bool, Instant)>> = Mutex::new(BTreeMap::
 /// Whom this node put out of which store, and when.
 static PUT_OUT: Mutex<BTreeMap<(String, u64), Instant>> = Mutex::new(BTreeMap::new());
 
+/// What this node last read of who may write to each store's LUN.
+static SEEN: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
+
+/// What this node knows of the reservation of the store's LUN, for a
+/// person to read: whether its own key is there, whether the LUN is
+/// reserved, whose keys it saw, and whether it is being kept out.
+pub fn said(store: &str) -> Value {
+    let mut said = SEEN.lock().unwrap().get(store).cloned().unwrap_or_else(|| json!({ "registered": false, "reserved": null }));
+    said["keptOut"] = json!(kept_out(store));
+    said
+}
+
 /// Whether this node is being kept from writing to the store.
 pub fn kept_out(store: &str) -> bool {
     KEPT_OUT.lock().unwrap().contains_key(store)
@@ -260,6 +275,15 @@ fn kill_all(store: &Store, why: &str) -> bool {
 /// Called every few seconds for every store on a LUN, and before a
 /// machine is started from one.
 pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
+    let tended = tend_it(cluster, store).await;
+    if tended.is_err() {
+        // What was read before says nothing of now.
+        SEEN.lock().unwrap().remove(&store.id);
+    }
+    tended
+}
+
+async fn tend_it(cluster: &Cluster, store: &Store) -> Result<(), String> {
     let Some(wwid) = store.wwid.clone() else { return Ok(()) };
     let me = cluster.id();
     let mine = key_of(me);
@@ -360,20 +384,42 @@ pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
     // Reserved only when every member that uses the store has its key
     // there, so that one that knows nothing of keys is not cut off.
     let users: Vec<u64> = cluster.status().members.iter().map(|m| m.id).filter(|id| *id == me || crate::lvm::usable_on(&store.id, *id) == Some(true)).collect();
-    if users.iter().all(|id| *id == me || found.contains(&key_of(*id))) {
+    let all_in = users.iter().all(|id| *id == me || found.contains(&key_of(*id)));
+    let looked = {
         let wwid = wwid.clone();
-        let reserved = tokio::task::spawn_blocking(move || match holder(&wwid)? {
-            Some(_) => Ok(false),
-            None => reserve(&wwid, mine).map(|()| true),
+        tokio::task::spawn_blocking(move || match holder(&wwid)? {
+            Some(held) => Ok((Some(held), false)),
+            None if all_in => reserve(&wwid, mine).and_then(|()| holder(&wwid)).map(|held| (held, true)),
+            None => Ok((None, false)),
         })
         .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-        match reserved {
-            Ok(true) => note(Level::Info, None, format!("Every node has its key on the LUN of the store {} ({}): it is reserved now, and only they can write to it.", store.name, store.source())),
-            Ok(false) => {}
-            Err(why) => warn!("pr: the LUN of {} could not be reserved: {why}", store.id),
+        .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    let held = match looked {
+        Ok((held, made)) => {
+            if made {
+                note(Level::Info, None, format!("Every node has its key on the LUN of the store {} ({}): it is reserved now, and only they can write to it.", store.name, store.source()));
+            }
+            Some(held)
         }
-    }
+        Err(why) => {
+            warn!("pr: the LUN of {} could not be reserved or asked who holds it: {why}", store.id);
+            None
+        }
+    };
+    // What a person is shown of it. The keys are those read before this
+    // node registered, so its own counts from what it has just done.
+    let nodes: BTreeSet<u64> = found.iter().copied().chain(std::iter::once(mine)).filter(|k| k >> 52 == PREFIX).map(|k| k & ((1 << 52) - 1)).collect();
+    SEEN.lock().unwrap().insert(
+        store.id.clone(),
+        json!({
+            "registered": true,
+            "reserved": held.map(|h| h.is_some()),
+            "holder": held.flatten().filter(|k| k >> 52 == PREFIX).map(|k| (k & ((1 << 52) - 1)).to_string()),
+            "keysOf": nodes.iter().map(u64::to_string).collect::<Vec<_>>(),
+            "foreignKeys": found.iter().filter(|k| *k >> 52 != PREFIX).count(),
+        }),
+    );
     Ok(())
 }
 
@@ -407,6 +453,7 @@ pub async fn round(cluster: &Cluster, stores: &[Store]) {
     HAD.lock().unwrap().retain(|store| ids.contains(store.as_str()));
     KEPT_OUT.lock().unwrap().retain(|store, _| ids.contains(store.as_str()));
     REACHED.lock().unwrap().retain(|store, _| ids.contains(store.as_str()));
+    SEEN.lock().unwrap().retain(|store, _| ids.contains(store.as_str()));
     for store in stores {
         if let Err(why) = tend(cluster, store).await {
             info!("pr: {}: {why}", store.id);
