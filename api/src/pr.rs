@@ -307,6 +307,15 @@ pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
         if crate::registry::being_taken_from(cluster, me, &store.id).await || !running_from(&store.id).is_empty() {
             return Err("this node was put out of it while a machine was taken from it, and is not back in yet".into());
         }
+        // Nor while a volume of the store is still active here: what the
+        // kernel may still hold for it to write must not arrive once this
+        // node can write again. The round of `crate::lvm` deactivates
+        // what no running machine has.
+        let id = store.id.clone();
+        let active = tokio::task::spawn_blocking(move || crate::lvm::active_here(&id)).await.unwrap_or_default();
+        if !active.is_empty() {
+            return Err(format!("this node was put out of it and still has {} active; it is not back in until it is deactivated", active.join(", ")));
+        }
         if !cluster.write(Command::Swap { key: out_key, expect: Some(said), value: None }).await.is_ok_and(|r| r.applied) {
             return Err("this node was put out of it, and could not yet write to the record that it is back".into());
         }

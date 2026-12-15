@@ -244,7 +244,7 @@ pub fn deactivate(store: &str, volume: &str) -> std::result::Result<(), String> 
 }
 
 /// The logical volumes of a store that are active on this node.
-fn active_here(store: &str) -> Vec<String> {
+pub(crate) fn active_here(store: &str) -> Vec<String> {
     let Ok(said) = tool("lvs", &["--noheadings", "-o", "lv_name,lv_active", &vg_of(store)], 20) else { return Vec::new() };
     said.lines()
         .filter_map(|line| {
