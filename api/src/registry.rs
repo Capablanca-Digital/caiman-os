@@ -829,7 +829,8 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
             Err(_) => return Ok(Placed::Here(None)),
         },
     };
-    if crate::stores::ready(&cluster, &store).await.is_err() {
+    // One on a LUN is refused too, for now, and the same way.
+    if crate::stores::ready(&cluster, &store).await.is_err() || crate::stores::find(&cluster, &store).await.is_some_and(|s| s.is_lun()) {
         return Ok(Placed::Here(None));
     }
     let image = req.base_image.as_deref().unwrap_or("caiman-base-1.0.img");
