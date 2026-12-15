@@ -1,0 +1,201 @@
+# Stores, the SAN and volumes
+
+Status: **works in a lab** of three nested nodes, on one NFS server and
+one test iSCSI target (LIO) with two portals. **Not tried against a real
+array, over Fibre Channel, or on physical servers.** Everything here is
+done from the command line (`caimanos`, see [cli.md](./cli.md)) or the
+API; the Havana console does not show stores, the SAN or volumes yet.
+
+What this page covers:
+
+- **Stores**: the places every node sees, where the disks of machines
+  that any node may run are kept. A store is an NFS export or a LUN.
+- **The SAN**: what the cluster sees of one, and logging in to iSCSI
+  targets.
+- **Volumes**: disks that exist apart from any one machine.
+
+What high availability does with all of it is in
+[cluster-ha.md](./cluster-ha.md).
+
+## Stores on NFS
+
+    caimanos store add nfs --name fast --server 10.0.0.5 --export /srv/fast
+    caimanos store list
+    caimanos store show fast
+
+Every node mounts the export by itself at `/var/lib/caiman/stores/<id>`,
+now and each time it starts, and `store show` says how it stands on each
+node. Without `--options` it is mounted with `vers=4.2,hard,noatime`.
+
+The export an administrator mounted by hand at `/var/lib/caiman/shared`
+stays as it is. It is the store called `shared`, and what is used when
+no store is named.
+
+    caimanos vm create web-1 --storage fast ...
+    caimanos volume create data-1 --backend shared --store fast --size 20G
+
+A node that loses one store kills the machines that keep a disk on it,
+and no others. When it has had the store back for a while, it starts
+them again itself. While that node is still in the cluster no other node
+takes them: on NFS the server keeps the lock on a disk for a node it
+still hears from. Moves, recovery and balancing only go to nodes that
+have every store a machine keeps a disk on.
+
+    caimanos store remove fast
+
+A store is removed only when nothing is kept on it. What is on the
+server stays as it is.
+
+## The SAN
+
+    caimanos san nodes
+
+shows what each node is to a SAN: its iSCSI initiator name and the WWPNs
+of its Fibre Channel ports, which is what the array has to be told, and
+the sessions it has.
+
+    caimanos san target add --name array-1 --portal 10.0.1.10 --portal 10.0.2.10
+    caimanos san target list
+
+enters an iSCSI target for the whole cluster. Give `--portal` once for
+each address the target listens on (`ADDRESS:PORT` when the port is not
+3260). Every node logs in to it by each portal, now and after each
+restart. `--iqn` names the target when the first portal offers more than
+one. With CHAP: `--chap-user U --chap-secret-file FILE`, where the first
+line of the file is the secret (`-` reads it from standard input). The
+secret is kept in the cluster's record and no answer of the API carries
+it.
+
+    caimanos san luns
+    caimanos san rescan
+
+`san luns` lists every LUN any node sees, by its WWID, with the paths
+each node has to it and whether every node sees it. `san rescan` has
+every node look again, after a LUN is given to it on the array or grown.
+
+A node that has no `/etc/multipath.conf` is given a small one (names by
+WWID; a LUN that lost every path fails after a minute) and multipath is
+started. A file that is already there is never touched, and the one
+Caimanos wrote is left in place afterwards.
+
+The installer adds `open-iscsi`, `multipath-tools`, `sg3-utils` and
+`lvm2`. A node installed by hand needs them.
+
+`caimanos san target remove array-1` works only when nothing of the
+target is in use, and not while a store is on one of its LUNs.
+
+Fibre Channel LUNs are read the same way. That path has not been tried
+on real hardware.
+
+## Stores on a LUN
+
+    caimanos store add lun --name array --wwid 36001405...
+
+makes a store on a LUN that every node sees and none uses. Caimanos
+makes an LVM volume group on it. A LUN that already holds something is
+refused, unless `--erase` is given and the WWID typed again: that
+destroys what the LUN holds.
+
+On such a store every disk is a logical volume of its whole size:
+
+    caimanos volume create data-2 --backend shared --store array --size 10G
+    caimanos vm create db-1 --storage array ...
+
+- A logical volume is active on one node only: where its machine runs,
+  from just before it starts until a few seconds after it ends. Which
+  node has it is in the cluster's record, and a second node is refused.
+- The volume group is changed by one node at a time, under a lock in the
+  cluster's record.
+- A machine made on such a store has the disk it starts from copied into
+  a logical volume block by block, so making it takes as long as writing
+  the whole image to the LUN. Its cloud-init seed is in a second, small
+  logical volume beside it.
+- Such a machine is moved while it runs like any other: by hand, by
+  balancing, and when its node is emptied. For the length of the move
+  its logical volumes are active on both nodes, and only the node that
+  has the machine writes.
+- `caimanos volume space` counts what the logical volumes take, machines'
+  disks included.
+
+Not yet on a LUN: a machine there is not cloned, its disk is not grown,
+a volume is not grown, and `caimanos vm disk add` gives it no disk of
+its own. Make a volume on the store and attach it instead.
+
+`caimanos store remove array` takes the volume group off the LUN when
+the store holds nothing, and leaves the LUN with no key and no
+reservation.
+
+### Who may write to the LUN
+
+Every node registers a key of its own on the LUN of each store, by every
+path, with SCSI persistent reservations (`sg_persist`). Once every node
+that uses the store has its key there, the LUN is reserved "write
+exclusive, registrants only": only the cluster's nodes write to it.
+
+- A machine that starts from a store on a LUN is given to another node
+  when its node stops responding, or says it cannot use that store, after
+  the same wait a node is given on a store of files. Only the leader
+  decides this.
+- The node that takes the machine first removes the other node's key
+  from the LUN and sees it gone. Only then does it start the machine.
+- A node that was put out kills everything it runs from that store, and
+  registers again only once no machine is being taken from it.
+- A node that cannot reach the LUN at all kills what it runs from it
+  after that same wait, and starts again what stayed its own when the
+  LUN is back.
+
+Seen in the lab against the test target: a node whose paths to the LUN
+were cut, every node losing the LUN at once, and a power cut. Not seen:
+an array that keeps registrations across its own restart (the keys are
+registered without asking for that), and Fibre Channel.
+
+One case is different: a machine that starts from a store of files and
+only has a *volume* on a LUN is not taken from a node that lost the LUN
+and nothing else. Its node kills it and starts it again.
+
+## Volumes
+
+A volume is a disk that exists apart from any one machine.
+
+    caimanos volume create data-1 --backend shared --size 20G     # on the store called shared
+    caimanos volume create scratch --backend local --size 50G     # a file on one node
+    caimanos volume create raw-1 --device /dev/vg0/data           # a block device of one node
+    caimanos volume list
+    caimanos volume attach data-1 --to web-1
+    caimanos volume detach data-1
+    caimanos volume delete data-1
+
+- It is attached to a **stopped** machine, detached, and attached to
+  another. It is deleted only when attached to nothing. A device is
+  entered and forgotten, never made or deleted.
+- The guest finds it by its id: `/dev/disk/by-id/virtio-vol-1a2b3c4d`.
+- `--node` says which node a local or device volume is on. `--store`
+  says which store a shared one is kept on.
+- A machine whose disk is on a store takes only shared volumes, so that
+  it keeps moving and being recovered.
+- The disks given with `caimanos vm disk add` (up to eight per machine)
+  are volumes too. They go with the machine when it is deleted; a volume
+  made apart is detached and kept.
+- The disk a machine starts from stays the machine's.
+
+### Space
+
+    caimanos volume space
+
+Disk is counted by what was **promised** of it, in each place: every
+node's own disk and every store. Promised is the size of every file
+volume and of the disk every machine starts from. Making a volume,
+giving a machine a disk and making a machine are refused when they would
+promise more than the place holds. `caimanos drs set --disk-pct 150`
+lets more be promised than there is (100 by default).
+
+Not counted: devices of a node, and images, suspended machines and logs,
+which take room all the same.
+
+## What is not here yet
+
+- Stores, the SAN and volumes in the Havana console.
+- Snapshots.
+- Adding a disk or a volume to a running machine.
+- Growing a volume.
+- Storage of Caimanos's own, replicated between nodes.

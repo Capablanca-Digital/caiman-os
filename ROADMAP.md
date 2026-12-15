@@ -40,14 +40,16 @@ real state, and dates are directional, not commitments.
 | DHCP on the node's bridge, with the address reserved for each VM | works |
 | caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, administrator and read-only roles | works |
 | Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
-| Shared store — an NFS export mounted on every node; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
+| Stores on NFS — one or several, mounted by every node by itself; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
+| Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line and API; not in the console) |
+| SAN — iSCSI targets logged in to by every node with multipath; a LUN as a store (LVM), machines that start from it and move while they run; SCSI persistent reservations before a machine is taken from a lost node | works in a lab against one test iSCSI target; no real array, no Fibre Channel |
 | Live migration — a running VM of the shared store moves to another node, stopped for some tens of milliseconds | works in a lab with three nested nodes; not measured on physical servers |
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
 | Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
 | Import — the API takes a qcow2 or raw disk copied to the node and creates the VM | works |
-| Import from the console — discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (discovery only; the console's import page does not call the API yet) |
+| Import from the console — a qcow2 or raw disk copied to the node, with its real progress; discovery against Proxmox / vSphere / oVirt / Nutanix / Oracle | partial (a machine cannot be brought straight from those yet) |
 | Placement — a new or recovered VM goes to the node with most room; a node can be emptied before maintenance | works in a lab with three nested nodes |
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
@@ -56,7 +58,7 @@ real state, and dates are directional, not commitments.
 
 The runtime works on a single node, nodes form a cluster, and the virtual
 machines of a node that dies start again on the others when their disks are
-on shared NFS storage. All of that is tested in a lab of nested nodes, not on
+on shared NFS storage or on a LUN of a SAN. All of that is tested in a lab of nested nodes, not on
 physical servers. A running virtual machine moves between nodes, new ones are
 placed where there is room, and the cluster can even its nodes out. Storage of
 Caimanos's own still needs implementation. Phase 4 was brought forward and is
@@ -77,8 +79,10 @@ is solid.
       other login is read-only. Not PAM; OS users are still to do.
 - [x] ISO rebuild against the current VMM. Installs a working node; tested in
       a VM, not yet on physical hardware.
-- [ ] More than one disk per VM, and a CD-ROM drive. Today a VM has exactly
-      one disk.
+- [x] More than one disk per VM: up to eight, files or block devices of the
+      node, given to a stopped machine. Volumes that exist apart from any
+      machine.
+- [ ] A CD-ROM drive; a disk added to a running machine.
 - [ ] The ISO on physical hardware and in BIOS mode; firmware for network
       cards that need it.
 - [ ] TLS for the node dashboard.
@@ -125,8 +129,9 @@ the source.
 - [x] An import entry point in the API: take an image, convert it, create the
       virtual machine (`POST /api/imports`, with progress). Tested with a
       Debian cloud image and with Windows Server 2025.
-- [ ] The console shows the real progress of an import. Today the transfer
-      it shows is not real.
+- [x] The console imports a disk image copied to the node and shows the
+      real progress of the conversion. `POST /api/import/vm` answers 501
+      instead of pretending.
 - [ ] Fetch the disk from the source over SSH, with the host key verified.
 - [ ] End-to-end **cold** import of a virtual machine exported from a real
       **Proxmox** and from **libvirt/KVM**.
@@ -212,10 +217,24 @@ on live migration.
 - [x] Fixed: a member put out of the cluster could keep its TLS key in the
       record if the cluster was choosing a leader at that moment. Taking the
       key out is now retried, and reported if it could not be done.
-- [ ] Put a member out of the cluster from the API and the command line.
-      The cluster can do it; nothing offers it yet.
+- [x] Restart or switch off an emptied node, and put a member lost for good
+      out of the cluster, from the API, the command line and the console.
 - [ ] Start order; a node in maintenance that dies.
 - [ ] Put an existing local VM on the shared store.
+- [x] Several stores, with the NFS ones mounted by Caimanos. A node that
+      loses one store kills only the machines with a disk on it, and
+      starts them again when it is back.
+- [x] A SAN seen by the cluster: iSCSI targets every node logs in to,
+      with multipath and CHAP. Tested against one test target with two
+      portals.
+- [x] Stores on a LUN (LVM on the LUN): volumes, the disk a machine starts
+      from, live migration. Against the same test target.
+- [x] SCSI persistent reservations on those LUNs: a machine is taken from a
+      node that died or lost the LUN only after that node's key is
+      removed. Tested in the lab with a power cut and a cut path.
+- [ ] The same against a real array, and over Fibre Channel. Growing and
+      cloning a disk on a LUN.
+- [ ] Stores, the SAN and volumes in the console.
 - [ ] Caimanos Storage — distributed block storage (vSAN-style).
 - [x] Live migration end-to-end (pre-copy; dirty-page tracking). Measured in
       the nested lab: stopped for 6 to 20 ms; a 1 GiB machine moves in
