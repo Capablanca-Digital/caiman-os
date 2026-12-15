@@ -629,17 +629,6 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
     if let Err(e) = on_this_node(id, None).await {
         return refused(e);
     }
-    if s.is_alive() {
-        return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Disks are given and taken away with the machine stopped", s.name)).into());
-    }
-    if vm::runner::is_suspended(id) {
-        return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was with other disks: start it and shut it down first", s.name)).into());
-    }
-    if let disks::Ask::Remove { disk } = &ask {
-        if let Err(why) = volumes::http::may_remove_disk(&s, disk).await {
-            return refused(registry::Refusal::NotNow(why).into());
-        }
-    }
     if let disks::Ask::Add { size_gib: Some(_), device: None, .. } = &ask {
         // A disk made this way is a file beside the machine's own, and a
         // machine on a LUN has no directory to put one in.
@@ -652,6 +641,17 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
                 "{} is on the store {name}, which is on a LUN: make a volume there and attach it (caimanos volume create NAME --backend shared --store {name} --size 10G, caimanos volume attach NAME --to {})",
                 s.name, s.name
             )).into());
+        }
+    }
+    if s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Disks are given and taken away with the machine stopped", s.name)).into());
+    }
+    if vm::runner::is_suspended(id) {
+        return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was with other disks: start it and shut it down first", s.name)).into());
+    }
+    if let disks::Ask::Remove { disk } = &ask {
+        if let Err(why) = volumes::http::may_remove_disk(&s, disk).await {
+            return refused(registry::Refusal::NotNow(why).into());
         }
     }
     if let disks::Ask::Add { size_gib: Some(gib), device: None, .. } = &ask {

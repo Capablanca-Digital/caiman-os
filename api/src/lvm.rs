@@ -380,10 +380,24 @@ pub async fn activate_for(state: &VmState, arriving: bool) -> Result<()> {
 async fn claim_arriving(cluster: &Cluster, store: &str, volume: &str) -> Result<()> {
     let key = format!("{ARRIVING}{store}/{volume}");
     let me = json!(cluster.id().to_string());
-    match cluster.get(&key).await {
-        Some(held) if held == me => Ok(()),
-        None if cluster.write(Command::Swap { key, expect: None, value: Some(me) }).await.map_err(anyhow::Error::from)?.applied => Ok(()),
-        _ => Err(Refusal::NotNow(format!("the volume {volume} is being taken to another node already")).into()),
+    // A machine that arrived somewhere a moment ago is moved again: the
+    // node it runs on still holds this from its own arrival, until the
+    // node before it has let go, which takes two rounds at most.
+    let began = Instant::now();
+    loop {
+        match cluster.get(&key).await {
+            Some(held) if held == me => return Ok(()),
+            None => {
+                if cluster.write(Command::Swap { key: key.clone(), expect: None, value: Some(me.clone()) }).await.map_err(anyhow::Error::from)?.applied {
+                    return Ok(());
+                }
+            }
+            Some(_) if began.elapsed() >= Duration::from_secs(30) => {
+                return Err(Refusal::NotNow(format!("the volume {volume} is still being taken to a node by an earlier move; try again in a moment")).into());
+            }
+            Some(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
