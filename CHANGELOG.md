@@ -9,6 +9,17 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Two things said wrong about a machine on a store
+
+- A machine that starts from a store on a LUN showed its boot disk as
+  "size unknown" in Havana and in `GET /api/vms/:id/disks`: the size of
+  a logical volume is read as a block device's now, and while the volume
+  is not active on the node, the size the machine was made with is given
+  if it was asked for one.
+- The answer to making a machine (`POST /api/vms`, `caimanos vm create`)
+  names the store its disk went to (`storeName`), as the list of
+  machines does. It said "shared" for any store.
+
 ### Havana: stores and the SAN on the Storage page
 
 - Storage has three tabs. Volumes is what it was. Stores lists the
