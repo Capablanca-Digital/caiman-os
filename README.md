@@ -14,7 +14,9 @@
 > **Project status: Alpha.** Latest build: [v1.4.1](https://github.com/Capablanca-Digital/caiman-os/releases/tag/v1.4.1).
 > A version tag is a build, not a maturity level (see [ROADMAP.md](./ROADMAP.md)).
 > The VMM, REST API, and UI are functional and run real VMs without QEMU.
-> Higher-level subsystems (distributed storage, GPU,
+> A cluster with high availability, live migration, and storage on NFS or on
+> a LUN of a SAN work in a lab.
+> Higher-level subsystems (storage replicated between nodes, GPU,
 > micro-segmentation, backup) are in active development — most exist today
 > as designed scaffolding (types, REST routes, algorithm sketches) and need
 > further implementation before reaching the performance targets below.
@@ -58,7 +60,7 @@ works today.
 | **Import: disk conversion** | works | qcow2 disks, as Proxmox and libvirt store them, are converted to the raw disk the VMM takes: compressed images, snapshot and clone chains, every layout current QEMU writes. Checked byte for byte against qemu-img. An official Debian cloud image converted this way boots to a login prompt. VMDK and VHDX are not read yet. |
 | **Import: from the console** | partial | The console imports a qcow2 or raw disk copied to the node (`POST /api/imports`), following the real progress of the conversion. It also lists the virtual machines of Proxmox, vSphere, oVirt, Nutanix and Oracle through their APIs, but cannot move one straight from there: `POST /api/import/vm` answers 501 instead of pretending. |
 | **Placement and DRS** (API) | works in a lab | **Placement**: a virtual machine made without naming a node, and one recovered from a node that died, goes to the node left with most room, counted by the memory and processors machines were given (memory is not overcommitted; four vCPU per core by default; both are settings). One that fits nowhere is not started, and the record says why. **Emptying a node** (`caimanos node drain`): its machines on the shared store move away while they run, nothing new lands on it, and what cannot go is listed with the reason. **DRS**: the cluster says how far apart its fullest and emptiest nodes are and which moves would bring them closer; an administrator applies them, or the cluster does by itself, at one of three levels of effort. A machine can be kept apart from others of a group or tied to some nodes. Tested with three nested nodes; it goes by what machines were given, not yet by what they use. See [docs/operations/placement-drs.md](./docs/operations/placement-drs.md). The earlier `drs/` crate (a Kubernetes extender) is not what does this. |
-| **caiman-storage** | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented |
+| **Storage of its own, replicated between nodes** (`caiman-storage`) | scaffolding | VSAN / vVols types + REST API defined; replication and data path not implemented. This crate is **not** what keeps disks today: stores on NFS and on a LUN, volumes and the SAN are the three rows above ("Stores on NFS", "Disks and volumes", "SAN and stores on a LUN") and live in `caiman-api`. |
 | **Live migration** (`caiman-vmm`, API) | works in a lab | A running virtual machine of the shared store moves to another node without being stopped: its memory is copied while it works, then what changed, and it stops only for the last of it. Measured with three nested nodes on one NFS server, a 2 vCPU / 1 GiB Debian guest, 2026-12-10: stopped for 6 to 20 ms, idle or under load; none to two pings lost of one every 10 ms; open connections survive. The memory goes straight from one node's monitor to the other's, sealed with a key made for that move and packed where it packs: an idle, freshly started machine of 1 GiB moves in 1.1 to 1.2 s over links of about 480 MiB/s. The hand-over is acknowledged, and a move that fails leaves the machine running where it was. Same processor on both nodes, virtio devices, one machine at a time. **Not measured on physical servers**, where every figure will differ. The `livemig/` directory is an earlier skeleton and is not what does this. See [docs/operations/cli.md](./docs/operations/cli.md). |
 | **caiman-gpu** | partial | VFIO passthrough flow present; NVIDIA MIG / vGPU code is skeleton |
 | **caiman-microseg** | skeleton | Policy compiler only. The crate does not build: five of its modules were never written. |
@@ -112,7 +114,9 @@ battle-tested, and have ecosystems we do not have yet.
 |  | **Caimanos (alpha)** | Proxmox VE | vSphere | Nutanix AHV | Harvester |
 |---|---|---|---|---|---|
 | Stability | alpha | GA, ~15 years | GA, ~20 years | GA, ~10 years | GA, ~3 years |
-| Distributed storage | planned (today: NFS, or LVM on a LUN of your SAN) | external Ceph | vSAN | DSF | Longhorn |
+| Shared storage: NFS, SAN LUN | lab only: NFS; iSCSI LUN with LVM and multipath, against a test target; Fibre Channel untried | yes | yes | no (its own DSF) | through CSI drivers |
+| Volumes apart from a machine | yes; no snapshots, not grown on a LUN | yes | yes | yes | yes |
+| Distributed storage of its own | planned | external Ceph | vSAN | DSF | Longhorn |
 | Live migration | lab only, on NFS or a SAN LUN | yes | yes (vMotion) | yes | yes |
 | HA / auto-failover | lab only, on NFS or a SAN LUN | yes | yes | yes | yes |
 | Backup / DR | planned | PBS | SRM | Mine | external |
@@ -181,18 +185,20 @@ Any other user name gets a read-only session: it can list, not change.
 
 | Component | State | Description |
 |---|---|---|
-| [vmm/](./vmm) | works | KVM VMM without QEMU |
-| [api/](./api) | works | REST API + WebSocket + JWT |
-| [caiman-ui/](./caiman-ui) | works | React dashboard, xterm console |
+| [vmm/](./vmm) | works | KVM VMM without QEMU. Live migration is here too (`vmm/src/moving.rs`) |
+| [api/](./api) | works | REST API + WebSocket + JWT, and most of what a cluster does: high availability (`guard.rs`), placement and DRS, and **storage**: stores (`api/src/stores.rs`, `shared.rs`), volumes (`api/src/volumes/`), disk space (`space.rs`), the SAN (`san.rs`), stores on a LUN (`lvm.rs`) and SCSI reservations (`pr.rs`). See [docs/operations/storage.md](./docs/operations/storage.md) |
+| [caiman-ui/](./caiman-ui) | works | Havana, the web console (React), with a serial console in the browser (xterm). Stores, the SAN and volumes are not in it yet |
+| [cluster/](./cluster) | works | Membership and the replicated record (Raft, through `openraft`) |
 | [cni/](./cni) | works | NAT + bridge networking |
 | [drs/](./drs) | superseded | An earlier skeleton (k8s extender). Placement and DRS are in `api/src/placement.rs`, `drain.rs` and `drs.rs` |
-| [storage/](./storage) | scaffolding | VSAN + vVols (designed, not implemented) |
+| [storage/](./storage) | scaffolding | Storage of Caimanos's own, replicated between nodes (VSAN + vVols): designed, not implemented. **Not** where today's storage is: stores, volumes and the SAN are in `api/` (see that row) |
 | [livemig/](./livemig) | superseded | An earlier skeleton. Live migration is in `vmm/src/moving.rs` and the API |
 | [gpu/](./gpu) | partial | VFIO passthrough; MIG / vGPU stubs |
 | [microseg/](./microseg) | skeleton | Policy compiler; does not build |
 | [bts/](./bts) | scaffolding | Backup + Templates + Snapshots |
 | [mcp/](./mcp) | stub | AI / MCP server |
-| [cli/](./cli) | works | The `caimanos` command line: machines, nodes, cluster, networks, events. A client of the API, for people and for other programs. See [docs/operations/cli.md](./docs/operations/cli.md) |
+| [cli/](./cli) | works | The `caimanos` command line: machines, nodes, cluster, networks, stores, the SAN, volumes, events. A client of the API, for people and for other programs. See [docs/operations/cli.md](./docs/operations/cli.md) |
+| [bridge/](./bridge) | works | Disk conversion from qcow2 for imports (`bridge/src/qcow2.rs`) |
 | [firmware/](./firmware) | works | Build of the edk2 UEFI firmware guests boot with |
 | [iso/](./iso) | works | Installer ISO |
 
