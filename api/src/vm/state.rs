@@ -173,6 +173,20 @@ impl VmState {
             .with_context(|| format!("writing state for {}", self.id))
     }
 
+    /// Write down a change to a machine this node already keeps. Unlike
+    /// `save` it never makes the machine's directory: a machine deleted
+    /// in the meantime is not brought back as a directory with nothing
+    /// but this file in it.
+    pub fn update(&self) -> Result<()> {
+        Self::update_in(&Self::dir(&self.id), self)
+    }
+
+    fn update_in(dir: &Path, state: &Self) -> Result<()> {
+        let json = serde_json::to_string_pretty(state)?;
+        std::fs::write(dir.join("state.json"), json)
+            .with_context(|| format!("writing state for {}", state.id))
+    }
+
     pub fn load(id: &str) -> Result<Self> {
         let data = std::fs::read_to_string(Self::path(id))
             .with_context(|| format!("reading state for {id}"))?;
@@ -254,7 +268,7 @@ impl VmState {
             self.status = VmStatus::ShutOff;
             self.power_state = "Stopped".to_string();
             self.terminated_at = Some(Utc::now());
-            let _ = self.save();
+            let _ = self.update();
         }
     }
 
@@ -383,6 +397,24 @@ mod copy_tests {
         assert!(refused.to_string().contains("in use"), "{refused}");
         assert!(!dir.join("other").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::VmState;
+
+    #[test]
+    fn a_change_to_a_deleted_machine_does_not_bring_its_directory_back() {
+        let state: VmState = serde_json::from_value(super::tests_support::minimal("gone")).unwrap();
+        let dir = std::env::temp_dir().join(format!("caiman-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        VmState::update_in(&dir, &state).unwrap();
+        assert!(dir.join("state.json").exists(), "written while the machine is there");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(VmState::update_in(&dir, &state).is_err());
+        assert!(!dir.exists(), "the directory of a deleted machine stays gone");
     }
 }
 

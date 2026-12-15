@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Loose ends of the stores
+
+- `caimanos vm create --node` and `POST /api/vms` with `node` take the
+  name of the node (`nodo-2`), as every other place that names a node
+  does. They took only its address, the host in it or its number.
+- Making a machine on a store that no node in service has ready was
+  refused with "no node has room for this machine", which was not the
+  reason. It now says that no node has the store ready, and that a
+  store just added takes up to half a minute to be ready everywhere.
+- When a machine's process ends, the note of it is written only if the
+  machine is still there. It used to make the machine's directory
+  again if the machine had been deleted in that instant, which is one
+  way deleting a running machine could answer "Directory not empty",
+  or leave a directory with only a state file behind.
+
 ### Two things said wrong about a machine on a store
 
 - A machine that starts from a store on a LUN showed its boot disk as
