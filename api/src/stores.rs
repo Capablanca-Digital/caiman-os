@@ -488,7 +488,7 @@ async fn round(cluster: &Cluster, said: &mut Option<Value>) {
         } else {
             let why = stands["reason"].as_str().unwrap_or("it did not say why").to_string();
             if LOST.lock().unwrap().insert(store.id.clone(), why.clone()).is_none() {
-                note(Level::Error, None, format!("This node cannot use the store {} ({}): {why}. The machines with a volume on it are not stopped; what they write to it fails.", store.name, store.source()));
+                note(Level::Error, None, format!("This node cannot use the store {} ({}): {why}. What it runs from that store is killed if this lasts, and started again here when the store is back unless another node takes it first.", store.name, store.source()));
             }
         }
     }
@@ -877,6 +877,17 @@ pub async fn remove(UrlPath(asked): UrlPath<String>) -> Response {
         Ok(reply) if reply.applied => {}
         Ok(_) => return not_now("the store changed meanwhile; try again"),
         Err(e) => return refused(e.into()),
+    }
+    if let Some(wwid) = store.wwid.clone() {
+        // The LUN is left as it was found: with no key on it and not
+        // reserved, for whatever it is used for next. A moment first, for
+        // the other nodes to have stopped looking after their keys.
+        let me = cluster.id();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let _ = tokio::task::spawn_blocking(move || crate::pr::clear(&wwid, me)).await;
+        for (key, _) in cluster.list(&format!("lun/out/{id}/")).await {
+            let _ = cluster.write(Command::Delete { key }).await;
+        }
     }
     if store.is_lun() {
         note(Level::Info, None, format!("The store {} ({}) was removed, and its volume group taken off the LUN, which is free again.", store.name, store.source()));

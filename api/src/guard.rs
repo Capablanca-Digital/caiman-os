@@ -414,6 +414,13 @@ pub fn starting(id: &str) {
     killed().lock().unwrap().remove(id);
 }
 
+/// A machine is being killed by its node for a store on a LUN it lost:
+/// kept like one the guard killed, to be started again by this node if it
+/// stays its own. True the first time it is said.
+pub fn killed_here(id: &str) -> bool {
+    killed().lock().unwrap().insert(id.to_string())
+}
+
 /// Whether the guard, and not its guest, ended this machine.
 pub fn killed_by_the_guard(id: &str) -> bool {
     killed().lock().unwrap().contains(id)

@@ -9,6 +9,33 @@ All notable changes to Caimán OS are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A LUN only the cluster's nodes write to, and machines taken from a node that is lost
+
+- Every node registers a key of its own on the LUN of each store, by
+  every path, with SCSI persistent reservations, and the LUN is reserved
+  "write exclusive, registrants only" once every node that uses the
+  store has its key there. `sg_persist` (sg3-utils) does it. Nothing is
+  written to multipath.conf for this.
+- A machine that starts from a store on a LUN is given to another node
+  when its node stops responding, or says it cannot use that store, for
+  as long as a node is given on a store of files. Only the leader does
+  this. The node that takes the machine first removes the other node's
+  key from the LUN and sees it gone; only then does it start the
+  machine. A machine on a store of files with a volume on a LUN is taken
+  as before, and the node is put out of the LUN in the same way first.
+- A node that was put out kills everything it runs from that store, and
+  registers again only once no machine is being taken from it. A node
+  that cannot reach the LUN at all kills what it runs from it after the
+  time it is given on any store, and starts again what stayed its own
+  when the LUN is back.
+- Removing a store on a LUN leaves the LUN with no key and no
+  reservation.
+- Not seen yet outside a test target: Fibre Channel, and an array that
+  keeps registrations across its own restart (the keys are registered
+  without asking for that). A machine that starts from a store of files
+  and only has a volume on a LUN is not taken from a node that lost the
+  LUN and nothing else: its node kills it and starts it again.
+
 ### Machines that start from a store on a LUN
 
 - `caimanos vm create NAME --storage N`, with N a store on a LUN, makes
@@ -25,8 +52,7 @@ What follows is on `main` and in no ISO yet.
   store take, machines' disks included.
 - Deleting the machine removes both logical volumes. If they cannot be
   removed the machine is not deleted, and the answer says why.
-- Not yet: such a machine is not started on another node when its node
-  is lost, and is not stopped when its node loses the LUN. It is not
+- Not yet: it is not
   cloned, its disk is not grown, and it is given no disk of its own
   with `caimanos vm disk add`: make a volume on the store and attach it.
 

@@ -160,8 +160,13 @@ impl Backend for Lvm {
 
     /// Nothing keeps a node that stopped answering from the LUN yet, so
     /// there is no telling: its machine is not started elsewhere.
-    fn previous_may_write(&self, _volume: &Volume, _previous: u64) -> StillWriting {
-        StillWriting::Maybe
+    fn previous_may_write(&self, _volume: &Volume, previous: u64) -> StillWriting {
+        // Only a node whose key this one took off the LUN, and saw gone,
+        // is known not to write.
+        match crate::pr::put_out_by_me(&self.store, previous) {
+            true => StillWriting::No,
+            false => StillWriting::Maybe,
+        }
     }
 }
 
