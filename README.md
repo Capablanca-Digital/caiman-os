@@ -69,7 +69,7 @@ works today.
 | **Network speed of a machine** | measured in a lab | The virtio card wakes on events and moves frames in batches. In the lab (nested nodes, 2026-12-09) a VM receives at 2.5 to 4.4 Gbit/s inside its node and at about 400 Mbit/s from a VM on another node through the tunnel; a ping between two VMs on a node takes 0.28 ms with the host's processors kept awake, 0.54 ms with them left to sleep. Before, everything received at 68 Mbit/s. Not measured on physical servers. The card offers the guest no offloads yet, and `vhost-net` is not used. See [docs/operations/networks.md](./docs/operations/networks.md#speed-and-latency). |
 | **Storage replicated between nodes** | planned | Storage of Caimanos's own, with each node's disks replicated to the others (vSAN-style). Not built: the `storage/` directory holds only its design, as types and API routes. Today's storage is the three "Storage:" rows above. |
 
-works = functional today · partial = partially working · scaffolding = designed but not implemented · skeleton = stub · target = stated goal
+works = functional today · partial = partially working · planned = not built, at most a design · scaffolding = designed but not implemented · skeleton = stub · target = stated goal
 
 ---
 
