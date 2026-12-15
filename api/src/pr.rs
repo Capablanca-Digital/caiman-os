@@ -96,6 +96,13 @@ fn ask<T>(wwid: &str, what: &str, read: fn(&str) -> Option<T>) -> Result<T, Stri
         for _ in 0..3 {
             match sg(&["--in", what, &format!("/dev/{path}")]) {
                 Ok(answer) => match read(&answer) {
+                    // Seen in the lab: a path that had just been cut
+                    // answered as a LUN with nothing on it. An answer
+                    // counts only from a path a block can be read by.
+                    Some(_) if !reads(path) => {
+                        last = format!("{path} answered and nothing can be read by it");
+                        break;
+                    }
                     Some(found) => return Ok(found),
                     None => last = format!("{path} answered what is not understood: {}", answer.trim()),
                 },
@@ -110,6 +117,11 @@ fn ask<T>(wwid: &str, what: &str, read: fn(&str) -> Option<T>) -> Result<T, Stri
         }
     }
     Err(last)
+}
+
+/// Whether one block can be read from the LUN by this path, now.
+fn reads(path: &str) -> bool {
+    crate::san::run_for("dd", &[&format!("if=/dev/{path}"), "of=/dev/null", "bs=4096", "count=1", "iflag=direct"], Duration::from_secs(5)).is_ok()
 }
 
 /// Every key registered on the LUN, one for each path of each node.
@@ -160,8 +172,14 @@ fn preempt(wwid: &str, mine: u64, theirs: u64) -> Result<(), String> {
             Err(why) => said = why,
         }
     }
-    if keys(wwid)?.contains(&theirs) {
+    // Gone only if the LUN says so in an answer that has this node's own
+    // key in it: an answer without it is not one to go by.
+    let after = keys(wwid)?;
+    if after.contains(&theirs) {
         return Err(if said.is_empty() { "its key is still on the LUN".into() } else { said });
+    }
+    if !after.contains(&mine) {
+        return Err("the LUN does not show this node's own key either: its answer is not to be gone by".into());
     }
     Ok(())
 }
@@ -268,6 +286,7 @@ pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
         }
     };
     let have = found.iter().filter(|k| **k == mine).count();
+    let mut forgotten = false;
 
     if let Some(said) = put_out {
         // Another node removed this one's key to take a machine from it.
@@ -310,7 +329,7 @@ pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
             return Err("this node's key was removed from its LUN".into());
         }
         KEPT_OUT.lock().unwrap().remove(&store.id);
-        note(Level::Warn, None, format!("The LUN of the store {} ({}) no longer had this node's key, and no node had removed it: registered again. A target that forgets its registrations when it restarts does this.", store.name, store.source()));
+        forgotten = true;
     } else {
         KEPT_OUT.lock().unwrap().remove(&store.id);
     }
@@ -320,6 +339,9 @@ pub async fn tend(cluster: &Cluster, store: &Store) -> Result<(), String> {
         tokio::task::spawn_blocking(move || register(&wwid, mine)).await.unwrap_or_else(|e| Err(e.to_string())).map_err(|why| format!("this node could not register on its LUN: {why}"))?;
         if HAD.lock().unwrap().insert(store.id.clone()) {
             info!("pr: registered {} on the LUN of {} by {paths} path(s)", hex(mine), store.id);
+        }
+        if forgotten {
+            note(Level::Warn, None, format!("The LUN of the store {} ({}) no longer had this node's key, and no node had removed it: registered again. A target that forgets its registrations when it restarts does this.", store.name, store.source()));
         }
     } else {
         HAD.lock().unwrap().insert(store.id.clone());
@@ -419,6 +441,16 @@ pub fn watch(cluster: &Cluster, lun_stores: &[String]) {
             } else {
                 without.remove(&(store.clone(), m.id));
             }
+        }
+    }
+    // A store that no member can use is not one a node has lost while
+    // the others have it: nobody could take anything, and when it comes
+    // back each node is given as long to have it again as if it had lost
+    // it then. Seen in the lab: the first node to have the store back
+    // took a machine from one that had it back nine seconds later.
+    for store in lun_stores {
+        if !status.members.iter().any(|m| crate::lvm::usable_on(store, m.id) == Some(true)) {
+            without.retain(|(s, _), _| s != store);
         }
     }
 }
