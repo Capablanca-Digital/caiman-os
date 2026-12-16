@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A new volume on a LUN is zeroed whole
+
+- A volume made on a store that is on a LUN held whatever the LUN had
+  in that place, which could be what a deleted volume had: only its
+  first blocks were zeroed. It is now zeroed whole before the request
+  answers, which takes as long as writing its size; the store's lock is
+  not held meanwhile. If it cannot be zeroed, the volume is not made.
+- `caimanos volume create --no-erase`, `"erase": false` in
+  `POST /api/volumes` and a box in Havana's New volume, ticked by
+  default, leave it as it is.
+- The disk a machine starts from on such a store is zeroed past the end
+  of the image copied to it, always, and the small volume of its seed
+  is zeroed whole.
+- Nothing is zeroed when a volume is deleted.
+
 ### Loose ends of the stores
 
 - `caimanos vm create --node` and `POST /api/vms` with `node` take the
