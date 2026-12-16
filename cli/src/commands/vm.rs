@@ -387,7 +387,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             }
         }
         Vm::Create(create) => {
-            let made = run.api.post("/api/vms", Some(request(&create)?)).await?;
+            let made = run.api.post_long("/api/vms", Some(request(&create)?)).await?;
             run.out.say(format!("Created {}.", called(&made)));
             run.out.one(&made, ONE);
         }

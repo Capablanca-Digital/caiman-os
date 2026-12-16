@@ -57,9 +57,22 @@ impl Api {
         Ok(token)
     }
 
+    /// For what may take as long as writing a whole disk: waited for
+    /// six hours and not ten minutes.
+    pub async fn post_long(&mut self, path: &str, body: Option<Value>) -> Done<Value> {
+        self.call_within(Method::POST, path, body, Some(std::time::Duration::from_secs(6 * 3600))).await
+    }
+
     async fn call(&mut self, method: Method, path: &str, body: Option<Value>) -> Done<Value> {
+        self.call_within(method, path, body, None).await
+    }
+
+    async fn call_within(&mut self, method: Method, path: &str, body: Option<Value>, patience: Option<std::time::Duration>) -> Done<Value> {
         let token = self.token().await?;
         let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+        if let Some(patience) = patience {
+            request = request.timeout(patience);
+        }
         if let Some(body) = &body {
             request = request.json(body);
         }

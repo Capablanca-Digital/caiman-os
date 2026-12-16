@@ -23,6 +23,11 @@ What follows is on `main` and in no ISO yet.
   of the image copied to it, always, and the small volume of its seed
   is zeroed whole.
 - Nothing is zeroed when a volume is deleted.
+- A volume goes on being made when whoever asked for it stops waiting.
+  It was left halfway: a logical volume the cluster did not know of.
+  `caimanos volume create` and `caimanos vm create` wait six hours for
+  the answer and not ten minutes, and so does a node that passes the
+  making of a machine to another.
 
 ### Loose ends of the stores
 
