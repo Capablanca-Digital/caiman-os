@@ -38,7 +38,7 @@ real state, and dates are directional, not commitments.
 | Guest reboot restarts the VM | works |
 | Windows Server 2025 | boots from an imported disk: disk, network, serial management console (SAC). No graphical console, no installation from an ISO |
 | DHCP on the node's bridge, with the address reserved for each VM | works |
-| caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, administrator and read-only roles | works |
+| caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, users with three roles | works |
 | Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
 | Stores on NFS — one or several, mounted by every node by itself; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
 | Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line and API; not in the console) |
@@ -75,8 +75,11 @@ is solid.
 - [x] Guests boot from their own unmodified disk (UEFI firmware, ACPI, PCI,
       virtio over PCI). Networking works in VMs created through the API.
 - [x] Real administrator authentication. The alpha default password is gone:
-      an administrator password is required to change anything, and every
-      other login is read-only. Not PAM; OS users are still to do.
+      an administrator password is required to change anything. Not PAM;
+      OS users are still to do.
+- [x] Users with a name, a password and a role (viewer, operator, admin),
+      kept by the cluster and good on every node. Nobody looks without an
+      account. A session ends when its user is disabled or changed.
 - [x] ISO rebuild against the current VMM. Installs a working node; tested in
       a VM, not yet on physical hardware.
 - [x] More than one disk per VM: up to eight, files or block devices of the

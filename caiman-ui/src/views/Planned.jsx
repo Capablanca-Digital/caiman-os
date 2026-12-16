@@ -37,9 +37,9 @@ export const PLANNED = {
   },
   tenants: {
     name: 'Users and roles',
-    what: 'Named users, groups and projects, with sign-in through SPID, CIE or eIDAS.',
-    today: 'Two roles: the administrator, who signs in with the node password, and read-only for everyone else.',
-    when: 'Phase 5.',
+    what: 'Managing users and their roles from this console; later groups and projects, with sign-in through SPID, CIE or eIDAS.',
+    today: 'Users with three roles (viewer, operator, admin) are managed from the command line: caimanos user. This console signs them in but does not manage them yet.',
+    when: 'The console part is next. Groups, projects and SPID, CIE or eIDAS are in phase 5.',
   },
   apikeys: {
     name: 'API keys',

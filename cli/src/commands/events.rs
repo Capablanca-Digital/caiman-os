@@ -7,7 +7,7 @@ use crate::fail::Done;
 use crate::output::{Column, Format};
 use crate::Run;
 
-const LIST: &[Column] = &[("when", &["at"]), ("level", &["level"]), ("node", &["node"]), ("machine", &["vmName", "vm_name", "vm"]), ("what", &["text"])];
+const LIST: &[Column] = &[("when", &["at"]), ("level", &["level"]), ("node", &["node"]), ("machine", &["vmName", "vm_name", "vm"]), ("by", &["by"]), ("what", &["text"])];
 
 #[derive(Args)]
 pub struct Events {

@@ -44,8 +44,9 @@ impl Api {
         self.read(sent, "/auth/token").await
     }
 
-    /// With no token of the user's, the API is asked for one: an
-    /// administrator's on the node itself, a read-only one from elsewhere.
+    /// With no token of the user's, the API is asked for one. It gives an
+    /// administrator's on the node itself and none from elsewhere, where
+    /// one signs in.
     async fn token(&mut self) -> Done<String> {
         if let Some(token) = &self.token {
             return Ok(token.clone());
@@ -93,7 +94,9 @@ impl Api {
         }
         let said = value["error"].as_str().map(str::to_string).or_else(|| value.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty());
         let (code, message) = match status {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            // Known, and not allowed this: logging in again changes nothing.
+            StatusCode::FORBIDDEN => (fail::REFUSED, said.unwrap_or_else(|| "not allowed".into())),
+            StatusCode::UNAUTHORIZED => {
                 let hint = if self.own_token { "the token may have expired; log in again with: caimanos auth login" } else { "log in first with: caimanos auth login" };
                 (fail::REFUSED, format!("{} ({hint})", said.unwrap_or_else(|| "not allowed".into())))
             }

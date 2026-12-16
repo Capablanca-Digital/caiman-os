@@ -471,12 +471,53 @@ What has happened in the cluster, oldest first.
     caimanos auth login             # asks for the password
     caimanos auth whoami
     caimanos auth logout
-    caimanos auth passwd            # change the administrator password
+    caimanos auth login -u ana      # as a user
+    caimanos auth passwd            # change your own password
 
-The administrator names are `admin` and `root`; they need the
-administrator password. Any other name logs in without one and may only
-look. A token lasts 24 hours (`auth whoami` shows until when); after
-that, log in again.
+`admin` (also `root`) is the administrator the node was set up with, and
+needs the administrator password. Everyone else is a user, with a
+password of their own. A name that is neither gets nothing: nobody looks
+without an account. A token lasts 24 hours (`auth whoami` shows until
+when); after that, log in again.
+
+On the node itself the commands need no login: there they are the
+administrator's.
+
+## Users and roles
+
+    caimanos user list
+    caimanos user add ana --role operator     # asks for her password, twice
+    caimanos user role ana admin
+    caimanos user disable ana                 # cannot sign in; stays in the list
+    caimanos user enable ana
+    caimanos user passwd ana                  # a new password, when she forgot hers
+    caimanos user remove ana
+
+| Role | May |
+|---|---|
+| `viewer` | Look at machines, nodes, stores, networks, DRS and events. Not at the consoles of machines, nor at what waits to be imported. |
+| `operator` | What a viewer may, and run the machines: create, start, stop, move, clone, change and delete them, their disks and volumes, their consoles, and import. |
+| `admin` | Everything: besides the above, nodes, stores and the SAN, networks, DRS, the cluster's settings and the users. |
+
+Users are the cluster's: one added on a node signs in on every node. A
+node in no cluster keeps its own, and gives them to the cluster it founds.
+
+A name has 2 to 32 lower-case letters, digits, `.`, `-` and `_`. A
+password has 12 characters or more. With `--password-stdin` it is read
+from standard input; `auth passwd` as a user reads the current one on the
+first line and the new one on the second.
+
+Another role, another password, or being disabled ends what that user has
+open, on every node within a few seconds. Whoever changes their own
+password goes on with a new session, which `caimanos` keeps. Nobody can
+remove, disable or change the role of themselves, and `admin` cannot be
+removed, disabled or given another role.
+
+Five wrong passwords in a row for a name make that name wait 30 seconds
+on that node.
+
+`caimanos events` says in the `by` column who asked for what happened.
+What the cluster does by itself has nobody there.
 
 A profile is an API and the token for it. One per cluster:
 
@@ -544,7 +585,7 @@ to standard error; standard output holds only the answer.
 | 1 | Something else went wrong | Report it |
 | 2 | The command line is wrong, or the API said the request is | Fix the request; trying again will not help |
 | 3 | The API did not answer | Try again, or another node |
-| 4 | Not allowed: no token, an expired one, or a read-only one | Log in again |
+| 4 | Not allowed: no token, an expired one, or one whose role may not do this | Log in again, or ask an administrator |
 | 5 | There is no such machine, network, node or profile | |
 | 6 | Not now: it conflicts with how things stand (the machine is running, another node owns it), or the cluster has no majority | Try again later |
 
@@ -559,9 +600,13 @@ before the API hears of them.
 port. On the node: `systemctl status caiman-api`. From outside: is TCP
 8765 open to you, and is the address right (`caimanos config list`)?
 
-**"This account is read-only" or "not allowed" (4).** You are not logged
-in, or the token has run out, or you logged in under a name that is not an
-administrator's. `caimanos auth login`.
+**"Missing or invalid token" or "Sign in with a user name and a password"
+(4).** You are not logged in, or the token has run out, or your user was
+changed since you logged in. `caimanos auth login`.
+
+**"This account is read-only" or "… this is for an administrator" (4).**
+Your role may not do this. Logging in again changes nothing: an
+administrator can give you another role with `caimanos user role`.
 
 **"the cluster has no majority" (6).** More than half of the members are
 not answering. Machines go on running; nothing can be changed until

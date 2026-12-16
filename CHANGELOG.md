@@ -9,6 +9,38 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Users and roles
+
+- Users with a name, a password and a role. `viewer` looks; `operator`
+  runs the machines, their disks and volumes, their consoles and
+  imports; `admin` changes anything. `caimanos user list | add | role |
+  disable | enable | passwd | remove`, and `GET`/`POST /api/users`,
+  `PUT`/`DELETE /api/users/:name`, `PUT /api/users/:name/password`.
+- They are kept in the cluster's record: one added on a node signs in
+  on every node. A node in no cluster keeps its own in
+  `/etc/caiman/users.json` and gives them to the cluster it founds.
+- **Nobody gets in without an account.** A name that was not an
+  administrator's used to get a read-only session whatever the
+  password, and `POST /auth/bootstrap` from another machine gave one
+  with no name at all. Both are refused now. Sessions of that kind that
+  are open end with the update. On the node itself, `/auth/bootstrap`
+  still gives an administrator's. The demonstration is still open to
+  look at.
+- `admin` is still the administrator the node was set up with and cannot
+  be removed, disabled or given another role.
+- A session ends when its user gets another role or password, is
+  disabled or removed, on every node within a few seconds. So do the
+  administrator's when the administrator password changes. Whoever
+  changes their own password is given a new session in the answer.
+- `PUT /api/auth/password` and `caimanos auth passwd` change one's own
+  password, given the current one. `GET /api/auth/me` says who is asking.
+- Five wrong passwords in a row for a name make it wait 30 seconds on
+  that node.
+- An event says who asked for what it tells of (`by`), also when the
+  node asked passes it on to another. `caimanos events` shows it.
+  Havana does not yet, and still shows its buttons only to
+  administrators.
+
 ### A new volume on a LUN is zeroed whole
 
 - A volume made on a store that is on a LUN held whatever the LUN had
