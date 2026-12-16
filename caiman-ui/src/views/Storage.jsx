@@ -71,12 +71,13 @@ function Place({ place, pct }) {
 function Create({ nodes, stores, onDone, onClose }) {
   const usable = stores.filter(s => s.readyOn > 0)
   const hasStore = usable.length > 0
-  const [form, setForm] = useState({ name: '', backend: hasStore ? 'shared' : 'local', store: usable[0]?.name || '', size: '10', device: '', node: nodes[0] || '' })
+  const [form, setForm] = useState({ name: '', backend: hasStore ? 'shared' : 'local', store: usable[0]?.name || '', size: '10', device: '', node: nodes[0] || '', erase: true })
   const onStore = stores.find(s => s.name === form.store)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
   const ofNode = form.backend !== 'shared'
+  const onLun = !ofNode && onStore?.protocol === 'lun'
   const sizeOk = form.backend === 'device' ? form.device.trim().startsWith('/') : Number(form.size) >= 1 && Number.isInteger(Number(form.size))
   const submit = async (e) => {
     e.preventDefault()
@@ -86,6 +87,7 @@ function Create({ nodes, stores, onDone, onClose }) {
       if (form.backend === 'device') body.device = form.device.trim(); else body.sizeGib = Number(form.size)
       if (ofNode && nodes.length > 1 && form.node) body.node = form.node
       if (!ofNode && form.store) body.store = form.store
+      if (onLun && !form.erase) body.erase = false
       const made = await storageCall('POST', '/api/volumes', body)
       onDone(`Made the volume ${made?.name || body.name}`)
     } catch (err) { setError(err.message); setBusy(false) }
@@ -119,6 +121,15 @@ function Create({ nodes, stores, onDone, onClose }) {
         {form.backend === 'device'
           ? <label>Device<input value={form.device} onChange={set('device')} placeholder="/dev/disk/by-id/…" spellCheck={false} /></label>
           : <label>Size, GiB<input value={form.size} onChange={set('size')} inputMode="numeric" /></label>}
+        {onLun && (
+          <>
+            <label className="st-check"><input type="checkbox" checked={form.erase} onChange={e => setForm(f => ({ ...f, erase: e.target.checked }))} />
+              <span>Erase what the LUN held there</span></label>
+            <small>{form.erase
+              ? 'The new volume is zeroed whole before it is made. That takes as long as writing its size.'
+              : 'The volume keeps whatever the LUN held in that place, which may be what a deleted volume had.'}</small>
+          </>
+        )}
         {ofNode && nodes.length > 1 && (
           <label>Node<select value={form.node} onChange={set('node')}>{nodes.map(n => <option key={n}>{n}</option>)}</select></label>
         )}

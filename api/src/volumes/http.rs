@@ -136,6 +136,10 @@ pub struct CreateRequest {
     /// hand-mounted one when absent.
     #[serde(default)]
     pub store: Option<String>,
+    /// For a volume on a store that is on a LUN: false leaves in it what
+    /// the LUN held there. Absent, the volume is zeroed whole.
+    #[serde(default)]
+    pub erase: Option<bool>,
 }
 
 /// `POST /api/volumes`
@@ -191,6 +195,7 @@ async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Respons
         (_, _, _) => return invalid(format!("a {} volume is given by sizeGib, and no device", kind.name())),
     };
     let asked_store = req.store.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let erase = req.erase.unwrap_or(true);
     let store = match (kind, asked_store, book.cluster()) {
         (Kind::Shared | Kind::Lun, Some(asked), Some(cluster)) => match crate::stores::id_called(cluster, asked).await {
             Ok(id) => id,
@@ -262,6 +267,25 @@ async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Respons
         Ok(made) => made,
         Err(e) => return invalid(format!("{e:#}")),
     };
+    // A new volume on a LUN holds what a deleted one left there. It is
+    // zeroed whole, unless that was asked not to be done.
+    if let (Kind::Lun, Some(cluster), true) = (kind, book.cluster(), erase) {
+        if let Err(e) = crate::lvm::erase_new(cluster, &store, &id).await {
+            let undone = match crate::lvm::lock(cluster, &store).await {
+                Ok(held) => {
+                    let (store_, id_) = (store.clone(), id.clone());
+                    let undone = off(move || crate::lvm::remove(&store_, &id_).map_err(|why| anyhow::anyhow!(why))).await;
+                    crate::lvm::unlock(cluster, &store, held).await;
+                    undone
+                }
+                Err(e) => Err(e),
+            };
+            return match undone {
+                Ok(()) => refused(e.context("the volume was not made")),
+                Err(why) => refused(e.context(format!("the volume was not made, and its logical volume {id} could not be removed ({why:#})"))),
+            };
+        }
+    }
     let volume = Volume {
         id: id.clone(),
         name: req.name,

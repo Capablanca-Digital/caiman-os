@@ -77,6 +77,12 @@ pub enum Volume {
         /// store list). Without it: the store called shared.
         #[arg(long, value_name = "STORE")]
         store: Option<String>,
+        /// For a volume on a store that is on a LUN: leave in it what the
+        /// LUN held there, which may be what a deleted volume had.
+        /// Without it the new volume is zeroed whole, which takes as
+        /// long as writing its size.
+        #[arg(long)]
+        no_erase: bool,
     },
     /// Delete a volume attached to nothing. A file goes with what it holds;
     /// a device is forgotten and left as it is.
@@ -198,10 +204,13 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
             let found = find(run, &volume).await?;
             run.out.one(&for_people(&found), ONE);
         }
-        Volume::Create { name, backend, size, device, cache, node, store } => {
+        Volume::Create { name, backend, size, device, cache, node, store, no_erase } => {
             let mut body = request(&name, backend.as_deref(), size.as_deref(), device.as_deref(), cache.as_deref(), node.as_deref())?;
             if let Some(store) = store {
                 body["store"] = json!(store);
+            }
+            if no_erase {
+                body["erase"] = json!(false);
             }
             let made = run.api.post("/api/volumes", Some(body)).await?;
             run.out.say(format!("Made the volume {}.", called(&made)));

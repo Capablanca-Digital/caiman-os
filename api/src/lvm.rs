@@ -204,7 +204,7 @@ pub fn exists(store: &str, volume: &str) -> bool {
 
 /// Make a logical volume of `gib` GiB, and leave it inactive. Its first
 /// blocks are zeroed and what looked like a file system there is wiped;
-/// the rest is whatever the LUN held.
+/// the rest is whatever the LUN held, until `erase_new` goes over it.
 pub fn create(store: &str, volume: &str, gib: u64) -> std::result::Result<u64, String> {
     let vg = vg_of(store);
     tool("lvcreate", &["-y", "-Wy", "-Zy", "-L", &format!("{gib}g"), "-n", volume, &vg], 120)?;
@@ -427,7 +427,8 @@ fn save_seed(store: &str, id: &str, dir: &std::path::Path) -> std::result::Resul
         tool("tar", &["-C", &dir.to_string_lossy(), "-cf", &device, "."], 60).map(|_| ())
     } else {
         // No seed: an archive with nothing in it, which is two empty blocks.
-        tool("dd", &["if=/dev/zero", &format!("of={device}"), "bs=1M", "count=1", "conv=fsync", "status=none"], 60).map(|_| ())
+        // And all of the volume, so that nothing the LUN held is in it.
+        zero_from(&device, 0)
     }
 }
 
@@ -485,6 +486,66 @@ pub async fn keep_seed(state: &VmState) -> Result<()> {
     // round deactivates it and gives the claim back.
     STARTING.lock().unwrap().remove(&(store, volume));
     kept.map_err(|why| anyhow!("the seed of {} could not be kept on its volume: {why}", state.name))
+}
+
+/// How large a device is, as this node reads it.
+fn bytes_of(device: &str) -> std::result::Result<u64, String> {
+    use std::io::{Seek, SeekFrom};
+    std::fs::File::open(device).and_then(|mut f| f.seek(SeekFrom::End(0))).map_err(|e| format!("reading the size of {device}: {e}"))
+}
+
+/// Write zeros over a device from `from` to its end: what a LUN held
+/// there before, from a volume that was deleted, is not for whoever is
+/// given the new one.
+fn zero_from(device: &str, from: u64) -> std::result::Result<(), String> {
+    let all = bytes_of(device)?;
+    if from >= all {
+        return Ok(());
+    }
+    tool(
+        "dd",
+        &[
+            "if=/dev/zero",
+            &format!("of={device}"),
+            "bs=4M",
+            &format!("seek={from}"),
+            &format!("count={}", all - from),
+            "iflag=count_bytes",
+            "oflag=seek_bytes",
+            "conv=notrunc,fsync",
+            "status=none",
+        ],
+        6 * 3600,
+    )
+    .map(|_| ())
+}
+
+/// Write zeros over the whole of a volume that was just made and that
+/// nothing has yet: active here for as long as that takes, and left
+/// inactive. The store's lock is not held meanwhile.
+pub async fn erase_new(cluster: &Cluster, store: &str, volume: &str) -> Result<()> {
+    let name = crate::stores::name_of(cluster, store).await;
+    claim(cluster, store, volume).await?;
+    let one = (store.to_string(), volume.to_string());
+    FILLING.lock().unwrap().insert(one.clone());
+    let done = match activate_here(store, volume, &name).await {
+        Ok(()) => {
+            let device = path_of(store, volume);
+            tokio::task::spawn_blocking(move || zero_from(&device, 0)).await.unwrap_or_else(|e| Err(e.to_string())).map_err(|why| anyhow!("the volume could not be erased: {why}"))
+        }
+        Err(e) => Err(e),
+    };
+    let left = {
+        let (store, volume) = (store.to_string(), volume.to_string());
+        tokio::task::spawn_blocking(move || deactivate(&store, &volume)).await.unwrap_or_else(|e| Err(e.to_string()))
+    };
+    STARTING.lock().unwrap().remove(&one);
+    FILLING.lock().unwrap().remove(&one);
+    // Left active, the round deactivates it and gives the claim back.
+    if left.is_ok() {
+        release(cluster, store, volume).await;
+    }
+    done
 }
 
 /// Make the disk a new machine starts from, on a store that is on a LUN:
@@ -558,7 +619,10 @@ fn fill(device: &str, source: &std::path::Path, hold: bool) -> std::result::Resu
     // Every block, holes too: what the volume held before is not zeros.
     let done = tool("dd", &[&format!("if={}", source.display()), &format!("of={device}"), "bs=4M", "conv=notrunc,fsync", "status=none"], 6 * 3600).map(|_| ());
     drop(held);
-    done
+    // And what the volume has past the end of the copy, which is what
+    // the LUN held there before.
+    let copied = std::fs::metadata(source).map(|m| m.len()).map_err(|e| format!("reading the size of {}: {e}", source.display()));
+    done.and_then(|()| copied).and_then(|copied| zero_from(device, copied))
 }
 
 /// Take away the volumes a machine starts from, whatever was made of
@@ -741,6 +805,23 @@ pub async fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zeros_go_from_a_place_to_the_end_and_leave_what_is_before() {
+        let path = std::env::temp_dir().join(format!("caiman-zero-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 3 * 1024 * 1024 + 123]).unwrap();
+        let device = path.to_str().unwrap();
+        zero_from(device, 1_000_001).unwrap();
+        let now = std::fs::read(&path).unwrap();
+        assert_eq!(now.len(), 3 * 1024 * 1024 + 123, "it is no larger and no smaller");
+        assert!(now[..1_000_001].iter().all(|b| *b == 7), "what was before stays");
+        assert!(now[1_000_001..].iter().all(|b| *b == 0), "the rest is zeros");
+        zero_from(device, 0).unwrap();
+        assert!(std::fs::read(&path).unwrap().iter().all(|b| *b == 0));
+        // Past the end there is nothing to do.
+        zero_from(device, 1 << 40).unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn a_volume_on_a_lun_is_told_by_its_path() {
