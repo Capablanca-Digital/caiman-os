@@ -81,6 +81,20 @@ pub async fn asked_through_a_member(request: axum::extract::Request, next: axum:
     }
 }
 
+/// Work a request starts and that must reach its end even if whoever
+/// asked stops waiting: on a task of its own, where what it notes still
+/// says who asked.
+pub fn spawn_for_who_asked<F>(work: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match asking() {
+        Some(who) => tokio::spawn(BY.scope(who, work)),
+        None => tokio::spawn(work),
+    }
+}
+
 /// Answer a request so that what is noted meanwhile says `who` asked. It
 /// holds for what the request does itself, not for work it leaves running
 /// after it has answered.

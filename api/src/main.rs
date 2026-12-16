@@ -203,7 +203,7 @@ async fn placement_h() -> axum::response::Response {
 async fn create_here(req: CreateVmRequest) -> axum::response::Response {
     // On a task of its own: a caller that gives up waiting must not leave a
     // machine half made, with a disk copied and an address claimed.
-    match tokio::spawn(create_to_the_end(req)).await {
+    match events::spawn_for_who_asked(create_to_the_end(req)).await {
         Ok(answer) => answer,
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("creating the machine: {e}")).into_response(),
     }
@@ -804,7 +804,7 @@ async fn suspend_here(id: &str) -> axum::response::Response {
     // machine out and its being noted as suspended, a caller that goes
     // away must not leave a machine that looks running and is stopped.
     let id = id.to_string();
-    match tokio::spawn(async move { suspend_to_the_end(&id).await }).await {
+    match events::spawn_for_who_asked(async move { suspend_to_the_end(&id).await }).await {
         Ok(answer) => answer,
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("suspending ended badly: {e}")).into_response(),
     }
@@ -976,7 +976,7 @@ async fn move_here(id: &str, to: &str, how: &registry::HowToMove) -> axum::respo
     // gave up), and a move left in the middle with nobody running it is
     // a machine noted as going somewhere that nobody is taking there.
     let (id, to, how) = (id.to_string(), to.to_string(), how.clone());
-    match tokio::spawn(async move { registry::move_away(&id, &to, &how).await }).await {
+    match events::spawn_for_who_asked(async move { registry::move_away(&id, &to, &how).await }).await {
         Ok(Ok(moved)) => ok(moved).into_response(),
         Ok(Err(e)) => refused(e),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the move ended badly: {e}")).into_response(),

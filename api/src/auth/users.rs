@@ -297,9 +297,13 @@ pub async fn end_administrator_sessions() -> Result<u64, Refused> {
 /// fails if it cannot be written.
 pub fn signed_in(user: User) {
     tokio::spawn(async move {
-        let mut now = user.clone();
+        // Over the user as it stands, and given up at once if someone
+        // changes it meanwhile: when someone last signed in matters less
+        // than what an administrator is doing to them.
+        let Some(before) = as_it_stands(&user.name).await else { return };
+        let mut now = before.clone();
         now.last_login = Some(Utc::now());
-        let _ = keep(&now, Some(&user)).await;
+        let _ = keep(&now, Some(&before)).await;
     });
 }
 
@@ -343,14 +347,45 @@ fn the_administrator() -> Value {
     json!({ "name": "admin", "role": ROLE_ADMIN, "active": true, "builtIn": true, "created": null, "lastLogin": null })
 }
 
-fn found(name: &str) -> Result<User, Refused> {
+/// The user as it stands now. What this node knows of the cluster's users
+/// is a moment old, and a user is written by more than administrators:
+/// every sign-in notes its time, on whichever node it was. So what is
+/// about to be changed is read from the record itself.
+async fn as_it_stands(name: &str) -> Option<User> {
+    match crate::cluster::current().await {
+        Some(cluster) => cluster.get(&format!("{PREFIX}{name}")).await.and_then(|value| serde_json::from_value(value).ok()),
+        None => find(name),
+    }
+}
+
+async fn found(name: &str) -> Result<User, Refused> {
     if is_admin_name(name) {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
             "admin is the administrator the node was set up with: it cannot be removed, disabled or given another role. Its password is changed with: caimanos auth passwd",
         ));
     }
-    find(name).ok_or_else(|| refuse(StatusCode::NOT_FOUND, &format!("there is no user {name}")))
+    as_it_stands(name).await.ok_or_else(|| refuse(StatusCode::NOT_FOUND, &format!("there is no user {name}")))
+}
+
+/// Change a user as it stands. A sign-in on another node may write its
+/// time between the reading and the writing; then it is read and changed
+/// again, a few times, before anyone is told to look again.
+async fn amend(name: &str, change: impl Fn(&mut User)) -> Result<(User, User), Refused> {
+    let mut tries = 0;
+    loop {
+        let before = found(name).await?;
+        let mut user = before.clone();
+        change(&mut user);
+        match keep(&user, Some(&before)).await {
+            Ok(()) => return Ok((before, user)),
+            Err((StatusCode::CONFLICT, _)) if tries < 4 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Err(refused) => return Err(refused),
+        }
+    }
 }
 
 fn not_oneself(me: &Claims, name: &str, doing: &str) -> Result<(), Refused> {
@@ -417,7 +452,7 @@ pub struct Change {
 
 /// `PUT /api/users/:name` -- another role, or disabled, or enabled again.
 pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, Json(change): Json<Change>) -> Result<Json<Value>, Refused> {
-    let before = found(&name)?;
+    let before = found(&name).await?;
     let mut user = before.clone();
     if let Some(role) = change.role {
         if !is_role(&role) {
@@ -432,9 +467,14 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
         return Ok(Json(shown(&user)));
     }
     not_oneself(&me, &name, "change the role of or disable")?;
-    // Whatever they have open ends here.
-    user.generation += 1;
-    keep(&user, Some(&before)).await?;
+    let (role, active) = (user.role.clone(), user.active);
+    let (before, user) = amend(&name, |user| {
+        user.role = role.clone();
+        user.active = active;
+        // Whatever they have open ends here.
+        user.generation += 1;
+    })
+    .await?;
     if user.role != before.role {
         events::note(Level::Info, None, format!("{} made the user {} {} (was {}).", me.sub, user.name, user.role, before.role));
     }
@@ -453,21 +493,23 @@ pub struct Given {
 /// `PUT /api/users/:name/password` -- an administrator gives a user a new
 /// password, without knowing the old one.
 pub async fn give_password(Extension(me): Extension<Claims>, Path(name): Path<String>, Json(given): Json<Given>) -> Result<Json<Value>, Refused> {
-    let before = found(&name)?;
+    found(&name).await?;
     if let Some(why) = wrong_with_password(&given.password) {
         return Err(refuse(StatusCode::BAD_REQUEST, why));
     }
-    let mut user = before.clone();
-    user.password = hashed(given.password).await?;
-    user.generation += 1;
-    keep(&user, Some(&before)).await?;
+    let hash = hashed(given.password).await?;
+    let (_, user) = amend(&name, |user| {
+        user.password = hash.clone();
+        user.generation += 1;
+    })
+    .await?;
     events::note(Level::Info, None, format!("{} gave the user {} a new password.", me.sub, user.name));
     Ok(Json(json!({ "changed": true, "name": user.name })))
 }
 
 /// `DELETE /api/users/:name`
 pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) -> Result<Json<Value>, Refused> {
-    let user = found(&name)?;
+    let user = found(&name).await?;
     not_oneself(&me, &name, "remove")?;
     forget(&user.name).await?;
     events::note(Level::Info, None, format!("{} removed the user {}.", me.sub, user.name));
@@ -500,16 +542,18 @@ pub async fn change_mine(Extension(me): Extension<Claims>, Json(mine): Json<Mine
         answer["changed"] = json!(true);
         return Ok(Json(answer));
     }
-    let before = find(&me.sub).ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "Missing or invalid token"))?;
+    let before = as_it_stands(&me.sub).await.ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "Missing or invalid token"))?;
     if !password_is_of(Some(before.clone()), mine.current).await {
         wrong_password(&me.sub);
         return Err(refuse(StatusCode::FORBIDDEN, "the current password is not that one"));
     }
     right_password(&me.sub);
-    let mut user = before.clone();
-    user.password = hashed(mine.password).await?;
-    user.generation += 1;
-    keep(&user, Some(&before)).await?;
+    let hash = hashed(mine.password).await?;
+    let (_, user) = amend(&me.sub, |user| {
+        user.password = hash.clone();
+        user.generation += 1;
+    })
+    .await?;
     events::note(Level::Info, None, format!("{} changed their own password.", user.name));
     let Json(session) = super::make_token(&user.name, &user.role, "user", user.generation)?;
     Ok(Json(json!({ "changed": true, "token": session.token, "expires": session.expires })))
