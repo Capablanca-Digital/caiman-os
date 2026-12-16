@@ -18,6 +18,8 @@ What follows is on `main` and in no ISO yet.
   refused with "no node has room for this machine", which was not the
   reason. It now says that no node has the store ready, and that a
   store just added takes up to half a minute to be ready everywhere.
+- The answer to making a machine says the node it was made on (`node`).
+  `caimanos vm create` printed "node -".
 - When a machine's process ends, the note of it is written only if the
   machine is still there. It used to make the machine's directory
   again if the machine had been deleted in that instant, which is one
