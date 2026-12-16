@@ -826,7 +826,9 @@ async fn spawn_reserved(
             // that was switched off.
             st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
             st.pid         = None;
-            let _ = st.save();
+            // Not `save`: a machine deleted while this was read must not
+            // come back as a directory with only its state in it.
+            let _ = st.update();
         }
         crate::monitor::saw_end(&reap_id, ended_well);
         crate::registry::exited(&reap_id, ended_well).await;
@@ -1048,7 +1050,9 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             // that was switched off.
             st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
             st.pid         = None;
-            let _ = st.save();
+            // Not `save`: a machine deleted while this was read must not
+            // come back as a directory with only its state in it.
+            let _ = st.update();
         }
         crate::monitor::saw_end(&reap_id, ended_well);
         crate::registry::exited(&reap_id, ended_well).await;

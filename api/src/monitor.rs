@@ -251,7 +251,7 @@ async fn look() {
                         "Its monitor ended badly {} times in a row and it was left stopped. The last thing it said: {said}",
                         WAITS.len() + 1
                     ));
-                    let _ = state.save();
+                    let _ = state.update();
                 }
             }
         }

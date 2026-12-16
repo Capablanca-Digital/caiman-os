@@ -637,11 +637,13 @@ pub async fn pass_create_on(node: Option<&str>, request: Value) -> Result<Option
     let Some(cluster) = crate::cluster::current().await else {
         return Err(Refusal::Invalid("this node is in no cluster, so a machine cannot be placed on another one".into()).into());
     };
-    let members: Vec<(u64, String)> = cluster.status().members.into_iter().map(|m| (m.id, m.addr)).collect();
-    match member_named(name, cluster.id(), &members)? {
-        None => Ok(None),
-        Some(addr) => Ok(Some(relay(&addr, reqwest::Method::POST, "/cluster/vms", Some(request)).await)),
+    // By the name people call the node, too, as everything else that
+    // names a node takes it.
+    let (id, addr) = member_called(&cluster, name).await?;
+    if id == cluster.id() {
+        return Ok(None);
     }
+    Ok(Some(relay(&addr, reqwest::Method::POST, "/cluster/vms", Some(request)).await))
 }
 
 /// The member a person means by `name`: the name it gave itself, its
@@ -865,6 +867,16 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
             let carry = crate::networks::carriers(&cluster, &network).await;
             able.retain(|id| carry.contains(id));
         }
+    }
+    if able.is_empty() {
+        // Room is not what is missing: no node was looked at for room.
+        let named = crate::stores::name_of(&cluster, &store).await;
+        return Err(Refusal::NotNow(format!(
+            "no node can make this machine now: none is in service with the store {named} ready{}{}. A store just added takes up to half a minute to be ready on every node (see: caimanos store list)",
+            if store == crate::stores::DEFAULT { "" } else { " and with the store shared, where its image is read from" },
+            if req.network.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && n != "default") { ", and carries its network" } else { "" },
+        ))
+        .into());
     }
     let all = stored(&cluster).await;
     let (capacity, load) = picture(&cluster, &all).await;
