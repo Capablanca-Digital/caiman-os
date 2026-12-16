@@ -559,7 +559,8 @@ pub(crate) async fn relay(addr: &str, method: reqwest::Method, path: &str, body:
         .header(SECRET_HEADER, crate::cluster::secret())
         // Stopping a machine waits for its guest; creating one copies a disk,
         // across the network if it goes to the shared store.
-        .timeout(Duration::from_secs(600));
+        // Making one on a LUN writes its whole disk, which takes longer.
+        .timeout(Duration::from_secs(if path == "/cluster/vms" { 6 * 3600 } else { 600 }));
     if let Some(body) = body {
         request = request.json(&body);
     }

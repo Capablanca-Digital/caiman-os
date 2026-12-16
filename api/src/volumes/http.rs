@@ -163,7 +163,17 @@ pub async fn create(Json(req): Json<CreateRequest>) -> Response {
             }
         },
     }
-    create_here(&book, req, kind).await
+    to_the_end(book, req, kind).await
+}
+
+/// Make the volume whether or not whoever asked is still there for the
+/// answer: zeroing a volume on a LUN takes long, and one left halfway
+/// would be a logical volume nobody knows of.
+async fn to_the_end(book: Book, req: CreateRequest, kind: Kind) -> Response {
+    match tokio::spawn(async move { create_here(&book, req, kind).await }).await {
+        Ok(answer) => answer,
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("making the volume: {e}") }))).into_response(),
+    }
 }
 
 /// `POST /cluster/volumes`: make one here, for the member that was asked.
@@ -175,7 +185,7 @@ pub async fn create_for_peers(headers: HeaderMap, Json(req): Json<CreateRequest>
         Ok(kind) => kind,
         Err(e) => return invalid(e.to_string()),
     };
-    create_here(&Book::here().await, req, kind).await
+    to_the_end(Book::here().await, req, kind).await
 }
 
 async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Response {

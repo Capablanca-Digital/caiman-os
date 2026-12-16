@@ -212,7 +212,8 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
             if no_erase {
                 body["erase"] = json!(false);
             }
-            let made = run.api.post("/api/volumes", Some(body)).await?;
+            // A volume on a LUN is zeroed whole before the answer comes.
+            let made = run.api.post_long("/api/volumes", Some(body)).await?;
             run.out.say(format!("Made the volume {}.", called(&made)));
             run.out.one(&for_people(&made), ONE);
         }
