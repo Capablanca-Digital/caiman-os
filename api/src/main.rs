@@ -220,6 +220,11 @@ async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
             // Which store its disk went to, by the name people gave it, as
             // the list of machines says it: `storage` only says "shared".
             let mut made = serde_json::to_value(&s).unwrap_or(json!({}));
+            // And where it was made, under the name the list of machines
+            // uses for it.
+            if made["node"].is_null() {
+                made["node"] = json!(hostname);
+            }
             if let (Some(store), Some(cluster)) = (stores::of_machine(s.disk_path.as_deref()), cluster::current().await) {
                 made["storeName"] = json!(stores::name_of(&cluster, &store).await);
                 made["store"] = json!(store);
