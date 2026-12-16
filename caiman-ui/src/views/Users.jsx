@@ -1,0 +1,338 @@
+import { useEffect, useState } from 'react'
+import { useApp } from '../store.jsx'
+import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
+import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
+
+// Who may sign in to the cluster, and what each may do. Users are the
+// cluster's: one added here signs in on every node. `admin`, the
+// administrator the node was set up with, is always there.
+
+const ROLES = ['viewer', 'operator', 'admin']
+const MAY = {
+  viewer: 'Looks at machines, nodes, stores, networks and events. Changes nothing, and does not see consoles.',
+  operator: 'Runs the machines: makes, starts, stops, moves, changes and deletes them, their disks and volumes, uses their consoles, and imports.',
+  admin: 'Everything: besides running machines, the nodes, stores and SAN, networks, DRS, the cluster and its users.',
+}
+const NAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
+const whyNotName = (name) =>
+  !name ? '' : ['admin', 'root', 'guest'].includes(name) ? 'That name is the system’s.'
+    : !NAME.test(name) ? '2 to 32 lower-case letters, digits, dots, hyphens and underscores, starting with a letter or a digit.' : ''
+const when = (at) => at ? new Date(at).toLocaleString() : 'Never'
+
+function Veil({ busy, onClose, children }) {
+  return <div className="st-veil" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>{children}</div>
+}
+
+// Two fields for a new password, and what is wrong with them so far.
+function NewPassword({ value, again, onChange, label = 'Password, 12 characters or more' }) {
+  const short = value.length > 0 && [...value].length < 12
+  const differ = again.length > 0 && again !== value
+  return (
+    <>
+      <label>{label}
+        <input type="password" required value={value} onChange={e => onChange({ value: e.target.value, again })} autoComplete="new-password" />
+      </label>
+      <label>The same again
+        <input type="password" required value={again} onChange={e => onChange({ value, again: e.target.value })} autoComplete="new-password" />
+      </label>
+      {(short || differ) && <small role="status">{short ? 'Too short: 12 characters or more.' : 'The two are not the same.'}</small>}
+    </>
+  )
+}
+const passwordOk = (p) => [...p.value].length >= 12 && p.again === p.value
+
+function RolePicker({ value, onChange, disabled }) {
+  return (
+    <div className="st-field"><span>Role</span>
+      <div className="st-seg" role="radiogroup" aria-label="Role">
+        {ROLES.map(r => (
+          <button type="button" key={r} role="radio" aria-checked={value === r} className={value === r ? 'on' : ''} disabled={disabled} onClick={() => onChange(r)}>{ROLE_WORD[r]}</button>
+        ))}
+      </div>
+      <small>{MAY[value]}</small>
+    </div>
+  )
+}
+
+function AddUser({ onDone, onClose }) {
+  const [name, setName] = useState('')
+  const [role, setRole] = useState('viewer')
+  const [password, setPassword] = useState({ value: '', again: '' })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const wrong = whyNotName(name)
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      await call('POST', '/api/users', { name, role, password: password.value })
+      onDone(`Added the user ${name} as ${ROLE_WORD[role].toLowerCase()}`)
+    } catch (err) { setError(err.message); setBusy(false) }
+  }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="us-add">
+        <h2 id="us-add">Add a user</h2>
+        <label>Name
+          <input autoFocus required value={name} onChange={e => setName(e.target.value.trim())} autoComplete="off" spellCheck={false} />
+          {wrong && <small role="status">{wrong}</small>}
+        </label>
+        <RolePicker value={role} onChange={setRole} disabled={busy} />
+        <NewPassword {...password} onChange={setPassword} />
+        <p>Tell them the password yourself. They can change it once they are in, under Users and roles.</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="st-btn primary" disabled={busy || !name || !!wrong || !passwordOk(password)}>{busy ? 'Adding' : 'Add the user'}</button>
+        </div>
+      </form>
+    </Veil>
+  )
+}
+
+function ChangeRole({ user, onDone, onClose }) {
+  const [role, setRole] = useState(user.role)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const go = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      await call('PUT', `/api/users/${encodeURIComponent(user.name)}`, { role })
+      onDone(`${user.name} is now ${ROLE_WORD[role].toLowerCase()}`)
+    } catch (err) { setError(err.message); setBusy(false) }
+  }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" onSubmit={go} role="dialog" aria-modal="true" aria-labelledby="us-role">
+        <h2 id="us-role">Role of {user.name}</h2>
+        <RolePicker value={role} onChange={setRole} disabled={busy} />
+        <p>Whatever {user.name} has open ends, on every node. They sign in again with the same password.</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="st-btn primary" disabled={busy || role === user.role}>{busy ? 'Saving' : 'Change the role'}</button>
+        </div>
+      </form>
+    </Veil>
+  )
+}
+
+function GivePassword({ user, onDone, onClose }) {
+  const [password, setPassword] = useState({ value: '', again: '' })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const go = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      await call('PUT', `/api/users/${encodeURIComponent(user.name)}/password`, { password: password.value })
+      onDone(`${user.name} has a new password`)
+    } catch (err) { setError(err.message); setBusy(false) }
+  }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" onSubmit={go} role="dialog" aria-modal="true" aria-labelledby="us-pw">
+        <h2 id="us-pw">New password for {user.name}</h2>
+        <p>For when they have forgotten theirs. Whatever {user.name} has open ends, and the old password stops working.</p>
+        <NewPassword {...password} onChange={setPassword} label="New password, 12 characters or more" />
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="st-btn primary" disabled={busy || !passwordOk(password)}>{busy ? 'Saving' : 'Set the password'}</button>
+        </div>
+      </form>
+    </Veil>
+  )
+}
+
+// Disabling and removing: asked once more, since both throw someone out.
+function Confirm({ user, what, onDone, onClose }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const removing = what === 'remove'
+  const go = async () => {
+    setBusy(true); setError('')
+    try {
+      if (removing) await call('DELETE', `/api/users/${encodeURIComponent(user.name)}`)
+      else await call('PUT', `/api/users/${encodeURIComponent(user.name)}`, { active: false })
+      onDone(removing ? `Removed the user ${user.name}` : `${user.name} is disabled`)
+    } catch (err) { setError(err.message); setBusy(false) }
+  }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <div className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="us-sure">
+        <h2 id="us-sure">{removing ? `Remove the user ${user.name}?` : `Disable ${user.name}?`}</h2>
+        <p>{removing
+          ? 'They can no longer sign in, and whatever they have open ends on every node. What they made stays as it is.'
+          : 'They cannot sign in until enabled again, and whatever they have open ends on every node. Their password and role are kept.'}</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="button" className="st-btn danger solid" onClick={go} disabled={busy}>{busy ? 'Doing it' : removing ? 'Remove' : 'Disable'}</button>
+        </div>
+      </div>
+    </Veil>
+  )
+}
+
+function ChangeMine({ name, onDone, onClose }) {
+  const [current, setCurrent] = useState('')
+  const [password, setPassword] = useState({ value: '', again: '' })
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const go = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      const said = await call('PUT', '/api/auth/password', { current, password: password.value })
+      // The session this was asked with is over; the node gave another.
+      keepSession(said?.token)
+      onDone('Your password is changed. Whatever else you had open is over')
+    } catch (err) { setError(err.message); setBusy(false) }
+  }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" onSubmit={go} role="dialog" aria-modal="true" aria-labelledby="us-mine">
+        <h2 id="us-mine">Change the password of {name}</h2>
+        <label>The password you have now
+          <input autoFocus type="password" required value={current} onChange={e => setCurrent(e.target.value)} autoComplete="current-password" />
+        </label>
+        <NewPassword {...password} onChange={setPassword} label="New password, 12 characters or more" />
+        <p>You stay signed in here. Any other place where you were signed in has to sign in again.</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="st-btn primary" disabled={busy || !current || !passwordOk(password)}>{busy ? 'Saving' : 'Change the password'}</button>
+        </div>
+      </form>
+    </Veil>
+  )
+}
+
+export default function Users() {
+  const { showToast, isLive } = useApp()
+  const cluster = getActiveCluster()
+  const me = decodeTokenInfo(cluster?.token || '') || {}
+  const admin = isAdministrator(cluster)
+  const [users, setUsers] = useState(null)   // null until the node answers
+  const [failed, setFailed] = useState(null)
+  const [asking, setAsking] = useState(null) // 'add', 'mine' or { what, user }
+  const [busy, setBusy] = useState('')
+
+  const load = () => {
+    if (!admin) return
+    return call('GET', '/api/users')
+      .then(d => { setUsers(d?.users || []); setFailed(null) })
+      .catch(e => setFailed({ status: e.status, message: e.message }))
+  }
+  useEffect(() => {
+    load()
+    const timer = setInterval(load, 5000)
+    return () => clearInterval(timer)
+  }, [admin, cluster?.token])
+  const done = (said) => { setAsking(null); showToast(said); load() }
+  const enable = async (user) => {
+    setBusy(user.name)
+    try { await call('PUT', `/api/users/${encodeURIComponent(user.name)}`, { active: true }); showToast(`${user.name} can sign in again`) }
+    catch (err) { showToast(err.message) }
+    setBusy(''); load()
+  }
+  const myRole = ROLES.includes(me.role) ? me.role : 'viewer'
+  const people = (users || []).filter(u => !u.builtIn).length
+
+  return (
+    <div className="st us">
+      <style>{STORAGE_CSS}{CSS}</style>
+      <header className="st-head">
+        <div>
+          <h1>Users and roles</h1>
+          <p>{!admin ? 'Your account on this cluster.' : users === null ? 'Asking the node.' : `${people} ${people === 1 ? 'user' : 'users'}, and the administrator the cluster was set up with.`}</p>
+        </div>
+        {admin && users && <button className="st-btn primary" onClick={() => setAsking('add')}>Add a user</button>}
+      </header>
+
+      <section className="us-me" aria-label="Your account">
+        <div>
+          <h2>{me.name || 'Signed in'}<span className={'us-role ' + myRole}>{ROLE_WORD[myRole]}</span></h2>
+          <p>{MAY[myRole]}</p>
+          {me.expiresAt && <p className="st-dim">This session lasts until {me.expiresAt.toLocaleString()}.</p>}
+        </div>
+        {isLive && <button className="st-btn" onClick={() => setAsking('mine')}>Change my password</button>}
+      </section>
+
+      {admin && failed && (failed.status === 404
+        ? <p className="st-warn" role="status">This node does not know about users: its software is older than them, or it runs in demonstration mode.</p>
+        : <p className="st-warn" role="alert">The node did not answer about its users: {failed.message}</p>)}
+
+      {admin && users && (
+        <div className="st-panel">
+          <table>
+            <thead><tr><th>Name</th><th>Role</th><th>State</th><th>Last signed in</th><th>Added</th><th><span className="st-sr">Actions</span></th></tr></thead>
+            <tbody>
+              {users.map(u => {
+                const mine = u.name === me.name
+                return (
+                  <tr key={u.name} className={u.active ? '' : 'us-off'}>
+                    <th scope="row">{u.name}{mine && <small>You</small>}{u.builtIn && <small>The administrator the cluster was set up with</small>}</th>
+                    <td><span className={'us-role ' + u.role}>{ROLE_WORD[u.role] || u.role}</span></td>
+                    <td><span className={'st-dot ' + (u.active ? 'ok' : 'none')} aria-hidden="true" />{u.active ? 'Active' : 'Disabled'}</td>
+                    <td>{u.builtIn ? '—' : when(u.lastLogin)}</td>
+                    <td>{u.builtIn ? '—' : when(u.created)}</td>
+                    <td className="st-acts">
+                      {u.builtIn ? <small>Cannot be removed, disabled or given another role</small>
+                        : mine ? <small>Another administrator changes your role or removes you</small>
+                        : (
+                          <>
+                            <button className="st-btn" onClick={() => setAsking({ what: 'role', user: u })}>Role</button>
+                            <button className="st-btn" onClick={() => setAsking({ what: 'password', user: u })}>New password</button>
+                            {u.active
+                              ? <button className="st-btn" onClick={() => setAsking({ what: 'disable', user: u })}>Disable</button>
+                              : <button className="st-btn" disabled={busy === u.name} onClick={() => enable(u)}>Enable</button>}
+                            <button className="st-btn danger" onClick={() => setAsking({ what: 'remove', user: u })}>Remove</button>
+                          </>
+                        )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <h2 className="st-h">What each role may do</h2>
+      <dl className="us-roles">
+        {ROLES.map(r => <div key={r}><dt><span className={'us-role ' + r}>{ROLE_WORD[r]}</span></dt><dd>{MAY[r]}</dd></div>)}
+      </dl>
+      <p className="st-foot">
+        Users are the cluster’s: one added on any node signs in on every node. Nobody signs in without an account.
+        Five wrong passwords in a row make a name wait half a minute. Not here yet: groups, projects, keys for programs, and signing in through another system.
+      </p>
+
+      {asking === 'add' && <AddUser onDone={done} onClose={() => setAsking(null)} />}
+      {asking === 'mine' && <ChangeMine name={me.name} onDone={done} onClose={() => setAsking(null)} />}
+      {asking?.what === 'role' && <ChangeRole user={asking.user} onDone={done} onClose={() => setAsking(null)} />}
+      {asking?.what === 'password' && <GivePassword user={asking.user} onDone={done} onClose={() => setAsking(null)} />}
+      {(asking?.what === 'disable' || asking?.what === 'remove') && <Confirm user={asking.user} what={asking.what} onDone={done} onClose={() => setAsking(null)} />}
+    </div>
+  )
+}
+
+const CSS = `
+.us-me { display: flex; align-items: center; gap: 16px; background: linear-gradient(180deg, var(--tint) 0%, var(--panel) 85%); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+.us-me > div { margin-right: auto; display: grid; gap: 4px; min-width: 0; }
+.us-me h2 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+.us-me p { color: var(--dim); max-width: 86ch; }
+.us-role { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  color: var(--dim); background: color-mix(in srgb, currentColor 13%, transparent); }
+.us-role.admin { color: var(--green); }
+.us-role.operator { color: var(--amber); }
+.us tr.us-off th, .us tr.us-off td { color: var(--faint); }
+.us .st-h { margin-top: 24px !important; }
+.us-roles { margin: 0; display: grid; gap: 8px; max-width: 96ch; }
+.us-roles div { display: grid; grid-template-columns: 9.5em 1fr; gap: 10px; align-items: baseline; }
+.us-roles dt, .us-roles dd { margin: 0; }
+.us-roles dd { color: var(--dim); }
+@media (max-width: 760px) { .us-me { flex-direction: column; align-items: flex-start; } .us-roles div { grid-template-columns: 1fr; gap: 2px; } }
+`

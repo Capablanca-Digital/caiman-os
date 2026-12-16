@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -291,13 +291,16 @@ function AdminPassword({ clustered }) {
     const { said, error } = await change('PUT', '/api/auth/admin-password', { password: first })
     setBusy(false)
     if (error) return showToast(error)
+    // The sessions opened with the old one are over, this one too: the
+    // node gives another to go on with.
+    keepSession(said.token)
     close()
     showToast(`The administrator password was changed. It holds ${said.holds || 'from now on'}`)
   }
   return (
     <section className="nd-how">
       <h2>Administrator password</h2>
-      <p>{clustered ? 'One for the whole cluster: it opens the console on every node.' : 'It opens the console of this node.'} Sessions that are open stay open.</p>
+      <p>{clustered ? 'One for the whole cluster: it opens the console on every node.' : 'It opens the console of this node.'} Whatever else the administrator has open ends; this session goes on. Users have their own passwords, in Users and roles.</p>
       {!open ? (
         <div className="nd-row"><button type="button" className="nd-move" onClick={() => setOpen(true)}>Change it</button></div>
       ) : (

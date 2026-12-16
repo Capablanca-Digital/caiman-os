@@ -1,14 +1,15 @@
 import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
+// Machines are run by operators and administrators: here `admin` means
+// either of them.
 function isAdmin() {
-  const cluster = getActiveCluster()
-  return decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  return mayOperate()
 }
 
 async function apiCall(method, path, body) {

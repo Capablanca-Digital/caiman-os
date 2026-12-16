@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, normalizeVm } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import Stores, { PROTOCOL } from './Stores.jsx'
 import San from './San.jsx'
 
@@ -216,6 +216,8 @@ export default function Storage() {
   const [tab, setTab] = useState('volumes')
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  // Volumes are the operator's too; stores and the SAN are the administrator's.
+  const operate = mayOperate(cluster)
 
   const load = async () => {
     try {
@@ -253,7 +255,7 @@ export default function Storage() {
           <h1>Storage</h1>
           <p>{tab === 'volumes' ? summary : tab === 'stores' ? 'Where disks are kept that every node reaches.' : 'What the nodes see by iSCSI and Fibre Channel.'}</p>
         </div>
-        {admin && volumes && tab === 'volumes' && <button className="st-btn primary" onClick={() => setAsking('create')}>New volume</button>}
+        {operate && volumes && tab === 'volumes' && <button className="st-btn primary" onClick={() => setAsking('create')}>New volume</button>}
       </header>
 
       <div className="st-tabs" role="tablist" aria-label="Storage">
@@ -288,7 +290,7 @@ export default function Storage() {
       {volumes && volumes.length > 0 && (
         <div className="st-panel">
           <table>
-            <thead><tr><th>Name</th><th>Kept on</th><th>Size</th><th>Node</th><th>Attached to</th><th>When its machine is deleted</th>{admin && <th><span className="st-sr">Actions</span></th>}</tr></thead>
+            <thead><tr><th>Name</th><th>Kept on</th><th>Size</th><th>Node</th><th>Attached to</th><th>When its machine is deleted</th>{operate && <th><span className="st-sr">Actions</span></th>}</tr></thead>
             <tbody>
               {volumes.map(v => {
                 const machine = vms.find(m => m.id === v.attachedTo)
@@ -301,7 +303,7 @@ export default function Storage() {
                     <td>{v.nodeName || (v.backend === 'shared' || v.backend === 'lun' ? 'any' : '—')}</td>
                     <td>{v.attachedTo ? (v.attachedName || v.attachedTo) : <span className="st-dim">none</span>}</td>
                     <td>{v.withMachine ? 'Deleted with it' : 'Kept'}</td>
-                    {admin && (
+                    {operate && (
                       <td className="st-acts">
                         {v.attachedTo
                           ? <button className="st-btn" disabled={!!held} title={held || undefined} onClick={() => setAsking({ what: 'detach', volume: v })}>Detach</button>
@@ -424,3 +426,5 @@ const CSS = `
 .st-check { display: flex !important; align-items: flex-start; gap: 8px !important; font-weight: 500; }
 @media (max-width: 760px) { .st { padding: 16px; } .st-two { grid-template-columns: 1fr; } }
 `
+
+export { CSS as STORAGE_CSS }
