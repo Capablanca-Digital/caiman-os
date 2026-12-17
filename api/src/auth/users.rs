@@ -53,6 +53,16 @@ pub struct User {
     pub created: DateTime<Utc>,
     #[serde(default)]
     pub last_login: Option<DateTime<Utc>>,
+    /// The source they came in through: see [`super::sources`]. None for
+    /// the users kept here, password and all. Not written when there is
+    /// none, so that a user from before there were sources reads back as
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Why their source no longer lets them in, when it does not. Gone the
+    /// next time they sign in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
 }
 
 /// What a node that is in no cluster keeps in its file.
@@ -63,6 +73,8 @@ pub struct OnThisNode {
     pub admin_generation: u64,
     #[serde(default)]
     pub users: Vec<User>,
+    #[serde(default)]
+    pub sources: Vec<super::sources::Source>,
 }
 
 fn file() -> String {
@@ -79,6 +91,14 @@ fn write_file(all: &OnThisNode) -> std::io::Result<()> {
     let tmp = format!("{path}.new");
     super::write_private(&tmp, &text)?;
     std::fs::rename(tmp, path)
+}
+
+/// Change what the file holds. For a node that is in no cluster.
+pub(super) fn change_file(change: impl FnOnce(&mut OnThisNode)) -> std::io::Result<()> {
+    let _one_at_a_time = file_lock().lock().unwrap();
+    let mut all = read_file();
+    change(&mut all);
+    write_file(&all)
 }
 
 /// What reads the file to write it again does so alone.
@@ -117,6 +137,12 @@ pub fn wrong_with_name(name: &str) -> Option<&'static str> {
     if is_admin_name(name) || name == "guest" {
         return Some("that name is taken by the system: admin, root and guest cannot be users");
     }
+    wrong_with_plain_name(name)
+}
+
+/// The same, for a name that is not being taken from the system's: what a
+/// name is made of.
+pub fn wrong_with_plain_name(name: &str) -> Option<&'static str> {
     if !(2..=32).contains(&name.chars().count()) {
         return Some("a user name has from 2 to 32 characters");
     }
@@ -203,6 +229,10 @@ pub fn right_password(name: &str) {
 
 fn known() -> HashMap<String, User> {
     super::of_the_cluster().read().unwrap().users.clone()
+}
+
+pub(super) fn all() -> Vec<User> {
+    known().into_values().collect()
 }
 
 pub fn find(name: &str) -> Option<User> {
@@ -340,11 +370,13 @@ fn shown(user: &User) -> Value {
         "builtIn": false,
         "created": user.created,
         "lastLogin": user.last_login,
+        "source": user.source,
+        "left": user.left,
     })
 }
 
 fn the_administrator() -> Value {
-    json!({ "name": "admin", "role": ROLE_ADMIN, "active": true, "builtIn": true, "created": null, "lastLogin": null })
+    json!({ "name": "admin", "role": ROLE_ADMIN, "active": true, "builtIn": true, "created": null, "lastLogin": null, "source": null, "left": null })
 }
 
 /// The user as it stands now. What this node knows of the cluster's users
@@ -388,6 +420,114 @@ async fn amend(name: &str, change: impl Fn(&mut User)) -> Result<(User, User), R
     }
 }
 
+// ---- who came in through a source ------------------------------------------------------
+
+/// Someone a source vouched for, with the role its table gives them, comes
+/// in: as the user they already are here, or as a new one.
+pub(super) async fn came_through(name: &str, source: &str, role: &str) -> Result<User, Refused> {
+    let mut tries = 0;
+    loop {
+        let before = as_it_stands(name).await;
+        let user = match &before {
+            None => User {
+                name: name.into(),
+                role: role.into(),
+                // Nothing verifies against no hash: only the source lets them in.
+                password: String::new(),
+                active: true,
+                generation: 0,
+                created: Utc::now(),
+                last_login: None,
+                source: Some(source.into()),
+                left: None,
+            },
+            // A user made here meanwhile, or someone of another source.
+            Some(other) if other.source.as_deref() != Some(source) => return Err(refuse(StatusCode::UNAUTHORIZED, "Invalid credentials")),
+            Some(off) if !off.active => return Err(refuse(StatusCode::FORBIDDEN, "This user is disabled: an administrator can enable it again")),
+            Some(same) if same.role == role && same.left.is_none() => return Ok(same.clone()),
+            Some(known) => {
+                let mut user = known.clone();
+                if user.role != role {
+                    // What they had open under the old role ends.
+                    user.generation += 1;
+                    user.role = role.into();
+                }
+                user.left = None;
+                user
+            }
+        };
+        match keep(&user, before.as_ref()).await {
+            Ok(()) => {
+                match &before {
+                    None => events::note(Level::Info, None, format!("{name} signed in for the first time, through the source {source}: a user was made for them, as {role}.")),
+                    Some(b) if b.role != role => events::note(Level::Info, None, format!("{name} is {role} now (was {}): the source {source} says so.", b.role)),
+                    _ => {}
+                }
+                return Ok(user);
+            }
+            Err((StatusCode::CONFLICT, _)) if tries < 4 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Err(refused) => return Err(refused),
+        }
+    }
+}
+
+/// Their source says they have another role. True if it was noted.
+pub(super) async fn has_another_role(name: &str, role: &str) -> bool {
+    let done = amend(name, |user| {
+        if user.role != role {
+            user.role = role.into();
+            user.generation += 1;
+        }
+    })
+    .await;
+    match done {
+        Ok((before, user)) if before.role != user.role => {
+            let of = user.source.unwrap_or_default();
+            events::note(Level::Info, None, format!("{name} is {role} now (was {}): the source {of} says so. Their open sessions are over.", before.role));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Their source no longer lets them in: what they have open ends. True if
+/// it was noted.
+pub(super) async fn left(name: &str, why: &str) -> bool {
+    let done = amend(name, |user| {
+        if user.left.is_none() {
+            user.left = Some(why.into());
+            user.generation += 1;
+        }
+    })
+    .await;
+    match done {
+        Ok((before, user)) if before.left.is_none() => {
+            let of = user.source.unwrap_or_default();
+            events::note(Level::Warn, None, format!("The sessions of {name} are over: {why} (source {of})."));
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(super) async fn forget_one(name: &str) -> Result<(), Refused> {
+    forget(name).await
+}
+
+/// Why something that is done to a password cannot be done to `user`.
+fn password_is_elsewhere(user: &User) -> Result<(), Refused> {
+    match &user.source {
+        Some(source) => Err(refuse(
+            StatusCode::BAD_REQUEST,
+            &format!("{} signs in through the source {source}: the password is kept there, and is changed there", user.name),
+        )),
+        None => Ok(()),
+    }
+}
+
 fn not_oneself(me: &Claims, name: &str, doing: &str) -> Result<(), Refused> {
     if me.sub == name {
         return Err(refuse(StatusCode::BAD_REQUEST, &format!("nobody can {doing} themselves: another administrator has to")));
@@ -397,7 +537,7 @@ fn not_oneself(me: &Claims, name: &str, doing: &str) -> Result<(), Refused> {
 
 /// `GET /api/auth/me` -- who the token says is asking.
 pub async fn me(Extension(me): Extension<Claims>) -> Json<Value> {
-    Json(json!({ "username": me.sub, "role": me.role, "builtIn": is_admin_name(&me.sub), "expires": me.exp }))
+    Json(json!({ "username": me.sub, "role": me.role, "builtIn": is_admin_name(&me.sub), "expires": me.exp, "source": find(&me.sub).and_then(|u| u.source) }))
 }
 
 /// `GET /api/users`
@@ -430,6 +570,9 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<NewUser>) 
     if find(&new.name).is_some() {
         return Err(refuse(StatusCode::CONFLICT, "there is already a user with that name"));
     }
+    if super::sources::is_one(&new.name) {
+        return Err(refuse(StatusCode::CONFLICT, "there is a source with that name: a user needs one of its own"));
+    }
     let user = User {
         name: new.name,
         role: new.role,
@@ -438,6 +581,8 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<NewUser>) 
         generation: 0,
         created: Utc::now(),
         last_login: None,
+        source: None,
+        left: None,
     };
     keep(&user, None).await?;
     events::note(Level::Info, None, format!("{} added the user {} as {}.", me.sub, user.name, user.role));
@@ -457,6 +602,12 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
     if let Some(role) = change.role {
         if !is_role(&role) {
             return Err(refuse(StatusCode::BAD_REQUEST, "the role is one of: admin, operator, viewer"));
+        }
+        if let Some(source) = before.source.as_ref().filter(|_| role != before.role) {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                &format!("{name} signs in through the source {source}, and the role comes from the groups they are in there: change the group, or the role the source gives to it"),
+            ));
         }
         user.role = role;
     }
@@ -493,7 +644,7 @@ pub struct Given {
 /// `PUT /api/users/:name/password` -- an administrator gives a user a new
 /// password, without knowing the old one.
 pub async fn give_password(Extension(me): Extension<Claims>, Path(name): Path<String>, Json(given): Json<Given>) -> Result<Json<Value>, Refused> {
-    found(&name).await?;
+    password_is_elsewhere(&found(&name).await?)?;
     if let Some(why) = wrong_with_password(&given.password) {
         return Err(refuse(StatusCode::BAD_REQUEST, why));
     }
@@ -543,6 +694,7 @@ pub async fn change_mine(Extension(me): Extension<Claims>, Json(mine): Json<Mine
         return Ok(Json(answer));
     }
     let before = as_it_stands(&me.sub).await.ok_or_else(|| refuse(StatusCode::UNAUTHORIZED, "Missing or invalid token"))?;
+    password_is_elsewhere(&before)?;
     if !password_is_of(Some(before.clone()), mine.current).await {
         wrong_password(&me.sub);
         return Err(refuse(StatusCode::FORBIDDEN, "the current password is not that one"));
@@ -564,7 +716,7 @@ mod tests {
     use super::*;
 
     fn user(name: &str, role: &str) -> User {
-        User { name: name.into(), role: role.into(), password: String::new(), active: true, generation: 3, created: Utc::now(), last_login: None }
+        User { name: name.into(), role: role.into(), password: String::new(), active: true, generation: 3, created: Utc::now(), last_login: None, source: None, left: None }
     }
 
     fn session(sub: &str, role: &str, gen: u64) -> Claims {
@@ -632,5 +784,25 @@ mod tests {
         // One written before a field existed still reads.
         let old: User = serde_json::from_value(json!({ "name": "b2", "role": "viewer", "password": "h", "created": "2026-12-16T00:00:00Z" })).unwrap();
         assert!(old.active && old.generation == 0);
+    }
+
+    #[test]
+    fn a_user_from_before_there_were_sources_reads_back_as_it_was_kept() {
+        // What is kept is replaced only over what was read: a field that
+        // appeared on reading would make every change look like someone
+        // else's.
+        let kept = json!({ "name": "ana", "role": "viewer", "password": "x", "active": true, "generation": 2, "created": "2026-12-16T00:00:00Z", "lastLogin": null });
+        let user: User = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!((user.source.clone(), user.left.clone()), (None, None));
+        assert_eq!(json!(user), kept);
+    }
+
+    #[test]
+    fn nothing_typed_is_the_password_of_someone_a_source_vouches_for() {
+        let mut user: User = serde_json::from_value(json!({ "name": "ana", "role": "viewer", "password": "", "created": "2026-12-16T00:00:00Z" })).unwrap();
+        user.source = Some("office".into());
+        assert!(!verify_password(&user.password, ""));
+        assert!(!verify_password(&user.password, "anything at all"));
+        assert!(password_is_elsewhere(&user).is_err());
     }
 }

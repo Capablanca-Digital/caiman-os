@@ -519,6 +519,68 @@ on that node.
 `caimanos events` says in the `by` column who asked for what happened.
 What the cluster does by itself has nobody there.
 
+### People from a directory (LDAP, LDAPS)
+
+A source is a directory that Caimanos asks whether a password is someone's
+and which groups they are in. What they may do is still decided here: each
+source has a table that gives a role to a group.
+
+    caimanos auth source add-ldap office \
+        --server ldaps://directory.example.org \
+        --base ou=people,dc=example,dc=org \
+        --bind-dn cn=reader,dc=example,dc=org \
+        --ca /root/authority.pem          # asks for the reader's password
+    caimanos auth source test office ana  # does it answer, who is ana, what role
+    caimanos auth source map office platform-team admin
+    caimanos auth source map office operations operator
+    caimanos auth source map office everyone viewer
+    caimanos auth source list
+    caimanos auth source recheck office
+    caimanos auth source disable office
+    caimanos auth source remove office
+
+- **Three ways to connect.** `ldaps://host[:port]` is encrypted from the
+  start. `ldap://host[:port]` with `--start-tls` encrypts before anything
+  is sent. `ldap://` with `--passwords-in-the-clear` sends the password of
+  everyone who signs in as it is typed; it has to be asked for in those
+  words, the list marks the source `encrypted NO`, and an event says who
+  asked for it. The server's certificate is always checked: `--ca` gives
+  the authority that signs it when it is not one the node already trusts.
+  There is no way to skip the check.
+- **The account that looks people up** (`--bind-dn`) should be one that can
+  only read. Its password is kept in the cluster's record, readable by
+  root on a node, and the API never gives it back. `auth source bind-passwd`
+  changes it.
+- **Groups.** `--groups-by memberof` (the default) reads them from the
+  person's `memberOf`; `--groups-by search` looks under `--group-base` for
+  the groups that name the person (`member`, `uniqueMember`, `memberUid`).
+  A group is named in the table by its short name or by all of its DN.
+  Someone in several groups has the highest role among them. **Someone in
+  no group of the table does not sign in**, and is told the account is
+  valid but has no role.
+- **Who is asked.** A user Caimanos keeps itself is checked here and nowhere
+  else: that password is never sent to a directory. Anyone else is looked
+  for in the sources in their order, and the first that knows the name
+  decides. `name@source` asks one source only. `admin` never depends on a
+  directory.
+- **Their user.** The first time someone signs in through a source they get
+  a user, shown in `caimanos user list` with the source. An administrator
+  can disable or remove it. Its role and its password are not changed here:
+  the role comes from the groups, the password is the directory's.
+- **When a session ends.** The node that leads asks the directory again
+  every five minutes about whoever signed in during the last 24 hours.
+  Someone gone from the directory, or left with no group of the table, has
+  their sessions ended; someone whose groups now give another role signs in
+  again with it. `auth source recheck` asks at once, and changing the table
+  does too. A directory that does not answer ends nobody's session; nobody
+  new signs in through it meanwhile, and users kept here are not affected.
+- Removing a source removes the users that came in through it.
+
+Not there yet: Active Directory with its own defaults (nested groups,
+disabled and locked accounts), PAM, and all of this in Havana. A plain
+LDAP directory has no standard way to say an account is disabled, so
+Caimanos sees someone as gone only when the entry is.
+
 A profile is an API and the token for it. One per cluster:
 
     caimanos config set http://10.0.0.250:8765 --name prod

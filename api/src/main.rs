@@ -1275,6 +1275,7 @@ async fn main() {
         tokio::spawn(timing::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
+        tokio::spawn(auth::sources::run());
         // The cluster's address, on this node while it leads.
         tokio::spawn(address::run());
         // What this node has for external networks, for the cluster to know.
@@ -1361,6 +1362,10 @@ async fn main() {
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
             .route("/api/auth/me",                    get(auth::users::me))
             .route("/api/auth/password",              axum::routing::put(auth::users::change_mine))
+            .route("/api/auth/sources",               get(auth::sources::list).post(auth::sources::create))
+            .route("/api/auth/sources/:name",         axum::routing::put(auth::sources::change).delete(auth::sources::remove))
+            .route("/api/auth/sources/:name/test",    post(auth::sources::test))
+            .route("/api/auth/sources/:name/recheck", post(auth::sources::recheck))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))
