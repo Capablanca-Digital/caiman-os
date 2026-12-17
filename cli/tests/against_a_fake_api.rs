@@ -151,7 +151,12 @@ impl Lab {
             command.env(key, value);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(stdin.unwrap_or("").as_bytes()).unwrap();
+        // A command refused for how it was written ends without reading
+        // what it was sent: that is not a failure of the test.
+        match child.stdin.take().unwrap().write_all(stdin.unwrap_or("").as_bytes()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => panic!("could not write to the command: {e}"),
+            _ => {}
+        }
         let done = child.wait_with_output().unwrap();
         Ran { out: String::from_utf8_lossy(&done.stdout).into(), err: String::from_utf8_lossy(&done.stderr).into(), code: done.status.code().unwrap_or(-1) }
     }
