@@ -79,6 +79,49 @@ pub enum Source {
         #[arg(long)]
         order: Option<u32>,
     },
+    /// Add an Active Directory domain. People sign in with their logon
+    /// name, alone or as name@example.org or EXAMPLE\name, and a group
+    /// counts for whoever is in it directly or through another group.
+    AddAd {
+        /// What the source is called here: 2 to 32 lower-case letters,
+        /// digits, '.', '-' and '_'.
+        name: String,
+        /// The domain: example.org
+        #[arg(long)]
+        domain: String,
+        /// A domain controller: ldaps://dc1.example.org, or
+        /// ldap://dc1.example.org with --start-tls. More than one: tried
+        /// in turn.
+        #[arg(long = "server", required = true, value_name = "URL")]
+        servers: Vec<String>,
+        /// The account people are looked up with, one that can only read:
+        /// reader@example.org. Its password is asked for.
+        #[arg(long, value_name = "ACCOUNT")]
+        bind_user: String,
+        /// Read that account's password from standard input instead of
+        /// asking for it.
+        #[arg(long)]
+        bind_password_stdin: bool,
+        /// Over ldap://: encrypt before anything is sent.
+        #[arg(long)]
+        start_tls: bool,
+        /// A file with the certificate, in PEM, of the authority that
+        /// signs the domain controllers'. Without it: the authorities the
+        /// node already trusts.
+        #[arg(long, value_name = "FILE")]
+        ca: Option<String>,
+        /// The entry people and groups are looked for under. Without it:
+        /// all of the domain.
+        #[arg(long, value_name = "DN")]
+        base: Option<String>,
+        /// The short name of the domain, as in EXAMPLE\name. Without it:
+        /// the first part of the domain.
+        #[arg(long)]
+        netbios: Option<String>,
+        /// Its place among the sources; the lowest is asked first.
+        #[arg(long)]
+        order: Option<u32>,
+    },
     /// Give a role to a group of the directory: whoever is in it signs in
     /// with that role. In several groups, the highest role counts.
     Map {
@@ -178,6 +221,21 @@ pub async fn run(run: &mut Run, command: Source) -> Done {
             let answer = run.api.post("/api/auth/sources", Some(said)).await?;
             told(run, &answer, format!("The source {name} is added. Nobody can sign in through it yet: give a role to a group with\n  caimanos auth source map {name} GROUP ROLE\nand see whether it answers with\n  caimanos auth source test {name}"));
         }
+        Source::AddAd { name, domain, servers, bind_user, bind_password_stdin, start_tls, ca, base, netbios, order } => {
+            let ca = match ca {
+                Some(file) => Some(std::fs::read_to_string(&file).map_err(|e| Fail::usage(format!("{file} cannot be read: {e}")))?),
+                None => None,
+            };
+            let password = super::auth::secret(&format!("Password of {bind_user}: "), bind_password_stdin)?;
+            let mut said = json!({ "name": name, "kind": "ad", "domain": domain, "servers": servers, "startTls": start_tls, "bindDn": bind_user, "bindPassword": password });
+            for (key, value) in [("ca", ca.map(Value::from)), ("base", base.map(Value::from)), ("netbios", netbios.map(Value::from)), ("order", order.map(Value::from))] {
+                if let Some(value) = value {
+                    said[key] = value;
+                }
+            }
+            let answer = run.api.post("/api/auth/sources", Some(said)).await?;
+            told(run, &answer, format!("The source {name} is added. Nobody can sign in through it yet: give a role to a group with\n  caimanos auth source map {name} GROUP ROLE\nand see whether it answers with\n  caimanos auth source test {name}"));
+        }
         Source::Map { name, group, role } => {
             let mut roles = roles_of(&one(run, &name).await?);
             roles.retain(|r| !r["group"].as_str().is_some_and(|g| g.eq_ignore_ascii_case(&group)));
@@ -204,7 +262,9 @@ pub async fn run(run: &mut Run, command: Source) -> Done {
             } else {
                 run.out.say(format!("The directory of {name} answers."));
                 if let Some(who) = answer["username"].as_str() {
-                    if answer["found"] == true {
+                    if let Some(why) = answer["shut"].as_str() {
+                        run.out.say(format!("{who} is there, and could not sign in: {why}."));
+                    } else if answer["found"] == true {
                         let groups: Vec<&str> = answer["groups"].as_array().map(|g| g.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                         run.out.say(format!("{who} is {}", answer["dn"].as_str().unwrap_or("?")));
                         run.out.say(format!("  groups: {}", if groups.is_empty() { "none".into() } else { groups.join("; ") }));

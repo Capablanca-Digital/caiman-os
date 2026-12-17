@@ -38,6 +38,16 @@ use crate::events::{self, Level};
 
 pub const PREFIX: &str = "auth/sources/";
 pub const KIND_LDAP: &str = "ldap";
+/// An Active Directory domain: asked over LDAP as any directory is, with
+/// what a domain has that a plain directory has not. People are found by
+/// their logon name, groups count through the groups they are in, and the
+/// domain says when an account is disabled, locked or expired.
+pub const KIND_AD: &str = "ad";
+const LOGON_NAME: &str = "sAMAccountName";
+/// "In this group, directly or through groups that are in it."
+const IN_CHAIN: &str = "1.2.840.113556.1.4.1941";
+/// The bit of `userAccountControl` that says an account is disabled.
+const ACCOUNT_DISABLED: u32 = 2;
 const BY_MEMBER_OF: &str = "memberof";
 const BY_SEARCH: &str = "search";
 const TO_CONNECT: Duration = Duration::from_secs(5);
@@ -115,6 +125,13 @@ pub struct Source {
     pub ca: Option<String>,
     #[serde(default)]
     pub roles: Vec<GroupRole>,
+    /// Of an Active Directory: the domain, as in `ana@example.org`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Of an Active Directory: its short name, as in `EXAMPLE\ana`. None:
+    /// the first part of the domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netbios: Option<String>,
     pub created: DateTime<Utc>,
 }
 
@@ -143,6 +160,15 @@ impl Source {
             .filter(|row| groups.iter().any(|g| same(g, &row.group) || same(short_name(g), &row.group)))
             .map(|row| row.role.as_str())
             .max_by_key(|role| rank(role))
+    }
+
+    fn is_a_domain(&self) -> bool {
+        self.kind == KIND_AD
+    }
+
+    /// The short name of the domain, as someone types it before a `\`.
+    fn short_domain(&self) -> Option<&str> {
+        self.netbios.as_deref().or_else(|| self.domain.as_deref().and_then(|d| d.split('.').next()))
     }
 
     fn sends_passwords_in_the_clear(&self) -> bool {
@@ -201,8 +227,25 @@ fn wrong_with(source: &Source) -> Option<String> {
     if source.name == "local" {
         return Some("local is the name of the users Caimanos keeps itself".into());
     }
-    if source.kind != KIND_LDAP {
-        return Some(format!("this version knows one kind of source, {KIND_LDAP}; \"{}\" is not one", source.kind));
+    if ![KIND_LDAP, KIND_AD].contains(&source.kind.as_str()) {
+        return Some(format!("a source is of kind {KIND_LDAP} or {KIND_AD}; \"{}\" is neither", source.kind));
+    }
+    if source.is_a_domain() {
+        let is_label = |l: &str| !l.is_empty() && l.len() <= 63 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !source.domain.as_deref().is_some_and(|d| d.len() <= 253 && d.contains('.') && d.split('.').all(is_label)) {
+            return Some("an Active Directory source is given its domain, such as example.org".into());
+        }
+        if source.netbios.as_deref().is_some_and(|n| !is_label(n) || n.len() > 15) {
+            return Some("the short name of a domain has up to 15 letters, digits and '-'".into());
+        }
+        if source.plaintext {
+            return Some("a domain is not asked in the clear: it would refuse a password sent that way. Use ldaps://, or StartTLS".into());
+        }
+        if source.bind_dn.is_none() {
+            return Some("a domain does not let anyone look people up without an account: give one that can only read, such as reader@example.org".into());
+        }
+    } else if source.domain.is_some() || source.netbios.is_some() {
+        return Some("a domain and its short name are of an Active Directory source".into());
     }
     if source.servers.is_empty() || source.servers.len() > 8 {
         return Some("a source has from 1 to 8 servers".into());
@@ -268,6 +311,24 @@ pub enum Answer {
     /// It has, the password (if any was given) is theirs, and these are
     /// the groups they are in.
     Known { dn: String, groups: Vec<String> },
+    /// It has, and it does not let them in, whatever the password: the
+    /// account is disabled, locked or expired there. Why, in words.
+    Shut(&'static str),
+}
+
+/// What an Active Directory means by the code it gives with a refused
+/// password. None: the password is not theirs, or there is nobody.
+fn why_shut(text: &str) -> Option<&'static str> {
+    let code = text.split("data ").nth(1)?.split(|c: char| !c.is_ascii_hexdigit()).next()?;
+    match code {
+        "533" => Some("the account is disabled in the directory"),
+        "775" => Some("the account is locked in the directory, after too many wrong passwords there"),
+        "532" => Some("the password has expired in the directory: it is changed there"),
+        "773" => Some("the directory wants the password changed before it lets the account in: it is changed there"),
+        "701" => Some("the account has expired in the directory"),
+        "530" | "531" => Some("the directory does not let the account in at this hour or from this machine"),
+        _ => None,
+    }
 }
 
 fn told(e: ldap3::LdapError) -> String {
@@ -328,9 +389,15 @@ async fn asked(ldap: &mut ldap3::Ldap, source: &Source, name: &str, password: Op
     }
     // What was typed goes into the question escaped: it is a name, never
     // a piece of the question.
-    let who = format!("({}={})", source.name_attr, ldap3::ldap_escape(name));
+    let who = if source.is_a_domain() {
+        format!("(&(objectCategory=person)(objectClass=user)({LOGON_NAME}={}))", ldap3::ldap_escape(name))
+    } else {
+        format!("({}={})", source.name_attr, ldap3::ldap_escape(name))
+    };
     let mut wanted = vec![source.name_attr.as_str()];
-    if source.groups_by == BY_MEMBER_OF {
+    if source.is_a_domain() {
+        wanted = vec![LOGON_NAME, "userAccountControl"];
+    } else if source.groups_by == BY_MEMBER_OF {
         wanted.push(source.group_attr.as_str());
     }
     let (found, _) = ldap
@@ -346,7 +413,22 @@ async fn asked(ldap: &mut ldap3::Ldap, source: &Source, name: &str, password: Op
         1 => people.remove(0),
         more => return Err(format!("{more} entries of the directory have that name: the base or the attribute of the name is too wide")),
     };
-    let groups = if source.groups_by == BY_MEMBER_OF {
+    let disabled = source.is_a_domain()
+        && person
+            .attrs
+            .iter()
+            .filter(|(attr, _)| attr.eq_ignore_ascii_case("userAccountControl"))
+            .flat_map(|(_, values)| values.iter())
+            .filter_map(|v| v.parse::<u32>().ok())
+            .any(|flags| flags & ACCOUNT_DISABLED != 0);
+    let groups = if source.is_a_domain() {
+        // Every group they are in, directly or through another group. The
+        // one a domain puts everyone in ("Domain Users") is not among
+        // them: it is not a membership the directory lists.
+        let through = format!("(&(objectClass=group)(member:{IN_CHAIN}:={}))", ldap3::ldap_escape(person.dn.as_str()));
+        let (found, _) = ldap.with_timeout(TO_ANSWER).search(&source.base, Scope::Subtree, &through, vec!["cn"]).await.map_err(told)?.success().map_err(told)?;
+        found.into_iter().filter(|entry| !entry.is_ref()).map(|entry| SearchEntry::construct(entry).dn).collect()
+    } else if source.groups_by == BY_MEMBER_OF {
         person.attrs.iter().filter(|(attr, _)| attr.eq_ignore_ascii_case(&source.group_attr)).flat_map(|(_, values)| values.clone()).collect()
     } else {
         let dn = ldap3::ldap_escape(person.dn.as_str());
@@ -361,9 +443,12 @@ async fn asked(ldap: &mut ldap3::Ldap, source: &Source, name: &str, password: Op
         let bound = ldap.with_timeout(TO_ANSWER).simple_bind(&person.dn, password).await.map_err(told)?;
         match bound.rc {
             0 => {}
-            49 => return Ok(Answer::Wrong),
+            49 => return Ok(why_shut(&bound.text).filter(|_| source.is_a_domain()).map_or(Answer::Wrong, Answer::Shut)),
             other => return Err(format!("the directory would not say whether the password is right: it answered {other} ({})", bound.text.trim())),
         }
+    }
+    if disabled {
+        return Ok(Answer::Shut("the account is disabled in the directory"));
     }
     Ok(Answer::Known { dn: person.dn, groups })
 }
@@ -375,11 +460,23 @@ pub fn any() -> bool {
     super::of_the_cluster().read().unwrap().sources.values().any(|s| s.active)
 }
 
-/// `name@source`, when what follows the last `@` is a source.
+/// Who was typed, and the source they named if they named one:
+/// `name@source`, or of a domain `name@example.org` and `EXAMPLE\name`.
 fn named(typed: &str) -> (String, Option<Source>) {
-    if let Some((name, source)) = typed.rsplit_once('@') {
-        if let Some(source) = find(&source.to_lowercase()) {
-            return (name.to_lowercase(), Some(source));
+    named_among(typed, &known())
+}
+
+fn named_among(typed: &str, sources: &[Source]) -> (String, Option<Source>) {
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.eq_ignore_ascii_case(b));
+    if let Some((name, after)) = typed.rsplit_once('@') {
+        let of = sources.iter().find(|s| s.name == after.to_lowercase()).or_else(|| sources.iter().find(|s| s.is_a_domain() && same(s.domain.as_deref(), after)));
+        if let Some(source) = of {
+            return (name.to_lowercase(), Some(source.clone()));
+        }
+    }
+    if let Some((before, name)) = typed.split_once('\\') {
+        if let Some(source) = sources.iter().find(|s| s.is_a_domain() && same(s.short_domain(), before)) {
+            return (name.to_lowercase(), Some(source.clone()));
         }
     }
     (typed.to_lowercase(), None)
@@ -446,6 +543,10 @@ pub async fn sign_in(typed: &str, password: &str) -> Option<Result<User, Refused
                 };
                 return Some(users::came_through(&name, &source.name, role).await);
             }
+            Ok(Answer::Shut(why)) => {
+                let said: String = why.chars().next().map(|c| c.to_uppercase().collect::<String>() + &why[c.len_utf8()..]).unwrap_or_default();
+                return Some(Err(refuse(StatusCode::FORBIDDEN, &said)));
+            }
             Err(why) => {
                 does_not_answer(&source, &why);
                 silent = Some(source.name);
@@ -491,6 +592,7 @@ pub async fn ask_again(only: Option<&str>) -> (usize, usize, Vec<String>) {
                 continue;
             }
             Ok(Answer::Known { groups, .. }) => source.role_for(&groups).map(str::to_string).ok_or("it is in no group that has a role any more"),
+            Ok(Answer::Shut(why)) => Err(why),
             Ok(_) => Err("it is no longer in the directory"),
         };
         match now {
@@ -582,6 +684,8 @@ fn shown(source: &Source) -> Value {
         "groupAttr": source.group_attr,
         "groupBase": source.group_base,
         "ca": source.ca.is_some(),
+        "domain": source.domain,
+        "netbios": source.short_domain().filter(|_| source.is_a_domain()),
         "roles": source.roles,
         "users": users,
         "created": source.created,
@@ -619,6 +723,8 @@ pub struct Said {
     /// An empty one: the authorities the node already trusts.
     pub ca: Option<String>,
     pub roles: Option<Vec<GroupRole>>,
+    pub domain: Option<String>,
+    pub netbios: Option<String>,
 }
 
 fn with(mut source: Source, said: Said) -> Source {
@@ -665,6 +771,21 @@ fn with(mut source: Source, said: Said) -> Source {
     if let Some(ca) = said.ca {
         source.ca = some(ca);
     }
+    if let Some(domain) = said.domain {
+        source.domain = some(domain.to_lowercase());
+    }
+    if let Some(netbios) = said.netbios {
+        source.netbios = some(netbios);
+    }
+    if source.kind == KIND_AD {
+        // A domain is asked the way domains are.
+        source.name_attr = LOGON_NAME.into();
+        if source.base.is_empty() {
+            if let Some(domain) = &source.domain {
+                source.base = domain.split('.').map(|part| format!("dc={part}")).collect::<Vec<_>>().join(",");
+            }
+        }
+    }
     if let Some(roles) = said.roles {
         source.roles = roles.into_iter().map(|r| GroupRole { group: r.group.trim().to_string(), role: r.role.trim().to_lowercase() }).collect();
     }
@@ -709,6 +830,8 @@ pub async fn create(Extension(me): Extension<Claims>, Json(mut said): Json<Said>
         group_base: None,
         ca: None,
         roles: vec![],
+        domain: None,
+        netbios: None,
         created: Utc::now(),
     };
     let source = with(blank, said);
@@ -797,6 +920,11 @@ pub async fn test(Path(name): Path<String>, body: Option<Json<Tried>>) -> Result
                 said["role"] = json!(source.role_for(&groups));
                 said["groups"] = json!(groups);
             }
+            // Found, and the directory itself keeps them out.
+            Answer::Shut(why) => {
+                said["found"] = json!(true);
+                said["shut"] = json!(why);
+            }
             _ => said["found"] = json!(false),
         }
     }
@@ -836,6 +964,8 @@ mod tests {
                 GroupRole { group: "cn=Platform,ou=groups,dc=example,dc=org".into(), role: ROLE_ADMIN.into() },
                 GroupRole { group: "runners".into(), role: ROLE_OPERATOR.into() },
             ],
+            domain: None,
+            netbios: None,
             created: Utc::now(),
         }
     }
@@ -884,6 +1014,7 @@ mod tests {
         assert!(wrong(|s| s.name = "Office".into()).is_some());
         assert!(wrong(|s| s.name = "local".into()).is_some());
         assert!(wrong(|s| s.kind = "pam".into()).is_some());
+        assert!(wrong(|s| s.domain = Some("example.org".into())).is_some());
         assert!(wrong(|s| s.servers.clear()).is_some());
         assert!(wrong(|s| s.servers = vec!["directory.example.org".into()]).is_some());
         assert!(wrong(|s| s.servers = vec!["ldaps://".into()]).is_some());
@@ -918,6 +1049,84 @@ mod tests {
         // Without an account, its password goes too.
         let after = with(before, Said { bind_dn: Some(String::new()), ..Default::default() });
         assert_eq!((after.bind_dn, after.bind_password), (None, None));
+    }
+
+    fn a_domain() -> Source {
+        let mut source = with(
+            Source { name: "corp".into(), kind: KIND_AD.into(), base: String::new(), roles: vec![], ..a_source() },
+            Said { domain: Some("Example.ORG".into()), bind_dn: Some("reader@example.org".into()), bind_password: Some("its password".into()), ..Default::default() },
+        );
+        source.order = 2;
+        source
+    }
+
+    #[test]
+    fn a_domain_is_asked_the_way_domains_are() {
+        let source = a_domain();
+        assert_eq!(wrong_with(&source), None);
+        assert_eq!((source.base.as_str(), source.name_attr.as_str(), source.short_domain()), ("dc=example,dc=org", LOGON_NAME, Some("example")));
+        let wrong = |change: fn(&mut Source)| {
+            let mut source = a_domain();
+            change(&mut source);
+            wrong_with(&source)
+        };
+        assert!(wrong(|s| s.domain = None).is_some());
+        assert!(wrong(|s| s.domain = Some("example".into())).is_some());
+        assert!(wrong(|s| s.netbios = Some("a name far too long for a domain".into())).is_some());
+        // Never in the clear, and never without an account to look with.
+        assert!(wrong(|s| {
+            s.servers = vec!["ldap://dc.example.org".into()];
+            s.plaintext = true;
+        })
+        .is_some());
+        assert!(wrong(|s| {
+            s.bind_dn = None;
+            s.bind_password = None;
+        })
+        .is_some());
+        assert_eq!(wrong(|s| {
+            s.servers = vec!["ldap://dc.example.org".into()];
+            s.start_tls = true;
+        }), None);
+    }
+
+    #[test]
+    fn someone_names_their_source_the_way_they_are_used_to() {
+        let mut other = a_domain();
+        other.name = "lab".into();
+        other.domain = Some("lab.example.net".into());
+        other.netbios = Some("LABNET".into());
+        let sources = [a_source(), a_domain(), other];
+        let of = |typed: &str| {
+            let (name, source) = named_among(typed, &sources);
+            (name, source.map(|s| s.name))
+        };
+        assert_eq!(of("Ana"), ("ana".into(), None));
+        assert_eq!(of("ana@office"), ("ana".into(), Some("office".into())));
+        assert_eq!(of("ana@corp"), ("ana".into(), Some("corp".into())));
+        assert_eq!(of("Ana@EXAMPLE.org"), ("ana".into(), Some("corp".into())));
+        assert_eq!(of("EXAMPLE\\Ana"), ("ana".into(), Some("corp".into())));
+        assert_eq!(of("labnet\\ana"), ("ana".into(), Some("lab".into())));
+        // The first part of a domain that has a short name of its own is not it.
+        assert_eq!(of("lab\\ana").1, None);
+        // A plain directory has no domain to be named by.
+        assert_eq!(of("office\\ana").1, None);
+        // What names no source is all of it the name, and nobody's.
+        assert_eq!(of("ana@elsewhere.org"), ("ana@elsewhere.org".into(), None));
+    }
+
+    #[test]
+    fn a_domain_says_why_it_shuts_someone_out_and_a_wrong_password_is_only_wrong() {
+        let said = |code: &str| format!("80090308: LdapErr: DSID-0C0903A9, comment: AcceptSecurityContext error, data {code}, v1db1");
+        assert!(why_shut(&said("533")).unwrap().contains("disabled"));
+        assert!(why_shut(&said("775")).unwrap().contains("locked"));
+        assert!(why_shut(&said("532")).unwrap().contains("expired"));
+        assert!(why_shut(&said("773")).unwrap().contains("changed"));
+        assert!(why_shut(&said("701")).unwrap().contains("expired"));
+        assert_eq!(why_shut(&said("52e")), None);
+        assert_eq!(why_shut(&said("525")), None);
+        assert_eq!(why_shut("Invalid credentials"), None);
+        assert_eq!(why_shut(""), None);
     }
 
     #[tokio::test]

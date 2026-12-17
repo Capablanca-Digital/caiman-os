@@ -576,10 +576,44 @@ source has a table that gives a role to a group.
   new signs in through it meanwhile, and users kept here are not affected.
 - Removing a source removes the users that came in through it.
 
-Not there yet: Active Directory with its own defaults (nested groups,
-disabled and locked accounts), PAM, and all of this in Havana. A plain
-LDAP directory has no standard way to say an account is disabled, so
-Caimanos sees someone as gone only when the entry is.
+A plain LDAP directory has no standard way to say an account is disabled,
+so Caimanos sees someone as gone only when the entry is.
+
+### People from an Active Directory domain
+
+    caimanos auth source add-ad corp \
+        --domain example.org \
+        --server ldaps://dc1.example.org --server ldaps://dc2.example.org \
+        --bind-user reader@example.org \
+        --ca /root/authority.pem          # asks for the reader's password
+    caimanos auth source test corp ana
+    caimanos auth source map corp "Platform Team" admin
+
+A domain is a source like the one above, asked the way domains are:
+
+- Someone signs in as `ana`, `ana@example.org` or `EXAMPLE\ana` (the short
+  name is the first part of the domain, or what `--netbios` says). Here
+  she is the user `ana` whichever she types.
+- A group counts for whoever is in it directly **or through another
+  group**. The group a domain puts everyone in ("Domain Users") is not a
+  membership it lists, and cannot be given a role.
+- An account that is disabled, locked or expired in the domain, or whose
+  password has expired there, does not sign in, and is told which. A
+  disabled account is told only with its right password. Asking again
+  ends the sessions of an account that was disabled meanwhile; one that
+  was locked or expired meanwhile keeps its session until it ends and is
+  refused the next time it signs in.
+- Always encrypted: `ldaps://`, or `ldap://` with `--start-tls`. A domain
+  is never asked in the clear, and always through an account
+  (`--bind-user`), one that can only read.
+- People and groups are looked for in all of the domain; `--base` narrows it.
+
+Seen against a Samba acting as a domain controller, not against a domain
+of Microsoft's. Not there: signing in without a password (Kerberos),
+several domains of a forest through their trusts, joining the node to the
+domain.
+
+Not there yet: PAM, and all of this in Havana.
 
 A profile is an API and the token for it. One per cluster:
 
