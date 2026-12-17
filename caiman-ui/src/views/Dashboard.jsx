@@ -1,6 +1,6 @@
 import { useApp } from '../store.jsx'
 import { useEvents } from './Activity.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { AreaChart, Area, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 
 // Havana: the overview of the Infrastructure Command Center.
@@ -99,7 +99,8 @@ export default function Dashboard() {
   const { nodes, vms, history, lastUpdated, unreachable, isLive, setView, membership } = useApp()
   const cluster = getActiveCluster()
   const role = decodeTokenInfo(cluster?.token || '')?.role
-  const admin = role === 'admin'
+  // What this page offers is making a machine: an operator's work too.
+  const admin = mayOperate(cluster)
 
   const node = nodes[0]
   const cores = nodes.reduce((a, n) => a + (n.cores || 0), 0)
@@ -130,7 +131,7 @@ export default function Dashboard() {
     ['Node API', !unreachable && isLive, unreachable ? 'not answering' : 'answering'],
     ['Nodes reporting', healthy === nodes.length && nodes.length > 0, `${healthy}/${nodes.length}`],
     ['Virtual machines', failed === 0, failed ? `${failed} in error` : `${running}/${vms.length} running`],
-    ['Your access', true, admin ? 'administrator' : 'read-only'],
+    ['Your access', true, (ROLE_WORD[role] || ROLE_WORD.viewer).toLowerCase()],
   ]
   // Under five minutes of data the minute alone repeats on every tick.
   const short = history.length > 1 && history[history.length - 1].t - history[0].t < 5 * 60000

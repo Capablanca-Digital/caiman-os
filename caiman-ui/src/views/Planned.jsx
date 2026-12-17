@@ -35,16 +35,10 @@ export const PLANNED = {
     today: 'Not available. The backup service is an outline with its interfaces defined.',
     when: 'Not scheduled yet.',
   },
-  tenants: {
-    name: 'Users and roles',
-    what: 'Managing users and their roles from this console; later groups and projects, with sign-in through SPID, CIE or eIDAS.',
-    today: 'Users with three roles (viewer, operator, admin) are managed from the command line: caimanos user. This console signs them in but does not manage them yet.',
-    when: 'The console part is next. Groups, projects and SPID, CIE or eIDAS are in phase 5.',
-  },
   apikeys: {
     name: 'API keys',
     what: 'Long-lived keys for scripts and other systems, each limited to what it needs.',
-    today: 'Scripts sign in like a person and receive a token that expires.',
+    today: 'Scripts sign in as a user, with the role that user has, and receive a token that lasts a day.',
     when: 'Not scheduled yet.',
   },
   logs: {

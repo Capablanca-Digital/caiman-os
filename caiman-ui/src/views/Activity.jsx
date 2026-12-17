@@ -57,7 +57,7 @@ export function EventList({ events, withMachine, onMachine }) {
                   <button type="button" onClick={() => onMachine?.(e.vm)}>{e.vmName || e.vm}</button>
                 )}
                 {e.text}
-                <small>Said by {e.node}</small>
+                <small>{e.by ? `Asked by ${e.by}. ` : ''}Said by {e.node}</small>
               </p>
             </div>
           </li>

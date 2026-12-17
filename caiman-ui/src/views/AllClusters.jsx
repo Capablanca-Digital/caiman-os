@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../store.jsx'
-import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 
 // Every cluster this browser is signed in to, at once. Each is asked for
 // itself: one that does not answer takes nothing from what the others say.
@@ -119,7 +119,7 @@ export function AllVms() {
           <tbody>
             {rows.map(({ vm, cluster }) => {
               const [tone, word] = VM_STATE[vm.status] || ['wait', vm.status]
-              const admin = decodeTokenInfo(cluster.token)?.role === 'admin'
+              const admin = mayOperate(cluster)
               const mine = busy === `${cluster.id}/${vm.id}`
               return (
                 <tr key={`${cluster.id}/${vm.id}`}>

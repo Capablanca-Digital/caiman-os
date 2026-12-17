@@ -115,6 +115,28 @@ export function getActiveCluster() {
   const id = getActiveClusterId();
   return loadClusters().find(c => c.id === id) || null;
 }
+// The role the session with a cluster carries: admin, operator or viewer.
+// The API decides what a token may do; this only keeps the console from
+// offering what it knows will be refused.
+export function roleOf(cluster = getActiveCluster()) {
+  return decodeTokenInfo(cluster?.token || '')?.role || 'viewer';
+}
+export const ROLE_WORD = { admin: 'Administrator', operator: 'Operator', viewer: 'Read-only' };
+// An administrator changes anything.
+export function isAdministrator(cluster = getActiveCluster()) { return roleOf(cluster) === 'admin'; }
+// An operator runs the machines and their disks, as an administrator does.
+export function mayOperate(cluster = getActiveCluster()) {
+  const role = roleOf(cluster);
+  return role === 'admin' || role === 'operator';
+}
+// A change of one's own password ends the session it was made with, and
+// the answer brings another: kept in its place, so the console goes on.
+export function keepSession(token) {
+  const id = getActiveClusterId();
+  if (!id || !token) return;
+  updateCluster(id, { token });
+  window.dispatchEvent(new CustomEvent('caiman:cluster-changed'));
+}
 export async function probeCluster({ url, token }) {
   const res = await fetch(`${url}/health`, {
     headers: { Authorization: `Bearer ${token}` },

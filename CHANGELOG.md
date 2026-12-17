@@ -37,9 +37,15 @@ What follows is on `main` and in no ISO yet.
 - Five wrong passwords in a row for a name make it wait 30 seconds on
   that node.
 - An event says who asked for what it tells of (`by`), also when the
-  node asked passes it on to another. `caimanos events` shows it.
-  Havana does not yet, and still shows its buttons only to
-  administrators.
+  node asked passes it on to another. `caimanos events` shows it, and
+  so does Activity in Havana.
+- Havana has Users and roles: an administrator adds users, gives them
+  another role or a new password, disables, enables and removes them.
+  Anyone changes their own password there and sees what their role may
+  do. An operator is offered what an operator may do: machines, their
+  disks and volumes, and Import; someone who only looks is not offered
+  Import. Changing the administrator password in Nodes keeps the
+  session it was changed from.
 
 ### A new volume on a LUN is zeroed whole
 

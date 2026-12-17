@@ -9,10 +9,11 @@ import Networks from './views/Networks.jsx'
 import Balance from './views/Balance.jsx'
 import Import from './views/Import.jsx'
 import Storage from './views/Storage.jsx'
+import Users from './views/Users.jsx'
 import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
 import Planned, { PLANNED } from './views/Planned.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
-import { getActiveCluster, decodeTokenInfo, signOut } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
 import Login from './views/Login.jsx'
 
@@ -26,12 +27,12 @@ const NAV = [
   { id: 'activity',  label: 'Activity', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M4 5h12M4 10h12M4 15h8"/><circle cx="2" cy="5" r=".6"/><circle cx="2" cy="10" r=".6"/><circle cx="2" cy="15" r=".6"/></svg> },
   { id: 'topo',      label: 'Topology', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
   { id: 'import',    label: 'Import', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
+  { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
   { id: 'snapshots', planned: true, label: 'Snapshots', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="10" r="7"/><path d="M10 7v3l2 2"/><path d="M3.5 3.5l4 4M12.5 12.5l4 4"/></svg> },
   { id: 'network', planned: true,   label: 'Networking', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="1" y="3" width="6" height="4" rx="1"/><rect x="1" y="13" width="6" height="4" rx="1"/><rect x="13" y="8" width="6" height="4" rx="1"/><path d="M7 5h4v10H7M11 10h2"/></svg> },
   { id: 'gpu', planned: true,       label: 'GPU passthrough', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 9h2v2H5zM9 9h2v2H9zM13 9h2v2h-2z"/></svg> },
   { id: 'alerts', planned: true,    label: 'Alerts', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
   { id: 'backup', planned: true,    label: 'Backup', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2z"/><path d="M10 6v4l-3 3"/><path d="M6 2.5A8 8 0 012.5 6"/></svg> },
-  { id: 'tenants', planned: true,   label: 'Users and roles', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
   { id: 'apikeys', planned: true,   label: 'API keys', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="7.5" cy="10" r="4.5"/><path d="M12 7.5l6 6M16 7.5l2 2"/></svg> },
   { id: 'logs', planned: true,      label: 'Logs and audit', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
 ]
@@ -39,6 +40,7 @@ const NAV = [
 const GROUPS = {
   overview: null,
   compute:  'Compute',
+  access:   'Access',
   planned:  'Planned',
 }
 
@@ -52,7 +54,7 @@ function currentTheme() { return document.documentElement.getAttribute('data-the
 // With every cluster on screen at once: what can be shown together is,
 // and what is set up cluster by cluster asks which.
 const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
-const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology }
+const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users }
 
 function Layout() {
   const { view, setView, toast, vms, nodes, alerts, isLive, unreachable, scope, everywhere } = useApp()
@@ -72,10 +74,10 @@ function Layout() {
   const running = vms.filter(v => v.status === 'RUNNING').length
   const cluster = getActiveCluster()
   const who = decodeTokenInfo(cluster?.token || '') || {}
-  const admin = who.role === 'admin'
 
   const groups = {}
-  NAV.forEach(item => { (groups[item.group] ||= []).push(item) })
+  // What waits to be imported is not shown to someone who only looks.
+  NAV.filter(item => item.id !== 'import' || mayOperate(cluster)).forEach(item => { (groups[item.group] ||= []).push(item) })
   const go = (id) => { setView(id); setMenuOpen(false) }
 
   return (
@@ -138,10 +140,10 @@ function Layout() {
             )}
             <span>{theme === 'night' ? 'Light' : 'Night'}</span>
           </button>
-          <div className="sh-user">
+          <button className="sh-user" onClick={() => go('users')} title="Your account">
             <b>{who.name || 'signed in'}</b>
-            <span>{admin ? 'Administrator' : 'Read-only'}</span>
-          </div>
+            <span>{ROLE_WORD[who.role] || ROLE_WORD.viewer}</span>
+          </button>
           <button className="sh-theme sh-out" onClick={() => signOut()} aria-label="Sign out">
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3M12.5 6.5L16 10l-3.5 3.5M16 10H8"/></svg>
             <span>Sign out</span>
@@ -213,7 +215,7 @@ const SHELL_CSS = `
 .sh-theme svg { width: 16px; height: 16px; color: ${K.dim}; }
 .sh-theme:hover { background: var(--panel2); }
 .sh-theme:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-user { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid ${K.line}; border-radius: 17px; font-size: 13px; min-width: 0; white-space: nowrap; }
+.sh-user { font: inherit; color: inherit; background: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid ${K.line}; border-radius: 17px; font-size: 13px; min-width: 0; white-space: nowrap; }
 .sh-user b { font-weight: 600; }
 .sh-user span { color: ${K.faint}; overflow: hidden; text-overflow: ellipsis; }
 .sh-user span::before { content: '· '; }
