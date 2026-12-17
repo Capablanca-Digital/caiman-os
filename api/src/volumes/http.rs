@@ -170,7 +170,7 @@ pub async fn create(Json(req): Json<CreateRequest>) -> Response {
 /// answer: zeroing a volume on a LUN takes long, and one left halfway
 /// would be a logical volume nobody knows of.
 async fn to_the_end(book: Book, req: CreateRequest, kind: Kind) -> Response {
-    match tokio::spawn(async move { create_here(&book, req, kind).await }).await {
+    match crate::events::spawn_for_who_asked(async move { create_here(&book, req, kind).await }).await {
         Ok(answer) => answer,
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("making the volume: {e}") }))).into_response(),
     }

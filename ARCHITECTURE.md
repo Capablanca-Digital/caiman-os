@@ -683,8 +683,11 @@ are short-lived (24 hours by default), signed with HS256, and validated
 on every API call.
 
 The administrator signs in as `admin` with a password set with
-`caiman-api set-admin-password` (stored as a PBKDF2 hash). Every other
-login gets a read-only role. There is no default password.
+`caiman-api set-admin-password` (stored as a PBKDF2 hash). Everyone else
+is a user with a password of their own and one of three roles: viewer,
+operator (machines and their disks) or admin. Users are kept in the
+cluster's record. There is no default password, and nobody gets in
+without an account.
 
 Later: PAM integration so operators can use OS users.
 

@@ -24,9 +24,12 @@ pub enum Auth {
     Whoami,
     /// Print the token, for another program to use (as CAIMANOS_TOKEN).
     Token,
-    /// Change the administrator password.
+    /// Change your own password: the administrator's if you are the
+    /// administrator, your user's if you are a user. A user is asked for
+    /// the current one; with --password-stdin it is the first line and the
+    /// new one the second. Another user's is changed with: caimanos user passwd
     Passwd {
-        /// Read the new password from standard input instead of asking for it.
+        /// Read the passwords from standard input instead of asking for them.
         #[arg(long)]
         password_stdin: bool,
     },
@@ -57,7 +60,7 @@ pub enum Config {
 
 /// A secret typed at the terminal without showing it, or read from
 /// standard input when that is no terminal.
-fn secret(prompt: &str, from_stdin: bool) -> Done<String> {
+pub fn secret(prompt: &str, from_stdin: bool) -> Done<String> {
     use std::io::{BufRead, IsTerminal, Write};
     let terminal = std::io::stdin().is_terminal();
     if from_stdin || !terminal {
@@ -101,8 +104,10 @@ pub async fn run(run: &mut Run, command: Auth) -> Done {
             }
             run.settings.save()?;
             run.out.say(format!("Logged in to {} as {username} ({role}). Saved in the profile \"{}\".", run.api.base, run.profile));
-            if role != "admin" {
-                run.out.say("This is a read-only token: it can look, not change. Only the administrator names log in with a password.");
+            match role.as_str() {
+                "admin" => {}
+                "operator" => run.out.say("An operator runs machines and their disks. Nodes, stores, networks and users are the administrator's."),
+                _ => run.out.say("This account is read-only: it can look, not change."),
             }
             if run.out.format != Format::Table {
                 run.out.whatever(&json!({ "api": run.api.base, "username": username, "role": role, "expires": answer["expires"], "profile": run.profile }));
@@ -129,17 +134,36 @@ pub async fn run(run: &mut Run, command: Auth) -> Done {
             run.out.plain(token);
         }
         Auth::Passwd { password_stdin } => {
-            let new = secret("New administrator password (12 characters or more): ", password_stdin)?;
-            if !password_stdin {
-                let again = secret("Once more: ", false)?;
-                if again != new {
-                    return Err(Fail::usage("the two do not match; nothing was changed"));
-                }
+            let me = run.api.get("/api/auth/me").await?;
+            let name = me["username"].as_str().unwrap_or("admin").to_string();
+            let answer = if me["builtIn"].as_bool().unwrap_or(true) {
+                let new = super::user::new_password("New administrator password (12 characters or more): ", password_stdin)?;
+                let answer = run.api.put("/api/auth/admin-password", Some(json!({ "password": new }))).await?;
+                run.out.say(format!("The administrator password is changed {}.", answer["holds"].as_str().unwrap_or("")));
+                answer
+            } else {
+                let current = secret(&format!("Current password of {name}: "), password_stdin)?;
+                let new = super::user::new_password("New password (12 characters or more): ", password_stdin)?;
+                let answer = run.api.put("/api/auth/password", Some(json!({ "current": current, "password": new }))).await?;
+                run.out.say(format!("The password of {name} is changed."));
+                answer
+            };
+            // What was open with the old password is over, this too. The
+            // API gives a session to go on with: kept where the old one was.
+            let mut profile = run.settings.profile(&run.profile);
+            if let (Some(token), true) = (answer["token"].as_str(), profile.token.is_some()) {
+                profile.token = Some(token.to_string());
+                profile.expires = answer["expires"].as_str().map(str::to_string);
+                run.settings.profiles.insert(run.profile.clone(), profile);
+                run.settings.save()?;
             }
-            let answer = run.api.put("/api/auth/admin-password", Some(json!({ "password": new }))).await?;
-            run.out.say(format!("The administrator password is changed {}.", answer["holds"].as_str().unwrap_or("")));
             if run.out.format != Format::Table {
-                run.out.whatever(&answer);
+                let mut shown = answer.clone();
+                // The token is kept, not shown.
+                if let Some(fields) = shown.as_object_mut() {
+                    fields.remove("token");
+                }
+                run.out.whatever(&shown);
             }
         }
     }

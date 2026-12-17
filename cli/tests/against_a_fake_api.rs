@@ -39,7 +39,9 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         return match (body["username"].as_str(), body["password"].as_str()) {
             (Some("admin"), Some("the right password")) => Json(json!({ "token": "logged-in", "username": "admin", "role": "admin", "expires": "2030-01-01T00:00:00Z" })).into_response(),
             (Some("admin"), _) => refuse(StatusCode::UNAUTHORIZED, "Invalid credentials"),
-            (Some(other), _) => Json(json!({ "token": "looking", "username": other, "role": "viewer", "expires": "2030-01-01T00:00:00Z" })).into_response(),
+            (Some("ana"), Some("ana's own password")) => Json(json!({ "token": "ana-in", "username": "ana", "role": "operator", "expires": "2030-01-01T00:00:00Z" })).into_response(),
+            (Some("luis"), Some("luis's own password")) => Json(json!({ "token": "looking", "username": "luis", "role": "viewer", "expires": "2030-01-01T00:00:00Z" })).into_response(),
+            (Some(_), _) => refuse(StatusCode::UNAUTHORIZED, "Invalid credentials"),
             _ => refuse(StatusCode::BAD_REQUEST, "no name"),
         };
     }
@@ -98,6 +100,14 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
         ("POST", "/api/volumes/vol-1a2b3c4d/attach") => Json(json!([{ "id": "boot" }, { "id": "vol-1a2b3c4d" }])).into_response(),
         ("POST", "/api/volumes/vol-00000001/detach") => Json(json!([{ "id": "boot" }])).into_response(),
         ("DELETE", "/api/volumes/vol-1a2b3c4d") | ("DELETE", "/api/volumes/vol-00000002") => StatusCode::NO_CONTENT.into_response(),
+        ("GET", "/api/auth/me") => Json(json!({ "username": if token == "handed-out" || token == "logged-in" { "admin" } else { "ana" }, "role": "operator", "builtIn": token == "handed-out" || token == "logged-in" })).into_response(),
+        ("PUT", "/api/auth/password") => Json(json!({ "changed": true, "token": "ana-anew", "expires": "2030-01-02T00:00:00Z" })).into_response(),
+        ("GET", "/api/users") => Json(json!({ "users": [
+            { "name": "admin", "role": "admin", "active": true, "builtIn": true, "created": null, "lastLogin": null },
+            { "name": "ana", "role": "operator", "active": true, "builtIn": false, "created": "2026-12-16T10:00:00.123Z", "lastLogin": null },
+        ] })).into_response(),
+        ("POST", "/api/users") => Json(json!({ "name": body["name"], "role": body["role"], "active": true })).into_response(),
+        ("PUT", "/api/users/ana") | ("PUT", "/api/users/ana/password") | ("DELETE", "/api/users/ana") => Json(json!({ "name": "ana" })).into_response(),
         _ => refuse(StatusCode::NOT_FOUND, "no such route in the fake"),
     }
 }
@@ -389,11 +399,65 @@ fn logging_in_keeps_the_token_for_the_next_commands() {
 }
 
 #[test]
-fn any_other_name_logs_in_to_look_and_is_told_so() {
+fn a_user_logs_in_with_their_own_password_and_is_told_their_role() {
     let lab = Lab::new(true);
-    let looked = lab.run_with(&["auth", "login", "--username", "ana", "--password-stdin"], Some("\n"), &[]);
-    assert_eq!(looked.code, 0);
-    assert!(looked.out.contains("read-only"));
+    let looked = lab.run_with(&["auth", "login", "--username", "luis", "--password-stdin"], Some("luis's own password\n"), &[]);
+    assert_eq!(looked.code, 0, "{}", looked.err);
+    assert!(looked.out.contains("read-only"), "{}", looked.out);
+    let runs = lab.run_with(&["auth", "login", "--username", "ana", "--password-stdin"], Some("ana's own password\n"), &[]);
+    assert!(runs.out.contains("as ana (operator)") && runs.out.contains("runs machines"), "{}", runs.out);
+    // A name nobody has, or a wrong password: nothing.
+    assert_eq!(lab.run_with(&["auth", "login", "--username", "zoe", "--password-stdin"], Some("\n"), &[]).code, 4);
+}
+
+#[test]
+fn users_are_listed_added_changed_and_removed() {
+    let lab = Lab::new(true);
+    let table = lab.run(&["user", "list"]);
+    assert_eq!(table.code, 0, "{}", table.err);
+    assert!(table.out.contains("admin") && table.out.contains("ana") && table.out.contains("operator") && table.out.contains("2026-12-16 10:00:00"), "{}", table.out);
+
+    let added = lab.run_with(&["user", "add", "eva", "--role", "viewer", "--password-stdin"], Some("a password for eva\n"), &[]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), body), ("POST", "/api/users", json!({ "name": "eva", "role": "viewer", "password": "a password for eva" })));
+    // A role there is not: the API is not asked.
+    let before = lab.asked().len();
+    assert_eq!(lab.run_with(&["user", "add", "eva", "--role", "boss", "--password-stdin"], Some("x\n"), &[]).code, 2);
+    assert_eq!(lab.asked().len(), before);
+
+    for (args, sent) in [
+        (vec!["user", "role", "ana", "admin"], json!({ "role": "admin" })),
+        (vec!["user", "disable", "ana"], json!({ "active": false })),
+        (vec!["user", "enable", "ana"], json!({ "active": true })),
+    ] {
+        assert_eq!(lab.run(&args).code, 0, "{args:?}");
+        let (method, path, _, body) = lab.asked().pop().unwrap();
+        assert_eq!((method.as_str(), path.as_str(), body), ("PUT", "/api/users/ana", sent), "{args:?}");
+    }
+    assert_eq!(lab.run_with(&["user", "passwd", "ana", "--password-stdin"], Some("another for ana\n"), &[]).code, 0);
+    let (method, path, _, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), body), ("PUT", "/api/users/ana/password", json!({ "password": "another for ana" })));
+    assert_eq!(lab.run(&["user", "rm", "ana"]).code, 0);
+    let (method, path, _, _) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("DELETE", "/api/users/ana"));
+}
+
+#[test]
+fn one_s_own_password_is_changed_and_the_new_session_kept() {
+    let lab = Lab::new(true);
+    lab.run_with(&["auth", "login", "--username", "ana", "--password-stdin"], Some("ana's own password\n"), &[]);
+    let changed = lab.run_with(&["auth", "passwd", "--password-stdin"], Some("ana's own password\nana's next password\n"), &[]);
+    assert_eq!(changed.code, 0, "{}", changed.err);
+    let (method, path, token, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str(), token.as_str()), ("PUT", "/api/auth/password", "ana-in"));
+    assert_eq!(body, json!({ "current": "ana's own password", "password": "ana's next password" }));
+    // What comes next goes with the session the API gave.
+    lab.run(&["vm", "list"]);
+    assert_eq!(lab.asked().last().unwrap().2, "ana-anew");
+    // The token is kept, never printed.
+    let as_json = lab.run_with(&["auth", "passwd", "--password-stdin", "-o", "json"], Some("x\ny\n"), &[]);
+    assert!(!as_json.out.contains("ana-anew"), "{}", as_json.out);
 }
 
 #[test]

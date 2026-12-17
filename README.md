@@ -177,7 +177,9 @@ curl -X POST http://localhost:8765/api/vms \
        "baseImage":"debian-12.img","sshKeys":["ssh-ed25519 AAAA... you@host"]}'
 ```
 
-Any other user name gets a read-only session: it can list, not change.
+Everyone else signs in as a user with a role: `viewer` looks, `operator`
+runs machines and their disks, `admin` changes anything
+(`caimanos user add ana --role operator`). Nobody gets in without an account.
 
 ---
 
@@ -214,7 +216,7 @@ source of truth. Summary below.
 - [x] KVM VMM without QEMU; virtio-blk / virtio-net / serial console
 - [x] Guests boot from their own unmodified disk through UEFI firmware
 - [x] NVMe and e1000 for guests without virtio drivers; cloud-init
-- [x] REST API + JWT + WebSocket; single-node VM lifecycle; administrator and read-only roles
+- [x] REST API + JWT + WebSocket; single-node VM lifecycle; users with three roles
 - [x] React dashboard with interactive console
 - [x] Installer ISO that installs a working node
 - [x] Disk conversion from qcow2 (Proxmox, libvirt), checked against qemu-img

@@ -203,7 +203,7 @@ async fn placement_h() -> axum::response::Response {
 async fn create_here(req: CreateVmRequest) -> axum::response::Response {
     // On a task of its own: a caller that gives up waiting must not leave a
     // machine half made, with a disk copied and an address claimed.
-    match tokio::spawn(create_to_the_end(req)).await {
+    match events::spawn_for_who_asked(create_to_the_end(req)).await {
         Ok(answer) => answer,
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("creating the machine: {e}")).into_response(),
     }
@@ -804,7 +804,7 @@ async fn suspend_here(id: &str) -> axum::response::Response {
     // machine out and its being noted as suspended, a caller that goes
     // away must not leave a machine that looks running and is stopped.
     let id = id.to_string();
-    match tokio::spawn(async move { suspend_to_the_end(&id).await }).await {
+    match events::spawn_for_who_asked(async move { suspend_to_the_end(&id).await }).await {
         Ok(answer) => answer,
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("suspending ended badly: {e}")).into_response(),
     }
@@ -976,7 +976,7 @@ async fn move_here(id: &str, to: &str, how: &registry::HowToMove) -> axum::respo
     // gave up), and a move left in the middle with nobody running it is
     // a machine noted as going somewhere that nobody is taking there.
     let (id, to, how) = (id.to_string(), to.to_string(), how.clone());
-    match tokio::spawn(async move { registry::move_away(&id, &to, &how).await }).await {
+    match events::spawn_for_who_asked(async move { registry::move_away(&id, &to, &how).await }).await {
         Ok(Ok(moved)) => ok(moved).into_response(),
         Ok(Err(e)) => refused(e),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("the move ended badly: {e}")).into_response(),
@@ -1209,6 +1209,7 @@ async fn main() {
         .init();
 
     let demo_mode = is_demo();
+    auth::anyone_may_look(demo_mode);
     info!("caiman-api v{} -- demo_mode={}", env!("CARGO_PKG_VERSION"), demo_mode);
 
     let cors = CorsLayer::permissive();
@@ -1358,6 +1359,11 @@ async fn main() {
             .route("/api/images/:name/share",         post(images::share))
             .route("/api/cluster/address",            get(address::get).put(address::put))
             .route("/api/auth/admin-password",        axum::routing::put(auth::set_admin_password))
+            .route("/api/auth/me",                    get(auth::users::me))
+            .route("/api/auth/password",              axum::routing::put(auth::users::change_mine))
+            .route("/api/users",                      get(auth::users::list).post(auth::users::create))
+            .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
+            .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))
             .route("/api/cluster/init",               post(cluster::init))
             .route("/api/cluster/join",               post(cluster::join))
             .route("/api/cluster/token",              get(cluster::join_token))
@@ -1394,7 +1400,8 @@ async fn main() {
             .route("/cluster/vms/:id/volumes", post(volumes::http::machine_for_peers))
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))
-            .route("/cluster/storage", get(stores::for_peers));
+            .route("/cluster/storage", get(stores::for_peers))
+            .layer(middleware::from_fn(events::asked_through_a_member));
 
         // The members' own port serves what members ask of each other and
         // nothing else.
@@ -1423,7 +1430,7 @@ async fn main() {
 // - WebSocket console handler -
 /// The console is a root shell on the VM. Browsers cannot put a header on a
 /// WebSocket request, so the token travels as `?token=`; it must be an
-/// administrator's.
+/// administrator's or an operator's.
 async fn vm_console_ws(
     Path(id): Path<String>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -1431,10 +1438,10 @@ async fn vm_console_ws(
 ) -> axum::response::Response {
     let is_admin = query
         .get("token")
-        .and_then(|t| auth::verify_token(t).ok())
-        .is_some_and(|claims| claims.role == auth::ROLE_ADMIN);
+        .and_then(|t| auth::session_of(t))
+        .is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/ws"));
     if !is_admin {
-        return (StatusCode::UNAUTHORIZED, "console access needs an administrator token").into_response();
+        return (StatusCode::UNAUTHORIZED, "console access needs the token of an administrator or an operator").into_response();
     }
     // A machine of another member: its console is there, so this node
     // stands between the browser and that member.

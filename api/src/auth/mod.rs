@@ -1,4 +1,6 @@
-//! auth/mod.rs -- JWT authentication
+//! auth/mod.rs -- JWT authentication, and what each role may do
+
+pub mod users;
 
 use axum::{
     http::{Request, StatusCode},
@@ -17,6 +19,10 @@ pub struct Claims {
     pub sub:      String,
     pub role:     String,
     pub provider: String,
+    /// The generation of the user when the session was opened: see
+    /// [`users`]. Sessions from before there were generations carry none.
+    #[serde(default)]
+    pub gen:      u64,
     pub exp:      usize,
     pub iat:      usize,
 }
@@ -38,9 +44,24 @@ pub struct TokenResponse {
 #[derive(Debug, Serialize)]
 pub struct ErrResp { error: String }
 
-/// Whoever holds this role may change things. Anything else reads only.
+/// Whoever holds this role may change anything.
 pub const ROLE_ADMIN: &str = "admin";
+/// Runs the machines and their disks; the platform under them is not theirs.
+pub const ROLE_OPERATOR: &str = "operator";
+/// Looks, and changes nothing.
 pub const ROLE_VIEWER: &str = "viewer";
+
+/// The demonstration has no users: anyone may look at it. Said once, by
+/// `main`, before anything is served.
+static OPEN_TO_LOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn anyone_may_look(open: bool) {
+    OPEN_TO_LOOK.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn open_to_look() -> bool {
+    OPEN_TO_LOOK.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 const SECRET_FILES: [&str; 2] = ["/root/caiman-jwt-secret.txt", "/etc/caiman/jwt-secret"];
 const ADMIN_PASSWORD_FILE: &str = "/etc/caiman/admin-password";
@@ -64,13 +85,23 @@ const CLUSTER_KEY_FILE: &str = "/etc/caiman/cluster-signing-key";
 struct OfTheCluster {
     key: Option<String>,
     password: Option<String>,
+    /// The users, and the generation of the administrator's sessions: the
+    /// cluster's, or this node's own when it is in no cluster.
+    users: std::collections::HashMap<String, users::User>,
+    admin_generation: u64,
 }
 
 fn of_the_cluster() -> &'static std::sync::RwLock<OfTheCluster> {
     static KNOWN: std::sync::OnceLock<std::sync::RwLock<OfTheCluster>> = std::sync::OnceLock::new();
     KNOWN.get_or_init(|| {
         let key = std::fs::read_to_string(CLUSTER_KEY_FILE).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        std::sync::RwLock::new(OfTheCluster { key, password: None })
+        let (mut users, mut admin_generation) = (Default::default(), 0);
+        if !crate::cluster::is_member() {
+            let own = users::read_file();
+            users = own.users.into_iter().map(|u| (u.name.clone(), u)).collect();
+            admin_generation = own.admin_generation;
+        }
+        std::sync::RwLock::new(OfTheCluster { key, password: None, users, admin_generation })
     })
 }
 
@@ -103,17 +134,53 @@ pub async fn run() {
                 // A node in no cluster has only its own. A key file left
                 // from a cluster it was in is not used.
                 if !crate::cluster::is_member() {
-                    *known = OfTheCluster::default();
+                    let own = users::read_file();
+                    *known = OfTheCluster {
+                        users: own.users.into_iter().map(|u| (u.name.clone(), u)).collect(),
+                        admin_generation: own.admin_generation,
+                        ..Default::default()
+                    };
                 }
             }
             Some(cluster) => {
                 let text = |v: Option<serde_json::Value>| v.and_then(|v| v.as_str().map(str::to_string));
                 let mut key = text(cluster.get(KEY_IN_RECORD).await);
                 let mut password = text(cluster.get(PASSWORD_IN_RECORD).await);
+                let mut admin_generation = cluster.get(users::ADMIN_GENERATION_IN_RECORD).await.and_then(|v| v.as_u64());
+                let leads = cluster.status().leader == Some(cluster.id());
+                // The users this node had before it was in a cluster: the
+                // one that leads gives the cluster its own, once, and any
+                // other puts its file aside. The cluster's are the users.
+                let own = users::read_file();
+                if leads {
+                    let mut all_in = true;
+                    for user in &own.users {
+                        let put = Command::Swap { key: format!("{}{}", users::PREFIX, user.name), expect: None, value: Some(json!(user)) };
+                        // Not applied: the cluster has one of that name already, and keeps it.
+                        all_in &= cluster.write(put).await.is_ok();
+                    }
+                    if admin_generation.is_none() {
+                        let put = Command::Swap { key: users::ADMIN_GENERATION_IN_RECORD.into(), expect: None, value: Some(json!(own.admin_generation)) };
+                        if cluster.write(put).await.is_ok_and(|r| r.applied) {
+                            admin_generation = Some(own.admin_generation);
+                        } else {
+                            all_in = false;
+                        }
+                    }
+                    if all_in {
+                        if !own.users.is_empty() {
+                            crate::events::note(crate::events::Level::Info, None, "The users of this node are now the cluster's: they sign in on every node.");
+                        }
+                        users::put_file_aside();
+                    }
+                } else if cluster.status().leader.is_some() {
+                    users::put_file_aside();
+                }
+                let of_the_record = users::from_record(cluster.list(users::PREFIX).await);
                 // The leader gives the cluster what it has, once. Only if
                 // absent: two nodes that both think they lead cannot each
                 // put theirs.
-                if cluster.status().leader == Some(cluster.id()) {
+                if leads {
                     if key.is_none() {
                         let mine = get_secret();
                         let put = Command::Swap { key: KEY_IN_RECORD.into(), expect: None, value: Some(json!(mine)) };
@@ -149,6 +216,10 @@ pub async fn run() {
                         known.key = key.clone();
                     }
                     known.password = password;
+                    known.users = of_the_record;
+                    if let Some(generation) = admin_generation {
+                        known.admin_generation = generation;
+                    }
                     changed
                 };
                 if changed {
@@ -175,7 +246,13 @@ fn refuse(status: StatusCode, why: &str) -> (StatusCode, Json<ErrResp>) {
 
 /// `PUT /api/auth/admin-password` -- an administrator sets the password.
 /// In a cluster it is the cluster's and holds on every node.
-pub async fn set_admin_password(Json(new): Json<NewPassword>) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrResp>)> {
+///
+/// The administrator's open sessions end. If it is the administrator who
+/// asks, the answer carries a new one.
+pub async fn set_admin_password(
+    axum::Extension(me): axum::Extension<Claims>,
+    Json(new): Json<NewPassword>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrResp>)> {
     use caiman_cluster::types::Command;
     if new.password.chars().count() < 12 {
         return Err(refuse(StatusCode::BAD_REQUEST, "the administrator password must be at least 12 characters"));
@@ -191,14 +268,28 @@ pub async fn set_admin_password(Json(new): Json<NewPassword>) -> Result<Json<ser
                 .await
                 .map_err(|e| refuse(StatusCode::SERVICE_UNAVAILABLE, &format!("the cluster cannot be changed right now: {e:#}")))?;
             of_the_cluster().write().unwrap().password = Some(hash);
-            crate::events::note(crate::events::Level::Info, None, "An administrator changed the administrator password of the cluster.");
-            Ok(Json(serde_json::json!({ "changed": true, "holds": "on every node of the cluster" })))
+            crate::events::note(crate::events::Level::Info, None, format!("{} changed the administrator password of the cluster.", me.sub));
+            Ok(Json(with_a_new_session(&me, "on every node of the cluster").await?))
         }
         None => {
             write_private(ADMIN_PASSWORD_FILE, &hash).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("the password could not be saved: {e}")))?;
-            Ok(Json(serde_json::json!({ "changed": true, "holds": "on this node" })))
+            Ok(Json(with_a_new_session(&me, "on this node").await?))
         }
     }
+}
+
+/// The answer to a change of the administrator password: the sessions the
+/// administrator had are over, and whoever made the change, if it was the
+/// administrator, is given one that is not.
+async fn with_a_new_session(me: &Claims, holds: &str) -> Result<serde_json::Value, (StatusCode, Json<ErrResp>)> {
+    let generation = users::end_administrator_sessions().await?;
+    let mut answer = serde_json::json!({ "changed": true, "holds": holds });
+    if is_admin_name(&me.sub) {
+        let Json(session) = make_token(&me.sub, ROLE_ADMIN, &me.provider, generation)?;
+        answer["token"] = serde_json::json!(session.token);
+        answer["expires"] = serde_json::json!(session.expires);
+    }
+    Ok(answer)
 }
 
 /// The key tokens are signed with: from the environment, from a file, or,
@@ -334,7 +425,7 @@ fn admin_password_matches(password: &str) -> bool {
     }
 }
 
-fn make_token(username: &str, role: &str, provider: &str)
+fn make_token(username: &str, role: &str, provider: &str, gen: u64)
     -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)>
 {
     let secret = keys(of_the_cluster().read().unwrap().key.clone(), get_secret()).remove(0);
@@ -344,6 +435,7 @@ fn make_token(username: &str, role: &str, provider: &str)
         sub:      username.to_string(),
         role:     role.to_string(),
         provider: provider.to_string(),
+        gen,
         iat:      now.timestamp() as usize,
         exp:      exp.timestamp() as usize,
     };
@@ -378,39 +470,69 @@ fn is_local_caller(peer: &std::net::SocketAddr, headers: &axum::http::HeaderMap)
 /// POST /auth/bootstrap -- a token without credentials.
 ///
 /// From the host itself (loopback) it is an administrator token, which is
-/// how local tooling and first-time setup get in. From anywhere else it is
-/// read-only.
+/// how local tooling and first-time setup get in. From anywhere else there
+/// is none: whoever wants to look signs in as a user. Only the
+/// demonstration, which has no users, lets anyone look.
 pub async fn bootstrap_token(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
     if is_local_caller(&peer, &headers) {
-        make_token("admin", ROLE_ADMIN, "local")
+        let generation = of_the_cluster().read().unwrap().admin_generation;
+        make_token("admin", ROLE_ADMIN, "local", generation)
+    } else if open_to_look() {
+        make_token("guest", ROLE_VIEWER, "anonymous", 0)
     } else {
-        make_token("guest", ROLE_VIEWER, "anonymous")
+        Err(refuse(StatusCode::UNAUTHORIZED, "Sign in with a user name and a password"))
     }
 }
 
 /// POST /auth/token -- log in.
 ///
-/// The administrator names need the administrator password. Any other name
-/// gets a read-only token: the console is open to look at, not to operate.
+/// The administrator names need the administrator password, a user needs
+/// their own, and a name that is neither gets nothing.
 pub async fn generate_token(
     Json(req): Json<TokenRequest>,
 ) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
+    let wrong = || refuse(StatusCode::UNAUTHORIZED, "Invalid credentials");
+    if open_to_look() && !is_admin_name(&req.username) {
+        return make_token(&req.username, ROLE_VIEWER, "anonymous", 0);
+    }
+    if let Some(wait) = users::must_wait(&req.username) {
+        return Err(refuse(StatusCode::TOO_MANY_REQUESTS, &format!("Too many wrong passwords for that name: wait {wait} seconds")));
+    }
     if !is_admin_name(&req.username) {
-        return make_token(&req.username, ROLE_VIEWER, "anonymous");
+        let user = users::find(&req.username);
+        if !users::password_is_of(user.clone(), req.password.clone()).await {
+            users::wrong_password(&req.username);
+            return Err(wrong());
+        }
+        users::right_password(&req.username);
+        // Only someone with the right password is told.
+        let user = user.filter(|u| u.active).ok_or_else(|| refuse(StatusCode::FORBIDDEN, "This user is disabled: an administrator can enable it again"))?;
+        let session = make_token(&user.name, &user.role, "user", user.generation)?;
+        users::signed_in(user);
+        return Ok(session);
     }
     // Hashing is deliberately slow; keep it off the async workers.
     let password = req.password.clone();
     let ok = tokio::task::spawn_blocking(move || admin_password_matches(&password)).await.unwrap_or(false);
     if !ok {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(ErrResp { error: "Invalid credentials".into() }),
-        ));
+        users::wrong_password(&req.username);
+        return Err(wrong());
     }
-    make_token(&req.username, ROLE_ADMIN, "local")
+    users::right_password(&req.username);
+    let generation = of_the_cluster().read().unwrap().admin_generation;
+    make_token(&req.username, ROLE_ADMIN, "local", generation)
+}
+
+/// What an operator may change: the machines, their disks and volumes, and
+/// what is brought in to become a machine. Everything else that changes
+/// something is the administrator's, so a route that is added belongs to
+/// the administrator until it is named here.
+fn is_the_operator_s(path: &str) -> bool {
+    let under = |root: &str| path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
+    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import")
 }
 
 /// What a token of `role` may do with `method` on `path`.
@@ -419,15 +541,33 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if role == ROLE_ADMIN {
         return true;
     }
-    // Read-only: look, do not touch. A VM's console output can hold
-    // secrets, so it is not part of what a viewer sees.
-    // Nor what is waiting to be imported: file names and errors there
-    // describe systems that are not this one.
-    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-        && !path.contains("/console")
-        && !path.starts_with("/api/imports")
-        // The join token is the cluster's secret.
-        && path != "/api/cluster/token"
+    // Anyone who is in may ask who they are and change their own password.
+    if path == "/api/auth/me" || (path == "/api/auth/password" && *method == Method::PUT) {
+        return true;
+    }
+    // Who the users are is the administrator's to see, and the join token
+    // is the cluster's secret.
+    if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" {
+        return false;
+    }
+    let reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    if role == ROLE_OPERATOR {
+        return reads || is_the_operator_s(path);
+    }
+    // Read-only, and any role this build does not know: look, do not
+    // touch. A VM's console output can hold secrets, so it is not part of
+    // what a viewer sees. Nor what is waiting to be imported: file names
+    // and errors there describe systems that are not this one.
+    reads && !path.contains("/console") && !path.starts_with("/api/imports")
+}
+
+/// Why `role` was refused, in words for whoever holds it.
+fn refusal_for(role: &str) -> &'static str {
+    if role == ROLE_OPERATOR {
+        "This account runs machines and their disks; this is for an administrator"
+    } else {
+        "This account is read-only"
+    }
 }
 
 pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> {
@@ -443,9 +583,20 @@ pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> 
     Err(last.expect("there is always this node's own key"))
 }
 
+/// Whose session `token` is, if it is one that still holds: well signed,
+/// not expired, and of a user who is still what the session says.
+pub fn session_of(token: &str) -> Option<Claims> {
+    let claims = verify_token(token).ok()?;
+    if open_to_look() {
+        return Some(claims);
+    }
+    let known = of_the_cluster().read().unwrap();
+    users::still_good(&claims, &known.users, known.admin_generation).then_some(claims)
+}
+
 // Axum middleware
 pub async fn require_auth(
-    req: Request<axum::body::Body>,
+    mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<ErrResp>)> {
     let err = || (
@@ -459,14 +610,17 @@ pub async fn require_auth(
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(err)?;
 
-    let claims = verify_token(auth).map_err(|_| err())?;
+    let claims = session_of(auth).ok_or_else(err)?;
     if !is_allowed(&claims.role, req.method(), req.uri().path()) {
         return Err((
             StatusCode::FORBIDDEN,
-            Json(ErrResp { error: "This account is read-only".into() }),
+            Json(ErrResp { error: refusal_for(&claims.role).into() }),
         ));
     }
-    Ok(next.run(req).await)
+    let who = claims.sub.clone();
+    req.extensions_mut().insert(claims);
+    // What is noted while this is answered says who asked for it.
+    Ok(crate::events::asked_by(who, next.run(req)).await)
 }
 
 #[cfg(test)]
@@ -523,9 +677,104 @@ mod tests {
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports"));
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports/files"));
         assert!(is_allowed(ROLE_ADMIN, &Method::POST, "/api/imports"));
-        // Roles this build does not know, such as the old "operator", read only.
-        assert!(!is_allowed("operator", &Method::POST, "/api/vms"));
-        assert!(is_allowed("operator", &Method::GET, "/api/vms"));
+        // Roles this build does not know read only.
+        assert!(!is_allowed("auditor", &Method::POST, "/api/vms"));
+        assert!(is_allowed("auditor", &Method::GET, "/api/vms"));
+        assert!(!is_allowed("auditor", &Method::GET, "/api/vms/vm-1/console"));
+    }
+
+    /// Every route of the API that changes something, and whose it is. One
+    /// that is added to `main` and not here is the administrator's.
+    #[test]
+    fn the_operator_runs_machines_and_the_platform_is_the_administrator_s() {
+        let post = Method::POST;
+        let put = Method::PUT;
+        let delete = Method::DELETE;
+        let operator: &[(&Method, &str)] = &[
+            (&post, "/api/vms"),
+            (&put, "/api/vms/vm-1"),
+            (&delete, "/api/vms/vm-1"),
+            (&post, "/api/vms/vm-1/start"),
+            (&post, "/api/vms/vm-1/stop"),
+            (&post, "/api/vms/vm-1/reboot"),
+            (&post, "/api/vms/vm-1/reset"),
+            (&post, "/api/vms/vm-1/pause"),
+            (&post, "/api/vms/vm-1/continue"),
+            (&post, "/api/vms/vm-1/clone"),
+            (&post, "/api/vms/vm-1/suspend"),
+            (&post, "/api/vms/vm-1/force-stop"),
+            (&post, "/api/vms/vm-1/move"),
+            (&post, "/api/vms/vm-1/migrate"),
+            (&post, "/api/vms/vm-1/disks"),
+            (&delete, "/api/vms/vm-1/disks/vdb"),
+            (&put, "/api/vms/vm-1/placement"),
+            (&post, "/api/volumes"),
+            (&delete, "/api/volumes/vol-1"),
+            (&post, "/api/volumes/vol-1/attach"),
+            (&post, "/api/volumes/vol-1/detach"),
+            (&post, "/api/imports"),
+            (&post, "/api/import/discover"),
+            (&post, "/api/import/vm"),
+        ];
+        let administrator: &[(&Method, &str)] = &[
+            (&post, "/api/nodes/nodo-1/drain"),
+            (&post, "/api/nodes/nodo-1/drain/stop"),
+            (&post, "/api/nodes/nodo-1/resume"),
+            (&post, "/api/nodes/nodo-1/restart"),
+            (&post, "/api/nodes/nodo-1/shutdown"),
+            (&delete, "/api/nodes/nodo-1"),
+            (&post, "/api/stores"),
+            (&delete, "/api/stores/st-1"),
+            (&post, "/api/san/targets"),
+            (&delete, "/api/san/targets/t-1"),
+            (&post, "/api/san/rescan"),
+            (&put, "/api/cluster/timing"),
+            (&post, "/api/networks"),
+            (&delete, "/api/networks/lan"),
+            (&put, "/api/cluster/security"),
+            (&put, "/api/drs"),
+            (&post, "/api/drs/apply"),
+            (&post, "/api/images/debian-12.img/share"),
+            (&put, "/api/cluster/address"),
+            (&put, "/api/auth/admin-password"),
+            (&post, "/api/cluster/init"),
+            (&post, "/api/cluster/join"),
+            (&post, "/api/users"),
+            (&put, "/api/users/ana"),
+            (&put, "/api/users/ana/password"),
+            (&delete, "/api/users/ana"),
+            // Something like a machine's route that is not one.
+            (&post, "/api/vmsx"),
+            (&post, "/api/importsomething"),
+        ];
+        for (method, path) in operator {
+            assert!(is_allowed(ROLE_OPERATOR, method, path), "operator {method} {path}");
+            assert!(!is_allowed(ROLE_VIEWER, method, path), "viewer {method} {path}");
+            assert!(is_allowed(ROLE_ADMIN, method, path), "admin {method} {path}");
+        }
+        for (method, path) in administrator {
+            assert!(!is_allowed(ROLE_OPERATOR, method, path), "operator {method} {path}");
+            assert!(!is_allowed(ROLE_VIEWER, method, path), "viewer {method} {path}");
+            assert!(is_allowed(ROLE_ADMIN, method, path), "admin {method} {path}");
+        }
+        // The operator sees what the viewer does, and the consoles and
+        // what is waiting to be imported besides.
+        for path in ["/api/vms", "/api/nodes", "/api/stores", "/api/san/luns", "/api/events", "/api/vms/vm-1/console", "/api/imports", "/api/imports/files"] {
+            assert!(is_allowed(ROLE_OPERATOR, &Method::GET, path), "{path}");
+        }
+    }
+
+    #[test]
+    fn who_the_users_are_is_for_the_administrator_and_one_s_own_account_for_anyone() {
+        for role in [ROLE_OPERATOR, ROLE_VIEWER] {
+            assert!(!is_allowed(role, &Method::GET, "/api/users"), "{role}");
+            assert!(!is_allowed(role, &Method::GET, "/api/users/ana"), "{role}");
+            assert!(!is_allowed(role, &Method::GET, "/api/cluster/token"), "{role}");
+            assert!(is_allowed(role, &Method::GET, "/api/auth/me"), "{role}");
+            assert!(is_allowed(role, &Method::PUT, "/api/auth/password"), "{role}");
+            assert!(!is_allowed(role, &Method::PUT, "/api/auth/admin-password"), "{role}");
+        }
+        assert!(is_allowed(ROLE_ADMIN, &Method::GET, "/api/users"));
     }
 
     #[test]

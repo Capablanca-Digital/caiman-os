@@ -52,6 +52,54 @@ pub struct Event {
     #[serde(default)]
     pub vm_name: Option<String>,
     pub text: String,
+    /// Who asked for what this tells of, when someone did. What the
+    /// cluster does by itself has nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+tokio::task_local! {
+    static BY: String;
+}
+
+/// Who is asking, where this runs to answer someone.
+pub fn asking() -> Option<String> {
+    BY.try_with(|who| who.clone()).ok()
+}
+
+/// A member that passes a request on to another says under this who made it.
+pub const ASKED_BY_HEADER: &str = "x-caiman-asked-by";
+
+/// For what members ask of each other: what is noted while answering says
+/// who asked the member that passed it on. Whether the request is a
+/// member's at all is for each route to check, as before.
+pub async fn asked_through_a_member(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let who = request.headers().get(ASKED_BY_HEADER).and_then(|v| v.to_str().ok()).filter(|w| !w.is_empty()).map(str::to_string);
+    match who {
+        Some(who) => asked_by(who, next.run(request)).await,
+        None => next.run(request).await,
+    }
+}
+
+/// Work a request starts and that must reach its end even if whoever
+/// asked stops waiting: on a task of its own, where what it notes still
+/// says who asked.
+pub fn spawn_for_who_asked<F>(work: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match asking() {
+        Some(who) => tokio::spawn(BY.scope(who, work)),
+        None => tokio::spawn(work),
+    }
+}
+
+/// Answer a request so that what is noted meanwhile says `who` asked. It
+/// holds for what the request does itself, not for work it leaves running
+/// after it has answered.
+pub async fn asked_by<F: std::future::Future>(who: String, answering: F) -> F::Output {
+    BY.scope(who, answering).await
 }
 
 fn waiting() -> &'static Mutex<VecDeque<Event>> {
@@ -73,6 +121,7 @@ pub fn note(level: Level, vm: Option<(&str, &str)>, text: impl Into<String>) {
         vm: vm.map(|(id, _)| id.to_string()),
         vm_name: vm.map(|(_, name)| name.to_string()).filter(|n| !n.is_empty()),
         text: text.into(),
+        by: asking(),
     };
     let mut waiting = waiting().lock().unwrap();
     waiting.push_back(event);
@@ -201,6 +250,7 @@ mod tests {
             vm: vm.map(str::to_string),
             vm_name: None,
             text: text.into(),
+            by: None,
         }
     }
 

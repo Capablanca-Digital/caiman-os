@@ -557,6 +557,8 @@ pub(crate) async fn relay(addr: &str, method: reqwest::Method, path: &str, body:
     let mut request = http
         .request(method, format!("{addr}{path}"))
         .header(SECRET_HEADER, crate::cluster::secret())
+        // The member that does it notes who asked for it.
+        .header(crate::events::ASKED_BY_HEADER, crate::events::asking().unwrap_or_default())
         // Stopping a machine waits for its guest; creating one copies a disk,
         // across the network if it goes to the shared store.
         // Making one on a LUN writes its whole disk, which takes longer.

@@ -85,9 +85,12 @@ pub enum Command {
     Image(commands::image::Image),
     /// What has happened: the cluster's record of events.
     Events(commands::events::Events),
-    /// Logging in and the administrator password.
+    /// Logging in, and your own password.
     #[command(subcommand)]
     Auth(commands::auth::Auth),
+    /// Users and their roles: who may sign in, and what each may do.
+    #[command(subcommand)]
+    User(commands::user::User),
     /// Saved profiles: which API, which token.
     #[command(subcommand)]
     Config(commands::auth::Config),
@@ -157,6 +160,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Drs(c) => commands::drs::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
+        Command::User(c) => commands::user::run(&mut run, c).await,
         Command::Config(c) => commands::auth::config(&mut run, c).await,
         Command::Ping => commands::cluster::ping(&mut run).await,
     };
