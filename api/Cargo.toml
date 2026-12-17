@@ -30,6 +30,7 @@ rand = "0.8"
 jsonwebtoken = "9"
 base64       = "0.22"
 ring         = "0.17"
+ldap3        = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 # Disk conversion only; fetching over SSH stays out of the API for now.
 caiman-bridge = { path = "../bridge", default-features = false }
 caiman-cluster = { path = "../cluster" }

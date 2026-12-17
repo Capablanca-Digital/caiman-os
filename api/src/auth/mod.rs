@@ -1,5 +1,6 @@
 //! auth/mod.rs -- JWT authentication, and what each role may do
 
+pub mod sources;
 pub mod users;
 
 use axum::{
@@ -89,19 +90,22 @@ struct OfTheCluster {
     /// cluster's, or this node's own when it is in no cluster.
     users: std::collections::HashMap<String, users::User>,
     admin_generation: u64,
+    /// Where else a password is checked: see [`sources`].
+    sources: std::collections::HashMap<String, sources::Source>,
 }
 
 fn of_the_cluster() -> &'static std::sync::RwLock<OfTheCluster> {
     static KNOWN: std::sync::OnceLock<std::sync::RwLock<OfTheCluster>> = std::sync::OnceLock::new();
     KNOWN.get_or_init(|| {
         let key = std::fs::read_to_string(CLUSTER_KEY_FILE).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        let (mut users, mut admin_generation) = (Default::default(), 0);
+        let (mut users, mut admin_generation, mut sources) = (Default::default(), 0, Default::default());
         if !crate::cluster::is_member() {
             let own = users::read_file();
             users = own.users.into_iter().map(|u| (u.name.clone(), u)).collect();
+            sources = own.sources.into_iter().map(|s| (s.name.clone(), s)).collect();
             admin_generation = own.admin_generation;
         }
-        std::sync::RwLock::new(OfTheCluster { key, password: None, users, admin_generation })
+        std::sync::RwLock::new(OfTheCluster { key, password: None, users, admin_generation, sources })
     })
 }
 
@@ -137,6 +141,7 @@ pub async fn run() {
                     let own = users::read_file();
                     *known = OfTheCluster {
                         users: own.users.into_iter().map(|u| (u.name.clone(), u)).collect(),
+                        sources: own.sources.into_iter().map(|s| (s.name.clone(), s)).collect(),
                         admin_generation: own.admin_generation,
                         ..Default::default()
                     };
@@ -159,6 +164,10 @@ pub async fn run() {
                         // Not applied: the cluster has one of that name already, and keeps it.
                         all_in &= cluster.write(put).await.is_ok();
                     }
+                    for source in &own.sources {
+                        let put = Command::Swap { key: format!("{}{}", sources::PREFIX, source.name), expect: None, value: Some(json!(source)) };
+                        all_in &= cluster.write(put).await.is_ok();
+                    }
                     if admin_generation.is_none() {
                         let put = Command::Swap { key: users::ADMIN_GENERATION_IN_RECORD.into(), expect: None, value: Some(json!(own.admin_generation)) };
                         if cluster.write(put).await.is_ok_and(|r| r.applied) {
@@ -177,6 +186,7 @@ pub async fn run() {
                     users::put_file_aside();
                 }
                 let of_the_record = users::from_record(cluster.list(users::PREFIX).await);
+                let sources_of_the_record = sources::from_record(cluster.list(sources::PREFIX).await);
                 // The leader gives the cluster what it has, once. Only if
                 // absent: two nodes that both think they lead cannot each
                 // put theirs.
@@ -217,6 +227,7 @@ pub async fn run() {
                     }
                     known.password = password;
                     known.users = of_the_record;
+                    known.sources = sources_of_the_record;
                     if let Some(generation) = admin_generation {
                         known.admin_generation = generation;
                     }
@@ -503,6 +514,17 @@ pub async fn generate_token(
     }
     if !is_admin_name(&req.username) {
         let user = users::find(&req.username);
+        // A user kept here is checked here and nowhere else. Anyone else
+        // may be someone a source knows.
+        if user.as_ref().is_none_or(|u| u.source.is_some()) && sources::any() {
+            if let Some(answer) = sources::sign_in(&req.username, &req.password).await {
+                let user = answer?;
+                let through = format!("source:{}", user.source.as_deref().unwrap_or_default());
+                let session = make_token(&user.name, &user.role, &through, user.generation)?;
+                users::signed_in(user);
+                return Ok(session);
+            }
+        }
         if !users::password_is_of(user.clone(), req.password.clone()).await {
             users::wrong_password(&req.username);
             return Err(wrong());
@@ -547,7 +569,7 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     }
     // Who the users are is the administrator's to see, and the join token
     // is the cluster's secret.
-    if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" {
+    if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") {
         return false;
     }
     let reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -770,6 +792,9 @@ mod tests {
             assert!(!is_allowed(role, &Method::GET, "/api/users"), "{role}");
             assert!(!is_allowed(role, &Method::GET, "/api/users/ana"), "{role}");
             assert!(!is_allowed(role, &Method::GET, "/api/cluster/token"), "{role}");
+            // Where passwords are checked, and with which account.
+            assert!(!is_allowed(role, &Method::GET, "/api/auth/sources"), "{role}");
+            assert!(!is_allowed(role, &Method::POST, "/api/auth/sources/office/test"), "{role}");
             assert!(is_allowed(role, &Method::GET, "/api/auth/me"), "{role}");
             assert!(is_allowed(role, &Method::PUT, "/api/auth/password"), "{role}");
             assert!(!is_allowed(role, &Method::PUT, "/api/auth/admin-password"), "{role}");

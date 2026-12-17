@@ -7,7 +7,7 @@ use crate::fail::{Done, Fail};
 use crate::output::{Column, Format};
 use crate::Run;
 
-const LIST: &[Column] = &[("name", &["name"]), ("role", &["role"]), ("active", &["active"]), ("built in", &["builtIn"]), ("last login", &["lastLogin"]), ("created", &["created"])];
+const LIST: &[Column] = &[("name", &["name"]), ("role", &["role"]), ("active", &["active"]), ("source", &["shownSource"]), ("last login", &["lastLogin"]), ("created", &["created"])];
 
 #[derive(Subcommand)]
 pub enum User {
@@ -77,6 +77,14 @@ pub async fn run(run: &mut Run, command: User) -> Done {
             if run.out.format == Format::Table {
                 // To the second, which is what a person reads.
                 for row in &mut rows {
+                    // Where the password is checked: here, or in a directory.
+                    let through = match (row["source"].as_str(), row["left"].as_str()) {
+                        (Some(source), Some(_)) => format!("{source} (no longer let in)"),
+                        (Some(source), None) => source.to_string(),
+                        (None, _) if row["builtIn"] == true => "local (built in)".into(),
+                        (None, _) => "local".into(),
+                    };
+                    row["shownSource"] = json!(through);
                     for field in ["lastLogin", "created"] {
                         if let Some(short) = row[field].as_str().and_then(|at| at.get(..19)).map(|at| at.replace('T', " ")) {
                             row[field] = json!(short);

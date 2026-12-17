@@ -1,0 +1,930 @@
+//! Where a password is checked, besides here.
+//!
+//! A source is a directory that knows people and the groups they are in.
+//! Caimanos asks it two things: whether a password is that person's, and
+//! which groups they belong to. What someone may do is still decided here:
+//! each source carries a table that gives a role to a group, and whoever is
+//! in no group of the table does not come in. Nothing is ever written to a
+//! directory.
+//!
+//! The users Caimanos keeps itself come first. A name that is one of them
+//! is checked against what is kept here and nowhere else: its password is
+//! never sent to a directory. And the administrator the node was set up
+//! with never depends on one, so a directory that is down locks nobody out
+//! of the cluster.
+//!
+//! Someone who comes in through a source gets a user of their own, without
+//! a password, that remembers the source and the role. That is what an
+//! administrator sees and can disable, and what the sessions hang on: the
+//! node that leads asks the directory again every few minutes, and whoever
+//! is gone from it, or has another role now, has their sessions ended.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::{Extension, Json};
+use caiman_cluster::types::Command;
+use chrono::{DateTime, Utc};
+use ldap3::{LdapConnAsync, LdapConnSettings, Scope, SearchEntry};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::users::{self, User};
+use super::{refuse, Claims, ErrResp, ROLE_ADMIN, ROLE_OPERATOR, ROLE_VIEWER};
+use crate::events::{self, Level};
+
+pub const PREFIX: &str = "auth/sources/";
+pub const KIND_LDAP: &str = "ldap";
+const BY_MEMBER_OF: &str = "memberof";
+const BY_SEARCH: &str = "search";
+const TO_CONNECT: Duration = Duration::from_secs(5);
+const TO_ANSWER: Duration = Duration::from_secs(10);
+/// How often the directories are asked again about who is signed in.
+const ASKED_AGAIN_EVERY: Duration = Duration::from_secs(300);
+/// Someone who has not signed in for this long has no session left.
+const A_SESSION_LASTS: i64 = 24;
+
+type Refused = (StatusCode, Json<ErrResp>);
+
+fn yes() -> bool {
+    true
+}
+fn uid() -> String {
+    "uid".into()
+}
+fn member_of() -> String {
+    "memberOf".into()
+}
+fn by_member_of() -> String {
+    BY_MEMBER_OF.into()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRole {
+    /// The group's name, or all of its DN.
+    pub group: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub name: String,
+    pub kind: String,
+    /// Sources are asked in this order, the lowest first.
+    #[serde(default)]
+    pub order: u32,
+    #[serde(default = "yes")]
+    pub active: bool,
+    /// `ldaps://host[:port]` or `ldap://host[:port]`, tried in turn.
+    pub servers: Vec<String>,
+    /// Over `ldap://`: encrypt before anything is sent.
+    #[serde(default)]
+    pub start_tls: bool,
+    /// Over `ldap://`: send everything, passwords too, as it is. Only when
+    /// an administrator asked for it in so many words.
+    #[serde(default)]
+    pub plaintext: bool,
+    /// Under which entry people are looked for.
+    pub base: String,
+    /// The attribute that holds what someone types as their name.
+    #[serde(default = "uid")]
+    pub name_attr: String,
+    /// The account Caimanos looks people up with. None: without one.
+    #[serde(default)]
+    pub bind_dn: Option<String>,
+    /// Never given back by the API.
+    #[serde(default)]
+    pub bind_password: Option<String>,
+    /// How someone's groups are found: `memberof` reads them from the
+    /// person, `search` looks for the groups that name the person.
+    #[serde(default = "by_member_of")]
+    pub groups_by: String,
+    #[serde(default = "member_of")]
+    pub group_attr: String,
+    /// With `search`: under which entry groups are looked for.
+    #[serde(default)]
+    pub group_base: Option<String>,
+    /// The authority that signs the servers' certificates, in PEM. None:
+    /// the authorities the node already trusts.
+    #[serde(default)]
+    pub ca: Option<String>,
+    #[serde(default)]
+    pub roles: Vec<GroupRole>,
+    pub created: DateTime<Utc>,
+}
+
+fn rank(role: &str) -> u8 {
+    match role {
+        ROLE_ADMIN => 3,
+        ROLE_OPERATOR => 2,
+        ROLE_VIEWER => 1,
+        _ => 0,
+    }
+}
+
+/// What a DN is called for short: the value of its first part.
+fn short_name(dn: &str) -> &str {
+    let first = dn.split(',').next().unwrap_or(dn);
+    first.split_once('=').map_or(first, |(_, value)| value).trim()
+}
+
+impl Source {
+    /// The role of someone who is in `groups`: the highest the table gives
+    /// to any of them. None when the table gives them nothing.
+    pub fn role_for(&self, groups: &[String]) -> Option<&str> {
+        let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        self.roles
+            .iter()
+            .filter(|row| groups.iter().any(|g| same(g, &row.group) || same(short_name(g), &row.group)))
+            .map(|row| row.role.as_str())
+            .max_by_key(|role| rank(role))
+    }
+
+    fn sends_passwords_in_the_clear(&self) -> bool {
+        self.plaintext && self.servers.iter().any(|s| s.starts_with("ldap://"))
+    }
+}
+
+/// The sources in what the cluster's record holds under [`PREFIX`].
+pub fn from_record(entries: Vec<(String, Value)>) -> HashMap<String, Source> {
+    entries
+        .into_iter()
+        .filter_map(|(_, value)| serde_json::from_value::<Source>(value).ok())
+        .map(|source| (source.name.clone(), source))
+        .collect()
+}
+
+fn known() -> Vec<Source> {
+    let mut all: Vec<Source> = super::of_the_cluster().read().unwrap().sources.values().cloned().collect();
+    all.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    all
+}
+
+/// Whether `name` is the name of a source.
+pub fn is_one(name: &str) -> bool {
+    find(name).is_some()
+}
+
+fn find(name: &str) -> Option<Source> {
+    super::of_the_cluster().read().unwrap().sources.get(name).cloned()
+}
+
+// ---- what is asked of a source before it is kept ---------------------------------------
+
+fn is_attribute(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 64 && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+}
+
+fn authorities(pem: &str) -> Result<tokio_rustls::rustls::RootCertStore, String> {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer};
+    let mut store = tokio_rustls::rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+        let cert = cert.map_err(|e| format!("the certificate of the authority cannot be read: {e}"))?;
+        store.add(cert).map_err(|e| format!("the certificate of the authority is not one that can be trusted: {e}"))?;
+    }
+    if store.is_empty() {
+        return Err("the certificate of the authority holds no certificate: it is expected in PEM, from -----BEGIN CERTIFICATE-----".into());
+    }
+    Ok(store)
+}
+
+/// Why `source` cannot be kept, if it cannot.
+fn wrong_with(source: &Source) -> Option<String> {
+    if let Some(why) = users::wrong_with_plain_name(&source.name) {
+        return Some(format!("the name of a source: {why}"));
+    }
+    if source.name == "local" {
+        return Some("local is the name of the users Caimanos keeps itself".into());
+    }
+    if source.kind != KIND_LDAP {
+        return Some(format!("this version knows one kind of source, {KIND_LDAP}; \"{}\" is not one", source.kind));
+    }
+    if source.servers.is_empty() || source.servers.len() > 8 {
+        return Some("a source has from 1 to 8 servers".into());
+    }
+    for server in &source.servers {
+        let rest = server.strip_prefix("ldaps://").or_else(|| server.strip_prefix("ldap://"));
+        let fine = rest.is_some_and(|host| !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)));
+        if !fine {
+            return Some(format!("\"{server}\" is not a server: it is written ldaps://host, ldaps://host:port or ldap://host"));
+        }
+    }
+    if source.servers.iter().any(|s| s.starts_with("ldap://")) {
+        if source.start_tls && source.plaintext {
+            return Some("over ldap:// it is either StartTLS or sending everything in the clear, not both".into());
+        }
+        if !source.start_tls && !source.plaintext {
+            return Some(
+                "over ldap:// every password would cross the network as it is typed. Use ldaps://, or ask for StartTLS; to send them in the clear all the same, it has to be asked for in so many words".into(),
+            );
+        }
+    } else if source.start_tls || source.plaintext {
+        return Some("StartTLS and sending in the clear are for ldap:// servers; ldaps:// is encrypted from the start".into());
+    }
+    if source.base.trim().is_empty() || !source.base.contains('=') {
+        return Some("the base is the entry people are looked for under, such as ou=people,dc=example,dc=org".into());
+    }
+    if !is_attribute(&source.name_attr) || !is_attribute(&source.group_attr) {
+        return Some("an attribute is named with letters, digits, '-' and '.'".into());
+    }
+    if ![BY_MEMBER_OF, BY_SEARCH].contains(&source.groups_by.as_str()) {
+        return Some(format!("groups are found by {BY_MEMBER_OF} or by {BY_SEARCH}"));
+    }
+    match (&source.bind_dn, &source.bind_password) {
+        (Some(dn), Some(password)) if !dn.trim().is_empty() && !password.is_empty() => {}
+        (None, None) => {}
+        _ => return Some("the account that looks people up takes a DN and a password, both or neither".into()),
+    }
+    if let Some(pem) = &source.ca {
+        if let Err(why) = authorities(pem) {
+            return Some(why);
+        }
+    }
+    for row in &source.roles {
+        if row.group.trim().is_empty() {
+            return Some("a group has a name".into());
+        }
+        if !users::is_role(&row.role) {
+            return Some(format!("\"{}\" is not a role: there are {ROLE_ADMIN}, {ROLE_OPERATOR} and {ROLE_VIEWER}", row.role));
+        }
+    }
+    None
+}
+
+// ---- asking a directory ----------------------------------------------------------------
+
+/// What a directory says of a name, and of a password if one was given.
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    /// It has nobody of that name.
+    Unknown,
+    /// It has, and the password is not theirs.
+    Wrong,
+    /// It has, the password (if any was given) is theirs, and these are
+    /// the groups they are in.
+    Known { dn: String, groups: Vec<String> },
+}
+
+fn told(e: ldap3::LdapError) -> String {
+    match e {
+        ldap3::LdapError::LdapResult { result } => format!("the directory answered {} ({})", result.rc, result.text.trim()),
+        other => other.to_string(),
+    }
+}
+
+async fn connected(source: &Source) -> Result<ldap3::Ldap, String> {
+    let mut why_not = Vec::new();
+    for server in &source.servers {
+        let plain = server.starts_with("ldap://");
+        if plain && !source.start_tls && !source.plaintext {
+            why_not.push(format!("{server}: not asked without encryption"));
+            continue;
+        }
+        let mut settings = LdapConnSettings::new().set_conn_timeout(TO_CONNECT).set_starttls(plain && source.start_tls);
+        if let Some(pem) = &source.ca {
+            let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+            let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_root_certificates(authorities(pem)?)
+                .with_no_client_auth();
+            settings = settings.set_config(Arc::new(config));
+        }
+        match LdapConnAsync::with_settings(settings, server).await {
+            Ok((conn, ldap)) => {
+                ldap3::drive!(conn);
+                return Ok(ldap);
+            }
+            Err(e) => why_not.push(format!("{server}: {e}")),
+        }
+    }
+    Err(why_not.join("; "))
+}
+
+/// Ask `source` about `name`. With a password, also whether it is theirs;
+/// it is never tried empty, which many directories take for nobody at all
+/// and let in.
+pub async fn ask(source: &Source, name: &str, password: Option<&str>) -> Result<Answer, String> {
+    if password.is_some_and(str::is_empty) {
+        return Ok(Answer::Wrong);
+    }
+    let mut ldap = connected(source).await?;
+    let answer = asked(&mut ldap, source, name, password).await;
+    let _ = ldap.unbind().await;
+    answer
+}
+
+async fn asked(ldap: &mut ldap3::Ldap, source: &Source, name: &str, password: Option<&str>) -> Result<Answer, String> {
+    if let (Some(dn), Some(secret)) = (&source.bind_dn, &source.bind_password) {
+        let bound = ldap.with_timeout(TO_ANSWER).simple_bind(dn, secret).await.map_err(told)?;
+        if bound.rc != 0 {
+            return Err(format!("the directory refused the account that looks people up ({})", bound.rc));
+        }
+    }
+    // What was typed goes into the question escaped: it is a name, never
+    // a piece of the question.
+    let who = format!("({}={})", source.name_attr, ldap3::ldap_escape(name));
+    let mut wanted = vec![source.name_attr.as_str()];
+    if source.groups_by == BY_MEMBER_OF {
+        wanted.push(source.group_attr.as_str());
+    }
+    let (found, _) = ldap
+        .with_timeout(TO_ANSWER)
+        .search(&source.base, Scope::Subtree, &who, wanted)
+        .await
+        .map_err(told)?
+        .success()
+        .map_err(told)?;
+    let mut people: Vec<SearchEntry> = found.into_iter().filter(|entry| !entry.is_ref()).map(SearchEntry::construct).collect();
+    let person = match people.len() {
+        0 => return Ok(Answer::Unknown),
+        1 => people.remove(0),
+        more => return Err(format!("{more} entries of the directory have that name: the base or the attribute of the name is too wide")),
+    };
+    let groups = if source.groups_by == BY_MEMBER_OF {
+        person.attrs.iter().filter(|(attr, _)| attr.eq_ignore_ascii_case(&source.group_attr)).flat_map(|(_, values)| values.clone()).collect()
+    } else {
+        let dn = ldap3::ldap_escape(person.dn.as_str());
+        let names = format!("(|(member={dn})(uniqueMember={dn})(memberUid={}))", ldap3::ldap_escape(name));
+        let under = source.group_base.as_deref().unwrap_or(&source.base);
+        let (found, _) = ldap.with_timeout(TO_ANSWER).search(under, Scope::Subtree, &names, vec!["cn"]).await.map_err(told)?.success().map_err(told)?;
+        found.into_iter().filter(|entry| !entry.is_ref()).map(|entry| SearchEntry::construct(entry).dn).collect()
+    };
+    if let Some(password) = password {
+        // The same connection, now as the person: it is theirs if the
+        // directory lets them in with it.
+        let bound = ldap.with_timeout(TO_ANSWER).simple_bind(&person.dn, password).await.map_err(told)?;
+        match bound.rc {
+            0 => {}
+            49 => return Ok(Answer::Wrong),
+            other => return Err(format!("the directory would not say whether the password is right: it answered {other} ({})", bound.text.trim())),
+        }
+    }
+    Ok(Answer::Known { dn: person.dn, groups })
+}
+
+// ---- signing in ------------------------------------------------------------------------
+
+/// Whether there is any source to ask.
+pub fn any() -> bool {
+    super::of_the_cluster().read().unwrap().sources.values().any(|s| s.active)
+}
+
+/// `name@source`, when what follows the last `@` is a source.
+fn named(typed: &str) -> (String, Option<Source>) {
+    if let Some((name, source)) = typed.rsplit_once('@') {
+        if let Some(source) = find(&source.to_lowercase()) {
+            return (name.to_lowercase(), Some(source));
+        }
+    }
+    (typed.to_lowercase(), None)
+}
+
+fn does_not_answer(source: &Source, why: &str) {
+    static LAST: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+    tracing::warn!("the directory {} does not answer: {why}", source.name);
+    let mut last = LAST.get_or_init(Default::default).lock().unwrap();
+    let now = std::time::Instant::now();
+    // Said in what happened, but not at every attempt of everyone.
+    if last.get(&source.name).is_none_or(|at| now.duration_since(*at) > ASKED_AGAIN_EVERY) {
+        last.insert(source.name.clone(), now);
+        let short: String = why.chars().take(200).collect();
+        events::note(
+            Level::Warn,
+            None,
+            format!("The directory {} does not answer this node: whoever signs in through it cannot come in now. Sessions already open go on. ({short})", source.name),
+        );
+    }
+}
+
+/// Sign in someone who is not a user Caimanos keeps itself. None: no
+/// source has anyone of that name.
+pub async fn sign_in(typed: &str, password: &str) -> Option<Result<User, Refused>> {
+    let wrong = || refuse(StatusCode::UNAUTHORIZED, "Invalid credentials");
+    let (name, wanted) = named(typed);
+    // A name that could not be a user's is nobody's.
+    if users::wrong_with_plain_name(&name).is_some() {
+        return None;
+    }
+    if password.is_empty() {
+        return Some(Err(wrong()));
+    }
+    // Whoever came in through a source once is that source's: the same
+    // name in another directory is someone else.
+    let theirs = users::find(&name).and_then(|user| user.source);
+    let to_ask: Vec<Source> = match (theirs, wanted) {
+        (Some(theirs), wanted) => {
+            if wanted.is_some_and(|w| w.name != theirs) {
+                return Some(Err(wrong()));
+            }
+            find(&theirs).into_iter().filter(|s| s.active).collect()
+        }
+        (None, Some(wanted)) => Some(wanted).into_iter().filter(|s| s.active).collect(),
+        (None, None) => known().into_iter().filter(|s| s.active).collect(),
+    };
+    let mut silent = None;
+    for source in to_ask {
+        match ask(&source, &name, Some(password)).await {
+            Ok(Answer::Unknown) => {}
+            Ok(Answer::Wrong) => {
+                users::wrong_password(typed);
+                return Some(Err(wrong()));
+            }
+            Ok(Answer::Known { groups, .. }) => {
+                users::right_password(typed);
+                // Only someone with the right password is told.
+                let Some(role) = source.role_for(&groups) else {
+                    return Some(Err(refuse(
+                        StatusCode::FORBIDDEN,
+                        "This account is valid, but it has no role in Caimanos: an administrator gives a role to one of the groups it is in",
+                    )));
+                };
+                return Some(users::came_through(&name, &source.name, role).await);
+            }
+            Err(why) => {
+                does_not_answer(&source, &why);
+                silent = Some(source.name);
+            }
+        }
+    }
+    silent.map(|source| {
+        Err(refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!("The directory {source} does not answer: whoever signs in through it cannot come in right now"),
+        ))
+    })
+}
+
+// ---- asking again ----------------------------------------------------------------------
+
+/// Ask the directories again about everyone who came in through them and
+/// may still have a session: whoever is gone, or has no role left, has
+/// their sessions ended, and whoever has another role gets it. A directory
+/// that does not answer ends nobody's session.
+///
+/// Returns how many were asked about, how many changed, and the sources
+/// that did not answer.
+pub async fn ask_again(only: Option<&str>) -> (usize, usize, Vec<String>) {
+    let (mut asked, mut changed, mut silent) = (0, 0, Vec::<String>::new());
+    let since = Utc::now() - chrono::Duration::hours(A_SESSION_LASTS);
+    let mut people: Vec<User> = users::all().into_iter().filter(|u| u.source.is_some() && u.active && u.left.is_none()).collect();
+    people.sort_by(|a, b| a.name.cmp(&b.name));
+    for user in people {
+        let of = user.source.clone().unwrap_or_default();
+        if only.is_some_and(|only| only != of) || silent.contains(&of) {
+            continue;
+        }
+        if user.last_login.unwrap_or(user.created) < since {
+            continue;
+        }
+        let Some(source) = find(&of).filter(|s| s.active) else { continue };
+        asked += 1;
+        let now = match ask(&source, &user.name, None).await {
+            Err(why) => {
+                does_not_answer(&source, &why);
+                silent.push(of);
+                continue;
+            }
+            Ok(Answer::Known { groups, .. }) => source.role_for(&groups).map(str::to_string).ok_or("it is in no group that has a role any more"),
+            Ok(_) => Err("it is no longer in the directory"),
+        };
+        match now {
+            Ok(role) if role == user.role => {}
+            Ok(role) => changed += usize::from(users::has_another_role(&user.name, &role).await),
+            Err(why) => changed += usize::from(users::left(&user.name, why).await),
+        }
+    }
+    (asked, changed, silent)
+}
+
+/// Every few minutes, on the node that leads, or on a node that is alone.
+pub async fn run() {
+    loop {
+        tokio::time::sleep(ASKED_AGAIN_EVERY).await;
+        let mine = match crate::cluster::current().await {
+            Some(cluster) => cluster.status().leader == Some(cluster.id()),
+            None => !crate::cluster::is_member(),
+        };
+        if mine && any() {
+            ask_again(None).await;
+        }
+    }
+}
+
+// ---- keeping them ----------------------------------------------------------------------
+
+fn not_now(why: impl std::fmt::Display) -> Refused {
+    refuse(StatusCode::SERVICE_UNAVAILABLE, &format!("the cluster cannot be changed right now: {why}"))
+}
+
+async fn keep(source: &Source) -> Result<(), Refused> {
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            let put = Command::Put { key: format!("{PREFIX}{}", source.name), value: json!(source) };
+            cluster.write(put).await.map_err(|e| not_now(format!("{e:#}")))?;
+        }
+        None => {
+            if crate::cluster::is_member() {
+                return Err(not_now("this node has not taken its place in the cluster yet"));
+            }
+            users::change_file(|all| {
+                all.sources.retain(|s| s.name != source.name);
+                all.sources.push(source.clone());
+            })
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("the source could not be saved: {e}")))?;
+        }
+    }
+    super::of_the_cluster().write().unwrap().sources.insert(source.name.clone(), source.clone());
+    Ok(())
+}
+
+async fn forget(name: &str) -> Result<(), Refused> {
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            cluster.write(Command::Delete { key: format!("{PREFIX}{name}") }).await.map_err(|e| not_now(format!("{e:#}")))?;
+        }
+        None => {
+            if crate::cluster::is_member() {
+                return Err(not_now("this node has not taken its place in the cluster yet"));
+            }
+            users::change_file(|all| all.sources.retain(|s| s.name != name))
+                .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("the source could not be removed: {e}")))?;
+        }
+    }
+    super::of_the_cluster().write().unwrap().sources.remove(name);
+    Ok(())
+}
+
+// ---- the API ---------------------------------------------------------------------------
+
+fn shown(source: &Source) -> Value {
+    let users = users::all().into_iter().filter(|u| u.source.as_deref() == Some(&source.name)).count();
+    json!({
+        "name": source.name,
+        "kind": source.kind,
+        "order": source.order,
+        "active": source.active,
+        "servers": source.servers,
+        "startTls": source.start_tls,
+        "plaintext": source.plaintext,
+        "passwordsInTheClear": source.sends_passwords_in_the_clear(),
+        "base": source.base,
+        "nameAttr": source.name_attr,
+        "bindDn": source.bind_dn,
+        // Whether there is one. Which one is never said.
+        "bindPassword": source.bind_password.is_some(),
+        "groupsBy": source.groups_by,
+        "groupAttr": source.group_attr,
+        "groupBase": source.group_base,
+        "ca": source.ca.is_some(),
+        "roles": source.roles,
+        "users": users,
+        "created": source.created,
+    })
+}
+
+fn there_is(name: &str) -> Result<Source, Refused> {
+    find(name).ok_or_else(|| refuse(StatusCode::NOT_FOUND, &format!("there is no source {name}")))
+}
+
+/// `GET /api/auth/sources`
+pub async fn list() -> Json<Value> {
+    Json(json!({ "sources": known().iter().map(shown).collect::<Vec<_>>() }))
+}
+
+/// What can be said of a source when it is made, and changed afterwards.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Said {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub order: Option<u32>,
+    pub active: Option<bool>,
+    pub servers: Option<Vec<String>>,
+    pub start_tls: Option<bool>,
+    pub plaintext: Option<bool>,
+    pub base: Option<String>,
+    pub name_attr: Option<String>,
+    /// An empty one: look people up without an account.
+    pub bind_dn: Option<String>,
+    pub bind_password: Option<String>,
+    pub groups_by: Option<String>,
+    pub group_attr: Option<String>,
+    pub group_base: Option<String>,
+    /// An empty one: the authorities the node already trusts.
+    pub ca: Option<String>,
+    pub roles: Option<Vec<GroupRole>>,
+}
+
+fn with(mut source: Source, said: Said) -> Source {
+    let some = |text: String| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+    if let Some(order) = said.order {
+        source.order = order;
+    }
+    if let Some(active) = said.active {
+        source.active = active;
+    }
+    if let Some(servers) = said.servers {
+        source.servers = servers.into_iter().map(|s| s.trim().trim_end_matches('/').to_string()).collect();
+    }
+    if let Some(start_tls) = said.start_tls {
+        source.start_tls = start_tls;
+    }
+    if let Some(plaintext) = said.plaintext {
+        source.plaintext = plaintext;
+    }
+    if let Some(base) = said.base {
+        source.base = base.trim().to_string();
+    }
+    if let Some(attr) = said.name_attr {
+        source.name_attr = attr.trim().to_string();
+    }
+    if let Some(dn) = said.bind_dn {
+        source.bind_dn = some(dn);
+        if source.bind_dn.is_none() {
+            source.bind_password = None;
+        }
+    }
+    if let Some(password) = said.bind_password {
+        source.bind_password = Some(password).filter(|p| !p.is_empty());
+    }
+    if let Some(by) = said.groups_by {
+        source.groups_by = by.trim().to_lowercase();
+    }
+    if let Some(attr) = said.group_attr {
+        source.group_attr = attr.trim().to_string();
+    }
+    if let Some(base) = said.group_base {
+        source.group_base = some(base);
+    }
+    if let Some(ca) = said.ca {
+        source.ca = some(ca);
+    }
+    if let Some(roles) = said.roles {
+        source.roles = roles.into_iter().map(|r| GroupRole { group: r.group.trim().to_string(), role: r.role.trim().to_lowercase() }).collect();
+    }
+    source
+}
+
+fn in_the_clear_said(source: &Source, by: &str) {
+    if source.sends_passwords_in_the_clear() {
+        events::note(
+            Level::Warn,
+            None,
+            format!("The source {} asks its directory without encryption, because {by} asked for it: the password of whoever signs in through it crosses the network as it is typed.", source.name),
+        );
+    }
+}
+
+/// `POST /api/auth/sources`
+pub async fn create(Extension(me): Extension<Claims>, Json(mut said): Json<Said>) -> Result<Json<Value>, Refused> {
+    let name = said.name.take().unwrap_or_default().trim().to_string();
+    let kind = said.kind.take().unwrap_or_else(|| KIND_LDAP.into());
+    if find(&name).is_some() {
+        return Err(refuse(StatusCode::CONFLICT, "there is already a source with that name"));
+    }
+    if users::find(&name).is_some() {
+        // `name@source` would be read two ways.
+        return Err(refuse(StatusCode::CONFLICT, "there is a user with that name: a source needs one of its own"));
+    }
+    let blank = Source {
+        name,
+        kind,
+        order: known().iter().map(|s| s.order + 1).max().unwrap_or(1),
+        active: true,
+        servers: vec![],
+        start_tls: false,
+        plaintext: false,
+        base: String::new(),
+        name_attr: uid(),
+        bind_dn: None,
+        bind_password: None,
+        groups_by: by_member_of(),
+        group_attr: member_of(),
+        group_base: None,
+        ca: None,
+        roles: vec![],
+        created: Utc::now(),
+    };
+    let source = with(blank, said);
+    if let Some(why) = wrong_with(&source) {
+        return Err(refuse(StatusCode::BAD_REQUEST, &why));
+    }
+    keep(&source).await?;
+    events::note(Level::Info, None, format!("{} added the source {}: whoever its directory knows, and is in a group with a role, can sign in.", me.sub, source.name));
+    in_the_clear_said(&source, &me.sub);
+    Ok(Json(shown(&source)))
+}
+
+/// `PUT /api/auth/sources/:name`
+pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, Json(said): Json<Said>) -> Result<Json<Value>, Refused> {
+    let before = there_is(&name)?;
+    if said.name.is_some() || said.kind.is_some() {
+        return Err(refuse(StatusCode::BAD_REQUEST, "a source keeps its name and its kind: remove it and add another"));
+    }
+    let source = with(before.clone(), said);
+    if let Some(why) = wrong_with(&source) {
+        return Err(refuse(StatusCode::BAD_REQUEST, &why));
+    }
+    keep(&source).await?;
+    events::note(Level::Info, None, format!("{} changed the source {}.", me.sub, source.name));
+    if !before.sends_passwords_in_the_clear() {
+        in_the_clear_said(&source, &me.sub);
+    }
+    // Another table of roles, or a source that is off: who is signed in
+    // through it is looked at again now, not in a few minutes.
+    let mut ended = 0;
+    if !source.active {
+        for user in users::all().into_iter().filter(|u| u.source.as_deref() == Some(&source.name) && u.left.is_none()) {
+            ended += usize::from(users::left(&user.name, "its source was turned off").await);
+        }
+    } else if before.roles != source.roles {
+        ended = ask_again(Some(&source.name)).await.1;
+    }
+    let mut answer = shown(&source);
+    answer["sessionsLookedAt"] = json!(ended);
+    Ok(Json(answer))
+}
+
+/// `DELETE /api/auth/sources/:name` -- the source goes, and with it the
+/// users that came in through it: their sessions end.
+pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) -> Result<Json<Value>, Refused> {
+    let source = there_is(&name)?;
+    let mut gone = Vec::new();
+    for user in users::all().into_iter().filter(|u| u.source.as_deref() == Some(&source.name)) {
+        users::forget_one(&user.name).await?;
+        gone.push(user.name);
+    }
+    forget(&name).await?;
+    events::note(
+        Level::Warn,
+        None,
+        format!("{} removed the source {name}. {} user(s) that came in through it are removed too, and their sessions are over.", me.sub, gone.len()),
+    );
+    Ok(Json(json!({ "removed": name, "users": gone })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct Tried {
+    /// Someone to look for. Nobody is signed in.
+    pub username: Option<String>,
+}
+
+/// `POST /api/auth/sources/:name/test` -- whether this node reaches the
+/// directory and, for a name, who it says they are and what role they
+/// would have. No password is asked for and nobody is signed in.
+pub async fn test(Path(name): Path<String>, body: Option<Json<Tried>>) -> Result<Json<Value>, Refused> {
+    let source = there_is(&name)?;
+    let who = body.and_then(|Json(tried)| tried.username).map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty());
+    // A name nobody has is still a question the directory must answer.
+    let asked = who.clone().unwrap_or_else(|| "caimanos-looks-whether-it-answers".into());
+    let answer = match ask(&source, &asked, None).await {
+        Err(why) => return Ok(Json(json!({ "source": name, "answers": false, "why": why }))),
+        Ok(answer) => answer,
+    };
+    let mut said = json!({ "source": name, "answers": true });
+    if let Some(who) = who {
+        said["username"] = json!(who);
+        match answer {
+            Answer::Known { dn, groups } => {
+                said["found"] = json!(true);
+                said["dn"] = json!(dn);
+                said["role"] = json!(source.role_for(&groups));
+                said["groups"] = json!(groups);
+            }
+            _ => said["found"] = json!(false),
+        }
+    }
+    Ok(Json(said))
+}
+
+/// `POST /api/auth/sources/:name/recheck` -- ask the directory again now.
+pub async fn recheck(Path(name): Path<String>) -> Result<Json<Value>, Refused> {
+    there_is(&name)?;
+    let (asked, changed, silent) = ask_again(Some(&name)).await;
+    Ok(Json(json!({ "source": name, "askedAbout": asked, "changed": changed, "answers": silent.is_empty() })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_source() -> Source {
+        Source {
+            name: "office".into(),
+            kind: KIND_LDAP.into(),
+            order: 1,
+            active: true,
+            servers: vec!["ldaps://directory.example.org".into()],
+            start_tls: false,
+            plaintext: false,
+            base: "ou=people,dc=example,dc=org".into(),
+            name_attr: uid(),
+            bind_dn: None,
+            bind_password: None,
+            groups_by: by_member_of(),
+            group_attr: member_of(),
+            group_base: None,
+            ca: None,
+            roles: vec![
+                GroupRole { group: "watchers".into(), role: ROLE_VIEWER.into() },
+                GroupRole { group: "cn=Platform,ou=groups,dc=example,dc=org".into(), role: ROLE_ADMIN.into() },
+                GroupRole { group: "runners".into(), role: ROLE_OPERATOR.into() },
+            ],
+            created: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn the_highest_role_of_one_s_groups_and_none_without_a_group_of_the_table() {
+        let source = a_source();
+        let groups = |all: &[&str]| all.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        assert_eq!(source.role_for(&groups(&["cn=watchers,ou=groups,dc=example,dc=org"])), Some(ROLE_VIEWER));
+        assert_eq!(source.role_for(&groups(&["cn=Watchers,ou=groups,dc=example,dc=org", "cn=runners,ou=groups,dc=example,dc=org"])), Some(ROLE_OPERATOR));
+        // By all of its DN, whatever the case.
+        assert_eq!(source.role_for(&groups(&["CN=platform,OU=groups,DC=example,DC=org", "cn=watchers,ou=x"])), Some(ROLE_ADMIN));
+        // A group that only starts like one of the table is another group.
+        assert_eq!(source.role_for(&groups(&["cn=watchers-of-nothing,ou=groups,dc=example,dc=org"])), None);
+        // The same short name under another branch is not the DN the table names.
+        assert_eq!(source.role_for(&groups(&["cn=platform,ou=elsewhere,dc=example,dc=org"])), None);
+        assert_eq!(source.role_for(&[]), None);
+    }
+
+    #[test]
+    fn nothing_crosses_the_network_in_the_clear_unless_it_was_asked_for() {
+        let mut source = a_source();
+        assert_eq!(wrong_with(&source), None);
+        source.servers = vec!["ldap://directory.example.org".into()];
+        assert!(wrong_with(&source).unwrap().contains("in so many words"));
+        source.start_tls = true;
+        assert_eq!(wrong_with(&source), None);
+        assert!(!source.sends_passwords_in_the_clear());
+        source.plaintext = true;
+        assert!(wrong_with(&source).unwrap().contains("not both"));
+        source.start_tls = false;
+        assert_eq!(wrong_with(&source), None);
+        assert!(source.sends_passwords_in_the_clear());
+        // Neither means anything over ldaps://.
+        source.servers = vec!["ldaps://directory.example.org:636".into()];
+        assert!(wrong_with(&source).is_some());
+    }
+
+    #[test]
+    fn what_cannot_be_a_source_is_refused_saying_why() {
+        let wrong = |change: fn(&mut Source)| {
+            let mut source = a_source();
+            change(&mut source);
+            wrong_with(&source)
+        };
+        assert!(wrong(|s| s.name = "Office".into()).is_some());
+        assert!(wrong(|s| s.name = "local".into()).is_some());
+        assert!(wrong(|s| s.kind = "pam".into()).is_some());
+        assert!(wrong(|s| s.servers.clear()).is_some());
+        assert!(wrong(|s| s.servers = vec!["directory.example.org".into()]).is_some());
+        assert!(wrong(|s| s.servers = vec!["ldaps://".into()]).is_some());
+        assert!(wrong(|s| s.base = "people".into()).is_some());
+        assert!(wrong(|s| s.name_attr = "uid)(objectClass=*".into()).is_some());
+        assert!(wrong(|s| s.groups_by = "guess".into()).is_some());
+        assert!(wrong(|s| s.bind_dn = Some("cn=reader,dc=example,dc=org".into())).is_some());
+        assert!(wrong(|s| s.ca = Some("not a certificate".into())).is_some());
+        assert!(wrong(|s| s.roles.push(GroupRole { group: "x".into(), role: "owner".into() })).is_some());
+        assert!(wrong(|s| s.roles.push(GroupRole { group: " ".into(), role: ROLE_VIEWER.into() })).is_some());
+    }
+
+    #[test]
+    fn the_password_of_the_account_that_looks_people_up_is_never_shown() {
+        let mut source = a_source();
+        source.bind_dn = Some("cn=reader,dc=example,dc=org".into());
+        source.bind_password = Some("a secret nobody should read".into());
+        let shown = shown(&source).to_string();
+        assert!(!shown.contains("a secret nobody should read"));
+        assert!(shown.contains("\"bindPassword\":true"));
+    }
+
+    #[test]
+    fn a_change_touches_only_what_it_says() {
+        let mut before = a_source();
+        before.bind_dn = Some("cn=reader,dc=example,dc=org".into());
+        before.bind_password = Some("kept".into());
+        let after = with(before.clone(), Said { order: Some(7), ..Default::default() });
+        assert_eq!(after.order, 7);
+        assert_eq!(after.bind_password.as_deref(), Some("kept"));
+        assert_eq!(after.roles, before.roles);
+        // Without an account, its password goes too.
+        let after = with(before, Said { bind_dn: Some(String::new()), ..Default::default() });
+        assert_eq!((after.bind_dn, after.bind_password), (None, None));
+    }
+
+    #[tokio::test]
+    async fn an_empty_password_is_wrong_without_asking_anyone() {
+        // The server does not exist: had it been asked, this would be an error.
+        let mut source = a_source();
+        source.servers = vec!["ldaps://127.0.0.1:1".into()];
+        assert_eq!(ask(&source, "someone", Some("")).await, Ok(Answer::Wrong));
+    }
+}

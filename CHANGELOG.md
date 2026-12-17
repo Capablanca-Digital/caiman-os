@@ -46,6 +46,19 @@ What follows is on `main` and in no ISO yet.
   disks and volumes, and Import; someone who only looks is not offered
   Import. Changing the administrator password in Nodes keeps the
   session it was changed from.
+- People from an LDAP directory sign in, over LDAPS or StartTLS:
+  `caimanos auth source add-ldap | map | unmap | test | recheck |
+  bind-passwd | disable | enable | remove | list | show`, and
+  `/api/auth/sources`. The directory says who someone is and which
+  groups they are in; a table of the source gives a role to a group, and
+  whoever is in none of them does not sign in. The server's certificate
+  is always checked. Unencrypted `ldap://` only when asked for in so
+  many words, and then it is said in the list and in what happened.
+  Users kept by Caimanos are never checked against a directory, and
+  `admin` never depends on one. The node that leads asks the directory
+  again every five minutes: someone gone from it, or with another role,
+  has their sessions ended. Seen against an OpenLDAP of test; Active
+  Directory, PAM and Havana are not done yet.
 
 ### A new volume on a LUN is zeroed whole
 

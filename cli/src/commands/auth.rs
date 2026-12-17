@@ -33,6 +33,12 @@ pub enum Auth {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Where a password is checked besides the users Caimanos keeps
+    /// itself: an LDAP directory, whose groups are given roles here.
+    Source {
+        #[command(subcommand)]
+        command: super::source::Source,
+    },
 }
 
 #[derive(Subcommand)]
@@ -128,6 +134,7 @@ pub async fn run(run: &mut Run, command: Auth) -> Done {
             }
             run.out.whatever(&json!({ "profile": run.profile, "api": profile.api, "username": profile.username, "role": profile.role, "expires": profile.expires }));
         }
+        Auth::Source { command } => return super::source::run(run, command).await,
         Auth::Token => {
             let profile = run.settings.profile(&run.profile);
             let token = profile.token.ok_or_else(|| Fail::new(fail::REFUSED, format!("the profile \"{}\" has no saved token (log in with: caimanos auth login)", run.profile)))?;
