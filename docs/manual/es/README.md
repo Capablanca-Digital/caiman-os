@@ -33,7 +33,9 @@ Este manual enseña a usar Havana, la consola web de Caimanos, pantalla por pant
 
 Havana se abre con un navegador en la dirección de cualquier nodo, puerto 8765. Si el cluster tiene una dirección propia (ver [Nodes](#5-nodes-los-nodos-del-cluster)), conviene abrir la consola en esa dirección: así sigue respondiendo aunque un nodo se pare.
 
-Nadie entra sin cuenta. La pantalla de entrada pide **Username** y **Password**. La cuenta puede ser:
+![Pantalla de entrada](../img/01-entrada.jpg)
+
+Nadie entra sin cuenta. La pantalla de entrada pide **Username** y **Password**; **Sign In** entra. La cuenta puede ser:
 
 - `admin`, el administrador con el que se montó el cluster;
 - un usuario creado en **Users and roles**;
@@ -44,8 +46,6 @@ Cinco claves erróneas seguidas hacen que ese nombre tenga que esperar medio min
 La sesión dura un día. Cuando caduca, la consola vuelve a la pantalla de entrada con el aviso "Your session ended. Sign in again."
 
 Para salir, pulsa **Sign out** arriba a la derecha.
-
-*Pendiente de captura: la pantalla de entrada.*
 
 ### Tema claro y tema nocturno
 
@@ -584,7 +584,20 @@ Pulsa **Add a user**.
 
 Escribe el nombre, elige el papel y pon una clave de 12 caracteres o más, dos veces. Dile tú la clave a esa persona; podrá cambiarla al entrar, en esta misma página.
 
-*Pendiente de captura: la lista con usuarios y el cambio de papel y de clave.*
+Con usuarios creados, la lista queda así:
+
+![Lista de usuarios](../img/12-usuarios-lista.jpg)
+
+Cada fila tiene cuatro botones:
+
+- **Role** cambia su papel. Al cambiarlo se cierra todo lo que esa persona tenga abierto, en todos los nodos; vuelve a entrar con la misma clave.
+- **New password** le pone una clave nueva.
+- **Disable** le impide entrar sin quitarlo; **Enable** lo deshace.
+- **Remove** lo quita.
+
+![Cambiar el papel de un usuario](../img/12-usuario-papel.jpg)
+
+*Pendiente de captura: los diálogos de clave nueva, desactivar y quitar.*
 
 ### Sign-in sources: otros sitios donde se comprueba la clave
 
@@ -706,8 +719,32 @@ El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Ca
 
 La consola enseña a cada persona solo lo que su papel le deja hacer.
 
-- **Administrator** ve y hace todo lo descrito en este manual.
-- **Operator** lleva las máquinas, sus discos y volúmenes, sus consolas e Import. No cambia nodos, almacenes, SAN, redes, DRS ni usuarios.
-- **Read-only** mira. No ve **Import** en la barra lateral ni las consolas de las máquinas, y no tiene botones que cambien algo.
+Tu papel se lee siempre arriba a la derecha, junto a tu nombre, y en **Your access** dentro de Overview.
 
-*Pendiente de captura: la consola vista por un operador y por un usuario de solo lectura.*
+### Administrator
+
+Ve y hace todo lo descrito en este manual.
+
+### Operator
+
+Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones.
+
+![Nodes visto por un operador](../img/15-operador-nodos.jpg)
+
+### Read-only
+
+Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM**.
+
+![Overview visto por un usuario de solo lectura](../img/15-lector-overview.jpg)
+
+En el detalle de una máquina no tiene botón de encendido ni menú **Actions**, y tampoco la pestaña **Console**; en su lugar lee que su acceso es de solo lectura.
+
+![Detalle de una máquina visto con solo lectura](../img/15-lector-maquina.jpg)
+
+En Storage ve los volúmenes, los almacenes y la SAN sin ningún botón que cree, quite o cambie.
+
+![Storage visto con solo lectura](../img/15-lector-storage.jpg)
+
+En **Users and roles** ve solo su propia cuenta, con **Change my password**, y la explicación de los papeles. No ve a los demás usuarios, los orígenes ni los tokens.
+
+![Users and roles visto con solo lectura](../img/15-lector-cuenta.jpg)
