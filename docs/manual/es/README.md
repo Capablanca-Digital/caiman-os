@@ -245,6 +245,19 @@ Al final de **Details** están los discos y lo que le ha pasado a la máquina.
 - **Disks**: el disco de arranque (se borra con la máquina) y los volúmenes conectados. **Add a disk** conecta otro y **Detach** lo desconecta; las dos cosas piden la máquina apagada. Un volumen creado aparte se conserva cuando se borra la máquina.
 - **What happened to it**: los sucesos de esa máquina, los mismos que en [Activity](#9-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
 
+#### Añadir un disco
+
+Con la máquina apagada, pulsa **Add a disk**.
+
+![Añadir un disco a una máquina](../img/04-maquina-disco-nuevo.jpg)
+
+- **A new disk**: un disco vacío del tamaño que pongas en **Size, GiB**. Se guarda junto al disco de la máquina y se borra con ella.
+- **A volume there is**: conecta un volumen que ya existe en Storage.
+
+Pulsa **Add**. El disco aparece en la lista con dos botones: **Detach and keep** lo desconecta y lo deja como volumen en Storage; **Delete** lo borra con lo que tenga, tras pedir confirmación.
+
+![Disco recién añadido](../img/04-maquina-disco-creado.jpg)
+
 ### Editar una máquina
 
 Con la máquina apagada, **Actions**, **Edit**.
@@ -272,6 +285,12 @@ Con la máquina apagada, **Actions**, **Clone**. Pon el nombre de la copia y pul
 
 Se hace una copia entera de su disco, en el mismo nodo y el mismo almacén. La copia arranca cuando está lista, con una dirección propia. Un disco grande tarda.
 
+![Clon terminado y encendido](../img/04-maquina-clon-hecho.jpg)
+
+En el laboratorio, el clon de una máquina con un disco de 3 GiB estaba encendido unos 20 segundos después.
+
+Una máquina con más de un disco no se puede clonar todavía: la consola lo rechaza y explica que el clon solo copiaría el primero. Quita o desconecta antes los discos de más.
+
 ### Borrar una máquina
 
 **Actions**, **Delete**.
@@ -279,8 +298,6 @@ Se hace una copia entera de su disco, en el mismo nodo y el mismo almacén. La c
 ![Confirmación de borrar una máquina](../img/04-maquina-borrar.jpg)
 
 No se puede deshacer. Con la máquina se borran sus discos, salvo los volúmenes creados aparte: esos se desconectan y se quedan en Storage. La confirmación los nombra. **Keep it** cierra sin borrar.
-
-*Pendiente de captura: el formulario de **Add a disk** y una clonación llevada hasta el final.*
 
 ### Las máquinas con caimanos
 
@@ -359,7 +376,21 @@ Al confirmar con **Empty it**, las máquinas del nodo que viven en un almacén c
 
 Con el nodo vacío aparecen las acciones para devolverlo al servicio, reiniciarlo (**Restart**) o apagarlo (**Switch off**). Un nodo apagado no se puede encender desde Havana: hay que encenderlo en la propia máquina. Un miembro que no contesta y está perdido para siempre se saca del cluster con **Remove**; para volver tendría que unirse otra vez como nodo nuevo.
 
-*Pendiente de captura: un nodo vaciado y sus acciones.*
+Mientras se vacía, el estado del nodo dice cuántas máquinas van trasladadas, y **Stop emptying** deja de mover después de la que está en curso.
+
+![Nodo vaciándose](../img/05-nodo-vaciando.jpg)
+
+Al terminar, el estado pasa a **Emptied** y la fila ofrece **Put back in service**, **Restart** y **Switch off**. Debajo de la tabla se nombran las máquinas que se quedaron en el nodo y por qué.
+
+![Nodo vaciado, con sus acciones](../img/05-nodo-vaciado.jpg)
+
+En el laboratorio, vaciar un nodo con dos máquinas en el almacén compartido tardó unos 25 segundos; la tercera, con el disco en el nodo, se quedó.
+
+**Restart** y **Switch off** piden confirmación y dicen qué máquinas se apagarán antes. A cada una se le pide que se apague y se le dan dos minutos; la que no lo haya hecho se para.
+
+![Confirmación de reiniciar un nodo](../img/05-nodo-reiniciar.jpg)
+
+**Put back in service** devuelve el nodo al servicio. Las máquinas que se fueron no vuelven solas: se traen moviéndolas una a una, o las reparte DRS si está en automático.
 
 ### Cuando un nodo deja de contestar
 
@@ -751,19 +782,29 @@ Import crea una máquina a partir de una imagen de disco. Lo usa un operador o u
 
 1. Copia la imagen (qcow2 o raw) al directorio `/var/lib/caiman/imports` del nodo al que está conectada la consola.
 2. En **Source**, elige **Disk image on the node** y pulsa **Continue**.
-3. En **Image**, elige el fichero. **Refresh** vuelve a leer el directorio.
+3. En **Image**, elige el fichero. **Refresh** vuelve a leer el directorio. Al elegirlo aparecen el nombre de la máquina nueva, sus vCPU, su memoria y el firmware; cámbialos si hace falta.
 
    ![Import, paso 2: imagen](../img/11-importar-imagen.jpg)
 
-4. Pulsa **Import**. La consola muestra el avance real de la conversión y, al terminar, la máquina creada. **View virtual machines** lleva a la lista.
+   ![Import, datos de la máquina nueva](../img/11-importar-datos.jpg)
+
+4. Pulsa **Import**. La consola muestra el avance real: primero **Converting the disk**, con lo leído de la imagen, y luego **Creating the machine**.
+
+   ![Import en marcha](../img/11-importar-en-marcha.jpg)
+
+5. Al terminar dice **Imported** y nombra la máquina creada, ya encendida. **View virtual machines** lleva a la lista e **Import another** empieza otra.
+
+   ![Import terminado](../img/11-importar-hecho.jpg)
+
+La imagen se convierte en el disco de la máquina; el fichero original se queda donde estaba. El disco de una máquina importada vive en el nodo, no en un almacén compartido: la máquina no se mueve en vivo ni se arranca en otro nodo si el suyo se pierde.
+
+En el laboratorio, una imagen raw de 3 GiB (1 GiB de datos reales) se importó en unos 15 segundos.
 
 Las imágenes VMDK no se leen: conviértelas antes a qcow2 o raw.
 
 ### Los demás orígenes
 
 Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt / OLVM y Nutanix AHV aparecen en la lista. Hoy solo listan las máquinas del origen; no las traen. Para traer una, exporta su disco, cópialo al nodo e impórtalo como imagen.
-
-*Pendiente de captura: una importación en marcha y terminada.*
 
 ### Import con caimanos
 
@@ -870,7 +911,41 @@ Probado en laboratorio contra un dominio Samba. No se ha probado contra un Activ
 
 Cada nodo comprueba sus propias cuentas, a través de PAM. Una persona entra en los nodos donde tiene cuenta; `root` nunca entra así. El papel sale de los grupos de la cuenta en ese nodo, para empezar `caiman-admins`, `caiman-operators` y `caiman-viewers`.
 
-*Pendiente de captura: un origen dado de alta, la prueba de una cuenta (**Test**) y los papeles por grupo.*
+#### Un origen dado de alta
+
+![La lista con un directorio LDAP recién añadido](../img/12-origen-lista.jpg)
+
+Al añadirlo, el origen aparece en la lista con su clase, a qué servidores se pregunta y cómo (en la captura, **Encrypted, its own authority**: cifrado y con el certificado de autoridad que se pegó), cuántos usuarios han entrado por él y su estado. Recién añadido dice **No group has a role**: todavía nadie puede entrar por él, porque ningún grupo tiene papel.
+
+Cada fila tiene **Roles**, **Test**, **Ask again** (volver a preguntar ahora por quienes entraron por él, sin esperar los cinco minutos), **Account password** (cambiar la clave de la cuenta que busca a las personas), **Disable** y **Remove**.
+
+#### Probar una cuenta
+
+**Test** pregunta al directorio desde el nodo con el que habla la página. No pide ninguna clave y no cambia nada. El nombre es opcional: sin él solo se comprueba que el directorio contesta.
+
+![Test de una persona cuyo grupo aún no tiene papel](../img/12-origen-probar-sin-papel.jpg)
+
+Con un nombre, la respuesta dice quién es esa persona en el directorio, en qué grupos está y si podría entrar. En la captura el directorio contesta y encuentra a la persona, pero no entraría: ninguno de sus grupos tiene papel aquí.
+
+#### Papeles por grupo
+
+![La tabla de papeles de un origen](../img/12-origen-papeles.jpg)
+
+En **Roles** se escribe un grupo del directorio, por su nombre o por su entrada completa (`cn=...`), y se le da un papel. **Add a group** añade otra línea. Quien está en varios grupos recibe el papel más alto; quien no está en ninguno no entra. **Save the roles** guarda la tabla y vuelve a preguntar al directorio en ese momento: a quien se queda sin papel se le cierra lo que tenía abierto, y quien cambia de papel vuelve a entrar con el nuevo.
+
+![La lista con el grupo y su papel](../img/12-origen-con-papel.jpg)
+
+Con la tabla guardada, la misma prueba dice ya con qué papel entraría la persona:
+
+![Test de la misma persona con el papel de su grupo](../img/12-origen-probar.jpg)
+
+#### Quitar un origen
+
+![Confirmación para quitar un origen](../img/12-origen-quitar.jpg)
+
+**Remove** pide confirmación. Al quitar un origen ya nadie entra por él, y se quitan también los usuarios que hubieran entrado por él; el aviso dice cuántos son.
+
+Recorrido en laboratorio con un directorio OpenLDAP de prueba por LDAPS: alta, prueba, papeles y baja. En esta pasada no se entró en Havana con una cuenta del directorio.
 
 ### Tokens: la entrada de los programas
 
