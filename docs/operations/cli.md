@@ -218,6 +218,29 @@ with the monitor's last lines, and nothing of the machine is left.
 The clone starts as any new machine does, with a new address and a new
 identity for cloud-init.
 
+**Snapshots of a stopped machine.**
+
+    caimanos vm snapshot take web-2 --name before-upgrade --description "1.4 to 1.5"
+    caimanos vm snapshot list web-2
+    caimanos vm snapshot revert web-2 before-upgrade   # what its disks hold now is lost
+    caimanos vm snapshot delete web-2 before-upgrade
+
+A snapshot keeps every disk of the machine as it is at that moment, and
+its processors and memory size. The machine must be stopped. Going back
+to a snapshot does not use it up, and leaves the others as they are.
+
+Disks stay plain raw files, and a snapshot is a copy of each, beside the
+machine's first disk. On a file system that shares blocks between files
+(XFS made with reflink, btrfs, or NFS 4.2 in front of one of them) it
+is made at once and takes only what changes afterwards: the list says
+`shared blocks`. On ext4 it is a whole copy of each disk, takes as long
+as that takes and as much room as the disks hold: the list says `whole`.
+
+Not yet: a running machine, its memory, and a machine with a disk on a
+store on a LUN or a block device of the node. A disk taken away from the
+machine after a snapshot cannot be put back by it, and going back to
+that snapshot is refused. Deleting a machine deletes its snapshots.
+
 **More disks for a stopped machine.**
 
     caimanos vm disk list web-2
@@ -782,7 +805,7 @@ everything it did give.
 The command line covers what the API does today. There are no commands
 for things the API cannot do:
 
-- snapshots and backup;
+- snapshots of a running machine, and backup;
 - micro-segmentation.
 
 They will be added together with the API for each. Also not here yet: the
