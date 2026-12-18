@@ -57,8 +57,14 @@ What follows is on `main` and in no ISO yet.
   Users kept by Caimanos are never checked against a directory, and
   `admin` never depends on one. The node that leads asks the directory
   again every five minutes: someone gone from it, or with another role,
-  has their sessions ended. Seen against an OpenLDAP of test; Active
-  Directory, PAM and Havana are not done yet.
+  has their sessions ended. Seen against an OpenLDAP of test.
+- People from an Active Directory domain sign in: `caimanos auth source
+  add-ad`. As `ana`, `ana@example.org` or `EXAMPLE\ana`; a group counts
+  through the groups that are in it; an account disabled, locked or
+  expired in the domain is refused and told which, and one disabled
+  meanwhile has its sessions ended. Always over LDAPS or StartTLS. Seen
+  against a Samba acting as a domain controller, not against a domain of
+  Microsoft's. PAM and Havana are not done yet.
 
 ### A new volume on a LUN is zeroed whole
 
