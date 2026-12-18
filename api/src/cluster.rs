@@ -514,13 +514,10 @@ pub async fn command(args: &[String]) -> Result<()> {
     };
     let api = std::env::var("CAIMAN_API").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
     let http = reqwest::Client::new();
-    let token: Value = http
-        .post(format!("{api}/auth/bootstrap"))
-        .send().await
-        .with_context(|| format!("is caiman-api running? could not reach {api}"))?
-        .error_for_status().context("this command must be run on the node itself")?
-        .json().await?;
-    let token = token["token"].as_str().context("no administrator token")?.to_string();
+    let token = tokio::task::spawn_blocking(crate::auth::local::session).await?.map_err(|why| match why.as_str() {
+        "not running" => anyhow::anyhow!("is caiman-api running? There is nobody to ask at {}", crate::auth::local::socket().display()),
+        _ => anyhow::anyhow!("{why}"),
+    })?;
     let call = |request: reqwest::RequestBuilder| async {
         let response = request.bearer_auth(&token).timeout(Duration::from_secs(90)).send().await?;
         let ok = response.status().is_success();

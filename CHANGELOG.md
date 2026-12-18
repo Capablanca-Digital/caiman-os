@@ -91,6 +91,19 @@ What follows is on `main` and in no ISO yet.
   for a program there (name, role, how long it lasts), sees it once with a
   button to copy it, and disables, enables or removes the ones there are.
   "API keys" is no longer listed among what is planned.
+- **Changed, and it breaks scripts:** a node no longer gives an
+  administrator's session, with no password, to whatever asks from the
+  node itself. It gave it to any request from loopback: to every account
+  of the node, and to anything forwarded there, an ssh tunnel to the port
+  included. Now only root on the node gets it, at a socket only root may
+  open (`/run/caiman/api.sock`), where the kernel says who is asking.
+  `caimanos` run as root on a node, `caiman-api cluster …` and
+  `caiman-api set-admin-password` work as before. Any other account signs
+  in or carries a token. `POST /auth/bootstrap` on port 8765 answers 401
+  from anywhere; a script that used it asks the socket instead:
+  `curl -s --unix-socket /run/caiman/api.sock -X POST http://localhost/auth/bootstrap`.
+  An event says when someone comes in that way. `install/install.sh` is
+  not changed: its token step asked for something no API gives any more.
 
 ### A new volume on a LUN is zeroed whole
 
