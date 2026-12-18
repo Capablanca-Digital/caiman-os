@@ -152,7 +152,16 @@ fn hold(path: &str) -> Result<std::fs::File> {
     // Opened for writing: a shared store only gives an exclusive hold on
     // a file opened so.
     let held = std::fs::OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("opening the disk {path}"))?;
-    if unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    // A hold let go a moment ago can linger for an instant in a process
+    // this one was starting just then (a `cp` of another snapshot, before
+    // it becomes `cp`): asked a few times before it is taken for held.
+    let mut tries = 0;
+    while unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        tries += 1;
+        if tries < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            continue;
+        }
         bail!(not_now(format!("the disk {path} is in use: its machine is running, or something else is being done with it")));
     }
     Ok(held)
@@ -165,26 +174,27 @@ fn free_in(dir: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(path.as_ptr(), &mut found) } == 0).then(|| found.f_bavail as u64 * found.f_frsize as u64)
 }
 
-fn cp(how: &str, from: &Path, to: &Path) -> Result<bool> {
-    let done = std::process::Command::new("cp")
-        .arg(how)
-        .arg("--sparse=always")
-        .arg(from)
-        .arg(to)
-        .stderr(std::process::Stdio::null())
-        .status()
-        .context("running cp")?;
-    if !done.success() {
-        let _ = std::fs::remove_file(to);
+/// Run `cp` with `how`; when it fails, what it said.
+fn cp(how: &[&str], from: &Path, to: &Path) -> Result<Option<String>> {
+    let done = std::process::Command::new("cp").args(how).arg(from).arg(to).output().context("running cp")?;
+    if done.status.success() {
+        return Ok(None);
     }
-    Ok(done.success())
+    let _ = std::fs::remove_file(to);
+    Ok(Some(String::from_utf8_lossy(&done.stderr).trim().to_string()))
 }
 
 /// Copy `from` to `to`: sharing blocks where the file system can, and
 /// whole where it cannot, if there is room. Says whether blocks are shared.
 fn copy(from: &Path, to: &Path) -> Result<bool> {
-    if cp("--reflink=always", from, to)? {
-        return Ok(true);
+    // Nothing about holes here: `cp` takes no --sparse with
+    // --reflink=always, and a copy that shares blocks has the same holes.
+    match cp(&["--reflink=always"], from, to)? {
+        None => return Ok(true),
+        // Refused as asked, which is not the file system saying no: left
+        // at that, every copy would quietly be a whole one.
+        Some(said) if said.contains("--help") => bail!("cp did not take what it was asked: {said}"),
+        Some(_) => {}
     }
     // What the file holds, without its holes.
     let written = std::fs::metadata(from).with_context(|| format!("looking at {}", from.display()))?.blocks() * 512;
@@ -200,8 +210,8 @@ fn copy(from: &Path, to: &Path) -> Result<bool> {
             )));
         }
     }
-    if !cp("--reflink=never", from, to)? {
-        bail!("copying {} to {} failed", from.display(), to.display());
+    if let Some(said) = cp(&["--reflink=never", "--sparse=always"], from, to)? {
+        bail!("copying {} to {} failed: {said}", from.display(), to.display());
     }
     Ok(false)
 }

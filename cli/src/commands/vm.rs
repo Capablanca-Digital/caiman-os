@@ -592,9 +592,12 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         Vm::Snapshot(Snapshot::Revert { vm, snapshot }) => {
             let found = find(run, &vm).await?;
             run.confirm(&format!("The disks of {} will be put back as the snapshot {snapshot} has them. What they hold now is lost. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
-            let after = run.api.post_long(&format!("/api/vms/{}/snapshots/{snapshot}/revert", id_of(&found)), None).await?;
+            run.api.post_long(&format!("/api/vms/{}/snapshots/{snapshot}/revert", id_of(&found)), None).await?;
             run.out.say(format!("{} is as the snapshot {snapshot} has it. The snapshot is kept.", called(&found)));
-            run.out.one(if after.is_object() { &after } else { &found }, ONE);
+            // Asked again, as `show` would: what the node answered is the
+            // machine as it keeps it, without its node and its store's name.
+            let after = find(run, &vm).await.unwrap_or(found);
+            run.out.one(&after, ONE);
         }
         Vm::Snapshot(Snapshot::Delete { vm, snapshot }) => {
             let found = find(run, &vm).await?;
