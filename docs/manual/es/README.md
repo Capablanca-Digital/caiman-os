@@ -26,6 +26,7 @@ Este manual enseña a usar Havana, la consola web de Caimanos, pantalla por pant
 13. [Varios clusters en la misma consola](#13-varios-clusters-en-la-misma-consola)
 14. [Lo que todavía no existe](#14-lo-que-todavía-no-existe)
 15. [Qué ve cada papel](#15-qué-ve-cada-papel)
+16. [La línea de órdenes: caimanos](#16-la-línea-de-órdenes-caimanos)
 
 ---
 
@@ -76,6 +77,15 @@ Todas las pantallas comparten el mismo armazón.
 
 **Pantallas estrechas.** Por debajo de 900 píxeles de ancho la barra lateral se esconde y se abre con el botón de tres rayas de la barra superior.
 
+### Lo mismo con caimanos
+
+Casi todo lo que hace Havana se puede hacer también con `caimanos`, la línea de órdenes. Cada capítulo termina con un apartado como este. Cómo entrar y las opciones comunes están en el [capítulo 16](#16-la-línea-de-órdenes-caimanos).
+
+```bash
+caimanos ping            # si la API contesta, y su versión
+caimanos auth whoami     # con qué cuenta estás
+```
+
 ---
 
 ## 3. Overview: el resumen
@@ -92,6 +102,17 @@ Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectu
 - **Recent activity**: los últimos sucesos. **See all** abre [Activity](#9-activity-lo-que-ha-pasado).
 
 Más abajo, dos listas informativas: lo que se gana con un cluster (alta disponibilidad, traslado en vivo, DRS) y lo que todavía no está construido.
+
+### Overview con caimanos
+
+No hay una orden que reúna el resumen; estas dan las mismas cifras por separado.
+
+```bash
+caimanos vm list
+caimanos node list
+caimanos cluster status
+caimanos volume space
+```
 
 ---
 
@@ -259,6 +280,53 @@ No se puede deshacer. Con la máquina se borran sus discos, salvo los volúmenes
 
 *Pendiente de captura: el formulario de **Add a disk** y una clonación llevada hasta el final.*
 
+### Las máquinas con caimanos
+
+Una máquina se nombra por su id o por su nombre. Si dos máquinas se llaman igual, hay que usar el id.
+
+```bash
+caimanos vm list
+caimanos vm show manual-vm-1
+caimanos image list                      # las imágenes de las que se puede crear
+
+# Crear: 1 procesador, 1 GiB, arranque UEFI desde la imagen, disco en el almacén shared
+caimanos vm create manual-vm-1 --cpus 1 --memory 1G \
+    --image debian-12.img --firmware --storage shared --ssh-key ~/.ssh/id_ed25519.pub
+
+# Encendido
+caimanos vm start manual-vm-1
+caimanos vm stop manual-vm-1             # pide al sistema que se apague
+caimanos vm reboot manual-vm-1
+caimanos vm reset manual-vm-1            # como el botón de reset
+caimanos vm pause manual-vm-1
+caimanos vm continue manual-vm-1
+caimanos vm suspend manual-vm-1          # guarda a disco; start la reanuda
+caimanos vm kill manual-vm-1             # como tirar del cable
+
+# Mover a otro nodo sin pararla
+caimanos vm move manual-vm-1 --to nodo-2
+
+# Discos, historial y lo que escribe en su consola
+caimanos vm disk list manual-vm-1
+caimanos vm disk add manual-vm-1 --size 10G
+caimanos vm history manual-vm-1
+caimanos vm log manual-vm-1 -n 50
+
+# Editar (apagada): procesadores, memoria, nombre
+caimanos vm set manual-vm-1 --cpus 2 --memory 2G
+caimanos vm set manual-vm-1 --name manual-vm-2
+
+# Dónde puede estar (vale también encendida)
+caimanos vm set manual-vm-1 --nodes nodo-1,nodo-2
+caimanos vm set manual-vm-1 --apart web
+
+# Clonar (apagada) y borrar
+caimanos vm clone manual-vm-1 --name manual-vm-copia
+caimanos vm delete manual-vm-1
+```
+
+La consola gráfica de la máquina solo existe en Havana. `vm log` enseña lo que la máquina ha escrito en su consola, sin poder teclear en ella.
+
 ---
 
 ## 5. Nodes: los nodos del cluster
@@ -325,6 +393,44 @@ Es una dirección que siempre lleva uno de los nodos. Abrir la consola en ella e
 
 *Sin captura a propósito: el token para añadir un nodo es un secreto del cluster y no se enseña en el manual.*
 
+### Los nodos con caimanos
+
+Las órdenes que cambian nodos o el cluster piden una sesión de administrador.
+
+```bash
+caimanos node list
+caimanos node show nodo-2
+caimanos cluster status                  # quién lidera, quién contesta, si hay mayoría
+
+# Vaciar para mantenimiento y devolver al servicio
+caimanos node drain nodo-2
+caimanos node drain nodo-2 --status      # cómo va, sin cambiar nada
+caimanos node drain nodo-2 --stop
+caimanos node resume nodo-2
+
+# Solo con el nodo ya vaciado
+caimanos node restart nodo-2
+caimanos node shutdown nodo-2
+
+# Sacar del cluster a un miembro perdido, para siempre
+caimanos node remove nodo-2
+
+# Tiempos de espera: patient, normal o fast
+caimanos cluster timing show
+caimanos cluster timing set normal
+
+# Añadir un nodo: token de un uso, vale una hora
+caimanos cluster token
+
+# Dirección del cluster
+caimanos cluster address show
+caimanos cluster address set 10.100.0.250
+caimanos cluster address clear
+
+# Clave del administrador (con la sesión de admin)
+caimanos auth passwd
+```
+
 ---
 
 ## 6. Networks: las redes
@@ -352,6 +458,15 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 ![Red recién añadida](../img/06-red-creada.jpg)
 
 **Remove** quita una red. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
+
+### Las redes con caimanos
+
+
+```bash
+caimanos network list
+caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
+caimanos network delete manual-red       # se rechaza si tiene máquinas
+```
 
 ---
 
@@ -460,6 +575,38 @@ El nodo en el que estás inicia sesión primero, y el destino solo se da de alta
 
 *Pendiente de captura: la pestaña SAN con un destino y sus LUN. Fibre Channel no se ha podido probar en el laboratorio: no hay cabina.*
 
+### El almacenamiento con caimanos
+
+Conectar y desconectar un volumen pide la máquina apagada, igual que en Havana.
+
+```bash
+# Volúmenes
+caimanos volume list
+caimanos volume space                    # cuánto hay, cuánto está prometido y cuánto queda
+caimanos volume create manual-datos-1 --backend shared --size 1G
+caimanos volume create manual-datos-2 --backend shared --size 1G --store cabina
+caimanos volume attach manual-datos-1 --to manual-vm-1
+caimanos volume detach manual-datos-1
+caimanos volume delete manual-datos-1
+
+# Almacenes
+caimanos store list
+caimanos store show shared
+caimanos store add nfs --name nfs-2 --server 10.100.0.1 --export /srv/store
+caimanos store add lun --name cabina --wwid EL-WWID-QUE-ENSEÑA-san-luns
+caimanos store remove nfs-2              # solo si no guarda máquinas ni volúmenes
+
+# SAN
+caimanos san nodes                       # nombre iSCSI y puertos FC de cada nodo
+caimanos san target list
+caimanos san target add --name destino --portal 10.100.0.1:3260
+caimanos san luns
+caimanos san rescan
+caimanos san target remove destino
+```
+
+Un volumen nuevo en un almacén sobre LUN se pone a cero entero, y eso tarda lo que tarde escribir su tamaño; `--no-erase` lo evita. La clave CHAP de un destino nunca va en la orden: se da con `--chap-secret-file`.
+
 ---
 
 ## 8. DRS: el reparto de máquinas entre nodos
@@ -502,6 +649,18 @@ Si hay traslados aconsejados, aparecen en una lista con un botón para aplicar u
 
 **Save** guarda los límites. Cuentan para las máquinas que se creen, se enciendan o se muevan desde ese momento. No se para ni se mueve nada de lo que ya corre.
 
+### DRS con caimanos
+
+
+```bash
+caimanos drs status                      # lo lleno que está cada nodo y qué traslados convienen
+caimanos drs set --mode recommend        # off, recommend o auto
+caimanos drs set --level medium          # low, medium o high
+caimanos drs set --memory-pct 100 --vcpus-per-core 4 --disk-pct 100
+caimanos drs apply                       # hace el primer traslado aconsejado
+caimanos drs apply --all                 # sigue hasta que los nodos queden parejos
+```
+
 ---
 
 ## 9. Activity: lo que ha pasado
@@ -522,6 +681,16 @@ Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los pro
 
 Aquí queda escrito también quién entra, quién crea o quita usuarios, orígenes y tokens, y qué hizo cada uno.
 
+### Activity con caimanos
+
+
+```bash
+caimanos events                          # los 50 últimos sucesos
+caimanos events -n 200
+caimanos events --vm mig-1               # solo los de una máquina
+caimanos events -f                       # sigue enseñando los nuevos; Ctrl-C para salir
+```
+
 ---
 
 ## 10. Topology: el cluster en un dibujo
@@ -529,6 +698,10 @@ Aquí queda escrito también quién entra, quién crea o quita usuarios, orígen
 ![Topology](../img/10-topologia.jpg)
 
 Un árbol con el cluster arriba, sus nodos en fila y, debajo de cada nodo, las máquinas encendidas que lleva. Cada nodo muestra su uso de CPU, núcleos, memoria y número de máquinas. Cada máquina, su uso de CPU y su memoria. Es una pantalla para mirar: no tiene acciones.
+
+### Topology con caimanos
+
+No hay dibujo en la línea de órdenes. `caimanos node list` y `caimanos vm list` dan qué nodos hay y en cuál está cada máquina.
 
 ---
 
@@ -555,6 +728,10 @@ Las imágenes VMDK no se leen: conviértelas antes a qcow2 o raw.
 Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt / OLVM y Nutanix AHV aparecen en la lista. Hoy solo listan las máquinas del origen; no las traen. Para traer una, exporta su disco, cópialo al nodo e impórtalo como imagen.
 
 *Pendiente de captura: una importación en marcha y terminada.*
+
+### Import con caimanos
+
+`caimanos` no tiene orden para importar: la importación de una imagen de disco se hace desde Havana.
 
 ---
 
@@ -696,6 +873,39 @@ Por token: nombre y comienzo de su valor (para reconocerlo), papel, estado, hast
 
 Al quitarlo, el programa que lo tiene es rechazado en todos los nodos desde ese momento y el token no se puede recuperar. Lo que el programa hizo se queda como está.
 
+### Usuarios, orígenes y tokens con caimanos
+
+Las claves no se escriben en la orden: `caimanos` las pregunta, o las lee de la entrada estándar con `--password-stdin`. Los papeles se llaman `admin`, `operator` y `viewer` (Read-only).
+
+```bash
+# Usuarios
+caimanos user list
+caimanos user add manual-lector --role viewer
+caimanos user role manual-lector operator
+caimanos user passwd manual-lector
+caimanos user disable manual-lector
+caimanos user enable manual-lector
+caimanos user remove manual-lector
+caimanos auth passwd                     # tu propia clave
+
+# Orígenes de entrada
+caimanos auth source list
+caimanos auth source add-ldap directorio --server ldaps://ldap.example.org \
+    --base ou=people,dc=example,dc=org
+caimanos auth source map directorio operadores operator
+caimanos auth source test directorio ana # qué papel tendría, sin pedir clave
+caimanos auth source disable directorio
+caimanos auth source remove directorio
+
+# Tokens para programas
+caimanos auth token list
+caimanos auth token add copias --role viewer --expires 30d
+caimanos auth token disable copias
+caimanos auth token remove copias
+```
+
+`auth source add-ad` da de alta un dominio de Active Directory y `auth source add-pam` las cuentas de los propios nodos. El token se imprime una sola vez, al crearlo, igual que en Havana. El programa lo usa en la variable `CAIMANOS_TOKEN` o en la cabecera `Authorization: Bearer`.
+
 ---
 
 ## 13. Varios clusters en la misma consola
@@ -711,6 +921,17 @@ Pulsa el nombre de un cluster para pasar a él. La **×** de su fila hace que es
 Con más de un cluster conectado se puede elegir verlos todos a la vez (**All clusters**). En ese modo, Overview, Virtual machines, Nodes y Activity muestran juntos los de todos; lo que se configura cluster a cluster pregunta antes cuál.
 
 *Pendiente de captura: las vistas de todos los clusters. El laboratorio tiene un solo cluster y esta parte no se ha visto contra dos reales.*
+
+### Varios clusters con caimanos
+
+En la línea de órdenes cada cluster es un perfil guardado, con su API y su sesión.
+
+```bash
+caimanos config set http://10.100.0.250:8765 --name produccion
+caimanos config list
+caimanos config use produccion
+caimanos --profile produccion vm list    # una sola orden contra otro perfil
+```
 
 ---
 
@@ -764,3 +985,52 @@ En Storage ve los volúmenes, los almacenes y la SAN sin ningún botón que cree
 En **Users and roles** ve solo su propia cuenta, con **Change my password**, y la explicación de los papeles. No ve a los demás usuarios, los orígenes ni los tokens.
 
 ![Users and roles visto con solo lectura](../img/15-lector-cuenta.jpg)
+
+---
+
+## 16. La línea de órdenes: caimanos
+
+`caimanos` hace desde un terminal lo mismo que Havana, y sirve además para guiones. Es un cliente de la API: funciona igual en un nodo que en tu propio equipo. Este manual pone al final de cada capítulo las órdenes que corresponden a esa pantalla; aquí va lo común a todas. La referencia completa está en [docs/operations/cli.md](../../operations/cli.md).
+
+### Entrar
+
+```bash
+caimanos auth login -u ana      # pregunta la clave y guarda la sesión, que dura un día
+caimanos auth whoami
+caimanos auth logout
+```
+
+Sin `-u` entra como `admin`. En el propio nodo, la cuenta `root` del sistema no necesita entrar: `caimanos` usa la puerta local del nodo y actúa como administrador.
+
+### Contra qué cluster
+
+Sin decir nada, `caimanos` habla con el nodo en el que se ejecuta. Desde otro equipo se le dice la dirección con `--api`, o se guarda en un perfil (ver [capítulo 13](#13-varios-clusters-en-la-misma-consola)).
+
+```bash
+caimanos --api http://10.100.0.250:8765 vm list
+```
+
+### Opciones que valen con cualquier orden
+
+| Opción | Para qué |
+| --- | --- |
+| `--api URL` | La API con la que hablar. También en `CAIMANOS_API`. |
+| `--token TOKEN` | Un token en lugar de la sesión guardada. Mejor en `CAIMANOS_TOKEN`, que no queda a la vista. |
+| `--profile NOMBRE` | El perfil guardado que se usa. |
+| `-o table`, `json`, `yaml`, `value` | Cómo se enseña la respuesta. `table` es para leer; las demás, para programas. |
+| `-c COLUMNA` | Solo esas columnas. |
+| `-y` | No pregunta antes de borrar o cambiar. Hace falta en un guion. |
+| `-q` | No dice nada que no sea la respuesta. |
+
+Cada orden explica sus opciones con `--help`, por ejemplo `caimanos vm create --help`.
+
+### Lo que hay en un sitio y no en el otro
+
+| Solo en Havana | Solo en caimanos |
+| --- | --- |
+| La consola gráfica de una máquina | `vm log`: lo que la máquina ha escrito en su consola |
+| Importar una imagen de disco | `cluster init` y `cluster join`: fundar un cluster y unir un nodo |
+| Topology | `image share`: pasar una imagen de un nodo al almacén compartido |
+| | `vm create --nested`: una máquina que puede tener máquinas dentro |
+
+> Las órdenes de este manual están comprobadas contra la ayuda (`--help`) de `caimanos` 1.5.0 compilado de este mismo código. No se han ejecutado una por una en el laboratorio para este manual.
