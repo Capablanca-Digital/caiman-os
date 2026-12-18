@@ -311,13 +311,19 @@ Un nodo con Caimanos instalado se une con un token de este cluster. **Get a toke
 
 ### Dirección del cluster
 
-Es una dirección que siempre lleva uno de los nodos. Abrir la consola en ella evita depender de un nodo concreto. **Change** permite cambiarla o quitarla.
+Es una dirección que siempre lleva uno de los nodos. Abrir la consola en ella evita depender de un nodo concreto. **Change** abre el formulario: **Set** guarda la dirección escrita, **Take it away** la quita y **Cancel** lo deja como estaba. Tiene que ser una dirección de la red de los nodos que no use ninguna máquina. El líder la toma en segundos.
+
+![Cambiar la dirección del cluster](../img/05-nodos-direccion.jpg)
 
 ### Clave del administrador
 
 **Administrator password** cambia la clave de `admin`. Es una para todo el cluster. Al cambiarla, se cierran las demás sesiones abiertas del administrador; la tuya sigue. Los usuarios tienen sus propias claves en [Users and roles](#12-users-and-roles-quién-entra-y-qué-puede-hacer).
 
-*Pendiente de captura: el token para añadir un nodo y los formularios de dirección y de clave.*
+**Change it** abre el formulario: la clave nueva, de 12 caracteres o más, se escribe dos veces y se guarda con **Change the password**.
+
+![Cambiar la clave del administrador](../img/05-nodos-clave-admin.jpg)
+
+*Sin captura a propósito: el token para añadir un nodo es un secreto del cluster y no se enseña en el manual.*
 
 ---
 
@@ -597,7 +603,17 @@ Cada fila tiene cuatro botones:
 
 ![Cambiar el papel de un usuario](../img/12-usuario-papel.jpg)
 
-*Pendiente de captura: los diálogos de clave nueva, desactivar y quitar.*
+**New password** sirve para quien ha olvidado la suya. Al ponerla se cierra lo que esa persona tenga abierto y la clave anterior deja de valer.
+
+![Poner una clave nueva a un usuario](../img/12-usuario-clave.jpg)
+
+**Disable** pide confirmación. La persona no puede entrar hasta que se la vuelva a activar, y se cierra lo que tenga abierto en todos los nodos. Su clave y su papel se conservan.
+
+![Desactivar un usuario](../img/12-usuario-desactivar.jpg)
+
+**Remove** también pide confirmación. La persona ya no puede entrar y se cierra lo que tenga abierto. Lo que haya creado se queda como está.
+
+![Quitar un usuario](../img/12-usuario-quitar.jpg)
 
 ### Sign-in sources: otros sitios donde se comprueba la clave
 
