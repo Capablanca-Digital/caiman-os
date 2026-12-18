@@ -79,6 +79,14 @@ What follows is on `main` and in no ISO yet.
   them, ask again, disable and remove them. The list of users says which
   source each one signs in through, and when a source no longer lets
   them in.
+- Tokens for programs: `caimanos auth token add NAME --role ROLE
+  [--expires 30d|never]`, and `list`, `show`, `disable`, `enable`,
+  `remove`. A token (`caim_…`) is shown once, lasts 90 days unless told
+  otherwise, has one of the three roles, and is sent as a session is.
+  Whatever its role it never manages users, tokens, sign-in sources or
+  passwords. The cluster keeps only a SHA-256 of it. Disabling or
+  removing one keeps it out on every node at once. Only administrators
+  make them. Havana does not show them yet.
 
 ### A new volume on a LUN is zeroed whole
 

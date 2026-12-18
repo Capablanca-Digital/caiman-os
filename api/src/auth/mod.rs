@@ -1,6 +1,7 @@
 //! auth/mod.rs -- JWT authentication, and what each role may do
 
 pub mod sources;
+pub mod tokens;
 pub mod users;
 
 use axum::{
@@ -92,20 +93,23 @@ struct OfTheCluster {
     admin_generation: u64,
     /// Where else a password is checked: see [`sources`].
     sources: std::collections::HashMap<String, sources::Source>,
+    /// What programs come in with: see [`tokens`].
+    tokens: std::collections::HashMap<String, tokens::Token>,
 }
 
 fn of_the_cluster() -> &'static std::sync::RwLock<OfTheCluster> {
     static KNOWN: std::sync::OnceLock<std::sync::RwLock<OfTheCluster>> = std::sync::OnceLock::new();
     KNOWN.get_or_init(|| {
         let key = std::fs::read_to_string(CLUSTER_KEY_FILE).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        let (mut users, mut admin_generation, mut sources) = (Default::default(), 0, Default::default());
+        let (mut users, mut admin_generation, mut sources, mut tokens) = (Default::default(), 0, Default::default(), Default::default());
         if !crate::cluster::is_member() {
             let own = users::read_file();
             users = own.users.into_iter().map(|u| (u.name.clone(), u)).collect();
             sources = own.sources.into_iter().map(|s| (s.name.clone(), s)).collect();
+            tokens = own.tokens.into_iter().map(|t| (t.id.clone(), t)).collect();
             admin_generation = own.admin_generation;
         }
-        std::sync::RwLock::new(OfTheCluster { key, password: None, users, admin_generation, sources })
+        std::sync::RwLock::new(OfTheCluster { key, password: None, users, admin_generation, sources, tokens })
     })
 }
 
@@ -142,6 +146,7 @@ pub async fn run() {
                     *known = OfTheCluster {
                         users: own.users.into_iter().map(|u| (u.name.clone(), u)).collect(),
                         sources: own.sources.into_iter().map(|s| (s.name.clone(), s)).collect(),
+                        tokens: own.tokens.into_iter().map(|t| (t.id.clone(), t)).collect(),
                         admin_generation: own.admin_generation,
                         ..Default::default()
                     };
@@ -168,6 +173,10 @@ pub async fn run() {
                         let put = Command::Swap { key: format!("{}{}", sources::PREFIX, source.name), expect: None, value: Some(json!(source)) };
                         all_in &= cluster.write(put).await.is_ok();
                     }
+                    for token in &own.tokens {
+                        let put = Command::Swap { key: format!("{}{}", tokens::PREFIX, token.id), expect: None, value: Some(json!(token)) };
+                        all_in &= cluster.write(put).await.is_ok();
+                    }
                     if admin_generation.is_none() {
                         let put = Command::Swap { key: users::ADMIN_GENERATION_IN_RECORD.into(), expect: None, value: Some(json!(own.admin_generation)) };
                         if cluster.write(put).await.is_ok_and(|r| r.applied) {
@@ -187,6 +196,7 @@ pub async fn run() {
                 }
                 let of_the_record = users::from_record(cluster.list(users::PREFIX).await);
                 let sources_of_the_record = sources::from_record(cluster.list(sources::PREFIX).await);
+                let tokens_of_the_record = tokens::from_record(cluster.list(tokens::PREFIX).await);
                 // The leader gives the cluster what it has, once. Only if
                 // absent: two nodes that both think they lead cannot each
                 // put theirs.
@@ -228,6 +238,7 @@ pub async fn run() {
                     known.password = password;
                     known.users = of_the_record;
                     known.sources = sources_of_the_record;
+                    known.tokens = tokens_of_the_record;
                     if let Some(generation) = admin_generation {
                         known.admin_generation = generation;
                     }
@@ -569,7 +580,7 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     }
     // Who the users are is the administrator's to see, and the join token
     // is the cluster's secret.
-    if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") {
+    if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") || path.starts_with("/api/auth/tokens") {
         return false;
     }
     let reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -608,6 +619,10 @@ pub fn verify_token(token: &str) -> Result<Claims, jsonwebtoken::errors::Error> 
 /// Whose session `token` is, if it is one that still holds: well signed,
 /// not expired, and of a user who is still what the session says.
 pub fn session_of(token: &str) -> Option<Claims> {
+    // What a program comes in with is no session, and is checked as what it is.
+    if tokens::looks_like_one(token) {
+        return tokens::session_of(token);
+    }
     let claims = verify_token(token).ok()?;
     if open_to_look() {
         return Some(claims);
@@ -632,7 +647,10 @@ pub async fn require_auth(
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(err)?;
 
-    let claims = session_of(auth).ok_or_else(err)?;
+    let claims = if tokens::looks_like_one(auth) { tokens::asked_with(auth).await.ok_or_else(err)? } else { session_of(auth).ok_or_else(err)? };
+    if claims.provider == tokens::PROVIDER && tokens::is_kept_from(req.uri().path()) {
+        return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: tokens::KEPT_FROM.into() })));
+    }
     if !is_allowed(&claims.role, req.method(), req.uri().path()) {
         return Err((
             StatusCode::FORBIDDEN,
@@ -794,6 +812,8 @@ mod tests {
             assert!(!is_allowed(role, &Method::GET, "/api/cluster/token"), "{role}");
             // Where passwords are checked, and with which account.
             assert!(!is_allowed(role, &Method::GET, "/api/auth/sources"), "{role}");
+            assert!(!is_allowed(role, &Method::GET, "/api/auth/tokens"), "{role}");
+            assert!(!is_allowed(role, &Method::POST, "/api/auth/tokens"), "{role}");
             assert!(!is_allowed(role, &Method::POST, "/api/auth/sources/office/test"), "{role}");
             assert!(is_allowed(role, &Method::GET, "/api/auth/me"), "{role}");
             assert!(is_allowed(role, &Method::PUT, "/api/auth/password"), "{role}");

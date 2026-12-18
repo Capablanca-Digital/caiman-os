@@ -6,6 +6,7 @@ pub mod image;
 pub mod network;
 pub mod san;
 pub mod source;
+pub mod token;
 pub mod store;
 pub mod user;
 pub mod vm;

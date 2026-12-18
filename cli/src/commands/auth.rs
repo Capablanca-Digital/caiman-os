@@ -22,8 +22,13 @@ pub enum Auth {
     Logout,
     /// Who the saved token says you are.
     Whoami,
-    /// Print the token, for another program to use (as CAIMANOS_TOKEN).
-    Token,
+    /// Alone: print the saved token of your own session (it lasts a day).
+    /// With add, list, show, disable, enable or remove: the long-lived
+    /// tokens an administrator makes for programs.
+    Token {
+        #[command(subcommand)]
+        command: Option<super::token::Token>,
+    },
     /// Change your own password: the administrator's if you are the
     /// administrator, your user's if you are a user. A user is asked for
     /// the current one; with --password-stdin it is the first line and the
@@ -135,7 +140,8 @@ pub async fn run(run: &mut Run, command: Auth) -> Done {
             run.out.whatever(&json!({ "profile": run.profile, "api": profile.api, "username": profile.username, "role": profile.role, "expires": profile.expires }));
         }
         Auth::Source { command } => return super::source::run(run, command).await,
-        Auth::Token => {
+        Auth::Token { command: Some(command) } => return super::token::run(run, command).await,
+        Auth::Token { command: None } => {
             let profile = run.settings.profile(&run.profile);
             let token = profile.token.ok_or_else(|| Fail::new(fail::REFUSED, format!("the profile \"{}\" has no saved token (log in with: caimanos auth login)", run.profile)))?;
             run.out.plain(token);

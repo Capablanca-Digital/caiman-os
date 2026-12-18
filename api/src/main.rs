@@ -1366,6 +1366,8 @@ async fn main() {
             .route("/api/auth/sources/:name",         axum::routing::put(auth::sources::change).delete(auth::sources::remove))
             .route("/api/auth/sources/:name/test",    post(auth::sources::test))
             .route("/api/auth/sources/:name/recheck", post(auth::sources::recheck))
+            .route("/api/auth/tokens",                get(auth::tokens::list).post(auth::tokens::create))
+            .route("/api/auth/tokens/:which",         axum::routing::put(auth::tokens::change).delete(auth::tokens::remove))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))

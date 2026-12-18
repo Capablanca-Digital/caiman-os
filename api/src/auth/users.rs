@@ -75,6 +75,8 @@ pub struct OnThisNode {
     pub users: Vec<User>,
     #[serde(default)]
     pub sources: Vec<super::sources::Source>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<super::tokens::Token>,
 }
 
 fn file() -> String {
