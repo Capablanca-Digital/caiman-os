@@ -648,7 +648,10 @@ usual checks and left alone if you write your own).
   published with each release for Debian 12 and Ubuntu 22.04 or later.
   The installer does not put it on the nodes yet.
 
-Not there yet: all of this in Havana.
+All of this is also in Havana, under Users and roles, in the tab "Sign-in
+sources": adding a source of each kind, the roles of its groups, testing
+it, asking again, disabling and removing it. Changing the servers or the
+certificate of a source is only here.
 
 A profile is an API and the token for it. One per cluster:
 

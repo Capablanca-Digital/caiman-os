@@ -152,6 +152,8 @@ export function decodeTokenInfo(token) {
     const payload = JSON.parse(atob(raw.split('.')[1]));
     return {
       name: payload.sub, role: payload.role, cluster: payload.cluster,
+      // The source someone signed in through, if not a user kept here.
+      source: typeof payload.provider === 'string' && payload.provider.startsWith('source:') ? payload.provider.slice(7) : null,
       expiresAt: payload.exp ? new Date(payload.exp * 1000) : null,
       isExpired: payload.exp ? Date.now() > payload.exp * 1000 : false,
     };

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
+import Sources from './Sources.jsx'
 
 // Who may sign in to the cluster, and what each may do. Users are the
 // cluster's: one added here signs in on every node. `admin`, the
@@ -219,6 +220,7 @@ export default function Users() {
   const [failed, setFailed] = useState(null)
   const [asking, setAsking] = useState(null) // 'add', 'mine' or { what, user }
   const [busy, setBusy] = useState('')
+  const [tab, setTab] = useState('users')
 
   const load = () => {
     if (!admin) return
@@ -249,7 +251,7 @@ export default function Users() {
           <h1>Users and roles</h1>
           <p>{!admin ? 'Your account on this cluster.' : users === null ? 'Asking the node.' : `${people} ${people === 1 ? 'user' : 'users'}, and the administrator the cluster was set up with.`}</p>
         </div>
-        {admin && users && <button className="st-btn primary" onClick={() => setAsking('add')}>Add a user</button>}
+        {admin && users && tab === 'users' && <button className="st-btn primary" onClick={() => setAsking('add')}>Add a user</button>}
       </header>
 
       <section className="us-me" aria-label="Your account">
@@ -258,17 +260,27 @@ export default function Users() {
           <p>{MAY[myRole]}</p>
           {me.expiresAt && <p className="st-dim">This session lasts until {me.expiresAt.toLocaleString()}.</p>}
         </div>
-        {isLive && <button className="st-btn" onClick={() => setAsking('mine')}>Change my password</button>}
+        {isLive && (me.source
+          ? <small className="st-dim">You signed in through {me.source}: your password is changed there, not here.</small>
+          : <button className="st-btn" onClick={() => setAsking('mine')}>Change my password</button>)}
       </section>
 
       {admin && failed && (failed.status === 404
         ? <p className="st-warn" role="status">This node does not know about users: its software is older than them, or it runs in demonstration mode.</p>
         : <p className="st-warn" role="alert">The node did not answer about its users: {failed.message}</p>)}
 
-      {admin && users && (
+      {admin && (
+        <div className="st-tabs" role="tablist" aria-label="Users and roles">
+          <button role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'on' : ''} onClick={() => setTab('users')}>Users</button>
+          <button role="tab" aria-selected={tab === 'sources'} className={tab === 'sources' ? 'on' : ''} onClick={() => setTab('sources')}>Sign-in sources</button>
+        </div>
+      )}
+      {admin && tab === 'sources' && <Sources onChanged={load} />}
+
+      {admin && users && tab === 'users' && (
         <div className="st-panel">
           <table>
-            <thead><tr><th>Name</th><th>Role</th><th>State</th><th>Last signed in</th><th>Added</th><th><span className="st-sr">Actions</span></th></tr></thead>
+            <thead><tr><th>Name</th><th>Role</th><th>Signs in through</th><th>State</th><th>Last signed in</th><th>Added</th><th><span className="st-sr">Actions</span></th></tr></thead>
             <tbody>
               {users.map(u => {
                 const mine = u.name === me.name
@@ -276,7 +288,9 @@ export default function Users() {
                   <tr key={u.name} className={u.active ? '' : 'us-off'}>
                     <th scope="row">{u.name}{mine && <small>You</small>}{u.builtIn && <small>The administrator the cluster was set up with</small>}</th>
                     <td><span className={'us-role ' + u.role}>{ROLE_WORD[u.role] || u.role}</span></td>
-                    <td><span className={'st-dot ' + (u.active ? 'ok' : 'none')} aria-hidden="true" />{u.active ? 'Active' : 'Disabled'}</td>
+                    <td>{u.source ? u.source : <span className="st-dim">Kept here</span>}</td>
+                    <td><span className={'st-dot ' + (!u.active ? 'none' : u.left ? 'some' : 'ok')} aria-hidden="true" />{!u.active ? 'Disabled' : u.left ? 'No longer let in' : 'Active'}
+                      {u.active && u.left && <small className="us-left">{u.left}</small>}</td>
                     <td>{u.builtIn ? '—' : when(u.lastLogin)}</td>
                     <td>{u.builtIn ? '—' : when(u.created)}</td>
                     <td className="st-acts">
@@ -284,8 +298,14 @@ export default function Users() {
                         : mine ? <small>Another administrator changes your role or removes you</small>
                         : (
                           <>
-                            <button className="st-btn" onClick={() => setAsking({ what: 'role', user: u })}>Role</button>
-                            <button className="st-btn" onClick={() => setAsking({ what: 'password', user: u })}>New password</button>
+                            {u.source
+                              ? <small>Role and password come from {u.source}</small>
+                              : (
+                                <>
+                                  <button className="st-btn" onClick={() => setAsking({ what: 'role', user: u })}>Role</button>
+                                  <button className="st-btn" onClick={() => setAsking({ what: 'password', user: u })}>New password</button>
+                                </>
+                              )}
                             {u.active
                               ? <button className="st-btn" onClick={() => setAsking({ what: 'disable', user: u })}>Disable</button>
                               : <button className="st-btn" disabled={busy === u.name} onClick={() => enable(u)}>Enable</button>}
@@ -301,14 +321,17 @@ export default function Users() {
         </div>
       )}
 
+      {tab === 'users' && (<>
       <h2 className="st-h">What each role may do</h2>
       <dl className="us-roles">
         {ROLES.map(r => <div key={r}><dt><span className={'us-role ' + r}>{ROLE_WORD[r]}</span></dt><dd>{MAY[r]}</dd></div>)}
       </dl>
       <p className="st-foot">
         Users are the cluster’s: one added on any node signs in on every node. Nobody signs in without an account.
-        Five wrong passwords in a row make a name wait half a minute. Not here yet: groups, projects, keys for programs, and signing in through another system.
+        Five wrong passwords in a row make a name wait half a minute. Someone who signs in through a source (a directory, a domain, the accounts of the nodes) gets a user here the first time, with the role of their groups.
+        Not here yet: groups, projects, and keys for programs.
       </p>
+      </>)}
 
       {asking === 'add' && <AddUser onDone={done} onClose={() => setAsking(null)} />}
       {asking === 'mine' && <ChangeMine name={me.name} onDone={done} onClose={() => setAsking(null)} />}
@@ -329,6 +352,7 @@ const CSS = `
 .us-role.admin { color: var(--green); }
 .us-role.operator { color: var(--amber); }
 .us tr.us-off th, .us tr.us-off td { color: var(--faint); }
+.us-left { display: block; color: var(--dim); max-width: 34ch; }
 .us .st-h { margin-top: 24px !important; }
 .us-roles { margin: 0; display: grid; gap: 8px; max-width: 96ch; }
 .us-roles div { display: grid; grid-template-columns: 9.5em 1fr; gap: 10px; align-items: baseline; }
