@@ -27,10 +27,14 @@ The command line talks to the API of a node. Every node runs it.
 Which address to give depends on where you are:
 
 **On a node itself.** Give nothing. With no address the program talks to
-`http://127.0.0.1:8765`, the node it is running on, and that node lets it
-in as administrator without a password. This holds for anyone who can run
-programs on the node, not only root: whoever can log in to a node can
-administer the cluster.
+`http://127.0.0.1:8765`, the node it is running on. Run as root, it is let
+in as administrator without a password: the node gives that session at a
+socket only root may open, `/run/caiman/api.sock`, and nowhere else. Any
+other account of the node signs in like everyone (`caimanos auth login`),
+or carries a token in `CAIMANOS_TOKEN`, and gets the role it has. A script
+that used to ask `POST http://localhost:8765/auth/bootstrap` for a session
+now asks the socket, as root:
+`curl -s --unix-socket /run/caiman/api.sock -X POST http://localhost/auth/bootstrap`.
 
 **From another machine, to a cluster.** Use the cluster's own address if
 it has one (`caimanos cluster address show` on any node says). That

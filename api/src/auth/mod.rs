@@ -1,5 +1,6 @@
 //! auth/mod.rs -- JWT authentication, and what each role may do
 
+pub mod local;
 pub mod sources;
 pub mod tokens;
 pub mod users;
@@ -403,11 +404,10 @@ pub fn set_admin_password_from_stdin() -> std::io::Result<()> {
     let api = std::env::var("CAIMAN_API").unwrap_or_else(|_| "http://127.0.0.1:8765".into());
     let through_the_api = (|| -> Result<String, String> {
         let http = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
-        let token: serde_json::Value =
-            http.post(format!("{api}/auth/bootstrap")).send().map_err(|_| "not running".to_string())?.json().map_err(|e| e.to_string())?;
+        let token = local::session()?;
         let answer = http
             .put(format!("{api}/api/auth/admin-password"))
-            .bearer_auth(token["token"].as_str().unwrap_or(""))
+            .bearer_auth(&token)
             .json(&serde_json::json!({ "password": password }))
             .send()
             .map_err(|e| e.to_string())?;
@@ -481,31 +481,24 @@ fn is_admin_name(username: &str) -> bool {
     username == "root" || username == "admin"
 }
 
-/// A request made on the host itself. A reverse proxy on the same machine
-/// also connects from loopback, on behalf of anyone: a request that carries
-/// a forwarding header came through one and is not local.
-fn is_local_caller(peer: &std::net::SocketAddr, headers: &axum::http::HeaderMap) -> bool {
-    const FORWARDING: [&str; 4] = ["x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"];
-    peer.ip().is_loopback() && !FORWARDING.iter().any(|h| headers.contains_key(*h))
+/// The administrator's session that root on this node is given at the
+/// door of the node itself (`local`).
+pub(crate) fn session_of_the_node() -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
+    let generation = of_the_cluster().read().unwrap().admin_generation;
+    make_token("admin", ROLE_ADMIN, "local", generation)
 }
 
 /// POST /auth/bootstrap -- a token without credentials.
 ///
-/// From the host itself (loopback) it is an administrator token, which is
-/// how local tooling and first-time setup get in. From anywhere else there
-/// is none: whoever wants to look signs in as a user. Only the
-/// demonstration, which has no users, lets anyone look.
-pub async fn bootstrap_token(
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
-    if is_local_caller(&peer, &headers) {
-        let generation = of_the_cluster().read().unwrap().admin_generation;
-        make_token("admin", ROLE_ADMIN, "local", generation)
-    } else if open_to_look() {
+/// Over the network there is none, and the node's own loopback is the
+/// network too: any account of the node and anything forwarded to it come
+/// from there. Root on the node asks at the door of the node itself
+/// (`local`). Only the demonstration, which has no users, lets anyone look.
+pub async fn bootstrap_token() -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
+    if open_to_look() {
         make_token("guest", ROLE_VIEWER, "anonymous", 0)
     } else {
-        Err(refuse(StatusCode::UNAUTHORIZED, "Sign in with a user name and a password"))
+        Err(refuse(StatusCode::UNAUTHORIZED, "Sign in with a user name and a password. Root on the node itself comes in with the command line, with no password"))
     }
 }
 
@@ -822,17 +815,13 @@ mod tests {
         assert!(is_allowed(ROLE_ADMIN, &Method::GET, "/api/users"));
     }
 
-    #[test]
-    fn only_direct_loopback_requests_count_as_local() {
-        let local: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
-        let remote: std::net::SocketAddr = "62.169.25.124:5000".parse().unwrap();
-        let none = axum::http::HeaderMap::new();
-        let mut proxied = axum::http::HeaderMap::new();
-        proxied.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
-        assert!(is_local_caller(&local, &none));
-        assert!(is_local_caller(&"[::1]:5000".parse().unwrap(), &none));
-        assert!(!is_local_caller(&remote, &none));
-        assert!(!is_local_caller(&local, &proxied), "through a local reverse proxy");
+    #[tokio::test]
+    async fn the_network_gives_no_session_without_credentials() {
+        // Loopback is the network too: who is on the node asks at its door.
+        if !open_to_look() {
+            let (status, _) = bootstrap_token().await.err().expect("no session");
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
     }
 
     #[test]

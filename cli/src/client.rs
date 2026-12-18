@@ -44,18 +44,59 @@ impl Api {
         self.read(sent, "/auth/token").await
     }
 
-    /// With no token of the user's, the API is asked for one. It gives an
-    /// administrator's on the node itself and none from elsewhere, where
-    /// one signs in.
+    /// With no token of the user's, one is asked for. On the node itself
+    /// root is given an administrator's at the door only root may open;
+    /// anyone else, and anyone elsewhere, signs in.
     async fn token(&mut self) -> Done<String> {
         if let Some(token) = &self.token {
             return Ok(token.clone());
         }
-        let sent = self.http.post(format!("{}/auth/bootstrap", self.base)).send().await;
-        let answer = self.read(sent, "/auth/bootstrap").await?;
-        let token = answer["token"].as_str().ok_or_else(|| Fail::other("the API gave no token"))?.to_string();
+        let token = match self.at_the_door_of_the_node() {
+            Some(answer) => answer?,
+            // No door: not on a node, or an API from before it had one.
+            None => {
+                let sent = self.http.post(format!("{}/auth/bootstrap", self.base)).send().await;
+                let answer = self.read(sent, "/auth/bootstrap").await?;
+                answer["token"].as_str().ok_or_else(|| Fail::other("the API gave no token"))?.to_string()
+            }
+        };
         self.token = Some(token.clone());
         Ok(token)
+    }
+
+    /// The session root gets on the node itself. None when this is not the
+    /// node (the API is elsewhere) or the API here has no such door.
+    fn at_the_door_of_the_node(&self) -> Option<Done<String>> {
+        use std::io::{Read, Write};
+        let at = self.base.split("://").nth(1).unwrap_or(&self.base);
+        let host = at.split(['/', ':']).next().unwrap_or("");
+        if !(matches!(host, "127.0.0.1" | "localhost") || at.starts_with("[::1]")) {
+            return None;
+        }
+        let path = std::env::var_os("CAIMAN_LOCAL_SOCKET").map(std::path::PathBuf::from).unwrap_or_else(|| "/run/caiman/api.sock".into());
+        let mut stream = match std::os::unix::net::UnixStream::connect(&path) {
+            Ok(stream) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Some(Err(Fail::other("Only root comes in with no password on the node itself. Sign in with `caimanos auth login`, or run this as root.")));
+            }
+            Err(_) => return None,
+        };
+        let asked = (|| -> std::io::Result<String> {
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+            stream.write_all(b"POST /auth/bootstrap HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer)?;
+            Ok(answer)
+        })();
+        let answer = match asked {
+            Ok(answer) => answer,
+            Err(e) => return Some(Err(Fail::other(format!("the API on this node did not answer at {}: {e}", path.display())))),
+        };
+        let body: Value = answer.split_once("\r\n\r\n").and_then(|(_, body)| serde_json::from_str(body).ok()).unwrap_or_default();
+        Some(match body["token"].as_str() {
+            Some(token) => Ok(token.to_string()),
+            None => Err(Fail::other(body["error"].as_str().unwrap_or("the API gave no token").to_string())),
+        })
     }
 
     /// For what may take as long as writing a whole disk: waited for

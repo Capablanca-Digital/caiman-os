@@ -1251,6 +1251,7 @@ async fn main() {
             .fallback(ui::serve)
             .layer(cors);
 
+        tokio::spawn(auth::local::run());
         info!("DEMO MODE -- listening on {addr}");
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => l,
@@ -1425,6 +1426,7 @@ async fn main() {
             // heard there and not here.
             .layer(middleware::from_fn(cluster::members_only_at_their_port));
 
+        tokio::spawn(auth::local::run());
         info!("PRODUCTION MODE -- listening on {addr}");
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(l) => l,
