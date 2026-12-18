@@ -499,6 +499,8 @@ Pulsa **New volume**.
 
 En un almacén sobre LUN, un volumen nuevo se borra entero (se llena de ceros) al crearlo, salvo que desmarques la casilla que lo ofrece. Tarda en proporción al tamaño.
 
+![Volumen nuevo en un almacén sobre LUN](../img/07-volumen-nuevo-lun.jpg)
+
 Pulsa **Make the volume**. El volumen aparece en la tabla, sin conectar (**Attached to: none**) y con **Kept** en la última columna: se conserva cuando se borre la máquina que lo lleve.
 
 ![Volumen recién creado](../img/07-volumen-creado.jpg)
@@ -548,7 +550,23 @@ El nodo en el que estás lo monta primero, y el almacén solo se da de alta si e
 
 En **Add a store**, elige **A LUN, by iSCSI or Fibre Channel**. Caimanos crea un grupo de volúmenes en el LUN y cada disco es un volumen lógico, activo solo donde corre su máquina. El LUN tiene que verse desde todos los nodos: si ninguno ve un LUN, añade antes el destino iSCSI en la pestaña **SAN**.
 
-*Pendiente de captura: alta de un almacén sobre LUN con un LUN a la vista, y baja de un almacén.*
+![Formulario Add a store, LUN](../img/07-almacen-nuevo-lun.jpg)
+
+Pon un nombre y elige el LUN de la lista; cada uno dice su tamaño, de dónde viene, cuántos nodos lo ven y si algo lo usa. Un LUN que ya tiene una tabla de particiones, un sistema de ficheros o un grupo de volúmenes se rechaza, salvo que marques **Erase what the LUN holds, if it holds something**. Uno vacío no necesita nada.
+
+Pulsa **Add the store**. Durante unos segundos los nodos lo van activando; al pulsar el número de **Ready on** se ve nodo a nodo. Cuando termina, el almacén queda así:
+
+![Almacén sobre LUN listo en los tres nodos](../img/07-almacen-lun-listo.jpg)
+
+La línea "Reserved" dice que el LUN está reservado: solo escriben en él los nodos que tienen su llave puesta. En el laboratorio los tres nodos quedaron listos en menos de medio minuto.
+
+#### Quitar un almacén
+
+**Remove** en su fila. Solo se quita un almacén vacío, sin máquinas ni volúmenes.
+
+![Confirmación de quitar un almacén](../img/07-almacen-quitar.jpg)
+
+En un almacén sobre LUN se retira el grupo de volúmenes, se borran las llaves de los nodos y la reserva, y el LUN queda libre otra vez.
 
 ### SAN: lo que los nodos ven por iSCSI y Fibre Channel
 
@@ -575,7 +593,23 @@ Pulsa **Add an iSCSI target**.
 
 El nodo en el que estás inicia sesión primero, y el destino solo se da de alta si alcanza al menos un portal.
 
-*Pendiente de captura: la pestaña SAN con un destino y sus LUN. Fibre Channel no se ha podido probar en el laboratorio: no hay cabina.*
+Con el destino dado de alta, la pestaña queda así:
+
+![SAN con un destino y sus LUN](../img/07-san-destino.jpg)
+
+- En **iSCSI targets**, el destino con su nombre, sus portales, si usa CHAP y las sesiones de cada nodo ("2 of 2" quiere decir que el nodo ha entrado por los dos portales).
+- En **Nodes on the SAN**, cuántos LUN ve cada nodo.
+- En **LUNs**, cada LUN con su WWID, tamaño, origen, cuántos nodos lo ven, por cuántos caminos lo ve cada uno y si está libre (**Free**) o lo usa un almacén.
+
+#### Quitar un destino
+
+**Remove** en su fila.
+
+![Confirmación de quitar un destino](../img/07-san-destino-quitar.jpg)
+
+Todos los nodos cierran la sesión y sus LUN dejan de verse. Se rechaza mientras un LUN suyo esté en uso, por un almacén o por otra cosa.
+
+Fibre Channel no se ha podido probar en el laboratorio: no hay cabina.
 
 ### El almacenamiento con caimanos
 

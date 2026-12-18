@@ -498,6 +498,8 @@ Press **New volume**.
 
 On a store that is on a LUN, a new volume is erased whole (filled with zeros) when it is created, unless you untick the box that offers it. It takes time in proportion to the size.
 
+![A new volume on a store that is on a LUN](../img/07-volumen-nuevo-lun.jpg)
+
 Press **Make the volume**. The volume appears in the table, unattached (**Attached to: none**) and with **Kept** in the last column: it is kept when the machine that has it is deleted.
 
 ![A volume just created](../img/07-volumen-creado.jpg)
@@ -547,7 +549,23 @@ The node you are on mounts it first, and the store is added only if that works.
 
 In **Add a store**, choose **A LUN, by iSCSI or Fibre Channel**. Caimanos makes a volume group on the LUN and each disk is a logical volume, active only where its machine runs. The LUN must be seen from every node: if no node sees a LUN, add the iSCSI target first in the **SAN** tab.
 
-*Screenshot pending: adding a store on a LUN with a LUN in view, and removing a store.*
+![The Add a store form, LUN](../img/07-almacen-nuevo-lun.jpg)
+
+Give it a name and choose the LUN from the list; each one says its size, where it comes from, how many nodes see it and whether anything uses it. A LUN that already has a partition table, a file system or a volume group is refused, unless you tick **Erase what the LUN holds, if it holds something**. An empty one needs nothing.
+
+Press **Add the store**. For a few seconds the nodes activate it one by one; pressing the number under **Ready on** shows it node by node. When it is done, the store looks like this:
+
+![A store on a LUN ready on the three nodes](../img/07-almacen-lun-listo.jpg)
+
+The "Reserved" line says the LUN is reserved: only nodes that have their key on it can write to it. In the lab the three nodes were ready in under half a minute.
+
+#### Removing a store
+
+**Remove** in its row. Only an empty store is removed, with no machines and no volumes.
+
+![Confirmation of removing a store](../img/07-almacen-quitar.jpg)
+
+For a store on a LUN, the volume group is taken off, the nodes' keys and the reservation are cleared, and the LUN is free again.
 
 ### SAN: what the nodes see by iSCSI and Fibre Channel
 
@@ -574,7 +592,23 @@ Press **Add an iSCSI target**.
 
 The node you are on logs in first, and the target is added only if it reaches at least one portal.
 
-*Screenshot pending: the SAN tab with a target and its LUNs. Fibre Channel could not be tried in the lab: there is no array.*
+With the target added, the tab looks like this:
+
+![SAN with a target and its LUNs](../img/07-san-destino.jpg)
+
+- Under **iSCSI targets**, the target with its name, its portals, whether it uses CHAP and each node's sessions ("2 of 2" means the node has logged in through both portals).
+- Under **Nodes on the SAN**, how many LUNs each node sees.
+- Under **LUNs**, each LUN with its WWID, size, source, how many nodes see it, by how many paths each sees it and whether it is free (**Free**) or used by a store.
+
+#### Removing a target
+
+**Remove** in its row.
+
+![Confirmation of removing a target](../img/07-san-destino-quitar.jpg)
+
+Every node logs out and its LUNs are seen no longer. It is refused while one of its LUNs is in use, by a store or by anything else.
+
+Fibre Channel could not be tried in the lab: there is no array.
 
 ### Storage with caimanos
 
