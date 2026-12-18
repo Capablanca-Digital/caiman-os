@@ -71,8 +71,9 @@ pub enum Snapshot {
     List { vm: String },
     /// Keep a machine as it is now, every disk of it. Made at once where
     /// the file system shares blocks between files (XFS with reflink,
-    /// btrfs); a whole copy of each disk elsewhere, and then only of a
-    /// stopped machine. A running one is stopped for the moment it takes.
+    /// btrfs); a whole copy of each disk elsewhere, as on a store on a
+    /// LUN, and then only of a stopped machine. A running one is stopped
+    /// for the moment it takes.
     Take {
         vm: String,
         /// What to call it: before-upgrade.

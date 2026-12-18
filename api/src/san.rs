@@ -88,8 +88,16 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 pub(crate) fn installed(program: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(stand_in) = STAND_INS.lock().unwrap().as_ref().map(|dir| dir.join(program)).filter(|p| p.exists()) {
+        return Some(stand_in);
+    }
     ["/usr/sbin", "/sbin", "/usr/bin", "/bin", "/lib/udev", "/usr/lib/udev"].iter().map(|dir| Path::new(dir).join(program)).find(|p| p.exists())
 }
+
+/// For tests: a directory whose programs stand in for the node's.
+#[cfg(test)]
+pub(crate) static STAND_INS: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 /// Run a command that may never return; what it wrote, or why it failed.
 pub(crate) fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {

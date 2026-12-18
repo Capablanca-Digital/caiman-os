@@ -28,8 +28,9 @@
 //! into the snapshot, and going back leaves the machine suspended at
 //! that moment: starting it goes on from there.
 //!
-//! Not here yet: a machine with a disk that is a block device (a store
-//! on a LUN, or a device of the node). Refused with the reason.
+//! A machine whose disks are on stores on a LUN is kept another way, as
+//! a store on a LUN has no files: see [`crate::snapshots_lun`]. One with
+//! a disk that is a device of its node is refused, with the reason.
 //!
 //! Everything here copies files and can take minutes: call it off the
 //! threads that serve requests.
@@ -136,11 +137,11 @@ impl Snapshot {
     }
 }
 
-fn not_now(why: String) -> anyhow::Error {
+pub(crate) fn not_now(why: String) -> anyhow::Error {
     Refusal::NotNow(why).into()
 }
 
-fn invalid(why: String) -> anyhow::Error {
+pub(crate) fn invalid(why: String) -> anyhow::Error {
     Refusal::Invalid(why).into()
 }
 
@@ -173,7 +174,7 @@ fn disks_of(state: &VmState) -> Result<Vec<(String, String)>> {
     for (id, path) in &all {
         let found = std::fs::metadata(path).map_err(|e| not_now(format!("the disk {id} of {} ({path}) cannot be looked at: {e}", state.name)))?;
         if found.file_type().is_block_device() {
-            bail!(not_now(format!("the disk {id} of {} is a block device ({path}), as on a store on a LUN: snapshots there are not built yet", state.name)));
+            bail!(not_now(format!("the disk {id} of {} is a block device ({path}), and a snapshot here copies files", state.name)));
         }
         if !found.is_file() {
             bail!(not_now(format!("the disk {id} of {} ({path}) is not a file", state.name)));
@@ -308,7 +309,7 @@ pub fn files_of(state: &VmState, asked: &str) -> Result<(Snapshot, PathBuf, Vec<
     Ok((snapshot, boot, others))
 }
 
-fn name_given(name: &str, others: &[Snapshot]) -> Result<String> {
+pub(crate) fn name_given(name: &str, others: &[Snapshot]) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > NAME_AT_MOST || name.chars().any(char::is_control) {
         bail!(invalid(format!("a snapshot's name is 1 to {NAME_AT_MOST} characters")));
@@ -320,6 +321,22 @@ fn name_given(name: &str, others: &[Snapshot]) -> Result<String> {
         bail!(invalid(format!("the machine already has a snapshot called {name}")));
     }
     Ok(name.to_string())
+}
+
+pub(crate) fn description_given(description: Option<String>) -> Result<Option<String>> {
+    let description = description.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    if description.as_ref().is_some_and(|d| d.chars().count() > DESCRIPTION_AT_MOST) {
+        bail!(invalid(format!("a snapshot's description is {DESCRIPTION_AT_MOST} characters at most")));
+    }
+    Ok(description)
+}
+
+/// Whether a machine that has `has` snapshots may have one more.
+pub(crate) fn one_more(state: &VmState, has: usize) -> Result<()> {
+    if has >= MOST {
+        bail!(not_now(format!("{} has {MOST} snapshots already, and a machine keeps no more: delete one first", state.name)));
+    }
+    Ok(())
 }
 
 /// Remove what a take that never ended left behind.
@@ -422,13 +439,8 @@ pub fn begin(state: &VmState, name: &str, description: Option<String>, running: 
     let dir = dir_of(state);
     let others = list_in(&dir);
     let name = name_given(name, &others)?;
-    let description = description.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
-    if description.as_ref().is_some_and(|d| d.chars().count() > DESCRIPTION_AT_MOST) {
-        bail!(invalid(format!("a snapshot's description is {DESCRIPTION_AT_MOST} characters at most")));
-    }
-    if others.len() >= MOST {
-        bail!(not_now(format!("{} has {MOST} snapshots already, and a machine keeps no more: delete one first", state.name)));
-    }
+    let description = description_given(description)?;
+    one_more(state, others.len())?;
     let disks = disks_of(state)?;
     // Every disk is held before any is copied: all of them or none.
     let held: Vec<std::fs::File> = if running { Vec::new() } else { disks.iter().map(|(_, path)| hold(path)).collect::<Result<_>>()? };

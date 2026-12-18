@@ -34,6 +34,7 @@ mod node;
 mod demo;
 mod disks;
 mod snapshots;
+mod snapshots_lun;
 mod volumes;
 mod space;
 mod lvm;
@@ -793,6 +794,9 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
             let others: Vec<_> = s.disks.iter().zip(ids).map(|(d, id)| (d.path.clone(), id, d.cache.clone())).collect();
             (disk, others, s.cpus, s.mem_mib, None)
         }
+        Some(_) if snapshots_lun::on_a_lun(&s) => {
+            return not_now(format!("{} is on a store on a LUN, and a clone is not made from a snapshot there yet: go back to the snapshot and clone the machine, or clone it as it is", s.name));
+        }
         Some(asked) => {
             let found = {
                 let (s, asked) = (s.clone(), asked.to_string());
@@ -947,8 +951,12 @@ async fn snapshots_here(id: &str, ask: snapshots::Ask) -> axum::response::Respon
         Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
     };
     if matches!(ask, snapshots::Ask::List) {
-        // On a shared store that stopped answering this waits.
-        let all = tokio::task::spawn_blocking(move || snapshots::list(&s)).await.unwrap_or_default();
+        // Of a machine on a store on a LUN, the record has them.
+        let all = match cluster::current().await.filter(|_| snapshots_lun::on_a_lun(&s)) {
+            Some(cluster) => snapshots_lun::list(&cluster, &s.id).await,
+            // On a shared store that stopped answering this waits.
+            None => tokio::task::spawn_blocking(move || snapshots::list(&s)).await.unwrap_or_default(),
+        };
         return ok(all.iter().map(snapshot_shown).collect::<Vec<_>>()).into_response();
     }
     // To the end, whoever asked or not: a copy of a whole disk takes long,
@@ -1000,8 +1008,17 @@ async fn off_the_threads<T: Send + 'static>(work: impl FnOnce() -> anyhow::Resul
 async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) -> anyhow::Result<(Value, String)> {
     let (name, who) = (s.name.clone(), events::asking());
     let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
+    // A machine with a disk on a store on a LUN has its snapshots kept
+    // another way, by the cluster.
+    let on_a_lun = match snapshots_lun::on_a_lun(&s) {
+        false => None,
+        true => Some(cluster::current().await.ok_or_else(|| not_now(format!("{name} has a disk on a store of a cluster, and this node is in none")))?),
+    };
     match ask {
         snapshots::Ask::List => unreachable!("answered before"),
+        snapshots::Ask::Take { .. } if s.is_alive() && on_a_lun.is_some() => Err(not_now(format!(
+            "{name} is running, and its disks are on a store on a LUN, where nothing shares blocks: a snapshot there is a whole copy of each disk, with the machine stopped all that time. Shut it down and take the snapshot then"
+        ))),
         snapshots::Ask::Take { name: called, description, memory } if s.is_alive() => take_running(id, s, called, description, memory, who).await,
         snapshots::Ask::Take { name: called, description, memory } => {
             if vm::runner::is_suspended(id) {
@@ -1011,7 +1028,10 @@ async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) ->
                 return Err(registry::Refusal::Invalid(format!("{name} is not running, so it has nothing in memory to keep: take the snapshot without it")).into());
             }
             let started = std::time::Instant::now();
-            let taken = off_the_threads(move || snapshots::take(&s, &called, description, who)).await?;
+            let taken = match on_a_lun {
+                Some(cluster) => snapshots_lun::take(&cluster, &s, &called, description, who).await?,
+                None => off_the_threads(move || snapshots::take(&s, &called, description, who)).await?,
+            };
             let how = if taken.disks.iter().all(|d| d.shared_blocks) { "sharing blocks with them" } else { "as whole copies" };
             Ok((snapshot_shown(&taken), format!("Snapshot {} taken: {} disk(s), {how}, in {:.1} s.", taken.name, taken.disks.len(), started.elapsed().as_secs_f64())))
         }
@@ -1023,11 +1043,19 @@ async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) ->
             // had in memory goes the way of what its disks hold now.
             let was_suspended = vm::runner::is_suspended(id);
             let saved = std::path::PathBuf::from(vm::runner::saved_path(id));
-            let (back, mut s) = off_the_threads(move || {
-                let back = snapshots::revert_with(&mut s, &snapshot, (!disks_only).then_some(saved.as_path()))?;
-                Ok((back, s))
-            })
-            .await?;
+            let (back, mut s) = match on_a_lun {
+                Some(cluster) => {
+                    let back = snapshots_lun::revert(&cluster, &mut s, &snapshot).await?;
+                    (back, s)
+                }
+                None => {
+                    off_the_threads(move || {
+                        let back = snapshots::revert_with(&mut s, &snapshot, (!disks_only).then_some(saved.as_path()))?;
+                        Ok((back, s))
+                    })
+                    .await?
+                }
+            };
             let with_memory = back.memory && !disks_only;
             if with_memory {
                 // What a suspended machine is: `start` goes on from its memory.
@@ -1052,7 +1080,10 @@ async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) ->
             Ok((answer, format!("Gone back to the snapshot {} of {}: {} disk(s) put back as they were, with {} processor(s) and {} MiB.{memory}", back.name, back.taken_at.format("%Y-%m-%d %H:%M UTC"), back.disks.len(), back.cpus, back.mem_mib)))
         }
         snapshots::Ask::Delete { snapshot } => {
-            let gone = off_the_threads(move || snapshots::delete(&s, &snapshot)).await?;
+            let gone = match on_a_lun {
+                Some(cluster) => snapshots_lun::delete(&cluster, &s, &snapshot).await?,
+                None => off_the_threads(move || snapshots::delete(&s, &snapshot)).await?,
+            };
             Ok((Value::Null, format!("Snapshot {} deleted.", gone.name)))
         }
     }
@@ -1243,6 +1274,12 @@ async fn delete_here(id: &str) -> axum::response::Response {
     // One that starts from a volume on a LUN: that volume and the one of
     // its seed go first, and if they cannot the machine stays whole.
     if let Ok(s) = VmState::load(&id) {
+        // Its snapshots there before it, for the same reason.
+        if let Some(cluster) = cluster::current().await {
+            if let Err(e) = snapshots_lun::remove_all(&cluster, &s).await {
+                return refused(e.context("the machine was not deleted"));
+            }
+        }
         if let Err(e) = lvm::remove_boot_of(&s).await {
             return refused(e.context("the machine was not deleted"));
         }

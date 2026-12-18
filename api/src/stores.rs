@@ -873,6 +873,7 @@ async fn kept_on(cluster: &Cluster, id: &str) -> Vec<String> {
             kept.push(format!("the volume {}", volume.name));
         }
     }
+    kept.extend(crate::snapshots_lun::kept_on(cluster, id).await);
     kept
 }
 

@@ -257,8 +257,18 @@ its disks alone, and the machine starts afresh from them. Memory is put
 back only into a machine built as it was then: the same network, card
 and kind of disk.
 
-Not yet: a machine with a disk on a store on a LUN or a block device of
-the node; a running machine with an emulated NVMe disk or e1000 card.
+A store on a LUN has no files and shares no blocks. A snapshot of a
+machine whose disks are there is a whole copy of each disk, in a new
+logical volume of the same size on the same store, taken with the
+machine stopped; the list of them is kept by the cluster. It is refused
+when the store has no room for the copies. Going back copies each disk
+again before the machine's own is replaced, so it needs room for one
+more copy while it lasts.
+
+Not yet: a machine with a block device of the node as a disk, or with
+disks on a LUN and disks that are files; a running machine on a LUN,
+or with an emulated NVMe disk or e1000 card; a clone from a snapshot
+kept on a LUN.
 A disk taken away from the machine after a snapshot cannot be put back
 by it, and going back to that snapshot is refused. Deleting a machine
 deletes its snapshots.
