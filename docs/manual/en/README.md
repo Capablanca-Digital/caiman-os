@@ -245,6 +245,19 @@ At the end of **Details** are the disks and what has happened to the machine.
 - **Disks**: the boot disk (deleted with the machine) and the attached volumes. **Add a disk** attaches another and **Detach** detaches it; both need the machine stopped. A volume created on its own is kept when the machine is deleted.
 - **What happened to it**: the events of that machine, the same as in [Activity](#9-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
 
+#### Adding a disk
+
+With the machine stopped, press **Add a disk**.
+
+![Adding a disk to a machine](../img/04-maquina-disco-nuevo.jpg)
+
+- **A new disk**: an empty disk of the size you give in **Size, GiB**. It is kept beside the machine's own disk and deleted with it.
+- **A volume there is**: attaches a volume that already exists in Storage.
+
+Press **Add**. The disk appears in the list with two buttons: **Detach and keep** detaches it and leaves it as a volume in Storage; **Delete** deletes it with whatever it holds, after asking for confirmation.
+
+![A disk just added](../img/04-maquina-disco-creado.jpg)
+
 ### Editing a machine
 
 With the machine stopped, **Actions**, **Edit**.
@@ -272,6 +285,12 @@ With the machine stopped, **Actions**, **Clone**. Give the copy a name and press
 
 A whole copy of its disk is made, on the same node and the same store. The copy starts when it is ready, with an address of its own. A large disk takes a while.
 
+![A clone finished and running](../img/04-maquina-clon-hecho.jpg)
+
+In the lab, the clone of a machine with a 3 GiB disk was running about 20 seconds later.
+
+A machine with more than one disk cannot be cloned yet: the console refuses and explains that the clone would copy only the first. Remove or detach the extra disks first.
+
 ### Deleting a machine
 
 **Actions**, **Delete**.
@@ -279,8 +298,6 @@ A whole copy of its disk is made, on the same node and the same store. The copy 
 ![Confirmation of deleting a machine](../img/04-maquina-borrar.jpg)
 
 It cannot be undone. The machine's disks are deleted with it, except volumes created on their own: those are detached and stay in Storage. The confirmation names them. **Keep it** closes without deleting.
-
-*Screenshot pending: the **Add a disk** form and a clone carried through to the end.*
 
 ### Machines with caimanos
 
@@ -359,7 +376,21 @@ On confirming with **Empty it**, the node's machines that live on a shared store
 
 With the node empty, the actions appear to put it back in service, restart it (**Restart**) or switch it off (**Switch off**). A node that is off cannot be switched on from Havana: it has to be switched on at the machine itself. A member that does not answer and is lost for good is taken out of the cluster with **Remove**; to come back it would have to join again as a new node.
 
-*Screenshot pending: an emptied node and its actions.*
+While it is being emptied, the node's state says how many machines have moved so far, and **Stop emptying** moves nothing more after the one under way.
+
+![A node being emptied](../img/05-nodo-vaciando.jpg)
+
+When it finishes, the state becomes **Emptied** and the row offers **Put back in service**, **Restart** and **Switch off**. Below the table, the machines that stayed on the node are named, with the reason.
+
+![An emptied node, with its actions](../img/05-nodo-vaciado.jpg)
+
+In the lab, emptying a node with two machines on the shared store took about 25 seconds; the third, with its disk on the node, stayed.
+
+**Restart** and **Switch off** ask for confirmation and say which machines will be shut down first. Each is asked to shut down and given two minutes; one that has not by then is ended.
+
+![Confirmation of restarting a node](../img/05-nodo-reiniciar.jpg)
+
+**Put back in service** puts the node back in service. The machines that left do not come back by themselves: bring them back by moving them one by one, or DRS spreads them if it is in automatic.
 
 ### When a node goes silent
 
@@ -748,19 +779,29 @@ Import makes a machine from a disk image. An operator or an administrator uses i
 
 1. Copy the image (qcow2 or raw) to the directory `/var/lib/caiman/imports` of the node the console is connected to.
 2. In **Source**, choose **Disk image on the node** and press **Continue**.
-3. In **Image**, choose the file. **Refresh** reads the directory again.
+3. In **Image**, choose the file. **Refresh** reads the directory again. Once chosen, the name of the new machine, its vCPUs, its memory and the firmware appear; change them if needed.
 
    ![Import, step 2: image](../img/11-importar-imagen.jpg)
 
-4. Press **Import**. The console shows the real progress of the conversion and, at the end, the machine created. **View virtual machines** goes to the list.
+   ![Import, details of the new machine](../img/11-importar-datos.jpg)
+
+4. Press **Import**. The console shows the real progress: first **Converting the disk**, with how much of the image has been read, then **Creating the machine**.
+
+   ![Import under way](../img/11-importar-en-marcha.jpg)
+
+5. When it finishes it says **Imported** and names the machine created, already running. **View virtual machines** goes to the list and **Import another** starts another.
+
+   ![Import finished](../img/11-importar-hecho.jpg)
+
+The image is converted into the machine's disk; the original file is left where it was. The disk of an imported machine lives on the node, not on a shared store: the machine is not moved live and is not started on another node if its own is lost.
+
+In the lab, a 3 GiB raw image (1 GiB of real data) was imported in about 15 seconds.
 
 VMDK images are not read: convert them to qcow2 or raw first.
 
 ### The other sources
 
 Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt / OLVM and Nutanix AHV appear in the list. Today they only list the machines of the source; they do not bring them in. To bring one in, export its disk, copy it to the node and import it as an image.
-
-*Screenshot pending: an import under way and finished.*
 
 ### Import with caimanos
 
