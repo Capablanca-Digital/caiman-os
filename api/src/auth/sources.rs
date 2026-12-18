@@ -214,6 +214,16 @@ fn find(name: &str) -> Option<Source> {
     super::of_the_cluster().read().unwrap().sources.get(name).cloned()
 }
 
+/// The source as the cluster's record has it this moment. What a node
+/// remembers of the record can be a couple of seconds old, and a role
+/// taken from a group a moment ago must not be given by another node.
+async fn as_it_is_now(name: &str) -> Option<Source> {
+    match crate::cluster::current().await {
+        Some(cluster) => cluster.get(&format!("{PREFIX}{name}")).await.and_then(|value| serde_json::from_value(value).ok()),
+        None => find(name),
+    }
+}
+
 // ---- what is asked of a source before it is kept ---------------------------------------
 
 fn is_attribute(text: &str) -> bool {
@@ -623,6 +633,10 @@ pub async fn sign_in(typed: &str, password: &str) -> Option<Result<User, Refused
             }
             Ok(Answer::Known { groups, .. }) => {
                 users::right_password(typed);
+                // The roles are read again, from the record itself.
+                let Some(source) = as_it_is_now(&source.name).await.filter(|s| s.active) else {
+                    return Some(Err(wrong()));
+                };
                 // Only someone with the right password is told.
                 let Some(role) = source.role_for(&groups) else {
                     return Some(Err(refuse(
