@@ -683,19 +683,39 @@ meant to stay as they are.
 | `CAIMANOS_PROFILE` | `--profile` |
 | `CAIMANOS_CONFIG` | where the profiles file is |
 
-To give a program a token: log in once as a person, then
+To give a program a token of its own, an administrator makes one:
+
+    caimanos auth token add backup --role operator          # lasts 90 days
+    caimanos auth token add monitor --role viewer --expires never
+    caimanos auth token list
+
+`add` prints the token once (`caim_…`); nobody can read it again, an
+administrator included. With `-q` it prints nothing else:
 
     export CAIMANOS_API=http://10.0.0.250:8765
-    export CAIMANOS_TOKEN=$(caimanos auth token)
+    export CAIMANOS_TOKEN=$(caimanos -q auth token add pipeline --role operator)
 
-or, with no person involved, send the password on standard input:
+Any other program sends it as `Authorization: Bearer caim_…`, to any node.
 
-    printf '%s\n' "$PASSWORD" | caimanos auth login --password-stdin
+- A token has one of the three roles and does what that role does, with
+  one limit whatever the role: it never manages who comes in. Users,
+  tokens, sign-in sources, passwords and the token that joins a node are
+  refused to it, so a token that leaks cannot make itself another way in.
+- It lasts 90 days unless `--expires` says otherwise: `30d`, `12h`, `45m`,
+  or `never`. The list marks the ones that never expire.
+- `caimanos auth token disable NAME` and `remove NAME` keep it out on
+  every node at once. A removed token cannot be brought back: make another.
+- What a token does is noted in the events as done by `token:NAME`, and
+  the list says when each was last used, to within ten minutes.
+- The cluster keeps a SHA-256 of the token, never the token.
 
-A token lasts 24 hours, so a program that runs for longer has to log in
-again when a command ends with code 4. There are no long-lived tokens or
-accounts for programs yet; the only credential is the administrator
-password.
+Only administrators make tokens. Finer permissions than the three roles
+are not there yet.
+
+Without a token of its own a program can still log in as a person:
+`caimanos auth token`, alone, prints the saved token of your own session,
+and `printf '%s\n' "$PASSWORD" | caimanos auth login --password-stdin`
+logs in with no person involved. That session lasts 24 hours.
 
 **Answers a program can read.** `-o json` and `-o yaml` print the API's
 answer whole, with no sentence before or after it. `-o value -c a,b`
