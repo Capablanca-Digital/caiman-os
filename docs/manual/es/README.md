@@ -911,7 +911,41 @@ Probado en laboratorio contra un dominio Samba. No se ha probado contra un Activ
 
 Cada nodo comprueba sus propias cuentas, a través de PAM. Una persona entra en los nodos donde tiene cuenta; `root` nunca entra así. El papel sale de los grupos de la cuenta en ese nodo, para empezar `caiman-admins`, `caiman-operators` y `caiman-viewers`.
 
-*Pendiente de captura: un origen dado de alta, la prueba de una cuenta (**Test**) y los papeles por grupo.*
+#### Un origen dado de alta
+
+![La lista con un directorio LDAP recién añadido](../img/12-origen-lista.jpg)
+
+Al añadirlo, el origen aparece en la lista con su clase, a qué servidores se pregunta y cómo (en la captura, **Encrypted, its own authority**: cifrado y con el certificado de autoridad que se pegó), cuántos usuarios han entrado por él y su estado. Recién añadido dice **No group has a role**: todavía nadie puede entrar por él, porque ningún grupo tiene papel.
+
+Cada fila tiene **Roles**, **Test**, **Ask again** (volver a preguntar ahora por quienes entraron por él, sin esperar los cinco minutos), **Account password** (cambiar la clave de la cuenta que busca a las personas), **Disable** y **Remove**.
+
+#### Probar una cuenta
+
+**Test** pregunta al directorio desde el nodo con el que habla la página. No pide ninguna clave y no cambia nada. El nombre es opcional: sin él solo se comprueba que el directorio contesta.
+
+![Test de una persona cuyo grupo aún no tiene papel](../img/12-origen-probar-sin-papel.jpg)
+
+Con un nombre, la respuesta dice quién es esa persona en el directorio, en qué grupos está y si podría entrar. En la captura el directorio contesta y encuentra a la persona, pero no entraría: ninguno de sus grupos tiene papel aquí.
+
+#### Papeles por grupo
+
+![La tabla de papeles de un origen](../img/12-origen-papeles.jpg)
+
+En **Roles** se escribe un grupo del directorio, por su nombre o por su entrada completa (`cn=...`), y se le da un papel. **Add a group** añade otra línea. Quien está en varios grupos recibe el papel más alto; quien no está en ninguno no entra. **Save the roles** guarda la tabla y vuelve a preguntar al directorio en ese momento: a quien se queda sin papel se le cierra lo que tenía abierto, y quien cambia de papel vuelve a entrar con el nuevo.
+
+![La lista con el grupo y su papel](../img/12-origen-con-papel.jpg)
+
+Con la tabla guardada, la misma prueba dice ya con qué papel entraría la persona:
+
+![Test de la misma persona con el papel de su grupo](../img/12-origen-probar.jpg)
+
+#### Quitar un origen
+
+![Confirmación para quitar un origen](../img/12-origen-quitar.jpg)
+
+**Remove** pide confirmación. Al quitar un origen ya nadie entra por él, y se quitan también los usuarios que hubieran entrado por él; el aviso dice cuántos son.
+
+Recorrido en laboratorio con un directorio OpenLDAP de prueba por LDAPS: alta, prueba, papeles y baja. En esta pasada no se entró en Havana con una cuenta del directorio.
 
 ### Tokens: la entrada de los programas
 

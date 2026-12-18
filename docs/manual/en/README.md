@@ -908,7 +908,41 @@ Tested in the lab against a Samba domain. Not tested against a Microsoft Active 
 
 Each node checks its own accounts, through PAM. A person signs in on the nodes where they have an account; `root` never signs in this way. The role comes from the account's groups on that node, to begin with `caiman-admins`, `caiman-operators` and `caiman-viewers`.
 
-*Screenshot pending: a source added, the test of an account (**Test**) and the roles by group.*
+#### A source once added
+
+![The list with an LDAP directory just added](../img/12-origen-lista.jpg)
+
+Once added, the source appears in the list with its kind, which servers are asked and how (in the screenshot, **Encrypted, its own authority**: encrypted, with the authority certificate that was pasted), how many users have come in through it and its state. Just added, it says **No group has a role**: nobody can sign in through it yet, because no group has a role.
+
+Each row has **Roles**, **Test**, **Ask again** (ask now about whoever came in through it, without waiting the five minutes), **Account password** (change the password of the account that looks people up), **Disable** and **Remove**.
+
+#### Testing an account
+
+**Test** asks the directory from the node this page talks to. It needs no password and changes nothing. The name is optional: without it, only whether the directory answers is checked.
+
+![Test of a person whose group has no role yet](../img/12-origen-probar-sin-papel.jpg)
+
+With a name, the answer says who that person is in the directory, which groups they are in and whether they could sign in. In the screenshot the directory answers and finds the person, but they would not sign in: none of their groups has a role here.
+
+#### Roles by group
+
+![The roles table of a source](../img/12-origen-papeles.jpg)
+
+In **Roles** you write a group of the directory, by its name or by its whole entry (`cn=...`), and give it a role. **Add a group** adds another line. Someone in several groups gets the highest role; someone in none of them does not sign in. **Save the roles** saves the table and asks the directory again at once: whoever is left with no role has what they had open ended, and whoever has another role signs in again with it.
+
+![The list with the group and its role](../img/12-origen-con-papel.jpg)
+
+With the table saved, the same test now says which role the person would sign in with:
+
+![Test of the same person with their group's role](../img/12-origen-probar.jpg)
+
+#### Removing a source
+
+![Confirmation to remove a source](../img/12-origen-quitar.jpg)
+
+**Remove** asks for confirmation. Once a source is removed nobody signs in through it any more, and the users who came in through it are removed too; the notice says how many there are.
+
+Walked through in the lab with a test OpenLDAP directory over LDAPS: adding, testing, roles and removal. In this pass nobody signed in to Havana with an account of the directory.
 
 ### Tokens: how programs come in
 
