@@ -212,7 +212,7 @@ An action that cannot be done now stays in the list, greyed out, and says why (f
 |---|---|
 | **Move to another node** | Running, it keeps working while it is moved. Stopped, it arrives stopped and is started there. |
 | **Clone** | A new machine with a copy of its disk. The machine must be stopped. |
-| **Take a snapshot** | Not available yet. |
+| **Take a snapshot** | Keeps the machine as it is now, to go back to that moment. See [Snapshots of a machine](#snapshots-of-a-machine). |
 
 **Changes**
 
@@ -258,6 +258,71 @@ Press **Add**. The disk appears in the list with two buttons: **Detach and keep*
 
 ![A disk just added](../img/04-maquina-disco-creado.jpg)
 
+### Snapshots of a machine
+
+A snapshot keeps the machine as it is at a moment: every disk of it, its processors and its memory size. It is for going back to that moment, before an upgrade for example. They are in **Details**, in the **Snapshots** section, between the disks and the history. A machine can have up to 32.
+
+![The Snapshots section with no snapshot](../img/04-instantaneas-vacia.jpg)
+
+#### Taking a snapshot
+
+Press **Take a snapshot** in the section, or **Actions**, **Take a snapshot**: both open the same form.
+
+![Take a snapshot in the Actions menu](../img/04-instantaneas-menu.jpg)
+
+- **Name**: the name you will know it by. It cannot be repeated on the same machine.
+- **Description, if any**: a free line.
+- **With its memory**: only shown while the machine is running. It keeps what the machine has in memory too.
+
+![The form to take a snapshot of a running machine](../img/04-instantanea-tomar.jpg)
+
+What happens depends on the state of the machine and on where its disk is:
+
+| The machine is | What is kept | What you notice |
+|---|---|---|
+| Stopped | Its disks as they are. | Where the store can share blocks it is immediate. Where it cannot, each disk is copied whole and you have to wait; the console waits with you. |
+| Running, without **With its memory** | Its disks as a power cut at that instant would leave them. | It stops for a fraction of a second and goes on. |
+| Running, with **With its memory** | Its disks and its memory. | It stops while its memory is written (seconds, more with more memory) and goes on. |
+
+A running machine can be taken only where its store can share blocks (XFS with reflink or btrfs, also over NFS 4.2). Where it cannot, the node refuses before touching the machine and the form shows its explanation: shut it down and take it then. A running machine with an NVMe disk or an e1000 card is not taken either, nor any machine whose disk is in a store on a LUN or on a device.
+
+When it ends, the snapshot is in the list and a notice says how long the machine was stopped.
+
+![A snapshot just taken with the machine running](../img/04-instantanea-tomada.jpg)
+
+In the lab, with a machine of 1 GiB and a 3 GiB disk in an XFS store served over NFS, the snapshot without memory kept it stopped for 48 milliseconds and the one that keeps memory for 3.9 seconds. These were measured in a nested lab with the machine just started: with its memory full, the second took about 10 seconds.
+
+![The form with With its memory ticked](../img/04-instantanea-tomar-memoria.jpg)
+
+#### The list
+
+![The list of snapshots of a machine](../img/04-instantaneas-lista.jpg)
+
+Each snapshot says when it was taken and who asked for it, what it holds (**Disks** or **Disks and memory**, and **taken while running** if the machine was on), how large its disks are and whether it shares blocks with them (**sharing blocks with the disks**: it takes only what changes since) or is a whole copy (**a whole copy**).
+
+#### Going back to a snapshot
+
+**Revert** needs the machine stopped; while it runs the button is grey ("Stop it first"). It asks first, because what the disks hold now is lost. The snapshot stays and can be gone back to again.
+
+If the snapshot holds memory, you choose how to go back:
+
+- **Go on from that moment**: the machine is left suspended as it was then, and starting it goes on from there, with its programs open.
+- **Its disks only**: the memory is left out. The machine starts afresh from those disks, as after a power cut.
+
+![Going back to a snapshot that holds memory](../img/04-instantanea-volver.jpg)
+
+After going back with memory the machine shows **Suspended** and the power button is called **Start from where it was**.
+
+![A machine suspended at the moment of the snapshot](../img/04-instantanea-suspendida.jpg)
+
+Going back also restores the processors and memory size the machine had then. A suspended machine can go back to a snapshot: it loses what it had in memory when it was suspended, and the confirmation says so.
+
+#### Deleting a snapshot
+
+**Delete**, in its row. The machine is not touched; what is lost is the way back to that moment.
+
+![Confirmation of deleting a snapshot](../img/04-instantanea-borrar.jpg)
+
 ### Editing a machine
 
 With the machine stopped, **Actions**, **Edit**.
@@ -297,7 +362,9 @@ A machine with more than one disk cannot be cloned yet: the console refuses and 
 
 ![Confirmation of deleting a machine](../img/04-maquina-borrar.jpg)
 
-It cannot be undone. The machine's disks are deleted with it, except volumes created on their own: those are detached and stay in Storage. The confirmation names them. **Keep it** closes without deleting.
+It cannot be undone. The machine's disks are deleted with it, except volumes created on their own: those are detached and stay in Storage. The confirmation names them. Its snapshots are deleted with it, and the confirmation says how many there are. **Keep it** closes without deleting.
+
+![Confirmation of deleting a machine that has a snapshot](../img/04-maquina-borrar-instantaneas.jpg)
 
 ### Machines with caimanos
 
@@ -338,6 +405,14 @@ caimanos vm set manual-vm-1 --name manual-vm-2
 # Where it may be (also works while it runs)
 caimanos vm set manual-vm-1 --nodes nodo-1,nodo-2
 caimanos vm set manual-vm-1 --apart web
+
+# Snapshots: take (with --memory, its memory too), list, go back and delete
+caimanos vm snapshot take manual-vm-1 --name before-the-upgrade
+caimanos vm snapshot take manual-vm-1 --name as-it-runs --memory
+caimanos vm snapshot list manual-vm-1
+caimanos vm snapshot revert manual-vm-1 before-the-upgrade
+caimanos vm snapshot revert manual-vm-1 as-it-runs --disks-only
+caimanos vm snapshot delete manual-vm-1 before-the-upgrade
 
 # Clone (stopped) and delete
 caimanos vm clone manual-vm-1 --name manual-vm-copia
@@ -1047,11 +1122,10 @@ caimanos --profile produccion vm list    # a single command against another prof
 
 The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each page says what is planned, what there is today in its place and where it stands on the roadmap.
 
-![The Planned page for Snapshots](../img/14-planeado-snapshots.jpg)
+![The Planned page for Networking](../img/14-planeado-networking.jpg)
 
 | Page | What it will be | Today |
 |---|---|---|
-| **Snapshots** | Keeping a copy of a disk at a moment and going back to it. | Not available. |
 | **Networking** | A policy of what each machine can reach. | The site's networks are in Networks. There are no rules between machines. |
 | **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
 | **Alerts** | Rules that warn when a node or a machine needs attention. | Not available. Overview shows the present, without history. |
@@ -1082,7 +1156,7 @@ Looks. The sidebar does not show **Import** and Overview does not offer **New VM
 
 ![Overview as seen by a read-only user](../img/15-lector-overview.jpg)
 
-In the detail of a machine there is no power button and no **Actions** menu, nor the **Console** tab; in their place it says that access is read-only.
+In the detail of a machine there is no power button and no **Actions** menu, nor the **Console** tab; in their place it says that access is read-only. The list of snapshots is shown, without **Take a snapshot**, **Revert** or **Delete**.
 
 ![Detail of a machine as seen with read-only access](../img/15-lector-maquina.jpg)
 

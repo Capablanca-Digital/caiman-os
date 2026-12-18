@@ -212,7 +212,7 @@ Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por q
 |---|---|
 | **Move to another node** | Encendida, sigue funcionando mientras se traslada. Apagada, llega apagada y se enciende allí. |
 | **Clone** | Una máquina nueva con una copia de su disco. Pide que esté apagada. |
-| **Take a snapshot** | Todavía no disponible. |
+| **Take a snapshot** | Guarda la máquina como está ahora para poder volver a ese momento. Ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina). |
 
 **Cambios**
 
@@ -258,6 +258,71 @@ Pulsa **Add**. El disco aparece en la lista con dos botones: **Detach and keep**
 
 ![Disco recién añadido](../img/04-maquina-disco-creado.jpg)
 
+### Las instantáneas de una máquina
+
+Una instantánea guarda la máquina como está en un momento: todos sus discos, sus procesadores y su tamaño de memoria. Sirve para volver a ese momento, por ejemplo antes de una actualización. Están en **Details**, en el apartado **Snapshots**, entre los discos y el historial. Cada máquina puede tener hasta 32.
+
+![Apartado Snapshots sin ninguna instantánea](../img/04-instantaneas-vacia.jpg)
+
+#### Tomar una instantánea
+
+Pulsa **Take a snapshot** en el apartado, o **Actions**, **Take a snapshot**: las dos cosas abren el mismo formulario.
+
+![Take a snapshot en el menú Actions](../img/04-instantaneas-menu.jpg)
+
+- **Name**: el nombre con el que la reconocerás. No se puede repetir en la misma máquina.
+- **Description, if any**: una línea libre.
+- **With its memory**: solo sale con la máquina encendida. Guarda también lo que la máquina tiene en memoria.
+
+![Formulario para tomar una instantánea de una máquina encendida](../img/04-instantanea-tomar.jpg)
+
+Lo que pasa depende de cómo esté la máquina y de dónde tenga el disco:
+
+| La máquina está | Qué se guarda | Qué notas |
+|---|---|---|
+| Apagada | Sus discos tal como están. | Donde el almacén puede compartir bloques es inmediato. Donde no, se copia cada disco entero y hay que esperar; la consola espera contigo. |
+| Encendida, sin **With its memory** | Sus discos como quedarían tras un corte de luz en ese instante. | Se para una fracción de segundo y sigue. |
+| Encendida, con **With its memory** | Sus discos y su memoria. | Se para mientras se escribe su memoria (segundos, más cuanta más memoria tenga) y sigue. |
+
+Una máquina encendida solo se puede tomar si su almacén puede compartir bloques (XFS con reflink o btrfs, también por NFS 4.2). Si no puede, el nodo lo rechaza antes de tocar la máquina y el formulario enseña su explicación: apágala y tómala entonces. Tampoco se toma encendida una máquina con disco NVMe o tarjeta e1000, ni ninguna con el disco en un almacén sobre LUN o en un dispositivo.
+
+Al terminar, la instantánea sale en la lista y un aviso dice cuánto estuvo parada la máquina.
+
+![Instantánea recién tomada con la máquina encendida](../img/04-instantanea-tomada.jpg)
+
+En el laboratorio, con una máquina de 1 GiB y disco de 3 GiB en un almacén XFS servido por NFS, la instantánea sin memoria la tuvo parada 48 milisegundos y la que guarda memoria, 3,9 segundos. Son medidas de un laboratorio anidado con la máquina recién arrancada: con la memoria llena, la segunda llegó a unos 10 segundos.
+
+![Formulario con With its memory marcado](../img/04-instantanea-tomar-memoria.jpg)
+
+#### La lista
+
+![Lista de instantáneas de una máquina](../img/04-instantaneas-lista.jpg)
+
+Cada instantánea dice cuándo se tomó y quién la pidió, qué guarda (**Disks** o **Disks and memory**, y **taken while running** si la máquina estaba encendida), cuánto ocupan sus discos y si comparte bloques con ellos (**sharing blocks with the disks**: solo ocupa lo que cambie desde entonces) o es una copia entera (**a whole copy**).
+
+#### Volver a una instantánea
+
+**Revert** pide la máquina apagada; encendida, el botón está en gris ("Stop it first"). Pide confirmación, porque lo que los discos tienen ahora se pierde. La instantánea se queda y se puede volver a ella más veces.
+
+Si la instantánea guarda memoria, eliges cómo volver:
+
+- **Go on from that moment**: la máquina queda suspendida como estaba entonces, y al encenderla sigue desde ahí, con sus programas abiertos.
+- **Its disks only**: se deja fuera la memoria. La máquina arranca de nuevo desde esos discos, como tras un corte de luz.
+
+![Volver a una instantánea que guarda memoria](../img/04-instantanea-volver.jpg)
+
+Tras volver con memoria la máquina aparece **Suspended** y el botón de encendido se llama **Start from where it was**.
+
+![Máquina suspendida en el momento de la instantánea](../img/04-instantanea-suspendida.jpg)
+
+Volver también pone los procesadores y la memoria que la máquina tenía entonces. Una máquina suspendida puede volver a una instantánea: pierde lo que tenía en memoria al suspenderla, y la confirmación lo avisa.
+
+#### Borrar una instantánea
+
+**Delete**, en su fila. La máquina no se toca; lo que se pierde es poder volver a ese momento.
+
+![Confirmación de borrar una instantánea](../img/04-instantanea-borrar.jpg)
+
 ### Editar una máquina
 
 Con la máquina apagada, **Actions**, **Edit**.
@@ -297,7 +362,9 @@ Una máquina con más de un disco no se puede clonar todavía: la consola lo rec
 
 ![Confirmación de borrar una máquina](../img/04-maquina-borrar.jpg)
 
-No se puede deshacer. Con la máquina se borran sus discos, salvo los volúmenes creados aparte: esos se desconectan y se quedan en Storage. La confirmación los nombra. **Keep it** cierra sin borrar.
+No se puede deshacer. Con la máquina se borran sus discos, salvo los volúmenes creados aparte: esos se desconectan y se quedan en Storage. La confirmación los nombra. Sus instantáneas se borran con ella, y la confirmación dice cuántas son. **Keep it** cierra sin borrar.
+
+![Confirmación de borrar una máquina que tiene una instantánea](../img/04-maquina-borrar-instantaneas.jpg)
 
 ### Las máquinas con caimanos
 
@@ -338,6 +405,14 @@ caimanos vm set manual-vm-1 --name manual-vm-2
 # Dónde puede estar (vale también encendida)
 caimanos vm set manual-vm-1 --nodes nodo-1,nodo-2
 caimanos vm set manual-vm-1 --apart web
+
+# Instantáneas: tomar (con --memory, también su memoria), listar, volver y borrar
+caimanos vm snapshot take manual-vm-1 --name antes-de-actualizar
+caimanos vm snapshot take manual-vm-1 --name en-marcha --memory
+caimanos vm snapshot list manual-vm-1
+caimanos vm snapshot revert manual-vm-1 antes-de-actualizar
+caimanos vm snapshot revert manual-vm-1 en-marcha --disks-only
+caimanos vm snapshot delete manual-vm-1 antes-de-actualizar
 
 # Clonar (apagada) y borrar
 caimanos vm clone manual-vm-1 --name manual-vm-copia
@@ -1050,11 +1125,10 @@ caimanos --profile produccion vm list    # una sola orden contra otro perfil
 
 El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Cada página dice qué está planeado, qué hay hoy en su lugar y dónde está en la hoja de ruta.
 
-![Página Planned de Snapshots](../img/14-planeado-snapshots.jpg)
+![Página Planned de Networking](../img/14-planeado-networking.jpg)
 
 | Página | Qué será | Hoy |
 |---|---|---|
-| **Snapshots** | Guardar una copia de un disco en un momento y volver a ella. | No disponible. |
 | **Networking** | Una política de a qué puede llegar cada máquina. | Las redes del sitio están en Networks. No hay reglas entre máquinas. |
 | **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
 | **Alerts** | Reglas que avisan cuando un nodo o una máquina necesita atención. | No disponible. Overview enseña lo de ahora, sin historia. |
@@ -1085,7 +1159,7 @@ Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM
 
 ![Overview visto por un usuario de solo lectura](../img/15-lector-overview.jpg)
 
-En el detalle de una máquina no tiene botón de encendido ni menú **Actions**, y tampoco la pestaña **Console**; en su lugar lee que su acceso es de solo lectura.
+En el detalle de una máquina no tiene botón de encendido ni menú **Actions**, y tampoco la pestaña **Console**; en su lugar lee que su acceso es de solo lectura. Ve la lista de instantáneas, sin **Take a snapshot**, **Revert** ni **Delete**.
 
 ![Detalle de una máquina visto con solo lectura](../img/15-lector-maquina.jpg)
 

@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Snapshots in Havana
+
+- A machine's detail has a Snapshots section, between its disks and
+  its history: each snapshot with when and by whom it was taken, what
+  it holds (disks, or disks and memory), its size and whether it shares
+  blocks with the disks or is a whole copy. "Take a snapshot" is there
+  and in the Actions menu, with "With its memory" for a running
+  machine; Revert asks first and, of a snapshot that holds memory,
+  offers to go on from that moment or to go back to its disks alone;
+  Delete asks too. What the node refuses is shown in its own words.
+- Deleting a machine says how many snapshots go with it.
+- Read-only users see the list and no buttons.
+- Snapshots is no longer under Planned.
+
 ### Snapshots of a running machine, with or without its memory
 
 - `caimanos vm snapshot take NAME --name N` works on a running machine
