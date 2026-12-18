@@ -21,9 +21,15 @@
 //! Each snapshot stands alone: any can be deleted, and going back to one
 //! leaves the others as they are.
 //!
-//! Not here yet: a running machine, its memory, and a machine with a
-//! disk that is a block device (a store on a LUN, or a device of the
-//! node). Those are refused with the reason.
+//! A running machine can be taken too, where blocks are shared: its
+//! monitor stops it for the moment it takes to share each disk's blocks
+//! (see `main.rs`, which gives the orders; here are the files). With its
+//! memory, the monitor writes the machine out as it does to suspend it,
+//! into the snapshot, and going back leaves the machine suspended at
+//! that moment: starting it goes on from there.
+//!
+//! Not here yet: a machine with a disk that is a block device (a store
+//! on a LUN, or a device of the node). Refused with the reason.
 //!
 //! Everything here copies files and can take minutes: call it off the
 //! threads that serve requests.
@@ -49,9 +55,22 @@ const DESCRIPTION_AT_MOST: usize = 500;
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Ask {
     List,
-    Take { name: String, description: Option<String> },
+    #[serde(rename_all = "camelCase")]
+    Take {
+        name: String,
+        description: Option<String>,
+        /// The memory of a running machine too.
+        #[serde(default)]
+        memory: bool,
+    },
     /// By its id or its name.
-    Revert { snapshot: String },
+    #[serde(rename_all = "camelCase")]
+    Revert {
+        snapshot: String,
+        /// Leave the memory a snapshot holds where it is.
+        #[serde(default)]
+        disks_only: bool,
+    },
     Delete { snapshot: String },
 }
 
@@ -87,10 +106,27 @@ pub struct Snapshot {
     pub mem_mib: u64,
     #[serde(default)]
     pub disk_size_gib: Option<u64>,
-    /// Whether it holds the machine's memory. Never, for now.
+    /// Whether it holds the machine's memory, in the file `memory`.
     #[serde(default)]
     pub memory: bool,
+    /// Whether the machine was running when it was taken.
+    #[serde(default)]
+    pub running: bool,
+    /// What the guest saw the machine built of, for one that holds
+    /// memory: it goes on only in a machine built the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built_as: Option<String>,
     pub disks: Vec<Kept>,
+}
+
+/// The file a snapshot keeps the machine's memory in.
+pub const MEMORY: &str = "memory";
+
+/// What the guest sees a machine built of, beyond its disks, processors
+/// and memory, which a snapshot has by themselves.
+pub fn built_as(state: &VmState) -> String {
+    let or_usual = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+    format!("mac={} net={} network={} disk={} card={} nested={}", state.mac, or_usual(&state.net_mode), or_usual(&state.network), or_usual(&state.disk_bus), or_usual(&state.net_model), state.nested_virt)
 }
 
 impl Snapshot {
@@ -187,6 +223,12 @@ fn cp(how: &[&str], from: &Path, to: &Path) -> Result<Option<String>> {
 /// Copy `from` to `to`: sharing blocks where the file system can, and
 /// whole where it cannot, if there is room. Says whether blocks are shared.
 fn copy(from: &Path, to: &Path) -> Result<bool> {
+    copy_as(from, to, false)
+}
+
+/// As [`copy`]; with `only_shared`, a file system that cannot share
+/// blocks is an error and nothing is copied whole.
+fn copy_as(from: &Path, to: &Path, only_shared: bool) -> Result<bool> {
     // Nothing about holes here: `cp` takes no --sparse with
     // --reflink=always, and a copy that shares blocks has the same holes.
     match cp(&["--reflink=always"], from, to)? {
@@ -194,6 +236,10 @@ fn copy(from: &Path, to: &Path) -> Result<bool> {
         // Refused as asked, which is not the file system saying no: left
         // at that, every copy would quietly be a whole one.
         Some(said) if said.contains("--help") => bail!("cp did not take what it was asked: {said}"),
+        Some(_) if only_shared => bail!(not_now(format!(
+            "the file system {} is on does not share blocks between files, so a copy of it would take as long as the disk is large, with the machine stopped all that time: shut the machine down and take the snapshot then",
+            from.display()
+        ))),
         Some(_) => {}
     }
     // What the file holds, without its holes.
@@ -275,9 +321,94 @@ fn clear_unfinished(dir: &Path) {
     }
 }
 
-/// Take a snapshot of a machine. It is stopped and not suspended: the
-/// caller saw to that, and the hold on each disk keeps it so.
-pub fn take(state: &VmState, name: &str, description: Option<String>, by: Option<String>) -> Result<Snapshot> {
+/// A snapshot being taken: its directory is there, under another name,
+/// and nothing is in it yet.
+pub struct Taking {
+    id: String,
+    name: String,
+    description: Option<String>,
+    disks: Vec<(String, String)>,
+    taking: PathBuf,
+    taken: PathBuf,
+    running: bool,
+    /// The hold on each disk of a stopped machine. A running one's
+    /// monitor has it.
+    held: Vec<std::fs::File>,
+}
+
+impl Taking {
+    /// Where the monitor is to write the machine's memory.
+    pub fn memory_path(&self) -> PathBuf {
+        self.taking.join(MEMORY)
+    }
+
+    /// Give up: nothing of it is left.
+    pub fn abandon(self) {
+        let _ = std::fs::remove_dir_all(&self.taking);
+    }
+
+    /// Copy every disk and call the snapshot taken. A running machine
+    /// has been stopped by its monitor, which goes on holding its disks;
+    /// `memory` says its monitor wrote it out to [`Self::memory_path`].
+    pub fn finish(self, state: &VmState, by: Option<String>, memory: bool) -> Result<Snapshot> {
+        let made = (|| -> Result<Snapshot> {
+            let mut kept = Vec::new();
+            for (disk, path) in &self.disks {
+                if self.running {
+                    // What the monitor wrote through the node's cache.
+                    std::fs::File::open(path).and_then(|f| f.sync_all()).with_context(|| format!("putting what was written to {path} on the disk"))?;
+                }
+                let file = format!("{disk}.img");
+                let shared_blocks = copy_as(Path::new(path), &self.taking.join(&file), self.running)?;
+                let bytes = std::fs::metadata(path)?.len();
+                kept.push(Kept { id: disk.clone(), path: path.clone(), file, bytes, shared_blocks });
+            }
+            if memory && !self.memory_path().is_file() {
+                bail!("the monitor said it wrote the machine's memory, and {} is not there", self.memory_path().display());
+            }
+            let snapshot = Snapshot {
+                id: self.id.clone(),
+                name: self.name.clone(),
+                description: self.description.clone(),
+                taken_at: Utc::now(),
+                by,
+                cpus: state.cpus,
+                mem_mib: state.mem_mib,
+                disk_size_gib: state.disk_size_gib,
+                memory,
+                running: self.running,
+                built_as: memory.then(|| built_as(state)),
+                disks: kept,
+            };
+            std::fs::write(self.taking.join("meta.json"), serde_json::to_string_pretty(&snapshot)?).context("writing meta.json")?;
+            // On the disk before it is called taken.
+            for entry in std::fs::read_dir(&self.taking)?.flatten() {
+                std::fs::File::open(entry.path()).and_then(|f| f.sync_all()).with_context(|| format!("putting {} on the disk", entry.path().display()))?;
+            }
+            std::fs::rename(&self.taking, &self.taken).with_context(|| format!("naming {}", self.taken.display()))?;
+            Ok(snapshot)
+        })();
+        if made.is_err() {
+            let _ = std::fs::remove_dir_all(&self.taking);
+        }
+        drop(self.held);
+        made
+    }
+}
+
+/// Whether a file in `dir` can share its blocks with another: tried.
+fn shares_blocks(dir: &Path) -> bool {
+    let (one, other) = (dir.join(".shares"), dir.join(".shares.b"));
+    let shared = std::fs::write(&one, b"caimanos").is_ok() && matches!(cp(&["--reflink=always"], &one, &other), Ok(None));
+    let _ = (std::fs::remove_file(&one), std::fs::remove_file(&other));
+    shared
+}
+
+/// Begin a snapshot of a machine: everything that can be refused is
+/// refused here, before a running machine is disturbed. `running` is
+/// whether its monitor is; a stopped one is not suspended, as the caller
+/// saw to, and the hold on each disk keeps it stopped.
+pub fn begin(state: &VmState, name: &str, description: Option<String>, running: bool) -> Result<Taking> {
     let dir = dir_of(state);
     let others = list_in(&dir);
     let name = name_given(name, &others)?;
@@ -290,55 +421,55 @@ pub fn take(state: &VmState, name: &str, description: Option<String>, by: Option
     }
     let disks = disks_of(state)?;
     // Every disk is held before any is copied: all of them or none.
-    let held: Vec<std::fs::File> = disks.iter().map(|(_, path)| hold(path)).collect::<Result<_>>()?;
+    let held: Vec<std::fs::File> = if running { Vec::new() } else { disks.iter().map(|(_, path)| hold(path)).collect::<Result<_>>()? };
 
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     clear_unfinished(&dir);
     let id = format!("snap-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let (taking, taken) = (dir.join(format!("{id}.taking")), dir.join(&id));
     std::fs::create_dir(&taking).with_context(|| format!("creating {}", taking.display()))?;
-
-    let made = (|| -> Result<Snapshot> {
-        let mut kept = Vec::new();
-        for (disk, path) in &disks {
-            let file = format!("{disk}.img");
-            let shared_blocks = copy(Path::new(path), &taking.join(&file))?;
-            let bytes = std::fs::metadata(path)?.len();
-            kept.push(Kept { id: disk.clone(), path: path.clone(), file, bytes, shared_blocks });
-        }
-        let snapshot = Snapshot {
-            id: id.clone(),
-            name,
-            description,
-            taken_at: Utc::now(),
-            by,
-            cpus: state.cpus,
-            mem_mib: state.mem_mib,
-            disk_size_gib: state.disk_size_gib,
-            memory: false,
-            disks: kept,
-        };
-        std::fs::write(taking.join("meta.json"), serde_json::to_string_pretty(&snapshot)?).context("writing meta.json")?;
-        // On the disk before it is called taken.
-        for entry in std::fs::read_dir(&taking)?.flatten() {
-            std::fs::File::open(entry.path()).and_then(|f| f.sync_all()).with_context(|| format!("putting {} on the disk", entry.path().display()))?;
-        }
-        std::fs::rename(&taking, &taken).with_context(|| format!("naming {}", taken.display()))?;
-        Ok(snapshot)
-    })();
-    if made.is_err() {
+    if running && !shares_blocks(&taking) {
         let _ = std::fs::remove_dir_all(&taking);
+        bail!(not_now(format!(
+            "{} is running, and the file system its disks are on does not share blocks between files: a copy would take as long as its disks are large, with the machine stopped all that time. Shut it down and take the snapshot then",
+            state.name
+        )));
     }
-    drop(held);
-    made
+    Ok(Taking { id, name, description, disks, taking, taken, running, held })
+}
+
+/// Take a snapshot of a stopped machine.
+pub fn take(state: &VmState, name: &str, description: Option<String>, by: Option<String>) -> Result<Snapshot> {
+    begin(state, name, description, false)?.finish(state, by, false)
 }
 
 /// Put the machine's disks back as a snapshot has them, and its
 /// processors and memory. The machine is stopped and not suspended.
 /// What `state` becomes is for the caller to write down.
 pub fn revert(state: &mut VmState, asked: &str) -> Result<Snapshot> {
+    revert_with(state, asked, None)
+}
+
+/// As [`revert`]; with `memory_to`, the memory a snapshot holds is put
+/// there too, which is where a suspended machine's is kept: the machine
+/// is then a suspended one. For a snapshot that holds none it is nothing.
+pub fn revert_with(state: &mut VmState, asked: &str, memory_to: Option<&Path>) -> Result<Snapshot> {
     let snapshot = find(state, asked)?;
     let dir = dir_of(state).join(&snapshot.id);
+    let memory_to = memory_to.filter(|_| snapshot.memory);
+    if memory_to.is_some() {
+        if let Some(then) = snapshot.built_as.as_ref().filter(|then| **then != built_as(state)) {
+            bail!(not_now(format!(
+                "{} is not built as it was when {} was taken, and what was in its memory would not find the machine it knew (then: {then}; now: {}). Change it back, or go back to its disks alone (--disks-only)",
+                state.name,
+                snapshot.name,
+                built_as(state)
+            )));
+        }
+        if !dir.join(MEMORY).is_file() {
+            bail!("the snapshot {} has lost its copy of the machine's memory ({})", snapshot.name, dir.join(MEMORY).display());
+        }
+    }
     let now = disks_of(state)?;
     // Each disk the snapshot has must still be the machine's, where it was.
     for kept in &snapshot.disks {
@@ -358,11 +489,17 @@ pub fn revert(state: &mut VmState, asked: &str) -> Result<Snapshot> {
     // there does each take its disk's place: a copy that fails leaves the
     // machine as it was.
     let beside = |path: &str| PathBuf::from(format!("{path}.reverting"));
+    let memory_beside = memory_to.map(|to| beside(&to.to_string_lossy()));
     let ready = (|| -> Result<()> {
         for kept in &snapshot.disks {
             let _ = std::fs::remove_file(beside(&kept.path));
             copy(&dir.join(&kept.file), &beside(&kept.path))?;
             std::fs::File::open(beside(&kept.path)).and_then(|f| f.sync_all()).with_context(|| format!("putting {} on the disk", beside(&kept.path).display()))?;
+        }
+        if let Some(to) = &memory_beside {
+            let _ = std::fs::remove_file(to);
+            copy(&dir.join(MEMORY), to)?;
+            std::fs::File::open(to).and_then(|f| f.sync_all()).with_context(|| format!("putting {} on the disk", to.display()))?;
         }
         Ok(())
     })();
@@ -370,10 +507,17 @@ pub fn revert(state: &mut VmState, asked: &str) -> Result<Snapshot> {
         for kept in &snapshot.disks {
             let _ = std::fs::remove_file(beside(&kept.path));
         }
+        if let Some(to) = &memory_beside {
+            let _ = std::fs::remove_file(to);
+        }
         return Err(e);
     }
     for kept in &snapshot.disks {
         std::fs::rename(beside(&kept.path), &kept.path).with_context(|| format!("putting {} in place", kept.path))?;
+    }
+    // Last: memory with disks that are not its own must never be there.
+    if let (Some(from), Some(to)) = (&memory_beside, memory_to) {
+        std::fs::rename(from, to).with_context(|| format!("putting {} in place", to.display()))?;
     }
     drop(held);
 
@@ -522,11 +666,76 @@ mod tests {
     }
 
     #[test]
+    fn a_running_machine_is_taken_only_where_blocks_are_shared() {
+        let (state, dir) = machine("running");
+        // Held as its monitor holds it, which a running machine's take leaves alone.
+        let _monitor = hold(dir.join("disk.img").to_str().unwrap()).unwrap();
+        std::fs::create_dir_all(dir.join("snapshots")).unwrap();
+        if shares_blocks(&dir.join("snapshots")) {
+            let taken = begin(&state, "hot", None, true).unwrap().finish(&state, None, false).unwrap();
+            assert!(taken.running && taken.disks.iter().all(|d| d.shared_blocks));
+        } else {
+            let refused = why(begin(&state, "hot", None, true).err().unwrap());
+            assert!(refused.contains("does not share blocks") && refused.contains("Shut it down"), "{refused}");
+            assert!(list(&state).is_empty());
+            assert!(!dir.join("snapshots").read_dir().unwrap().flatten().any(|e| e.file_name().to_str().unwrap().ends_with(".taking")));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A snapshot with memory, made as a running machine's would be but
+    /// with whole copies, which this file system may be all that it gives.
+    fn with_memory(state: &VmState) -> Snapshot {
+        let mut taking = begin(state, "live", None, false).unwrap();
+        std::fs::write(taking.memory_path(), b"what was in memory").unwrap();
+        taking.running = false;
+        taking.finish(state, None, true).unwrap()
+    }
+
+    #[test]
+    fn memory_goes_back_with_the_disks_and_only_into_a_machine_built_the_same() {
+        let (mut state, dir) = machine("memory");
+        let taken = with_memory(&state);
+        assert!(taken.memory && taken.built_as.is_some());
+        let saved = dir.join("saved");
+        std::fs::write(dir.join("disk.img"), vec![9u8; 70_000]).unwrap();
+
+        // Its disks alone: nothing of its memory is put anywhere.
+        revert_with(&mut state, "live", None).unwrap();
+        assert!(!saved.exists());
+        assert_eq!(std::fs::read(dir.join("disk.img")).unwrap(), vec![1u8; 70_000]);
+
+        // With another network card the memory would not know the machine.
+        state.net_model = Some("e1000".into());
+        std::fs::write(dir.join("disk.img"), vec![9u8; 70_000]).unwrap();
+        let refused = why(revert_with(&mut state, "live", Some(&saved)).unwrap_err());
+        assert!(refused.contains("not built as it was") && refused.contains("--disks-only"), "{refused}");
+        assert_eq!(std::fs::read(dir.join("disk.img")).unwrap(), vec![9u8; 70_000], "nothing was touched");
+        assert!(!saved.exists());
+
+        state.net_model = None;
+        revert_with(&mut state, "live", Some(&saved)).unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"what was in memory");
+        assert_eq!(std::fs::read(dir.join("disk.img")).unwrap(), vec![1u8; 70_000]);
+        assert!(dir.join("snapshots").join(&taken.id).join(MEMORY).is_file(), "the snapshot keeps its own");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_with_no_memory_puts_none_back() {
+        let (mut state, dir) = machine("nomem");
+        take(&state, "cold", None, None).unwrap();
+        revert_with(&mut state, "cold", Some(&dir.join("saved"))).unwrap();
+        assert!(!dir.join("saved").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_machine_keeps_so_many_and_no_more() {
         let (state, dir) = machine("many");
         let snapshots = dir.join("snapshots");
         for n in 0..MOST {
-            let one = Snapshot { id: format!("snap-{n:08}"), name: format!("s{n}"), description: None, taken_at: Utc::now(), by: None, cpus: 1, mem_mib: 512, disk_size_gib: None, memory: false, disks: vec![] };
+            let one = Snapshot { id: format!("snap-{n:08}"), name: format!("s{n}"), description: None, taken_at: Utc::now(), by: None, cpus: 1, mem_mib: 512, disk_size_gib: None, memory: false, running: false, built_as: None, disks: vec![] };
             std::fs::create_dir_all(snapshots.join(&one.id)).unwrap();
             std::fs::write(snapshots.join(&one.id).join("meta.json"), serde_json::to_string(&one).unwrap()).unwrap();
         }

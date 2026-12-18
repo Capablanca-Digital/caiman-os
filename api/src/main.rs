@@ -800,25 +800,34 @@ async fn list_snapshots_h(Path(id): Path<String>) -> axum::response::Response {
 struct TakeSnapshotRequest {
     name: String,
     description: Option<String>,
-    /// The machine's memory too. Not built yet: asked for, it is refused.
+    /// The memory of a running machine too: going back to the snapshot
+    /// leaves the machine as it was at that moment, running.
     #[serde(default)]
     memory: bool,
 }
 
-/// `POST /api/vms/:id/snapshots`: keep a stopped machine as it is now,
-/// every disk of it, under a name.
+/// `POST /api/vms/:id/snapshots`: keep a machine as it is now, every
+/// disk of it, under a name. A running machine is stopped for the moment
+/// that takes, and only where its disks' blocks can be shared.
 async fn take_snapshot_h(Path(id): Path<String>, Json(req): Json<TakeSnapshotRequest>) -> axum::response::Response {
-    if req.memory {
-        return refused(registry::Refusal::Invalid("a snapshot with the machine's memory is not built yet: stop the machine and take one of its disks".into()).into());
-    }
-    snapshots_asked(&id, snapshots::Ask::Take { name: req.name, description: req.description }).await
+    snapshots_asked(&id, snapshots::Ask::Take { name: req.name, description: req.description, memory: req.memory }).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevertSnapshotQuery {
+    /// Of a snapshot that holds memory, go back to its disks alone.
+    #[serde(default)]
+    disks_only: bool,
 }
 
 /// `POST /api/vms/:id/snapshots/:snap/revert`: put a stopped machine's
-/// disks, processors and memory back as the snapshot has them. What the
-/// disks hold now is lost. The snapshot stays.
-async fn revert_snapshot_h(Path((id, snapshot)): Path<(String, String)>) -> axum::response::Response {
-    snapshots_asked(&id, snapshots::Ask::Revert { snapshot }).await
+/// disks, processors and memory size back as the snapshot has them. What
+/// the disks hold now is lost. The snapshot stays. One that holds the
+/// machine's memory leaves it suspended at that moment, unless
+/// `?disksOnly=true`.
+async fn revert_snapshot_h(Path((id, snapshot)): Path<(String, String)>, axum::extract::Query(how): axum::extract::Query<RevertSnapshotQuery>) -> axum::response::Response {
+    snapshots_asked(&id, snapshots::Ask::Revert { snapshot, disks_only: how.disks_only }).await
 }
 
 /// `DELETE /api/vms/:id/snapshots/:snap`: delete one snapshot. The
@@ -868,45 +877,25 @@ async fn snapshots_here(id: &str, ask: snapshots::Ask) -> axum::response::Respon
     }
 }
 
-async fn snapshots_changed(id: &str, mut s: VmState, ask: snapshots::Ask) -> axum::response::Response {
+/// The machines a snapshot is being taken of, put back or deleted right
+/// now on this node: one thing at a time for each.
+fn snapshots_busy() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static BUSY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    BUSY.get_or_init(Default::default)
+}
+
+async fn snapshots_changed(id: &str, s: VmState, ask: snapshots::Ask) -> axum::response::Response {
     if let Err(e) = on_this_node(id, None).await {
         return refused(e);
     }
-    let (name, who) = (s.name.clone(), events::asking());
-    if !matches!(ask, snapshots::Ask::Delete { .. }) {
-        if s.is_alive() {
-            return refused(registry::Refusal::NotNow(format!("{name} is running: stop it first. A snapshot of a running machine is not built yet")).into());
-        }
-        if vm::runner::is_suspended(id) {
-            return refused(registry::Refusal::NotNow(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first")).into());
-        }
+    if !snapshots_busy().lock().unwrap().insert(id.to_string()) {
+        return refused(registry::Refusal::NotNow(format!("something is being done with the snapshots of {} right now: wait for it to end", s.name)).into());
     }
-    let about = (id.to_string(), name.clone());
-    let done = tokio::task::spawn_blocking(move || -> anyhow::Result<(Value, String)> {
-        match ask {
-            snapshots::Ask::List => unreachable!("answered before"),
-            snapshots::Ask::Take { name, description } => {
-                let started = std::time::Instant::now();
-                let taken = snapshots::take(&s, &name, description, who)?;
-                let how = if taken.disks.iter().all(|d| d.shared_blocks) { "sharing blocks with them" } else { "as whole copies" };
-                Ok((snapshot_shown(&taken), format!("Snapshot {} taken: {} disk(s), {how}, in {:.1} s.", taken.name, taken.disks.len(), started.elapsed().as_secs_f64())))
-            }
-            snapshots::Ask::Revert { snapshot } => {
-                let back = snapshots::revert(&mut s, &snapshot)?;
-                // The disks are as the snapshot has them already; if this
-                // is not written the machine only keeps its size of now.
-                s.update().map_err(|e| e.context("its disks are as the snapshot has them, but its processors and memory could not be written down"))?;
-                Ok((serde_json::to_value(&s).unwrap_or(json!({})), format!("Gone back to the snapshot {} of {}: {} disk(s) put back as they were, with {} processor(s) and {} MiB.", back.name, back.taken_at.format("%Y-%m-%d %H:%M UTC"), back.disks.len(), back.cpus, back.mem_mib)))
-            }
-            snapshots::Ask::Delete { snapshot } => {
-                let gone = snapshots::delete(&s, &snapshot)?;
-                Ok((Value::Null, format!("Snapshot {} deleted.", gone.name)))
-            }
-        }
-    })
-    .await;
+    let about = (id.to_string(), s.name.clone());
+    let done = snapshots_changed_now(id, s, ask).await;
+    snapshots_busy().lock().unwrap().remove(id);
     match done {
-        Ok(Ok((answer, said))) => {
+        Ok((answer, said)) => {
             events::note(events::Level::Info, Some((&about.0, &about.1)), said);
             if answer.is_null() {
                 StatusCode::NO_CONTENT.into_response()
@@ -914,9 +903,148 @@ async fn snapshots_changed(id: &str, mut s: VmState, ask: snapshots::Ask) -> axu
                 ok(answer).into_response()
             }
         }
-        Ok(Err(e)) => refused(e),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("the snapshot ended badly: {e}")).into_response(),
+        Err(e) => refused(e),
     }
+}
+
+/// Off the threads that serve requests, with what went wrong there told
+/// as it would be here.
+async fn off_the_threads<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| anyhow::anyhow!("the snapshot ended badly: {e}"))?
+}
+
+/// What was done, as it is answered, and as it is noted.
+async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) -> anyhow::Result<(Value, String)> {
+    let (name, who) = (s.name.clone(), events::asking());
+    let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
+    match ask {
+        snapshots::Ask::List => unreachable!("answered before"),
+        snapshots::Ask::Take { name: called, description, memory } if s.is_alive() => take_running(id, s, called, description, memory, who).await,
+        snapshots::Ask::Take { name: called, description, memory } => {
+            if vm::runner::is_suspended(id) {
+                return Err(not_now(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first")));
+            }
+            if memory {
+                return Err(registry::Refusal::Invalid(format!("{name} is not running, so it has nothing in memory to keep: take the snapshot without it")).into());
+            }
+            let started = std::time::Instant::now();
+            let taken = off_the_threads(move || snapshots::take(&s, &called, description, who)).await?;
+            let how = if taken.disks.iter().all(|d| d.shared_blocks) { "sharing blocks with them" } else { "as whole copies" };
+            Ok((snapshot_shown(&taken), format!("Snapshot {} taken: {} disk(s), {how}, in {:.1} s.", taken.name, taken.disks.len(), started.elapsed().as_secs_f64())))
+        }
+        snapshots::Ask::Revert { snapshot, disks_only } => {
+            if s.is_alive() {
+                return Err(not_now(format!("{name} is running: stop it first. Going back replaces its disks, which it is using")));
+            }
+            // A suspended machine goes back as a stopped one does: what it
+            // had in memory goes the way of what its disks hold now.
+            let was_suspended = vm::runner::is_suspended(id);
+            let saved = std::path::PathBuf::from(vm::runner::saved_path(id));
+            let (back, mut s) = off_the_threads(move || {
+                let back = snapshots::revert_with(&mut s, &snapshot, (!disks_only).then_some(saved.as_path()))?;
+                Ok((back, s))
+            })
+            .await?;
+            let with_memory = back.memory && !disks_only;
+            if with_memory {
+                // What a suspended machine is: `start` goes on from its memory.
+                s.status = VmStatus::ShutOff;
+                s.power_state = "Suspended".to_string();
+                s.pid = None;
+            } else if was_suspended {
+                // Its memory was of disks that are no longer there.
+                tokio::fs::remove_file(vm::runner::saved_path(id)).await.map_err(|e| anyhow::anyhow!("its disks are as the snapshot has them, but what it had in memory when it was suspended could not be removed ({e}): delete {} before starting it", vm::runner::saved_path(id)))?;
+                s.power_state = "Stopped".to_string();
+            }
+            // The disks are as the snapshot has them already; if this
+            // is not written the machine only keeps its size of now.
+            s.update().map_err(|e| e.context("its disks are as the snapshot has them, but its processors and memory could not be written down"))?;
+            let memory = match (back.memory, disks_only) {
+                (true, false) => " It is suspended at that moment: starting it goes on from there.",
+                (true, true) => " The memory the snapshot holds was left out, as asked: it starts afresh from those disks.",
+                _ => "",
+            };
+            let mut answer = serde_json::to_value(&s).unwrap_or(json!({}));
+            answer["wentBackWithMemory"] = json!(with_memory);
+            Ok((answer, format!("Gone back to the snapshot {} of {}: {} disk(s) put back as they were, with {} processor(s) and {} MiB.{memory}", back.name, back.taken_at.format("%Y-%m-%d %H:%M UTC"), back.disks.len(), back.cpus, back.mem_mib)))
+        }
+        snapshots::Ask::Delete { snapshot } => {
+            let gone = off_the_threads(move || snapshots::delete(&s, &snapshot)).await?;
+            Ok((Value::Null, format!("Snapshot {} deleted.", gone.name)))
+        }
+    }
+}
+
+/// A snapshot of a running machine: its monitor stops it, each disk's
+/// blocks are shared with a copy, and it goes on. With `memory` the
+/// monitor writes the machine out first, as it does to suspend it, and
+/// then it is not ended but let go on.
+async fn take_running(id: &str, s: VmState, called: String, description: Option<String>, memory: bool, who: Option<String>) -> anyhow::Result<(Value, String)> {
+    use std::time::Duration;
+    let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
+    if s.disk_bus.is_some() || s.net_model.is_some() || s.nested_virt {
+        return Err(not_now(format!(
+            "{} is running with an emulated NVMe disk, an e1000 card or virtual machines of its own, and a snapshot of such a machine while it runs has not been tried yet: shut it down and take it then",
+            s.name
+        )));
+    }
+    let paused = s.power_state == "Paused";
+    if memory && paused {
+        return Err(not_now(format!("{} is paused: continue it first, or take the snapshot without its memory", s.name)));
+    }
+    // Everything that can be refused is, before the machine is disturbed.
+    let taking = {
+        let s = s.clone();
+        off_the_threads(move || snapshots::begin(&s, &called, description, true)).await?
+    };
+    let started = std::time::Instant::now();
+    let stopped = if memory {
+        // Stops the machine and writes it out. If it cannot, the monitor
+        // lets the machine go on by itself.
+        vm::runner::order(id, &format!("save {}", taking.memory_path().display()), Duration::from_secs(600)).await.map(Some)
+    } else if paused {
+        Ok(None)
+    } else {
+        vm::runner::order(id, "pause", Duration::from_secs(30)).await.map(|_| None)
+    };
+    let wrote = match stopped {
+        Ok(wrote) => wrote,
+        Err(e) => {
+            // Whether or not it stopped: it is not left stopped for this.
+            if !paused {
+                let _ = vm::runner::order(id, "resume", Duration::from_secs(30)).await;
+            }
+            let _ = tokio::task::spawn_blocking(move || taking.abandon()).await;
+            return Err(e.context(format!("{} could not be stopped for the snapshot, and goes on as it was", s.name)));
+        }
+    };
+    let made = {
+        let s = s.clone();
+        off_the_threads(move || taking.finish(&s, who, memory)).await
+    };
+    // Whatever came of it, the machine goes on, unless it was paused before.
+    if !paused {
+        if let Err(e) = vm::runner::order(id, "resume", Duration::from_secs(30)).await {
+            let mut left = s.clone();
+            left.power_state = "Paused".to_string();
+            let _ = left.update();
+            let outcome = if made.is_ok() { "was taken" } else { "was not taken" };
+            events::note(events::Level::Error, Some((id, &s.name)), format!("Stopped for a snapshot and could not be let go on: {e}. It is paused: caimanos vm continue {}.", s.name));
+            anyhow::bail!("the snapshot {outcome}, but {} could not be let go on ({e}). It is paused: caimanos vm continue {}", s.name, s.name);
+        }
+    }
+    let stopped_ms = started.elapsed().as_millis();
+    let taken = made?;
+    let mut shown = snapshot_shown(&taken);
+    if !paused {
+        shown["stoppedMs"] = json!(stopped_ms);
+    }
+    let with = match &wrote {
+        Some(said) => format!(", and its memory ({said})"),
+        None => String::new(),
+    };
+    let away = if paused { "It was paused and still is".to_string() } else { format!("It was stopped for {stopped_ms} ms") };
+    Ok((shown, format!("Snapshot {} taken while running: {} disk(s), sharing blocks with them{with}. {away}.", taken.name, taken.disks.len())))
 }
 
 /// `POST /api/vms/:id/suspend`: save the machine to disk and end it.

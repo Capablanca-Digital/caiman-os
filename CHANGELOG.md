@@ -9,6 +9,30 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Snapshots of a running machine, with or without its memory
+
+- `caimanos vm snapshot take NAME --name N` works on a running machine
+  where its disks' blocks can be shared (XFS with reflink, btrfs): its
+  monitor stops it, each disk's blocks are shared with a copy, and it
+  goes on. What is kept is what a power cut at that moment would have
+  left on its disks. On a file system that cannot share blocks it is
+  refused before the machine is touched: a whole copy would keep it
+  stopped for as long as its disks are large.
+- `--memory` keeps what the machine has in memory too: the monitor
+  writes it out as it does to suspend it, into the snapshot, and lets
+  the machine go on. The machine is stopped while that is written.
+  Going back to such a snapshot leaves the machine suspended at that
+  moment, and `start` goes on from there; `revert --disks-only`
+  (`?disksOnly=true`) goes back to its disks alone. Its memory is put
+  back only into a machine built as it was (same network, card and
+  kind of disk).
+- A paused machine can be taken, and stays paused. A suspended machine
+  can go back to a snapshot: what it had in memory goes with what its
+  disks held.
+- Not yet: a running machine with an emulated NVMe disk or e1000 card,
+  or with virtual machines of its own. The answer to a take of a
+  running machine says for how long it was stopped (`stoppedMs`).
+
 ### Snapshots of a stopped machine
 
 - `caimanos vm snapshot take | list | revert | delete`, and
