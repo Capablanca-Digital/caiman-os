@@ -33,6 +33,7 @@ mod vm;
 mod node;
 mod demo;
 mod disks;
+mod snapshots;
 mod volumes;
 mod space;
 mod lvm;
@@ -790,6 +791,134 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     answer
 }
 
+/// `GET /api/vms/:id/snapshots`: the machine's snapshots, the oldest first.
+async fn list_snapshots_h(Path(id): Path<String>) -> axum::response::Response {
+    snapshots_asked(&id, snapshots::Ask::List).await
+}
+
+#[derive(serde::Deserialize)]
+struct TakeSnapshotRequest {
+    name: String,
+    description: Option<String>,
+    /// The machine's memory too. Not built yet: asked for, it is refused.
+    #[serde(default)]
+    memory: bool,
+}
+
+/// `POST /api/vms/:id/snapshots`: keep a stopped machine as it is now,
+/// every disk of it, under a name.
+async fn take_snapshot_h(Path(id): Path<String>, Json(req): Json<TakeSnapshotRequest>) -> axum::response::Response {
+    if req.memory {
+        return refused(registry::Refusal::Invalid("a snapshot with the machine's memory is not built yet: stop the machine and take one of its disks".into()).into());
+    }
+    snapshots_asked(&id, snapshots::Ask::Take { name: req.name, description: req.description }).await
+}
+
+/// `POST /api/vms/:id/snapshots/:snap/revert`: put a stopped machine's
+/// disks, processors and memory back as the snapshot has them. What the
+/// disks hold now is lost. The snapshot stays.
+async fn revert_snapshot_h(Path((id, snapshot)): Path<(String, String)>) -> axum::response::Response {
+    snapshots_asked(&id, snapshots::Ask::Revert { snapshot }).await
+}
+
+/// `DELETE /api/vms/:id/snapshots/:snap`: delete one snapshot. The
+/// machine is not touched.
+async fn delete_snapshot_h(Path((id, snapshot)): Path<(String, String)>) -> axum::response::Response {
+    snapshots_asked(&id, snapshots::Ask::Delete { snapshot }).await
+}
+
+async fn snapshots_asked(id: &str, ask: snapshots::Ask) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(id, "snapshots", serde_json::to_value(&ask).ok()).await {
+        return answer;
+    }
+    snapshots_here(id, ask).await
+}
+
+async fn vm_snapshots_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(ask): Json<snapshots::Ask>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    snapshots_here(&id, ask).await
+}
+
+/// A snapshot as it is shown: what is kept of it, and what it holds in all.
+fn snapshot_shown(snapshot: &snapshots::Snapshot) -> Value {
+    let mut shown = serde_json::to_value(snapshot).unwrap_or(json!({}));
+    shown["bytes"] = json!(snapshot.bytes());
+    shown["sharedBlocks"] = json!(snapshot.disks.iter().all(|d| d.shared_blocks));
+    shown
+}
+
+async fn snapshots_here(id: &str, ask: snapshots::Ask) -> axum::response::Response {
+    let s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if matches!(ask, snapshots::Ask::List) {
+        // On a shared store that stopped answering this waits.
+        let all = tokio::task::spawn_blocking(move || snapshots::list(&s)).await.unwrap_or_default();
+        return ok(all.iter().map(snapshot_shown).collect::<Vec<_>>()).into_response();
+    }
+    // To the end, whoever asked or not: a copy of a whole disk takes long,
+    // and one cut short when its caller goes away would be work thrown away.
+    let id = id.to_string();
+    match events::spawn_for_who_asked(async move { snapshots_changed(&id, s, ask).await }).await {
+        Ok(answer) => answer,
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("the snapshot ended badly: {e}")).into_response(),
+    }
+}
+
+async fn snapshots_changed(id: &str, mut s: VmState, ask: snapshots::Ask) -> axum::response::Response {
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    let (name, who) = (s.name.clone(), events::asking());
+    if !matches!(ask, snapshots::Ask::Delete { .. }) {
+        if s.is_alive() {
+            return refused(registry::Refusal::NotNow(format!("{name} is running: stop it first. A snapshot of a running machine is not built yet")).into());
+        }
+        if vm::runner::is_suspended(id) {
+            return refused(registry::Refusal::NotNow(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first")).into());
+        }
+    }
+    let about = (id.to_string(), name.clone());
+    let done = tokio::task::spawn_blocking(move || -> anyhow::Result<(Value, String)> {
+        match ask {
+            snapshots::Ask::List => unreachable!("answered before"),
+            snapshots::Ask::Take { name, description } => {
+                let started = std::time::Instant::now();
+                let taken = snapshots::take(&s, &name, description, who)?;
+                let how = if taken.disks.iter().all(|d| d.shared_blocks) { "sharing blocks with them" } else { "as whole copies" };
+                Ok((snapshot_shown(&taken), format!("Snapshot {} taken: {} disk(s), {how}, in {:.1} s.", taken.name, taken.disks.len(), started.elapsed().as_secs_f64())))
+            }
+            snapshots::Ask::Revert { snapshot } => {
+                let back = snapshots::revert(&mut s, &snapshot)?;
+                // The disks are as the snapshot has them already; if this
+                // is not written the machine only keeps its size of now.
+                s.update().map_err(|e| e.context("its disks are as the snapshot has them, but its processors and memory could not be written down"))?;
+                Ok((serde_json::to_value(&s).unwrap_or(json!({})), format!("Gone back to the snapshot {} of {}: {} disk(s) put back as they were, with {} processor(s) and {} MiB.", back.name, back.taken_at.format("%Y-%m-%d %H:%M UTC"), back.disks.len(), back.cpus, back.mem_mib)))
+            }
+            snapshots::Ask::Delete { snapshot } => {
+                let gone = snapshots::delete(&s, &snapshot)?;
+                Ok((Value::Null, format!("Snapshot {} deleted.", gone.name)))
+            }
+        }
+    })
+    .await;
+    match done {
+        Ok(Ok((answer, said))) => {
+            events::note(events::Level::Info, Some((&about.0, &about.1)), said);
+            if answer.is_null() {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                ok(answer).into_response()
+            }
+        }
+        Ok(Err(e)) => refused(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("the snapshot ended badly: {e}")).into_response(),
+    }
+}
+
 /// `POST /api/vms/:id/suspend`: save the machine to disk and end it.
 /// Starting it goes on from where it was.
 async fn suspend_vm_h(Path(id): Path<String>) -> axum::response::Response {
@@ -1320,6 +1449,9 @@ async fn main() {
             .route("/api/vms/:id/clone",              post(clone_vm_h))
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
+            .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))
+            .route("/api/vms/:id/snapshots/:snap",    delete(delete_snapshot_h))
+            .route("/api/vms/:id/snapshots/:snap/revert", post(revert_snapshot_h))
             .route("/api/volumes",                    get(volumes::http::list).post(volumes::http::create))
             .route("/api/volumes/space",              get(space::get))
             .route("/api/volumes/:id",                get(volumes::http::get).delete(volumes::http::delete))
@@ -1405,6 +1537,7 @@ async fn main() {
             .route("/cluster/vms/:id/here", get(vm_here_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
+            .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
             .route("/cluster/vms/:id/volumes", post(volumes::http::machine_for_peers))
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))

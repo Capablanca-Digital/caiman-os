@@ -9,6 +9,28 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Snapshots of a stopped machine
+
+- `caimanos vm snapshot take | list | revert | delete`, and
+  `GET`/`POST /api/vms/:id/snapshots`,
+  `POST /api/vms/:id/snapshots/:snap/revert`,
+  `DELETE /api/vms/:id/snapshots/:snap`. A snapshot is of the whole
+  machine: every disk of it at the same moment, and its processors and
+  memory size. Going back to one leaves the others as they are, and any
+  can be deleted. A machine keeps up to 32.
+- Disks stay plain raw files. A snapshot is a copy of each, kept beside
+  the machine's first disk in `snapshots/<id>/`: on a shared store it
+  is there for whichever node has the machine, and it goes when the
+  machine is deleted. Where the file system shares blocks between
+  files (XFS with reflink, btrfs) the copy is made at once and takes
+  only what changes afterwards; elsewhere (ext4) it is a whole copy of
+  each disk. The snapshot says which.
+- The machine must be stopped. Refused with the reason, for now: a
+  running or suspended machine, the machine's memory, and a machine
+  with a disk that is a block device (a store on a LUN, a device of the
+  node). Havana does not show snapshots yet.
+- A viewer sees them; an operator takes, goes back and deletes.
+
 ### Users and roles
 
 - Users with a name, a password and a role. `viewer` looks; `operator`

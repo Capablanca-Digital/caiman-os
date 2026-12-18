@@ -64,6 +64,66 @@ pub enum Disk {
     Remove { vm: String, disk: String },
 }
 
+#[derive(Subcommand)]
+pub enum Snapshot {
+    /// The snapshots of a machine, the oldest first.
+    #[command(visible_alias = "ls")]
+    List { vm: String },
+    /// Keep a stopped machine as it is now, every disk of it. Made at
+    /// once where the file system shares blocks between files (XFS with
+    /// reflink, btrfs); a whole copy of each disk elsewhere.
+    Take {
+        vm: String,
+        /// What to call it: before-upgrade.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
+    },
+    /// Put a stopped machine's disks, processors and memory back as a
+    /// snapshot has them. What its disks hold now is lost.
+    Revert {
+        vm: String,
+        /// The snapshot, by its name or its id.
+        snapshot: String,
+    },
+    /// Delete one snapshot. The machine and its other snapshots stay.
+    #[command(visible_alias = "rm")]
+    Delete { vm: String, snapshot: String },
+}
+
+const SNAPSHOTS: &[Column] = &[
+    ("snapshot", &["name"]),
+    ("id", &["id"]),
+    ("taken", &["takenAt"]),
+    ("by", &["by"]),
+    ("disks", &["diskCount"]),
+    ("size", &["size"]),
+    ("copy", &["copy"]),
+    ("description", &["description"]),
+];
+
+/// Snapshots as the API gave them, with what a person reads.
+fn snapshots_shown(snapshots: &Value) -> Vec<Value> {
+    let one = |s: &Value| {
+        let mut s = with_sizes(&json!([s])).pop().unwrap_or_default();
+        s["id"] = snapshots_id(&s);
+        s["diskCount"] = json!(s["disks"].as_array().map_or(0, Vec::len));
+        s["copy"] = json!(if s["sharedBlocks"] == json!(true) { "shared blocks" } else { "whole" });
+        s["takenAt"] = json!(s["takenAt"].as_str().unwrap_or("").chars().take(19).collect::<String>().replace('T', " "));
+        s
+    };
+    match snapshots {
+        Value::Array(all) => all.iter().map(one).collect(),
+        other => vec![one(other)],
+    }
+}
+
+/// `with_sizes` is for disks, where "boot" takes the id's place.
+fn snapshots_id(shown: &Value) -> Value {
+    shown["disks"].as_array().and(shown.get("id")).cloned().unwrap_or_default()
+}
+
 const DISKS: &[Column] = &[
     ("disk", &["id"]),
     ("kind", &["kind"]),
@@ -186,6 +246,9 @@ pub enum Vm {
     /// The machine's disks: see them, give it one more, take one away.
     #[command(subcommand)]
     Disk(Disk),
+    /// The machine as it was at a moment: keep it, go back to it.
+    #[command(subcommand)]
+    Snapshot(Snapshot),
     /// Save the running machine to disk and end it. `start` goes on from where it was.
     Suspend { vm: String },
     /// Stop it at once, as pulling the plug would.
@@ -509,6 +572,39 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.out.say(format!("Took disk {disk} away from {}.", called(&found)));
             run.out.rows(&disks, &with_sizes(&disks), DISKS);
         }
+        Vm::Snapshot(Snapshot::List { vm }) => {
+            let found = find(run, &vm).await?;
+            let all = run.api.get(&format!("/api/vms/{}/snapshots", id_of(&found))).await?;
+            run.out.rows(&all, &snapshots_shown(&all), SNAPSHOTS);
+        }
+        Vm::Snapshot(Snapshot::Take { vm, name, description }) => {
+            let found = find(run, &vm).await?;
+            let mut body = json!({ "name": name });
+            if let Some(description) = description {
+                body["description"] = json!(description);
+            }
+            // A whole copy of every disk, where blocks are not shared.
+            let taken = run.api.post_long(&format!("/api/vms/{}/snapshots", id_of(&found)), Some(body)).await?;
+            let how = if taken["sharedBlocks"] == json!(true) { "It shares its blocks with the disks: it takes only what changes from now on." } else { "It is a whole copy of each disk." };
+            run.out.say(format!("Took the snapshot {name} of {}. {how}", called(&found)));
+            run.out.rows(&taken, &snapshots_shown(&taken), SNAPSHOTS);
+        }
+        Vm::Snapshot(Snapshot::Revert { vm, snapshot }) => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("The disks of {} will be put back as the snapshot {snapshot} has them. What they hold now is lost. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            run.api.post_long(&format!("/api/vms/{}/snapshots/{snapshot}/revert", id_of(&found)), None).await?;
+            run.out.say(format!("{} is as the snapshot {snapshot} has it. The snapshot is kept.", called(&found)));
+            // Asked again, as `show` would: what the node answered is the
+            // machine as it keeps it, without its node and its store's name.
+            let after = find(run, &vm).await.unwrap_or(found);
+            run.out.one(&after, ONE);
+        }
+        Vm::Snapshot(Snapshot::Delete { vm, snapshot }) => {
+            let found = find(run, &vm).await?;
+            run.confirm(&format!("The snapshot {snapshot} of {} will be deleted. The machine is not touched. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            run.api.delete(&format!("/api/vms/{}/snapshots/{snapshot}", id_of(&found))).await?;
+            run.out.say(format!("Deleted the snapshot {snapshot} of {}.", called(&found)));
+        }
         Vm::Suspend { vm } => act(run, &vm, "suspend", "Suspended to disk").await?,
         Vm::Kill { vm } => {
             let found = find(run, &vm).await?;
@@ -518,7 +614,14 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Delete { vm } => {
             let found = find(run, &vm).await?;
-            run.confirm(&format!("{} and its disk will be deleted. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
+            // Its snapshots go with it; a machine that cannot say has none to name.
+            let kept = run.api.get(&format!("/api/vms/{}/snapshots", id_of(&found))).await.ok().and_then(|all| all.as_array().map(Vec::len)).unwrap_or(0);
+            let with = match kept {
+                0 => String::new(),
+                1 => ", and its one snapshot".into(),
+                n => format!(", and its {n} snapshots"),
+            };
+            run.confirm(&format!("{} and its disk will be deleted{with}. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
         }
