@@ -558,7 +558,7 @@ Pulsa **Add the store**. Durante unos segundos los nodos lo van activando; al pu
 
 ![Almacén sobre LUN listo en los tres nodos](../img/07-almacen-lun-listo.jpg)
 
-La línea "Reserved" dice que el LUN está reservado: solo escriben en él los nodos que tienen su llave puesta. En el laboratorio los tres nodos quedaron listos en menos de medio minuto.
+La línea "Reserved" dice que el LUN está reservado: solo escriben en él los nodos que tienen su llave puesta. En el laboratorio los tres nodos quedaron listos en torno a medio minuto después.
 
 #### Quitar un almacén
 

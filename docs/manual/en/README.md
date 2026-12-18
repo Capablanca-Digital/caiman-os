@@ -557,7 +557,7 @@ Press **Add the store**. For a few seconds the nodes activate it one by one; pre
 
 ![A store on a LUN ready on the three nodes](../img/07-almacen-lun-listo.jpg)
 
-The "Reserved" line says the LUN is reserved: only nodes that have their key on it can write to it. In the lab the three nodes were ready in under half a minute.
+The "Reserved" line says the LUN is reserved: only nodes that have their key on it can write to it. In the lab the three nodes were ready about half a minute later.
 
 #### Removing a store
 
