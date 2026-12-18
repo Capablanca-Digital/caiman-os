@@ -73,8 +73,12 @@ What follows is on `main` and in no ISO yet.
   `caiman-admins`, `caiman-operators` and `caiman-viewers`. `root` never
   signs in this way. Nobody is asked about again: changing the roles of
   the source ends the sessions of everyone who came in through it. The
-  installer does not put `caiman-pam` on the nodes yet. Havana is not
-  done yet.
+  installer does not put `caiman-pam` on the nodes yet.
+- Havana: Users and roles has a tab "Sign-in sources" to add a directory,
+  a domain or the accounts of the nodes, give roles to their groups, test
+  them, ask again, disable and remove them. The list of users says which
+  source each one signs in through, and when a source no longer lets
+  them in.
 
 ### A new volume on a LUN is zeroed whole
 
