@@ -383,13 +383,24 @@ static FILLING: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 /// it has no monitor yet, and is not to be taken for something left over.
 static STARTING: Mutex<BTreeMap<(String, String), Instant>> = Mutex::new(BTreeMap::new());
 
+/// One at a time: the round that deactivates what no machine has, and
+/// whoever activates a volume for something that is not running yet.
+/// Without it the round could look, find nothing that wants a volume a
+/// machine left active a moment ago, and deactivate it just after it was
+/// asked for again.
+static GATE: Mutex<()> = Mutex::new(());
+
 /// Activate a volume here for a machine that has no monitor yet, and
 /// keep it from being taken for something left over meanwhile.
 async fn activate_here(store: &str, volume: &str, name: &str) -> Result<()> {
     STARTING.lock().unwrap().insert((store.to_string(), volume.to_string()), Instant::now());
     let done = {
         let (store, volume) = (store.to_string(), volume.to_string());
-        tokio::task::spawn_blocking(move || activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })).await
+        tokio::task::spawn_blocking(move || {
+            let _turn = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })
+        })
+        .await
     };
     if let Err(why) = done.unwrap_or_else(|e| Err(e.to_string())) {
         bail!("the volume {volume} of the store {name} could not be activated on this node: {why}");
@@ -828,7 +839,11 @@ async fn round(cluster: &Cluster) {
         for store in &stores {
             for volume in active_here(store) {
                 let one = (store.clone(), volume.clone());
-                if in_use.contains(&one) || starting.contains(&one) {
+                // Asked again now, and nobody activates it meanwhile: what
+                // was looked at above may be a moment old.
+                let _turn = GATE.lock().unwrap_or_else(|e| e.into_inner());
+                let wanted = STARTING.lock().unwrap().contains_key(&one) || FILLING.lock().unwrap().contains(&one);
+                if in_use.contains(&one) || starting.contains(&one) || wanted {
                     still.insert(one);
                     continue;
                 }
