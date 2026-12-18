@@ -69,9 +69,10 @@ pub enum Snapshot {
     /// The snapshots of a machine, the oldest first.
     #[command(visible_alias = "ls")]
     List { vm: String },
-    /// Keep a stopped machine as it is now, every disk of it. Made at
-    /// once where the file system shares blocks between files (XFS with
-    /// reflink, btrfs); a whole copy of each disk elsewhere.
+    /// Keep a machine as it is now, every disk of it. Made at once where
+    /// the file system shares blocks between files (XFS with reflink,
+    /// btrfs); a whole copy of each disk elsewhere, and then only of a
+    /// stopped machine. A running one is stopped for the moment it takes.
     Take {
         vm: String,
         /// What to call it: before-upgrade.
@@ -79,13 +80,24 @@ pub enum Snapshot {
         name: String,
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
+        /// Of a running machine: what it has in memory too. Going back
+        /// to the snapshot then leaves it as it was at that moment,
+        /// running. It is stopped while its memory is written.
+        #[arg(long)]
+        memory: bool,
     },
-    /// Put a stopped machine's disks, processors and memory back as a
-    /// snapshot has them. What its disks hold now is lost.
+    /// Put a stopped machine's disks, processors and memory size back as
+    /// a snapshot has them. What its disks hold now is lost. A snapshot
+    /// taken with --memory leaves the machine suspended at that moment:
+    /// `start` goes on from there.
     Revert {
         vm: String,
         /// The snapshot, by its name or its id.
         snapshot: String,
+        /// Of a snapshot taken with --memory: go back to its disks alone,
+        /// and the machine starts afresh from them.
+        #[arg(long)]
+        disks_only: bool,
     },
     /// Delete one snapshot. The machine and its other snapshots stay.
     #[command(visible_alias = "rm")]
@@ -97,7 +109,7 @@ const SNAPSHOTS: &[Column] = &[
     ("id", &["id"]),
     ("taken", &["takenAt"]),
     ("by", &["by"]),
-    ("disks", &["diskCount"]),
+    ("holds", &["holds"]),
     ("size", &["size"]),
     ("copy", &["copy"]),
     ("description", &["description"]),
@@ -108,7 +120,9 @@ fn snapshots_shown(snapshots: &Value) -> Vec<Value> {
     let one = |s: &Value| {
         let mut s = with_sizes(&json!([s])).pop().unwrap_or_default();
         s["id"] = snapshots_id(&s);
-        s["diskCount"] = json!(s["disks"].as_array().map_or(0, Vec::len));
+        let disks = s["disks"].as_array().map_or(0, Vec::len);
+        let disks = if disks == 1 { "1 disk".to_string() } else { format!("{disks} disks") };
+        s["holds"] = json!(if s["memory"] == json!(true) { format!("{disks}, memory") } else { disks });
         s["copy"] = json!(if s["sharedBlocks"] == json!(true) { "shared blocks" } else { "whole" });
         s["takenAt"] = json!(s["takenAt"].as_str().unwrap_or("").chars().take(19).collect::<String>().replace('T', " "));
         s
@@ -577,23 +591,32 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let all = run.api.get(&format!("/api/vms/{}/snapshots", id_of(&found))).await?;
             run.out.rows(&all, &snapshots_shown(&all), SNAPSHOTS);
         }
-        Vm::Snapshot(Snapshot::Take { vm, name, description }) => {
+        Vm::Snapshot(Snapshot::Take { vm, name, description, memory }) => {
             let found = find(run, &vm).await?;
-            let mut body = json!({ "name": name });
+            let mut body = json!({ "name": name, "memory": memory });
             if let Some(description) = description {
                 body["description"] = json!(description);
             }
             // A whole copy of every disk, where blocks are not shared.
             let taken = run.api.post_long(&format!("/api/vms/{}/snapshots", id_of(&found)), Some(body)).await?;
             let how = if taken["sharedBlocks"] == json!(true) { "It shares its blocks with the disks: it takes only what changes from now on." } else { "It is a whole copy of each disk." };
-            run.out.say(format!("Took the snapshot {name} of {}. {how}", called(&found)));
+            let stopped = match taken["stoppedMs"].as_u64() {
+                Some(ms) => format!(" The machine was stopped for {ms} ms and goes on."),
+                None => String::new(),
+            };
+            let with = if taken["memory"] == json!(true) { ", with its memory" } else { "" };
+            run.out.say(format!("Took the snapshot {name} of {}{with}. {how}{stopped}", called(&found)));
             run.out.rows(&taken, &snapshots_shown(&taken), SNAPSHOTS);
         }
-        Vm::Snapshot(Snapshot::Revert { vm, snapshot }) => {
+        Vm::Snapshot(Snapshot::Revert { vm, snapshot, disks_only }) => {
             let found = find(run, &vm).await?;
             run.confirm(&format!("The disks of {} will be put back as the snapshot {snapshot} has them. What they hold now is lost. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
-            run.api.post_long(&format!("/api/vms/{}/snapshots/{snapshot}/revert", id_of(&found)), None).await?;
+            let only = if disks_only { "?disksOnly=true" } else { "" };
+            let done = run.api.post_long(&format!("/api/vms/{}/snapshots/{snapshot}/revert{only}", id_of(&found)), None).await?;
             run.out.say(format!("{} is as the snapshot {snapshot} has it. The snapshot is kept.", called(&found)));
+            if done["wentBackWithMemory"] == json!(true) {
+                run.out.say(format!("It is suspended at the moment the snapshot was taken: caimanos vm start {} goes on from there.", found["name"].as_str().unwrap_or(&vm)));
+            }
             // Asked again, as `show` would: what the node answered is the
             // machine as it keeps it, without its node and its store's name.
             let after = find(run, &vm).await.unwrap_or(found);
