@@ -1,0 +1,1069 @@
+# Havana manual: the Caimanos console
+
+This manual teaches how to use Havana, the Caimanos web console, one screen at a time. It is written for someone who administers or operates a cluster and has not seen the console before.
+
+- Console version: 1.3.0 (shown at the foot of the sidebar).
+- The screenshots were taken on a three-node lab cluster (`nodo-1`, `nodo-2`, `nodo-3`). The names, addresses and figures in them belong to that lab.
+- The manual names each button and label as it appears on screen, in **bold**.
+- Dates are shown in the language and format of the browser of whoever is looking. In these screenshots that is Italian.
+
+> **Draft.** The parts marked *Screenshot pending* describe what the console does according to its code, but have not yet been walked through in the lab for this manual.
+
+Also available in [Spanish](../es/README.md).
+
+## Contents
+
+1. [Signing in to Havana](#1-signing-in-to-havana)
+2. [The screen at a glance](#2-the-screen-at-a-glance)
+3. [Overview](#3-overview)
+4. [Virtual machines](#4-virtual-machines)
+5. [Nodes](#5-nodes)
+6. [Networks](#6-networks)
+7. [Storage: volumes, stores and SAN](#7-storage-volumes-stores-and-san)
+8. [DRS: spreading machines across nodes](#8-drs-spreading-machines-across-nodes)
+9. [Activity: what has happened](#9-activity-what-has-happened)
+10. [Topology: the cluster as a drawing](#10-topology-the-cluster-as-a-drawing)
+11. [Import: bringing a machine in](#11-import-bringing-a-machine-in)
+12. [Users and roles: who signs in and what they may do](#12-users-and-roles-who-signs-in-and-what-they-may-do)
+13. [Several clusters in one console](#13-several-clusters-in-one-console)
+14. [What does not exist yet](#14-what-does-not-exist-yet)
+15. [What each role sees](#15-what-each-role-sees)
+16. [The command line: caimanos](#16-the-command-line-caimanos)
+
+---
+
+## 1. Signing in to Havana
+
+Havana opens in a browser at the address of any node, port 8765. If the cluster has an address of its own (see [Nodes](#5-nodes)), open the console there: it keeps answering when a node stops.
+
+![Sign-in screen](../img/01-entrada.jpg)
+
+Nobody gets in without an account. The sign-in screen asks for **Username** and **Password**; **Sign In** signs you in. The account can be:
+
+- `admin`, the administrator the cluster was set up with;
+- a user created in **Users and roles**;
+- an account from a directory, a domain or the nodes themselves, if the administrator added that source (see [Sign-in sources](#sign-in-sources-other-places-where-the-password-is-checked)).
+
+Five wrong passwords in a row make that name wait half a minute.
+
+A session lasts one day. When it expires, the console returns to the sign-in screen with the notice "Your session ended. Sign in again."
+
+To leave, press **Sign out** at the top right.
+
+### Light theme and night theme
+
+The **Night** button (or **Light**, depending on the active theme) in the top bar switches between the two themes. The choice is remembered in that browser. Every screenshot in this manual uses the light theme; this is the night theme:
+
+![Overview in the night theme](../img/01-tema-nocturno.jpg)
+
+---
+
+## 2. The screen at a glance
+
+Every screen shares the same frame.
+
+![Overview, with the parts of the screen](../img/03-overview.jpg)
+
+**Sidebar (left).** From top to bottom:
+
+- **Overview**, the summary of the cluster.
+- **Clusters**, the clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 13](#13-several-clusters-in-one-console)). The green dot means the cluster answers.
+- **Compute**: Virtual machines, Nodes, Networks, Storage, DRS, Activity, Topology and Import.
+- **Access**: Users and roles.
+- **Planned**: pages for what is not built yet (see [chapter 14](#14-what-does-not-exist-yet)).
+- **Foot**: the cluster's name and number of nodes, how many machines are running and the console version. If the cluster stops answering, the foot turns red and says **Reconnecting**.
+
+**Top bar.** On the left, the cluster and section you are in and the page title. On the right, the theme button, your name with your role (pressing it takes you to **Users and roles**) and **Sign out**.
+
+**Notices.** The result of each action appears for a few seconds in a box at the bottom right.
+
+**Narrow screens.** Below 900 pixels wide the sidebar hides and opens with the three-line button in the top bar.
+
+### The same with caimanos
+
+Almost everything Havana does can also be done with `caimanos`, the command line. Each chapter ends with a section like this one. How to log in and the common options are in [chapter 16](#16-the-command-line-caimanos).
+
+```bash
+caimanos ping            # whether the API answers, and its version
+caimanos auth whoami     # which account you are using
+```
+
+---
+
+## 3. Overview
+
+This is the first screen after signing in. It refreshes by itself; the time of the last reading is at the top (**Updated**).
+
+![Overview](../img/03-overview.jpg)
+
+- **Four cards**: CPU use and number of threads in the cluster, memory used out of the total, virtual machines (running, vCPUs and memory assigned) and nodes reporting.
+- **Health**: a ring with the machines running out of the total, and four lines: whether the node's API answers, how many nodes report, how many machines are running and your level of access.
+- **Resource usage**: a chart of CPU and memory. It starts when you open the page, because the node does not keep history yet.
+- **Node card**: CPU, memory and disk of the node the console is connected to, how long it has been up, the machines it runs and network traffic.
+- **Virtual machines**: the list of machines with their state, vCPUs, memory, address and node. **New VM** goes to create one.
+- **Recent activity**: the latest events. **See all** opens [Activity](#9-activity-what-has-happened).
+
+Further down, two informative lists: what a cluster gives you (high availability, live moves, DRS) and what is not built yet.
+
+### Overview with caimanos
+
+No single command gathers the summary; these give the same figures separately.
+
+```bash
+caimanos vm list
+caimanos node list
+caimanos cluster status
+caimanos volume space
+```
+
+---
+
+## 4. Virtual machines
+
+![List of machines](../img/04-maquinas-lista.jpg)
+
+At the top, four cards: number of machines (running and stopped), vCPUs assigned, memory assigned, and nodes in use with how many machines each runs.
+
+Below, a search box (**Search by name**), three filters (**All**, **Running**, **Stopped**) and the **New VM** button.
+
+The table gives, for each machine: name, state, node, vCPUs, memory, address, how it boots and how long it has been up.
+
+**States a machine can show:** Running, Starting, Stopped, Paused, Suspended (saved to disk), Recovering (the cluster is recovering it), Error and Unknown (the cluster knows nothing of it right now).
+
+### Creating a machine
+
+Press **New VM**.
+
+![The New virtual machine form](../img/04-maquina-nueva.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The machine's name. Letters, digits, hyphens, underscores and dots. |
+| **Node** | The node it is created on. By default, the node you signed in to. |
+| **Network** | The node's own network behind NAT, or one of the site's networks (see [Networks](#6-networks)). |
+| **Size** | Small, Medium or Large fill in vCPUs and memory; you can also type them in **vCPU** and **Memory, MiB**. |
+| **Boot from** | **Its own disk (UEFI)**: it boots from its disk, cloned from an image. **Caimanos kernel**: it boots with the kernel Caimanos provides. |
+| **Image** | A file from the image store. It is cloned for this machine and booted unmodified. |
+| **Disk kept on** | Where the disk lives. On a store, any node can run the machine: it can be moved, and it is started on another node if its own is lost. On a node's disk, the machine is tied to that node. |
+| **Disk** | virtio (the fastest) or NVMe. |
+| **Network card** | virtio (the fastest) or e1000. |
+
+NVMe and e1000 are for guests without virtio drivers, such as machines imported from another hypervisor.
+
+The form continues further down:
+
+![Lower part of the New virtual machine form](../img/04-maquina-nueva-abajo.jpg)
+
+| Field | What it is |
+|---|---|
+| **SSH public key for root** | Optional. A public key to log in as `root` over SSH. |
+| **Root password** | Optional. The password of `root` inside the machine. |
+| **Network** (below) | **NAT**, **Bridge** or **None**. |
+
+The public key and the `root` password are handed to the guest by cloud-init, together with its name and its address.
+
+Press **Create virtual machine**. The button says **Creating** while the image is cloned; in the lab it took a few seconds. When it finishes, the machine appears first in the list, already running, with its panel open and the notice "created" at the bottom right. If you chose no node, the cluster puts it on the one with most room.
+
+![A machine just created](../img/04-maquina-creada.jpg)
+
+If the machine cannot boot with what was chosen (for example, the image is missing on that node), the console refuses it and says why.
+
+### The detail of a machine
+
+Pressing a row opens a panel on the right.
+
+![Detail of a machine](../img/04-maquina-detalle.jpg)
+
+At the top, the name, the state, the button for the most usual action (**Shut down** if it is running) and the **Actions** menu. Below, two tabs:
+
+- **Details**: vCPUs, memory and CPU right now; address, MAC, node, where the disk lives, boot, kind of disk and of network card, network, dates of creation and of start, and identifier. At the end, **Disks**: the boot disk and the attached volumes, with **Add a disk**.
+- **Console**: the machine's serial console.
+
+![Serial console](../img/04-maquina-consola.jpg)
+
+**Console** shows what the machine writes to its serial port. To send it a line, type it below and press **Send** or Enter. Someone with the read-only role does not see consoles.
+
+### The Actions menu
+
+![Actions menu](../img/04-maquina-acciones.jpg)
+
+An action that cannot be done now stays in the list, greyed out, and says why (for example, "It is already on" or "Stop it first").
+
+**Power**
+
+| Action | What it does |
+|---|---|
+| **Start** | Starts it. If it was suspended, it is called **Start from where it was** and goes on from that moment. |
+| **Shut down** | Asks its system to shut down. |
+| **Restart** | Shuts it down and starts it again. |
+| **Force stop** | Stops it at once, like pulling the plug. Asks for confirmation. |
+| **Reset** | Stops it at once and starts it again. Asks for confirmation. |
+
+**Hold**
+
+| Action | What it does |
+|---|---|
+| **Pause** / **Continue** | Holds it in memory where it is, and lets it go on. |
+| **Suspend to disk** | Saves its state and frees its memory. |
+
+**Move and copy**
+
+| Action | What it does |
+|---|---|
+| **Move to another node** | Running, it keeps working while it is moved. Stopped, it arrives stopped and is started there. |
+| **Clone** | A new machine with a copy of its disk. The machine must be stopped. |
+| **Take a snapshot** | Not available yet. |
+
+**Changes**
+
+| Action | What it does |
+|---|---|
+| **Edit** | Name, processors, memory, network card and kind of disk. The machine must be stopped. |
+| **Change where it may be** | Which nodes it may be on and which machines it must be kept apart from. Only in a cluster. |
+| **Delete** | Deletes the machine and the disks created with it. Asks for confirmation. |
+
+With the machine stopped the menu changes: what needs it running is greyed out ("Only while it is running") and **Clone** and **Edit** become available.
+
+![Actions menu of a stopped machine](../img/04-maquina-acciones-apagada.jpg)
+
+### Moving a machine to another node
+
+**Actions**, **Move to another node**. Choose the destination node and press **Move**; **Leave it here** closes without moving.
+
+![Moving a machine](../img/04-maquina-mover.jpg)
+
+A running machine keeps working while its memory is copied to the other node and stops only for a moment at the end. Its address and its open connections go with it, and its disk stays on the shared store. If the other node cannot take it, it stays on its own. **How it is moved** unfolds the options of the move.
+
+In the lab, moving a freshly started 1 GiB machine took 2.4 seconds and kept it stopped for 18 milliseconds. This was measured in a nested lab, taken from the machine's own history; it is not a figure to expect elsewhere.
+
+### The disks and history of a machine
+
+At the end of **Details** are the disks and what has happened to the machine.
+
+![Disks and history of a machine](../img/04-maquina-discos-historia.jpg)
+
+- **Disks**: the boot disk (deleted with the machine) and the attached volumes. **Add a disk** attaches another and **Detach** detaches it; both need the machine stopped. A volume created on its own is kept when the machine is deleted.
+- **What happened to it**: the events of that machine, the same as in [Activity](#9-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
+
+### Editing a machine
+
+With the machine stopped, **Actions**, **Edit**.
+
+![Editing a machine](../img/04-maquina-editar.jpg)
+
+You can change the name, the vCPUs, the memory, the network card, the kind of disk, the network and the address. **Save** saves; the changes apply from the next start.
+
+### Where a machine may be
+
+**Actions**, **Change where it may be**.
+
+![Placement rules](../img/04-maquina-colocacion.jpg)
+
+- Nodes it may be on: tick the nodes it may be on. With none ticked, it may be on any.
+- **Group kept on different nodes**: machines with the same group name are kept on different nodes, for example two replicas of one service.
+
+Saving moves nothing: the rules count the next time the machine is placed or moved.
+
+### Cloning a machine
+
+With the machine stopped, **Actions**, **Clone**. Give the copy a name and press **Clone**.
+
+![Cloning a machine](../img/04-maquina-clonar.jpg)
+
+A whole copy of its disk is made, on the same node and the same store. The copy starts when it is ready, with an address of its own. A large disk takes a while.
+
+### Deleting a machine
+
+**Actions**, **Delete**.
+
+![Confirmation of deleting a machine](../img/04-maquina-borrar.jpg)
+
+It cannot be undone. The machine's disks are deleted with it, except volumes created on their own: those are detached and stay in Storage. The confirmation names them. **Keep it** closes without deleting.
+
+*Screenshot pending: the **Add a disk** form and a clone carried through to the end.*
+
+### Machines with caimanos
+
+A machine is named by its id or by its name. If two machines have the same name, use the id.
+
+```bash
+caimanos vm list
+caimanos vm show manual-vm-1
+caimanos image list                      # the images a machine can be made from
+
+# Create: 1 processor, 1 GiB, UEFI boot from the image, disk on the store called shared
+caimanos vm create manual-vm-1 --cpus 1 --memory 1G \
+    --image debian-12.img --firmware --storage shared --ssh-key ~/.ssh/id_ed25519.pub
+
+# Power
+caimanos vm start manual-vm-1
+caimanos vm stop manual-vm-1             # asks the system to shut down
+caimanos vm reboot manual-vm-1
+caimanos vm reset manual-vm-1            # like the reset button
+caimanos vm pause manual-vm-1
+caimanos vm continue manual-vm-1
+caimanos vm suspend manual-vm-1          # saves to disk; start goes on from there
+caimanos vm kill manual-vm-1             # like pulling the plug
+
+# Move to another node without stopping it
+caimanos vm move manual-vm-1 --to nodo-2
+
+# Disks, history and what it writes to its console
+caimanos vm disk list manual-vm-1
+caimanos vm disk add manual-vm-1 --size 10G
+caimanos vm history manual-vm-1
+caimanos vm log manual-vm-1 -n 50
+
+# Edit (stopped): processors, memory, name
+caimanos vm set manual-vm-1 --cpus 2 --memory 2G
+caimanos vm set manual-vm-1 --name manual-vm-2
+
+# Where it may be (also works while it runs)
+caimanos vm set manual-vm-1 --nodes nodo-1,nodo-2
+caimanos vm set manual-vm-1 --apart web
+
+# Clone (stopped) and delete
+caimanos vm clone manual-vm-1 --name manual-vm-copia
+caimanos vm delete manual-vm-1
+```
+
+The machine's interactive console exists only in Havana. `vm log` shows what the machine has written to its console, without being able to type into it.
+
+---
+
+## 5. Nodes
+
+![Nodes](../img/05-nodos.jpg)
+
+The top says how many members the cluster has and which one leads it (**led by**), the cluster address and which node holds it now, and how the members talk to each other.
+
+The table gives, for each node: name and address, state, its relation to the shared store (**Writing** when it is using it normally), role (**Leader** or **Member**), CPU, memory, the machines it runs, how long it has been up and the **Empty** button.
+
+### The detail of a node
+
+Press the name of a node.
+
+![Detail of a node](../img/05-nodo-detalle.jpg)
+
+It shows its state, role, address, member identifier, processor and memory use, how much memory and how many processors have been given to its machines and how much may be given (those limits are set in [DRS](#8-drs-spreading-machines-across-nodes)), whether it accepts new machines, and the list of its machines with where each one's disk lives.
+
+Machines whose disk is on the node itself stay on it when it is emptied, and are not started on another node if this one is lost.
+
+### Emptying a node for maintenance
+
+Press **Empty** in the node's row.
+
+![Confirmation of emptying a node](../img/05-nodo-vaciar.jpg)
+
+On confirming with **Empty it**, the node's machines that live on a shared store move to the other nodes, one after another and without stopping. Those with their disk on that node stay where they are. Nothing new is put on the node until you put it back in service. **Leave it** closes without doing anything.
+
+With the node empty, the actions appear to put it back in service, restart it (**Restart**) or switch it off (**Switch off**). A node that is off cannot be switched on from Havana: it has to be switched on at the machine itself. A member that does not answer and is lost for good is taken out of the cluster with **Remove**; to come back it would have to join again as a new node.
+
+*Screenshot pending: an emptied node and its actions.*
+
+### When a node goes silent
+
+![Lower part of Nodes](../img/05-nodos-abajo.jpg)
+
+**When a node goes silent** sets how long the cluster waits before giving a silent node's machines to another. It applies to every node. There are three profiles:
+
+| Profile | A node without the store kills its machines after | A hung node is restarted after | A silent node's machines are taken after |
+|---|---|---|---|
+| **Patient** | 40 s | 60 s | 90 s |
+| **Normal** | 20 s | 30 s | 45 s |
+| **Fast** | 15 s | 20 s | 30 s |
+
+**Patient** rides out a long stall of the shared store, at the price of machines coming back more slowly. **Fast** brings them back sooner, but needs a store that answers without stalls and an NFS server that gives up a dead node's locks in 20 seconds or less.
+
+### Adding a node
+
+A node with Caimanos installed joins with a token from this cluster. **Get a token** shows the token and the command to run on the new node, putting in place of `THAT-NODE` the address the other nodes reach it at.
+
+### Cluster address
+
+It is an address that one of the nodes always holds. Opening the console there avoids depending on one particular node. **Change** opens the form: **Set** saves the address typed, **Take it away** removes it and **Cancel** leaves it as it was. It must be an address of the nodes' network that no machine uses. The leader takes it within seconds.
+
+![Changing the cluster address](../img/05-nodos-direccion.jpg)
+
+### Administrator password
+
+**Administrator password** changes the password of `admin`. There is one for the whole cluster. Changing it ends the administrator's other open sessions; yours goes on. Users have their own passwords in [Users and roles](#12-users-and-roles-who-signs-in-and-what-they-may-do).
+
+**Change it** opens the form: the new password, 12 characters or more, is typed twice and saved with **Change the password**.
+
+![Changing the administrator password](../img/05-nodos-clave-admin.jpg)
+
+*No screenshot on purpose: the token for adding a node is a secret of the cluster and is not shown in the manual.*
+
+### Nodes with caimanos
+
+Commands that change nodes or the cluster need an administrator session.
+
+```bash
+caimanos node list
+caimanos node show nodo-2
+caimanos cluster status                  # who leads, who answers, whether there is a majority
+
+# Empty for maintenance and put back in service
+caimanos node drain nodo-2
+caimanos node drain nodo-2 --status      # how it stands, changing nothing
+caimanos node drain nodo-2 --stop
+caimanos node resume nodo-2
+
+# Only once the node is emptied
+caimanos node restart nodo-2
+caimanos node shutdown nodo-2
+
+# Take a lost member out of the cluster, for good
+caimanos node remove nodo-2
+
+# Waiting times: patient, normal or fast
+caimanos cluster timing show
+caimanos cluster timing set normal
+
+# Add a node: a token good once, for an hour
+caimanos cluster token
+
+# Cluster address
+caimanos cluster address show
+caimanos cluster address set 10.100.0.250
+caimanos cluster address clear
+
+# Administrator password (with the admin session)
+caimanos auth passwd
+```
+
+---
+
+## 6. Networks
+
+![Networks](../img/06-redes.jpg)
+
+There are two kinds of network:
+
+- **The internal network** (`default`). It is the same on every node. Each machine reaches the outside through the node it is on, behind NAT. Between nodes it travels through a VXLAN tunnel, unencrypted.
+- **The site's networks.** A machine on one of them is on your own network, with an address that is the same whichever node runs it. The table gives the name, the VLAN, the range, the gateway, how many machines are on it and which nodes carry it.
+
+### Adding a network
+
+Fill in **Add a network** and press **Add the network**:
+
+| Field | What it is |
+|---|---|
+| **Name** | The network's name. |
+| **VLAN** | Optional. VLAN number. |
+| **Range** | Range for fixed addresses, for example `10.0.20.0/24`. |
+| **Gateway** | Optional. The gateway. |
+
+The new network appears in the table and every node carries it:
+
+![A network just added](../img/06-red-creada.jpg)
+
+**Remove** removes a network. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
+
+### Networks with caimanos
+
+```bash
+caimanos network list
+caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
+caimanos network delete manual-red       # refused while machines are on it
+```
+
+---
+
+## 7. Storage: volumes, stores and SAN
+
+Storage has three tabs: **Volumes**, **Stores** and **SAN**.
+
+### Volumes: data disks
+
+![Storage, Volumes tab](../img/07-almacenamiento-volumenes.jpg)
+
+The cards at the top give the space left in each place: each store and each node's disk. Space is counted by what is promised to machines and volumes, not by what they have written so far. What percentage of each place may be promised is set in [DRS](#8-drs-spreading-machines-across-nodes).
+
+The table gives, for each volume: name and identifier, where it lives, size, node, which machine it is attached to and what happens to it when that machine is deleted. On the right, **Attach**, **Detach** or **Delete** as the case may be. A volume is attached or detached only with the machine stopped; when it cannot be done, the console says so beside the button.
+
+#### Creating a volume
+
+Press **New volume**.
+
+![The New volume form](../img/07-volumen-nuevo.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The volume's name. Names may repeat; what tells volumes apart is the identifier. |
+| **Kept on** | **A store**: a file on a store every node mounts; the machine that has it can still move and start on another node. **A node's disk**: on the disk of one node. **Block device**: a whole block device. |
+| **Store** | Which store, with the free space of each. |
+| **Size, GiB** | Size. |
+
+On a store that is on a LUN, a new volume is erased whole (filled with zeros) when it is created, unless you untick the box that offers it. It takes time in proportion to the size.
+
+![A new volume on a store that is on a LUN](../img/07-volumen-nuevo-lun.jpg)
+
+Press **Make the volume**. The volume appears in the table, unattached (**Attached to: none**) and with **Kept** in the last column: it is kept when the machine that has it is deleted.
+
+![A volume just created](../img/07-volumen-creado.jpg)
+
+#### Attaching a volume to a machine
+
+Press **Attach** in its row, choose the machine and press **Attach**.
+
+![Attaching a volume](../img/07-volumen-conectar.jpg)
+
+It can only be done with a stopped machine. Its system sees the volume at the next start, at the path the dialog gives (`/dev/disk/by-id/virtio-` followed by the volume's identifier).
+
+**Detach** detaches it, also with the machine stopped.
+
+#### Deleting a volume
+
+An unattached volume has the **Delete** button.
+
+![Confirmation of deleting a volume](../img/07-volumen-borrar.jpg)
+
+The volume is deleted with everything in it. It cannot be undone.
+
+### Stores
+
+A store is a place where disks live and that every node reaches. It is added once and each node mounts or activates it by itself.
+
+![Storage, Stores tab](../img/07-almacenes.jpg)
+
+The table gives the name, the kind (NFS or LUN), the source, on how many nodes it is ready, the size and the free space. A store mounted by the administrator outside Caimanos appears as **Mounted by the administrator** and is not removed from here.
+
+#### Adding an NFS store
+
+Press **Add a store** and leave **NFS**.
+
+![The Add a store form, NFS](../img/07-almacen-nuevo-nfs.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The store's name. |
+| **Server** | Address or name of the NFS server. |
+| **Export** | The directory the server exports. |
+| **Mount options** | Only options that say how to talk to the server (`vers`, `proto`, `timeo`, `rsize`, `wsize`, `nconnect`). Never `soft`. `nosuid` and `nodev` are always added. |
+
+The node you are on mounts it first, and the store is added only if that works.
+
+#### Adding a store on a LUN
+
+In **Add a store**, choose **A LUN, by iSCSI or Fibre Channel**. Caimanos makes a volume group on the LUN and each disk is a logical volume, active only where its machine runs. The LUN must be seen from every node: if no node sees a LUN, add the iSCSI target first in the **SAN** tab.
+
+![The Add a store form, LUN](../img/07-almacen-nuevo-lun.jpg)
+
+Give it a name and choose the LUN from the list; each one says its size, where it comes from, how many nodes see it and whether anything uses it. A LUN that already has a partition table, a file system or a volume group is refused, unless you tick **Erase what the LUN holds, if it holds something**. An empty one needs nothing.
+
+Press **Add the store**. For a few seconds the nodes activate it one by one; pressing the number under **Ready on** shows it node by node. When it is done, the store looks like this:
+
+![A store on a LUN ready on the three nodes](../img/07-almacen-lun-listo.jpg)
+
+The "Reserved" line says the LUN is reserved: only nodes that have their key on it can write to it. In the lab the three nodes were ready about half a minute later.
+
+#### Removing a store
+
+**Remove** in its row. Only an empty store is removed, with no machines and no volumes.
+
+![Confirmation of removing a store](../img/07-almacen-quitar.jpg)
+
+For a store on a LUN, the volume group is taken off, the nodes' keys and the reservation are cleared, and the LUN is free again.
+
+### SAN: what the nodes see by iSCSI and Fibre Channel
+
+![Storage, SAN tab](../img/07-san-vacia.jpg)
+
+- **iSCSI targets**: the targets entered. A target is entered once; each node logs in to it through all its portals and does so again after a restart. Fibre Channel needs nothing entered: the LUNs the array presents appear below.
+- **Nodes on the SAN**: for each node, its iSCSI initiator (the name to authorize on the array), its Fibre Channel ports, the state of multipath and how many LUNs it sees.
+- **LUNs**: the LUNs the nodes see. A node's own disks do not appear here.
+
+**Look again** looks again now. What the other nodes see is what each last said, up to half a minute old.
+
+#### Adding an iSCSI target
+
+Press **Add an iSCSI target**.
+
+![The Add an iSCSI target form](../img/07-san-destino-nuevo.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The name you will see it under here. |
+| **Portals** | IPv4 addresses, with the port if it is not 3260, separated by commas. With more than one, each is a path and multipath joins them. |
+| **Target name** | Optional. If left empty, the first portal is asked, and it must offer one target only. |
+| **CHAP user** and **CHAP secret** | Optional. The cluster keeps the secret so that its nodes can log in, and it is not shown again. |
+
+The node you are on logs in first, and the target is added only if it reaches at least one portal.
+
+With the target added, the tab looks like this:
+
+![SAN with a target and its LUNs](../img/07-san-destino.jpg)
+
+- Under **iSCSI targets**, the target with its name, its portals, whether it uses CHAP and each node's sessions ("2 of 2" means the node has logged in through both portals).
+- Under **Nodes on the SAN**, how many LUNs each node sees.
+- Under **LUNs**, each LUN with its WWID, size, source, how many nodes see it, by how many paths each sees it and whether it is free (**Free**) or used by a store.
+
+#### Removing a target
+
+**Remove** in its row.
+
+![Confirmation of removing a target](../img/07-san-destino-quitar.jpg)
+
+Every node logs out and its LUNs are seen no longer. It is refused while one of its LUNs is in use, by a store or by anything else.
+
+Fibre Channel could not be tried in the lab: there is no array.
+
+### Storage with caimanos
+
+Attaching and detaching a volume needs the machine stopped, as in Havana.
+
+```bash
+# Volumes
+caimanos volume list
+caimanos volume space                    # how much there is, how much is promised and how much is left
+caimanos volume create manual-datos-1 --backend shared --size 1G
+caimanos volume create manual-datos-2 --backend shared --size 1G --store cabina
+caimanos volume attach manual-datos-1 --to manual-vm-1
+caimanos volume detach manual-datos-1
+caimanos volume delete manual-datos-1
+
+# Stores
+caimanos store list
+caimanos store show shared
+caimanos store add nfs --name nfs-2 --server 10.100.0.1 --export /srv/store
+caimanos store add lun --name cabina --wwid THE-WWID-SHOWN-BY-san-luns
+caimanos store remove nfs-2              # only if it holds no machine and no volume
+
+# SAN
+caimanos san nodes                       # each node's iSCSI name and FC ports
+caimanos san target list
+caimanos san target add --name destino --portal 10.100.0.1:3260
+caimanos san luns
+caimanos san rescan
+caimanos san target remove destino
+```
+
+A new volume on a store that is on a LUN is zeroed whole, which takes as long as writing its size; `--no-erase` avoids it. A target's CHAP secret never goes on the command line: it is given with `--chap-secret-file`.
+
+---
+
+## 8. DRS: spreading machines across nodes
+
+DRS looks at how much has been given to the machines of each node and advises, or makes, the moves that even the nodes out.
+
+![DRS](../img/08-drs.jpg)
+
+The top gives the distance between the fullest node and the emptiest, and from what distance moves are advised at the chosen level. The table gives, for each node, what share has been given to its machines, how many it runs, the memory and the processors.
+
+A node counts as full by what was given to its running machines, not by what they use this minute.
+
+If moves are advised, they appear in a list with a button to apply one or all. If not, it says **No move is advised**.
+
+### Who makes the moves
+
+| Mode | What it does |
+|---|---|
+| **Off** | Advises nothing and moves nothing. New machines are still placed where there is most room. |
+| **Advise** | Says which moves would even the nodes out. Nothing moves until you order it. |
+| **Automatic** | The cluster makes the moves itself, one machine at a time and without stopping it. |
+
+### How hard
+
+| Level | When it acts |
+|---|---|
+| **Low** | Only what is far out of balance: nodes more than 40 % apart. In automatic, after 15 minutes like that and at most 2 moves an hour. |
+| **Medium** | Nodes more than 20 % apart. In automatic, after 5 minutes and at most 6 moves an hour. |
+| **High** | Keeps the nodes close: more than 10 %. In automatic, after one minute and up to 20 moves an hour. |
+
+### How much of a node is promised
+
+![DRS limits](../img/08-drs-limites.jpg)
+
+| Field | What it is |
+|---|---|
+| **Memory that may be given, % of a node's** | At 100, never more memory than there is. Above that, memory the node does not have is promised. Between 50 and 400. |
+| **Processors of machines for each of a node** | How many processors of machines share one of the node. Between 1 and 32. |
+| **Disk that may be promised, % of what there is** | Of a node's disk and of the stores, for machines and volumes. At 100, never more than there is. Between 50 and 1000. |
+
+**Save** saves the limits. They count for machines created, started or moved from then on. Nothing already running is stopped or moved.
+
+### DRS with caimanos
+
+```bash
+caimanos drs status                      # how full each node is and which moves would help
+caimanos drs set --mode recommend        # off, recommend or auto
+caimanos drs set --level medium          # low, medium or high
+caimanos drs set --memory-pct 100 --vcpus-per-core 4 --disk-pct 100
+caimanos drs apply                       # makes the first move advised
+caimanos drs apply --all                 # goes on until the nodes are close enough
+```
+
+---
+
+## 9. Activity: what has happened
+
+![Activity](../img/09-actividad.jpg)
+
+It lists the last 500 events of the cluster, grouped by day. Each has the time, a label, the text, who asked for it (**Asked by**) and which node told it (**Said by**).
+
+Labels:
+
+- **Done**: something that was done.
+- **Handled**: a problem the cluster solved by itself.
+- **Needs you**: something that needs a person's attention.
+
+The filters at the top right show everything (**Everything**), only problems (**Problems**) or only what needs you (**Needs you**).
+
+![Activity filtered by Needs you](../img/09-actividad-necesita.jpg)
+
+It also records who signs in, who adds or removes users, sources and tokens, and what each one did.
+
+### Activity with caimanos
+
+```bash
+caimanos events                          # the last 50 events
+caimanos events -n 200
+caimanos events --vm mig-1               # only those of one machine
+caimanos events -f                       # keeps showing new ones; Ctrl-C to stop
+```
+
+---
+
+## 10. Topology: the cluster as a drawing
+
+![Topology](../img/10-topologia.jpg)
+
+A tree with the cluster at the top, its nodes in a row and, under each node, the running machines it has. Each node shows its CPU use, cores, memory and number of machines. Each machine, its CPU use and its memory. It is a screen to look at: it has no actions.
+
+### Topology with caimanos
+
+There is no drawing on the command line. `caimanos node list` and `caimanos vm list` give which nodes there are and which one each machine is on.
+
+---
+
+## 11. Import: bringing a machine in
+
+Import makes a machine from a disk image. An operator or an administrator uses it; someone with read-only access does not see this section.
+
+![Import, step 1: source](../img/11-importar-origen.jpg)
+
+### Importing a disk image
+
+1. Copy the image (qcow2 or raw) to the directory `/var/lib/caiman/imports` of the node the console is connected to.
+2. In **Source**, choose **Disk image on the node** and press **Continue**.
+3. In **Image**, choose the file. **Refresh** reads the directory again.
+
+   ![Import, step 2: image](../img/11-importar-imagen.jpg)
+
+4. Press **Import**. The console shows the real progress of the conversion and, at the end, the machine created. **View virtual machines** goes to the list.
+
+VMDK images are not read: convert them to qcow2 or raw first.
+
+### The other sources
+
+Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt / OLVM and Nutanix AHV appear in the list. Today they only list the machines of the source; they do not bring them in. To bring one in, export its disk, copy it to the node and import it as an image.
+
+*Screenshot pending: an import under way and finished.*
+
+### Import with caimanos
+
+`caimanos` has no command to import: importing a disk image is done from Havana.
+
+---
+
+## 12. Users and roles: who signs in and what they may do
+
+![Users and roles](../img/12-usuarios.jpg)
+
+At the top is your account: name, role, what that role allows and until when your session lasts. **Change my password** changes your password.
+
+Below, three tabs: **Users**, **Sign-in sources** and **Tokens**.
+
+### The three roles
+
+| Role | What it may do |
+|---|---|
+| **Read-only** | Looks at machines, nodes, stores, networks and events. Changes nothing and does not see consoles. |
+| **Operator** | Runs the machines: makes, starts, stops, moves, changes and deletes them, with their disks and volumes; uses their consoles and imports. |
+| **Administrator** | Everything: besides running machines, the nodes, the stores and the SAN, the networks, DRS, the cluster and its users. |
+
+Users belong to the cluster: one added on any node signs in on every node.
+
+### Users
+
+The table gives, for each user, the name, the role, what they sign in through (**Kept here** if their password is kept in the cluster, or the name of the source), the state, the last sign-in and when they were added. From each row you change their role or password, disable them, enable them again or remove them.
+
+`admin`, the administrator the cluster was set up with, cannot be removed, disabled or given another role.
+
+#### Adding a user
+
+Press **Add a user**.
+
+![The Add a user form](../img/12-usuario-nuevo.jpg)
+
+Type the name, choose the role and set a password of 12 characters or more, twice. Tell that person the password yourself; they can change it once signed in, on this same page.
+
+With users created, the list looks like this:
+
+![List of users](../img/12-usuarios-lista.jpg)
+
+Each row has four buttons:
+
+- **Role** changes their role. Changing it ends everything that person has open, on every node; they sign in again with the same password.
+- **New password** gives them a new password.
+- **Disable** keeps them from signing in without removing them; **Enable** undoes it.
+- **Remove** removes them.
+
+![Changing a user's role](../img/12-usuario-papel.jpg)
+
+**New password** is for someone who has forgotten theirs. Setting it ends whatever that person has open, and the old password stops working.
+
+![Giving a user a new password](../img/12-usuario-clave.jpg)
+
+**Disable** asks for confirmation. The person cannot sign in until enabled again, and whatever they have open ends on every node. Their password and role are kept.
+
+![Disabling a user](../img/12-usuario-desactivar.jpg)
+
+**Remove** also asks for confirmation. The person can no longer sign in and whatever they have open ends. What they made stays as it is.
+
+![Removing a user](../img/12-usuario-quitar.jpg)
+
+### Sign-in sources: other places where the password is checked
+
+A source says who someone is and which groups they are in. Here, each group is given a role. The users kept in the cluster, and `admin`, never depend on a source.
+
+![Sign-in sources](../img/12-origenes-vacio.jpg)
+
+Someone who signs in through a source gets a user here the first time, with the role of their groups.
+
+A directory or a domain is asked again every five minutes about whoever signed in through it: someone who is no longer there, or was left without a role, has what they had open ended. A source that does not answer ends nobody's session, but nobody new signs in through it meanwhile. To change the servers or the certificate of a source, remove it and add it again, or use the command line.
+
+Press **Add a source** and choose the kind.
+
+#### LDAP directory
+
+![Adding an LDAP directory](../img/12-origen-nuevo-ldap.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name here** | The source's name in Caimanos. |
+| **Servers** | One per line, tried in order. For example `ldaps://directory.example.org`. |
+| **Where people are** | The branch of the directory where people are. |
+| **Account that looks people up** and **Its password** | Optional. The account people are looked up with. |
+| **Attribute with the name** | The attribute holding the sign-in name, `uid` by default. |
+| **Groups are found** | **On the person** (an attribute of the person, `memberOf` by default) or **By searching**. |
+| **Certificate of the authority that signs the servers', in PEM** | If left empty, the authorities the node trusts are used. |
+
+#### Active Directory domain
+
+![Adding an Active Directory domain](../img/12-origen-nuevo-ad.jpg)
+
+People sign in with their logon name, alone or as `name@example.org` or `EXAMPLE\name`. A group counts for whoever is in it directly or through another group.
+
+It asks for the domain, the domain controllers (one per line), the account that looks people up and its password and, optionally, which branch to look under, the domain's short name and the authority's certificate. The servers' certificate is always checked. The cluster keeps the account's password and it is not shown again.
+
+Tested in the lab against a Samba domain. Not tested against a Microsoft Active Directory.
+
+#### Accounts of the nodes
+
+![Adding the accounts of the nodes](../img/12-origen-nuevo-pam.jpg)
+
+Each node checks its own accounts, through PAM. A person signs in on the nodes where they have an account; `root` never signs in this way. The role comes from the account's groups on that node, to begin with `caiman-admins`, `caiman-operators` and `caiman-viewers`.
+
+*Screenshot pending: a source added, the test of an account (**Test**) and the roles by group.*
+
+### Tokens: how programs come in
+
+A token lets a program in without anybody's password: a script, a backup, a monitor. It has a name, a role and an end, and it never manages who signs in.
+
+![Tokens](../img/12-tokens-vacio.jpg)
+
+#### Creating a token
+
+Press **Add a token**.
+
+![The Add a token form](../img/12-token-nuevo.jpg)
+
+Give it a name (it is what the events in Activity will call it), choose the role and how long it lasts: 30 days, 90 days, a year, no end or another date. Press **Make the token**.
+
+The token is shown once only, right afterwards. Copy it and keep it then: the cluster keeps only what it needs to recognize it.
+
+Bear in mind that:
+
+- a token disabled or removed is refused on every node within two seconds;
+- an expired one stays in the list until it is removed, and cannot be extended: make another;
+- "Last used" is noted every ten minutes at most;
+- whatever its role, a token never reads or changes users, tokens, sources or passwords, and never reads what a node needs to join.
+
+![A token just created](../img/12-token-creado.jpg)
+
+(In the screenshot the token's value is masked.) The window also says until when it lasts and how it is used: a program sends it in the `Authorization: Bearer` header, and the command line reads it from the `CAIMANOS_TOKEN` variable. **Copy** copies it; **I have kept it** closes the window.
+
+#### The list of tokens
+
+![List of tokens](../img/12-tokens-lista.jpg)
+
+For each token: name and the beginning of its value (to recognize it), role, state, until when it lasts, last use, and when and by whom it was made. **Disable** disables it without removing it and **Remove** removes it.
+
+![Confirmation of removing a token](../img/12-token-quitar.jpg)
+
+Once removed, the program that has it is refused on every node from that moment and the token cannot be brought back. What the program did stays as it is.
+
+### Users, sources and tokens with caimanos
+
+Passwords are not typed in the command: `caimanos` asks for them, or reads them from standard input with `--password-stdin`. The roles are called `admin`, `operator` and `viewer` (Read-only).
+
+```bash
+# Users
+caimanos user list
+caimanos user add manual-lector --role viewer
+caimanos user role manual-lector operator
+caimanos user passwd manual-lector
+caimanos user disable manual-lector
+caimanos user enable manual-lector
+caimanos user remove manual-lector
+caimanos auth passwd                     # your own password
+
+# Sign-in sources
+caimanos auth source list
+caimanos auth source add-ldap directorio --server ldaps://ldap.example.org \
+    --base ou=people,dc=example,dc=org
+caimanos auth source map directorio operadores operator
+caimanos auth source test directorio ana # the role they would have, asking for no password
+caimanos auth source disable directorio
+caimanos auth source remove directorio
+
+# Tokens for programs
+caimanos auth token list
+caimanos auth token add copias --role viewer --expires 30d
+caimanos auth token disable copias
+caimanos auth token remove copias
+```
+
+`auth source add-ad` adds an Active Directory domain and `auth source add-pam` the accounts of the nodes themselves. The token is printed once only, when it is made, as in Havana. The program uses it in the `CAIMANOS_TOKEN` variable or in the `Authorization: Bearer` header.
+
+---
+
+## 13. Several clusters in one console
+
+The same console can show more than one cluster. In **Clusters**, in the sidebar, press **Connect a cluster**.
+
+![The Connect a cluster form](../img/13-conectar-cluster.jpg)
+
+Type the address of the other cluster (preferably its cluster address, if it has one: the console then follows whichever node leads it), a name to show it under, and the user name and password of an account of that cluster. The password is sent to that cluster and is kept nowhere; what is kept, in this browser, is the session it returns.
+
+Press the name of a cluster to switch to it. The **×** in its row makes this browser forget it; the cluster does not change.
+
+With more than one cluster connected you can choose to see them all at once (**All clusters**). In that mode, Overview, Virtual machines, Nodes and Activity show those of all of them together; what is configured cluster by cluster asks first which one.
+
+*Screenshot pending: the all-clusters views. The lab has a single cluster and this part has not been seen against two real ones.*
+
+### Several clusters with caimanos
+
+On the command line each cluster is a saved profile, with its API and its session.
+
+```bash
+caimanos config set http://10.100.0.250:8765 --name produccion
+caimanos config list
+caimanos config use produccion
+caimanos --profile produccion vm list    # a single command against another profile
+```
+
+---
+
+## 14. What does not exist yet
+
+The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each page says what is planned, what there is today in its place and where it stands on the roadmap.
+
+![The Planned page for Snapshots](../img/14-planeado-snapshots.jpg)
+
+| Page | What it will be | Today |
+|---|---|---|
+| **Snapshots** | Keeping a copy of a disk at a moment and going back to it. | Not available. |
+| **Networking** | A policy of what each machine can reach. | The site's networks are in Networks. There are no rules between machines. |
+| **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
+| **Alerts** | Rules that warn when a node or a machine needs attention. | Not available. Overview shows the present, without history. |
+| **Backup** | Scheduled copies of the machines, and restoring them. | Not available. |
+| **Logs and audit** | One place to read what happened and who did it. | Each machine's serial console, in Virtual machines. The services' logs are on the node. |
+
+---
+
+## 15. What each role sees
+
+The console shows each person only what their role lets them do.
+
+Your role is always shown at the top right, beside your name, and in **Your access** inside Overview.
+
+### Administrator
+
+Sees and does everything described in this manual.
+
+### Operator
+
+Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons.
+
+![Nodes as seen by an operator](../img/15-operador-nodos.jpg)
+
+### Read-only
+
+Looks. The sidebar does not show **Import** and Overview does not offer **New VM**.
+
+![Overview as seen by a read-only user](../img/15-lector-overview.jpg)
+
+In the detail of a machine there is no power button and no **Actions** menu, nor the **Console** tab; in their place it says that access is read-only.
+
+![Detail of a machine as seen with read-only access](../img/15-lector-maquina.jpg)
+
+In Storage a read-only user sees the volumes, the stores and the SAN with no button that creates, removes or changes anything.
+
+![Storage as seen with read-only access](../img/15-lector-storage.jpg)
+
+In **Users and roles** they see only their own account, with **Change my password**, and the explanation of the roles. They do not see the other users, the sources or the tokens.
+
+![Users and roles as seen with read-only access](../img/15-lector-cuenta.jpg)
+
+---
+
+## 16. The command line: caimanos
+
+`caimanos` does from a terminal what Havana does, and also serves for scripts. It is a client of the API: it works the same on a node as on your own computer. This manual puts at the end of each chapter the commands that match that screen; here is what is common to all of them. The full reference is in [docs/operations/cli.md](../../operations/cli.md).
+
+### Logging in
+
+```bash
+caimanos auth login -u ana      # asks for the password and keeps the session, which lasts a day
+caimanos auth whoami
+caimanos auth logout
+```
+
+Without `-u` it logs in as `admin`. On a node itself, the system's `root` account does not need to log in: `caimanos` uses the node's local door and acts as administrator.
+
+### Which cluster
+
+With nothing said, `caimanos` talks to the node it runs on. From another computer, give it the address with `--api`, or save it in a profile (see [chapter 13](#13-several-clusters-in-one-console)).
+
+```bash
+caimanos --api http://10.100.0.250:8765 vm list
+```
+
+### Options that work with any command
+
+| Option | What for |
+| --- | --- |
+| `--api URL` | The API to talk to. Also in `CAIMANOS_API`. |
+| `--token TOKEN` | A token instead of the saved session. Better in `CAIMANOS_TOKEN`, which is not left in view. |
+| `--profile NAME` | The saved profile to use. |
+| `-o table`, `json`, `yaml`, `value` | How the answer is shown. `table` is for reading; the others, for programs. |
+| `-c COLUMN` | Only those columns. |
+| `-y` | Does not ask before deleting or changing. Needed in a script. |
+| `-q` | Says nothing that is not the answer. |
+
+Each command explains its options with `--help`, for example `caimanos vm create --help`.
+
+### What is in one place and not in the other
+
+| Only in Havana | Only in caimanos |
+| --- | --- |
+| A machine's interactive console | `vm log`: what the machine has written to its console |
+| Importing a disk image | `cluster init` and `cluster join`: founding a cluster and joining a node |
+| Topology | `image share`: copying a node's image to the shared store |
+| | `vm create --nested`: a machine that can run machines of its own |
+
+> The commands in this manual were checked against the help (`--help`) of `caimanos` 1.5.0 built from this same code. They have not been run one by one in the lab for this manual.
