@@ -7,6 +7,8 @@ Este manual enseña a usar Havana, la consola web de Caimanos, pantalla por pant
 - La consola está en inglés. El manual nombra cada botón y cada rótulo tal como se ve en pantalla, en **negrita**, y lo explica en español.
 - Las fechas se muestran con el idioma y el formato del navegador de quien mira.
 
+También en [inglés](../en/README.md).
+
 > **Borrador.** Los apartados marcados con *Pendiente de captura* describen lo que hace la consola según su código, pero todavía no se han recorrido en el laboratorio para este manual.
 
 ## Índice
