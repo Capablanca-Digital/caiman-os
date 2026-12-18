@@ -284,13 +284,15 @@ function Sure({ source, what, onDone, onClose }) {
       onDone(removing ? `Removed the source ${source.name}` : `The source ${source.name} is disabled`)
     } catch (err) { setError(err.message); setBusy(false) }
   }
-  const users = source.users === 1 ? 'the 1 user' : `the ${source.users} users`
+  const theirs = source.users === 0 ? 'Nobody has come in through it, so no user is removed.'
+    : source.users === 1 ? 'The 1 user that came in through it is removed: whatever they have open ends on every node. What they made stays as it is.'
+    : `The ${source.users} users that came in through it are removed: whatever they have open ends on every node. What they made stays as it is.`
   return (
     <Veil busy={busy} onClose={onClose}>
       <div className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="so-sure">
         <h2 id="so-sure">{removing ? `Remove the source ${source.name}?` : `Disable the source ${source.name}?`}</h2>
         <p>{removing
-          ? `Nobody signs in through it any more, and ${users} that came in through it ${source.users === 1 ? 'is' : 'are'} removed: whatever they have open ends on every node. What they made stays as it is.`
+          ? `Nobody signs in through it any more. ${theirs}`
           : 'Nobody new signs in through it until it is enabled again. Its roles and its users are kept.'}</p>
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">

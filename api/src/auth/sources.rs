@@ -1022,7 +1022,11 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
     events::note(
         Level::Warn,
         None,
-        format!("{} removed the source {name}. {} user(s) that came in through it are removed too, and their sessions are over.", me.sub, gone.len()),
+        match gone.len() {
+            0 => format!("{} removed the source {name}. Nobody had come in through it.", me.sub),
+            1 => format!("{} removed the source {name}. The 1 user that came in through it is removed too, and their sessions are over.", me.sub),
+            n => format!("{} removed the source {name}. The {n} users that came in through it are removed too, and their sessions are over.", me.sub),
+        },
     );
     Ok(Json(json!({ "removed": name, "users": gone })))
 }

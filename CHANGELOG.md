@@ -104,6 +104,10 @@ What follows is on `main` and in no ISO yet.
   `curl -s --unix-socket /run/caiman/api.sock -X POST http://localhost/auth/bootstrap`.
   An event says when someone comes in that way. `install/install.sh` is
   not changed: its token step asked for something no API gives any more.
+- The console of a machine opened with a token for a program looks the
+  token up as any other request does: one disabled a moment ago opens no
+  console on any node. Removing a sign-in source nobody came in through
+  says so, in Havana and in the events, and no longer "the 0 users".
 
 ### A new volume on a LUN is zeroed whole
 

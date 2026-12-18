@@ -1445,9 +1445,14 @@ async fn vm_console_ws(
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> axum::response::Response {
-    let is_admin = query
-        .get("token")
-        .and_then(|t| auth::session_of(t))
+    // A program's token is looked up in the record as it is now, as on
+    // any other request: one disabled a moment ago opens no console.
+    let asked_with = match query.get("token") {
+        Some(t) if auth::tokens::looks_like_one(t) => auth::tokens::asked_with(t).await,
+        Some(t) => auth::session_of(t),
+        None => None,
+    };
+    let is_admin = asked_with
         .is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/ws"));
     if !is_admin {
         return (StatusCode::UNAUTHORIZED, "console access needs the token of an administrator or an operator").into_response();
