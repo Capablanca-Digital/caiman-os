@@ -289,6 +289,11 @@ impl VmState {
     /// held for the length of the copy the way a monitor holds it, so it
     /// cannot be started halfway through; one that is running is refused.
     pub fn copy_disk_in(dir: &Path, source: &str) -> Result<String> {
+        Self::copy_disk_as(dir, source, "disk.img")
+    }
+
+    /// As [`copy_disk_in`], under the name `called`: a clone's other disks.
+    pub fn copy_disk_as(dir: &Path, source: &str, called: &str) -> Result<String> {
         use std::os::unix::io::AsRawFd;
         // Opened for writing: a shared store only gives an exclusive hold
         // on a file opened so.
@@ -298,7 +303,7 @@ impl VmState {
             anyhow::bail!("the disk to copy is in use: stop its machine first");
         }
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let disk_path = dir.join("disk.img");
+        let disk_path = dir.join(called);
         let status = std::process::Command::new("cp")
             .args(["--reflink=auto", "--sparse=always", source, disk_path.to_str().unwrap()])
             .status()

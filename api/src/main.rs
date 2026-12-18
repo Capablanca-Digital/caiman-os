@@ -214,7 +214,12 @@ async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     let placed_because = req.placed_because.clone();
     match spawn_vm(req, &hostname).await {
-        Ok(s)  => {
+        Ok(mut s)  => {
+            // The other disks a clone was given are volumes that go with
+            // it, as a disk added to a machine is.
+            if !s.disks.is_empty() && volumes::http::enter_disks_of(&volumes::book::Book::here().await, &mut s).await {
+                let _ = s.update();
+            }
             if let Some(why) = placed_because {
                 events::note(events::Level::Info, Some((&s.id, &s.name)), format!("Made on this node: {why}."));
             }
@@ -717,11 +722,17 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
 struct CloneRequest {
     /// The name of the new machine.
     name: String,
+    /// Make it from this snapshot of the machine, by id or name, instead
+    /// of from the machine as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<String>,
 }
 
-/// `POST /api/vms/:id/clone`: a new machine with a copy of this one's
-/// disk, on the same node and the same store. The original must be
-/// stopped. The copy starts, as any new machine does.
+/// `POST /api/vms/:id/clone`: a new machine with a copy of every disk
+/// of this one, on the same node and the same store. The original must
+/// be stopped, unless the copy is made from one of its snapshots
+/// (`snapshot`): then it is the snapshot's disks that are copied, and
+/// the original is not touched. The copy starts, as any new machine does.
 async fn clone_vm_h(Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(&id, "clone", serde_json::to_value(&req).ok()).await {
         return answer;
@@ -736,6 +747,24 @@ async fn vm_clone_for_peers(headers: axum::http::HeaderMap, Path(id): Path<Strin
     clone_here(&id, req).await
 }
 
+/// The id a clone has a disk as: the one it had, when that is one of
+/// disk-1, disk-2...; the first of those not taken for a volume made
+/// apart, whose id is its own and stays with it.
+fn clone_disk_ids(had: &[String]) -> Vec<String> {
+    let numbered = |id: &str| id.strip_prefix("disk-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let mut taken: Vec<String> = had.iter().filter(|id| numbered(id)).cloned().collect();
+    had.iter()
+        .map(|id| {
+            if numbered(id) {
+                return id.clone();
+            }
+            let free = (1..).map(|n| format!("disk-{n}")).find(|c| !taken.contains(c)).expect("a number not taken");
+            taken.push(free.clone());
+            free
+        })
+        .collect()
+}
+
 async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     if let Err(e) = on_this_node(id, None).await {
         return refused(e);
@@ -744,26 +773,72 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         Ok(s) => s,
         Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
     };
-    if s.is_alive() {
-        return refused(registry::Refusal::NotNow(format!("{} is running: stop it first, so that its disk is copied whole", s.name)).into());
-    }
-    if vm::runner::is_suspended(id) {
-        return refused(registry::Refusal::NotNow(format!("{} is suspended: part of what it had is in memory and not on its disk. Start it and shut it down first", s.name)).into());
-    }
-    let Some(disk) = s.disk_path.clone() else {
-        return refused(registry::Refusal::NotNow(format!("{} has no disk of its own to copy", s.name)).into());
+    let not_now = |why: String| refused(registry::Refusal::NotNow(why).into());
+    // What is copied: the machine's disks as they are, or a snapshot's.
+    let (first, others, cpus, mem_mib, from) = match req.snapshot.as_deref() {
+        None => {
+            if s.is_alive() {
+                return not_now(format!("{} is running: stop it first, so that its disks are copied whole. Or take a snapshot of it and clone from that: caimanos vm clone {} --name NAME --snapshot SNAPSHOT", s.name, s.name));
+            }
+            if vm::runner::is_suspended(id) {
+                return not_now(format!("{} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first", s.name));
+            }
+            let Some(disk) = s.disk_path.clone() else {
+                return not_now(format!("{} has no disk of its own to copy", s.name));
+            };
+            if let Some(d) = s.disks.iter().find(|d| d.device || lvm::of_path(&d.path).is_some()) {
+                return not_now(format!("the disk {} of {} is a device or is on a LUN, and a clone copies only disks that are files", d.id, s.name));
+            }
+            let ids = clone_disk_ids(&s.disks.iter().map(|d| d.id.clone()).collect::<Vec<_>>());
+            let others: Vec<_> = s.disks.iter().zip(ids).map(|(d, id)| (d.path.clone(), id, d.cache.clone())).collect();
+            (disk, others, s.cpus, s.mem_mib, None)
+        }
+        Some(asked) => {
+            let found = {
+                let (s, asked) = (s.clone(), asked.to_string());
+                tokio::task::spawn_blocking(move || snapshots::files_of(&s, &asked)).await
+            };
+            let (snapshot, boot, kept) = match found {
+                Ok(Ok(found)) => found,
+                Ok(Err(e)) => return refused(e),
+                Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("reading the snapshot: {e}")).into_response(),
+            };
+            let ids = clone_disk_ids(&kept.iter().map(|(d, _)| d.id.clone()).collect::<Vec<_>>());
+            // How the node's cache is used for a disk is the machine's
+            // say, not the snapshot's: as the disk of that name has it now.
+            let cache = |was: &str| s.disks.iter().find(|d| d.id == was).and_then(|d| d.cache.clone());
+            let others: Vec<_> = kept.iter().zip(ids).map(|((d, path), id)| (path.to_string_lossy().into_owned(), id, cache(&d.id))).collect();
+            (boot.to_string_lossy().into_owned(), others, snapshot.cpus, snapshot.mem_mib, Some(snapshot))
+        }
     };
-    if !s.disks.is_empty() {
-        return refused(registry::Refusal::NotNow(format!("{} has {} disks, and a clone copies only the first for now: it would be a different machine", s.name, s.disks.len() + 1)).into());
+    if !others.is_empty() && s.disk_path.as_deref().is_some_and(|d| lvm::of_path(d).is_some()) {
+        return not_now(format!("{} starts from a store on a LUN and has more than one disk: a clone of such a machine is not made yet", s.name));
     }
+    let mut clone_disks = Vec::new();
+    for (source, disk_id, cache) in others {
+        let bytes = {
+            let source = source.clone();
+            tokio::task::spawn_blocking(move || std::fs::metadata(source).map(|m| m.len())).await
+        };
+        match bytes {
+            Ok(Ok(bytes)) => clone_disks.push(vm::runner::CloneDisk { source, id: disk_id, bytes, cache }),
+            _ => return not_now(format!("the disk {source} cannot be read, so there is nothing to copy of it")),
+        }
+    }
+    // While it is copied from, a snapshot is not deleted.
+    let holding = from.is_some();
+    if holding && !snapshots_busy().lock().unwrap().insert(id.to_string()) {
+        return not_now(format!("something is being done with the snapshots of {} right now: wait for it to end", s.name));
+    }
+    let copied = 1 + clone_disks.len();
     let request = CreateVmRequest {
         node: None,
         // A clone goes where the machine it is made from is: the same
         // store, or this node.
-        storage: Some(stores::of_machine(Some(&disk)).unwrap_or_else(|| "local".into())),
+        storage: Some(stores::of_machine(s.disk_path.as_deref()).unwrap_or_else(|| "local".into())),
         name: req.name,
-        cpus: Some(s.cpus),
-        mem_mib: Some(s.mem_mib),
+        cpus: Some(cpus),
+        mem_mib: Some(mem_mib),
         kernel: Some(s.kernel.clone()),
         initrd: s.initrd.clone(),
         firmware: s.firmware.clone(),
@@ -781,12 +856,20 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         ip: None,
         nested_virt: Some(s.nested_virt),
         disk_gib: None,
-        clone_of: Some(disk),
+        clone_of: Some(first),
+        clone_disks,
         placed_because: None,
     };
     let answer = create_here(request).await;
+    if holding {
+        snapshots_busy().lock().unwrap().remove(id);
+    }
     if answer.status().is_success() {
-        events::note(events::Level::Info, Some((id, &s.name)), "Cloned: a new machine was made with a copy of its disk.");
+        let of = match &from {
+            Some(snapshot) => format!(" as its snapshot {} has them", snapshot.name),
+            None => String::new(),
+        };
+        events::note(events::Level::Info, Some((id, &s.name)), format!("Cloned: a new machine was made with a copy of its {copied} disk(s){of}."));
     }
     answer
 }
@@ -1885,5 +1968,18 @@ mod size_tests {
         assert_eq!(size_refused(Some(4), None), None);
         assert_eq!(size_refused(None, Some(2048)), None);
         assert_eq!(size_refused(Some(1), Some(128)), None);
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use super::clone_disk_ids;
+
+    #[test]
+    fn a_clone_keeps_the_numbers_of_its_disks_and_gives_one_to_a_volume_made_apart() {
+        let ids = |had: &[&str]| clone_disk_ids(&had.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(ids(&["disk-1", "disk-2"]), ["disk-1", "disk-2"]);
+        assert_eq!(ids(&["disk-2", "vol-0000abcd", "vol-0000beef"]), ["disk-2", "disk-1", "disk-3"]);
+        assert!(ids(&[]).is_empty());
     }
 }

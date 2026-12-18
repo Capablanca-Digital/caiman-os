@@ -383,7 +383,11 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
   const kept = volumes.filter(v => !v.withMachine)
   // Its snapshots, as their list found them: they go with the machine.
   // The entry of the menu opens the form of that list.
-  const [snaps, setSnaps] = useState(0)
+  const [snapList, setSnapList] = useState([])
+  const snaps = snapList.length
+  // What a clone is made of: '' for the machine as it is now, or the id
+  // of one of its snapshots.
+  const [cloneFrom, setCloneFrom] = useState('')
   const [takeAsked, setTakeAsked] = useState(0)
 
   useEffect(() => {
@@ -435,16 +439,20 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
     const more = type === 'move' ? { node: target || elsewhere[0]?.addr, ...(on ? howToMove(how) : {}) }
       : type === 'rules' ? { apart: rules.apart.trim(), nodes: rules.only }
       : type === 'resize' ? edited(vm, size)
-      : type === 'clone' ? { name: cloneName.trim() }
+      : type === 'clone' ? { name: cloneName.trim(), ...(cloneFrom ? { snapshot: cloneFrom } : {}) }
       : undefined
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
-  const ask = (what) => {
+  const ask = (what, from) => {
     if (what === 'resize') {
       setSize({ name: vm.name || '', cpus: vm.cpus || 1, memGib: (vm.mem || 1024) / 1024, netModel: vm.netModel || 'virtio', diskBus: vm.diskBus || 'virtio', network: vm.network || '', ip: addressOf(vm) })
       clusterFetch('/api/networks').then(d => setNets(d?.networks || []))
     }
-    if (what === 'clone') setCloneName(`${vm.name}-copy`)
+    if (what === 'clone') {
+      setCloneName(`${vm.name}-copy`)
+      // As it is now needs it stopped: of one that is not, its newest snapshot.
+      setCloneFrom(from || (isOn(vm) || isSuspended(vm) ? snapList[snapList.length - 1]?.id || '' : ''))
+    }
     if (what === 'move') setHow(HOW)
     if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
     setAsking(what)
@@ -475,7 +483,8 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
       { label: 'Move to another node', hint: on ? 'It keeps running while it moves' : 'It arrives stopped; start it there',
         off: members.length < 2 ? 'This node is in no cluster' : !shared ? 'Only for machines on the shared store' : paused ? 'Continue it first' : suspended ? whileSuspended : elsewhere.length === 0 && 'No other node is responding',
         run: () => ask('move') },
-      { label: 'Clone', hint: 'A new machine with a copy of its disk', off: on ? notOff : suspended && whileSuspended, run: () => ask('clone') },
+      { label: 'Clone', hint: on && snaps ? 'A new machine with a copy of the disks of one of its snapshots' : 'A new machine with a copy of its disks',
+        off: snaps ? false : on ? 'Stop it first, or take a snapshot and clone from that' : suspended && whileSuspended, run: () => ask('clone') },
       { label: 'Take a snapshot', hint: on ? 'It as it is now, kept to go back to; it stops for a moment' : 'It as it is now, kept to go back to',
         off: suspended && whileSuspended, run: () => { setTab('details'); setTakeAsked(n => n + 1) } },
     ]],
@@ -668,7 +677,17 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
           <label><span>Name of the copy of <b>{vm.name}</b></span>
             <input autoFocus required value={cloneName} onChange={e => setCloneName(e.target.value)} autoComplete="off" spellCheck={false} />
           </label>
-          <p className="vm-note">A whole copy of its disk, on the same node and store. The copy starts when it is ready, with an address of its own. A large disk takes a while.</p>
+          {snaps > 0 && (
+            <label><span>From</span>
+              <select value={cloneFrom} onChange={e => setCloneFrom(e.target.value)}>
+                <option value="" disabled={on || suspended}>{vm.name} as it is now{on ? ' (stop it first)' : suspended ? ' (it is suspended)' : ''}</option>
+                {snapList.map(s => <option key={s.id} value={s.id}>The snapshot {s.name}, {fmtDate(s.takenAt)}</option>)}
+              </select>
+            </label>
+          )}
+          <p className="vm-note">{cloneFrom
+            ? 'A copy of every disk the snapshot holds, on the same node and store, with the processors and memory of then. The memory a snapshot holds is not used: the copy starts afresh when it is ready, with an address of its own. This machine is not touched.'
+            : 'A copy of every disk of it, on the same node and store. The copy starts when it is ready, with an address of its own.'} Where the store cannot share blocks, large disks take a while.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy || !cloneName.trim()}>{busy ? 'Copying' : 'Clone'}</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
@@ -709,7 +728,7 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
             {facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           </dl>
           <VmDisks vm={vm} admin={admin} onVolumes={setVolumes} />
-          <VmSnapshots vm={vm} admin={admin} openTake={takeAsked} onCount={setSnaps} onChanged={onChanged} />
+          <VmSnapshots vm={vm} admin={admin} openTake={takeAsked} onList={setSnapList} onClone={(s) => ask('clone', s.id)} onChanged={onChanged} />
           <History vmId={vm.id} />
         </div>
       ) : (

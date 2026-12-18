@@ -251,10 +251,25 @@ pub struct CreateVmRequest {
     /// for a machine of its own; never read from a request.
     #[serde(skip)]
     pub clone_of:  Option<String>,
+    /// A clone: the disks beyond the first to copy beside it, in the
+    /// order the guest is given them. Set by this node, as `clone_of`.
+    #[serde(skip)]
+    pub clone_disks: Vec<CloneDisk>,
     /// Why this node: said by the node that chose it, when nobody named
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_because: Option<String>,
+}
+
+/// One disk beyond the first that a clone copies: the file to copy, and
+/// what the new machine has it as.
+#[derive(Debug, Clone)]
+pub struct CloneDisk {
+    pub source: String,
+    /// "disk-1", "disk-2"...: the serial the guest finds it by.
+    pub id: String,
+    pub bytes: u64,
+    pub cache: Option<String>,
 }
 
 // ── CNI integration ───────────────────────────────────────────────────────
@@ -457,7 +472,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
             None => crate::images::file_of(req.base_image.as_deref().unwrap_or("caiman-base-1.0.img")),
         };
         let copied = tokio::task::spawn_blocking(move || std::fs::metadata(from).map(|m| m.len()).unwrap_or(0)).await.unwrap_or(0);
-        let first = copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30));
+        let first = copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30)) + req.clone_disks.iter().map(|d| d.bytes).sum::<u64>();
         let store = home.as_ref().and_then(|dir| crate::stores::id_of_path(&dir.join("disk.img").to_string_lossy()));
         crate::space::may_promise(store.as_deref(), first).await?;
     }
@@ -638,6 +653,33 @@ async fn spawn_reserved(
             None => return Err(e).with_context(|| format!("copying base image {base} for the machine's disk")),
         },
     };
+    // A clone's other disks, beside the first. If one cannot be copied
+    // there is no clone: what was copied of it is removed.
+    let more_disks = match (&disk, req.clone_disks.is_empty()) {
+        (_, true) => vec![],
+        (Some(first), false) if crate::lvm::of_path(first).is_none() => {
+            let dir = std::path::Path::new(first).parent().map(std::path::Path::to_path_buf).context("the clone's first disk has no directory")?;
+            let (wanted, own) = (req.clone_disks.clone(), dir.ends_with(&id));
+            tokio::task::spawn_blocking(move || {
+                let mut made = Vec::new();
+                for d in &wanted {
+                    match VmState::copy_disk_as(&dir, &d.source, &format!("{}.img", d.id)) {
+                        Ok(path) => made.push(crate::vm::state::ExtraDisk { id: d.id.clone(), path, size_gib: Some(d.bytes.div_ceil(1 << 30).max(1)), device: false, cache: d.cache.clone(), volume: None }),
+                        Err(e) => {
+                            if own {
+                                let _ = std::fs::remove_dir_all(&dir);
+                            }
+                            return Err(e.context(format!("copying the disk {} for the clone; nothing of the clone is left", d.id)));
+                        }
+                    }
+                }
+                Ok(made)
+            })
+            .await
+            .context("copying the clone's disks")??
+        }
+        _ => anyhow::bail!("a clone with more than one disk is made of files, and this one would not be"),
+    };
     let initrd  = req.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());
     let uplink  = req.uplink.clone().unwrap_or_else(detect_uplink);
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
@@ -686,7 +728,7 @@ async fn spawn_reserved(
         fault:         None,
         storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
-        disks:         vec![],
+        disks:         more_disks,
         ip:            None,
         tap:           Some(tap_name.clone()),
         pty:           None,
@@ -767,7 +809,8 @@ async fn spawn_reserved(
         .arg("--mac").arg(&mac)
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
-        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?);
+        .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?)
+        .args(crate::disks::monitor_args(&state.disks));
     if nested_virt {
         cmd.arg("--nested-virt");
     }

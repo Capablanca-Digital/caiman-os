@@ -16,7 +16,7 @@ const when = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', ti
 const size = (bytes) => bytes == null ? 'size unknown' : bytes < 2 ** 30 ? `${Math.max(1, Math.round(bytes / 2 ** 20))} MiB` : `${gib(bytes)} GiB`
 const holds = (s) => `${s.memory ? 'Disks and memory' : 'Disks'}${s.running ? ', taken while running' : ''}`
 
-export default function VmSnapshots({ vm, admin, openTake, onCount, onChanged }) {
+export default function VmSnapshots({ vm, admin, openTake, onList, onClone, onChanged }) {
   const { showToast } = useApp()
   const [list, setList] = useState(null)
   const [failed, setFailed] = useState('')
@@ -32,16 +32,16 @@ export default function VmSnapshots({ vm, admin, openTake, onCount, onChanged })
       const l = await storageCall('GET', `/api/vms/${vm.id}/snapshots`)
       if (!mine()) return
       const all = Array.isArray(l) ? l : []
-      setList(all); setFailed(''); onCount?.(all.length)
+      setList(all); setFailed(''); onList?.(all)
     } catch (e) {
       if (!mine()) return
       // A node older than snapshots has no such list to give.
-      setList([]); setFailed(e.status === 404 || e.status === 405 ? 'This node does not keep snapshots yet.' : e.message); onCount?.(0)
+      setList([]); setFailed(e.status === 404 || e.status === 405 ? 'This node does not keep snapshots yet.' : e.message); onList?.([])
     }
   }
   useEffect(() => {
     let mine = true
-    setList(null); setAsking(null); setError(''); onCount?.(0)
+    setList(null); setAsking(null); setError(''); onList?.([])
     load(() => mine)
     return () => { mine = false }
   }, [vm.id])
@@ -121,6 +121,7 @@ export default function VmSnapshots({ vm, admin, openTake, onCount, onChanged })
                   {admin && !mine && (
                     <div className="vd-acts">
                       <button className="vd-btn" disabled={!!noRevert} title={noRevert || 'Puts the machine back as it was then'} onClick={() => { setError(''); setDisksOnly(false); setAsking({ what: 'revert', snap: s }) }}>Revert</button>
+                      <button className="vd-btn" disabled={gone} title={gone ? 'Its node is not responding' : 'A new machine with a copy of the disks it holds'} onClick={() => onClone?.(s)}>Clone</button>
                       <button className="vd-btn danger" disabled={gone} title={gone ? 'Its node is not responding' : undefined} onClick={() => { setError(''); setAsking({ what: 'delete', snap: s }) }}>Delete</button>
                     </div>
                   )}

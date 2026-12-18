@@ -184,7 +184,8 @@ paused machine is only in memory: it is lost if its node is.
     caimanos vm set win-1 --net-model e1000 --disk-bus nvme   # only for a machine that starts from its own disk
     caimanos vm set web-2 --ip 10.100.0.50   # another address on the network it is on
     caimanos vm set web-2 --network lab --ip 10.9.0.7   # another network; "default" is the internal one
-    caimanos vm clone web-2 --name web-3     # a copy of its disk, same node and store
+    caimanos vm clone web-2 --name web-3     # a copy of every disk of it, same node and store
+    caimanos vm clone web-2 --name web-4 --snapshot before-upgrade   # of what a snapshot holds; web-2 may be running
 
 A system that lacks the driver for the new card starts with no network,
 and one that lacks the driver for the new disk bus does not start: the
@@ -216,7 +217,10 @@ seconds of being started is not listed as created: the creation fails
 with the monitor's last lines, and nothing of the machine is left.
 
 The clone starts as any new machine does, with a new address and a new
-identity for cloud-init.
+identity for cloud-init. With `--snapshot` it is made of the disks a
+snapshot of the machine holds, with the processors and memory size of
+then, and the machine may be running meanwhile; the memory a snapshot
+holds is not used, since the clone is another machine on the network.
 
 **Snapshots.**
 
@@ -282,7 +286,11 @@ host` through it. A device is direct and a file goes through the cache
 unless you say otherwise. Through the cache, what the guest has written
 and not yet asked to be put on disk is in the node's memory.
 
-A machine with more than one disk cannot be cloned yet.
+A clone copies every disk of the machine. The copies of its other disks
+are the clone's own and are deleted with it, also where the original's
+was a volume made apart; that volume is not touched. A machine with a
+device of the node as a disk, or one on a LUN with more than one disk,
+cannot be cloned yet.
 
 `kill` and `delete` ask you to type the machine's name. `--yes` skips the
 question.

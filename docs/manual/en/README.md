@@ -211,7 +211,7 @@ An action that cannot be done now stays in the list, greyed out, and says why (f
 | Action | What it does |
 |---|---|
 | **Move to another node** | Running, it keeps working while it is moved. Stopped, it arrives stopped and is started there. |
-| **Clone** | A new machine with a copy of its disk. The machine must be stopped. |
+| **Clone** | A new machine with a copy of its disks. The machine must be stopped, unless it is cloned from one of its snapshots. |
 | **Take a snapshot** | Keeps the machine as it is now, to go back to that moment. See [Snapshots of a machine](#snapshots-of-a-machine). |
 
 **Changes**
@@ -317,6 +317,18 @@ After going back with memory the machine shows **Suspended** and the power butto
 
 Going back also restores the processors and memory size the machine had then. A suspended machine can go back to a snapshot: it loses what it had in memory when it was suspended, and the confirmation says so.
 
+#### Cloning from a snapshot
+
+**Clone**, in the snapshot's row, or **Actions**, **Clone** and choosing it in **From**. The new machine is made of the disks the snapshot holds, with the processors and memory size of then. The original machine is not touched and may go on running: that is how to get a copy of a machine without stopping it.
+
+![Cloning from a snapshot with the machine running](../img/04-instantanea-clonar.jpg)
+
+While the machine is running or suspended, cloning it "as it is now" is grey and only a snapshot can be chosen. The memory a snapshot holds is not used: the clone is another machine on the network, with another address, and starts afresh.
+
+![A clone made from a snapshot](../img/04-instantanea-clon-hecho.jpg)
+
+In the lab, cloning from a snapshot a machine with three disks (6, 1 and 1 GiB) took 2.6 seconds in an XFS store over NFS, sharing blocks, and 17.8 seconds for one with two disks in an ext4 store, as whole copies. These were measured in a nested lab.
+
 #### Deleting a snapshot
 
 **Delete**, in its row. The machine is not touched; what is lost is the way back to that moment.
@@ -344,17 +356,17 @@ Saving moves nothing: the rules count the next time the machine is placed or mov
 
 ### Cloning a machine
 
-With the machine stopped, **Actions**, **Clone**. Give the copy a name and press **Clone**.
+With the machine stopped, **Actions**, **Clone**. Give the copy a name and press **Clone**. If the machine has snapshots, the form also shows **From**, to clone from one of them: see [Cloning from a snapshot](#cloning-from-a-snapshot).
 
 ![Cloning a machine](../img/04-maquina-clonar.jpg)
 
-A whole copy of its disk is made, on the same node and the same store. The copy starts when it is ready, with an address of its own. A large disk takes a while.
+Every disk of it is copied, on the same node and the same store. The copy starts when it is ready, with an address of its own. Where the store cannot share blocks, large disks take a while.
 
 ![A clone finished and running](../img/04-maquina-clon-hecho.jpg)
 
 In the lab, the clone of a machine with a 3 GiB disk was running about 20 seconds later.
 
-A machine with more than one disk cannot be cloned yet: the console refuses and explains that the clone would copy only the first. Remove or detach the extra disks first.
+The clone's other disks are its own and are deleted with it, even where the original's was a volume created on its own; that volume is not touched. A machine that has a device of the node as a disk is not cloned, nor one that starts from a store on a LUN and has more than one disk.
 
 ### Deleting a machine
 
@@ -414,8 +426,9 @@ caimanos vm snapshot revert manual-vm-1 before-the-upgrade
 caimanos vm snapshot revert manual-vm-1 as-it-runs --disks-only
 caimanos vm snapshot delete manual-vm-1 before-the-upgrade
 
-# Clone (stopped) and delete
+# Clone (stopped, or from a snapshot even while it runs) and delete
 caimanos vm clone manual-vm-1 --name manual-vm-copia
+caimanos vm clone manual-vm-1 --name manual-vm-copia-2 --snapshot before-the-upgrade
 caimanos vm delete manual-vm-1
 ```
 
