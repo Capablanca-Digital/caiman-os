@@ -64,7 +64,17 @@ What follows is on `main` and in no ISO yet.
   expired in the domain is refused and told which, and one disabled
   meanwhile has its sessions ended. Always over LDAPS or StartTLS. Seen
   against a Samba acting as a domain controller, not against a domain of
-  Microsoft's. PAM and Havana are not done yet.
+  Microsoft's.
+- The accounts of the nodes themselves sign in: `caimanos auth source
+  add-pam`. Each node checks its own accounts through PAM (service
+  `caiman`), with a small program beside the API, `caiman-pam`
+  (`pam/caiman-pam.c`), since `caiman-api` is static and cannot load PAM.
+  The role comes from the account's groups on that node, to begin with
+  `caiman-admins`, `caiman-operators` and `caiman-viewers`. `root` never
+  signs in this way. Nobody is asked about again: changing the roles of
+  the source ends the sessions of everyone who came in through it. The
+  installer does not put `caiman-pam` on the nodes yet. Havana is not
+  done yet.
 
 ### A new volume on a LUN is zeroed whole
 

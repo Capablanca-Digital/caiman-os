@@ -43,6 +43,16 @@ pub const KIND_LDAP: &str = "ldap";
 /// their logon name, groups count through the groups they are in, and the
 /// domain says when an account is disabled, locked or expired.
 pub const KIND_AD: &str = "ad";
+/// The accounts of the node itself, asked through PAM: whatever the
+/// system checks a password against. It is each node's own: an account
+/// signs in on the nodes that have it. caiman-api is one static
+/// executable and cannot load PAM, so a small program beside it asks.
+pub const KIND_PAM: &str = "pam";
+const PAM_HELPERS: [&str; 3] = ["/usr/local/bin/caiman-pam", "/usr/libexec/caiman-pam", "/usr/lib/caiman/caiman-pam"];
+/// What PAM is asked as. Made the first time, for the system's usual
+/// checks, and left alone if an administrator wrote another.
+const PAM_SERVICE_FILE: &str = "/etc/pam.d/caiman";
+const PAM_SERVICE: &str = "# Written by Caimanos: how the accounts of this node sign in to it.\n@include common-auth\n@include common-account\n";
 const LOGON_NAME: &str = "sAMAccountName";
 /// "In this group, directly or through groups that are in it."
 const IN_CHAIN: &str = "1.2.840.113556.1.4.1941";
@@ -162,6 +172,10 @@ impl Source {
             .max_by_key(|role| rank(role))
     }
 
+    fn is_the_node_s(&self) -> bool {
+        self.kind == KIND_PAM
+    }
+
     fn is_a_domain(&self) -> bool {
         self.kind == KIND_AD
     }
@@ -200,6 +214,16 @@ fn find(name: &str) -> Option<Source> {
     super::of_the_cluster().read().unwrap().sources.get(name).cloned()
 }
 
+/// The source as the cluster's record has it this moment. What a node
+/// remembers of the record can be a couple of seconds old, and a role
+/// taken from a group a moment ago must not be given by another node.
+async fn as_it_is_now(name: &str) -> Option<Source> {
+    match crate::cluster::current().await {
+        Some(cluster) => cluster.get(&format!("{PREFIX}{name}")).await.and_then(|value| serde_json::from_value(value).ok()),
+        None => find(name),
+    }
+}
+
 // ---- what is asked of a source before it is kept ---------------------------------------
 
 fn is_attribute(text: &str) -> bool {
@@ -227,8 +251,25 @@ fn wrong_with(source: &Source) -> Option<String> {
     if source.name == "local" {
         return Some("local is the name of the users Caimanos keeps itself".into());
     }
-    if ![KIND_LDAP, KIND_AD].contains(&source.kind.as_str()) {
-        return Some(format!("a source is of kind {KIND_LDAP} or {KIND_AD}; \"{}\" is neither", source.kind));
+    if ![KIND_LDAP, KIND_AD, KIND_PAM].contains(&source.kind.as_str()) {
+        return Some(format!("a source is of kind {KIND_LDAP}, {KIND_AD} or {KIND_PAM}; \"{}\" is none of them", source.kind));
+    }
+    if source.is_the_node_s() {
+        // Nothing of a directory: there is no server to reach.
+        let of_a_directory = !source.servers.is_empty()
+            || source.start_tls
+            || source.plaintext
+            || !source.base.is_empty()
+            || source.bind_dn.is_some()
+            || source.bind_password.is_some()
+            || source.ca.is_some()
+            || source.domain.is_some()
+            || source.netbios.is_some()
+            || source.group_base.is_some();
+        if of_a_directory {
+            return Some("the accounts of the node have no server, base, account or certificate: only the roles of their groups".into());
+        }
+        return wrong_with_the_roles(source);
     }
     if source.is_a_domain() {
         let is_label = |l: &str| !l.is_empty() && l.len() <= 63 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -288,6 +329,10 @@ fn wrong_with(source: &Source) -> Option<String> {
             return Some(why);
         }
     }
+    wrong_with_the_roles(source)
+}
+
+fn wrong_with_the_roles(source: &Source) -> Option<String> {
     for row in &source.roles {
         if row.group.trim().is_empty() {
             return Some("a group has a name".into());
@@ -297,6 +342,57 @@ fn wrong_with(source: &Source) -> Option<String> {
         }
     }
     None
+}
+
+// ---- asking the node itself ------------------------------------------------------------
+
+fn pam_helper() -> Option<String> {
+    if let Ok(given) = std::env::var("CAIMAN_PAM_HELPER") {
+        return Some(given).filter(|path| std::path::Path::new(path).is_file());
+    }
+    PAM_HELPERS.iter().find(|path| std::path::Path::new(path).is_file()).map(|path| path.to_string())
+}
+
+const NO_HELPER: &str = "this node has no caiman-pam, the program that asks PAM: it comes with Caimanos on Debian, beside caiman-api";
+
+/// Ask this node's PAM about `name`, through the program that can.
+async fn ask_the_node(name: &str, password: Option<&str>) -> Result<Answer, String> {
+    use tokio::io::AsyncWriteExt;
+    let helper = pam_helper().ok_or(NO_HELPER)?;
+    if !std::path::Path::new(PAM_SERVICE_FILE).exists() {
+        std::fs::write(PAM_SERVICE_FILE, PAM_SERVICE).map_err(|e| format!("{PAM_SERVICE_FILE} could not be written: {e}"))?;
+    }
+    // The name is an argument, and by now made of letters, digits, '.',
+    // '-' and '_' and not starting with '-'. The password never is one:
+    // anyone on the node can read a command line.
+    let mut child = tokio::process::Command::new(&helper)
+        .arg(if password.is_some() { "check" } else { "groups" })
+        .arg(name)
+        .env_clear()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("{helper} could not be started: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // One that ended already (nobody of that name) reads nothing.
+        let _ = stdin.write_all(format!("{}\n", password.unwrap_or_default()).as_bytes()).await;
+    }
+    let done = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
+        .await
+        .map_err(|_| "PAM did not answer in 30 seconds".to_string())?
+        .map_err(|e| format!("{helper} could not be waited for: {e}"))?;
+    match done.status.code() {
+        Some(0) => {
+            let groups = String::from_utf8_lossy(&done.stdout).lines().map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect();
+            Ok(Answer::Known { dn: name.to_string(), groups })
+        }
+        Some(1) => Ok(Answer::Wrong),
+        Some(2) => Ok(Answer::Unknown),
+        Some(3) => Ok(Answer::Shut("the node keeps the account out: it is expired or locked there")),
+        other => Err(format!("PAM could not be asked on this node (caiman-pam ended with {other:?})")),
+    }
 }
 
 // ---- asking a directory ----------------------------------------------------------------
@@ -373,6 +469,9 @@ async fn connected(source: &Source) -> Result<ldap3::Ldap, String> {
 pub async fn ask(source: &Source, name: &str, password: Option<&str>) -> Result<Answer, String> {
     if password.is_some_and(str::is_empty) {
         return Ok(Answer::Wrong);
+    }
+    if source.is_the_node_s() {
+        return ask_the_node(name, password).await;
     }
     let mut ldap = connected(source).await?;
     let answer = asked(&mut ldap, source, name, password).await;
@@ -494,7 +593,7 @@ fn does_not_answer(source: &Source, why: &str) {
         events::note(
             Level::Warn,
             None,
-            format!("The directory {} does not answer this node: whoever signs in through it cannot come in now. Sessions already open go on. ({short})", source.name),
+            format!("The source {} does not answer this node: whoever signs in through it cannot come in now. Sessions already open go on. ({short})", source.name),
         );
     }
 }
@@ -534,6 +633,10 @@ pub async fn sign_in(typed: &str, password: &str) -> Option<Result<User, Refused
             }
             Ok(Answer::Known { groups, .. }) => {
                 users::right_password(typed);
+                // The roles are read again, from the record itself.
+                let Some(source) = as_it_is_now(&source.name).await.filter(|s| s.active) else {
+                    return Some(Err(wrong()));
+                };
                 // Only someone with the right password is told.
                 let Some(role) = source.role_for(&groups) else {
                     return Some(Err(refuse(
@@ -556,7 +659,7 @@ pub async fn sign_in(typed: &str, password: &str) -> Option<Result<User, Refused
     silent.map(|source| {
         Err(refuse(
             StatusCode::SERVICE_UNAVAILABLE,
-            &format!("The directory {source} does not answer: whoever signs in through it cannot come in right now"),
+            &format!("The source {source} does not answer: whoever signs in through it cannot come in right now"),
         ))
     })
 }
@@ -583,7 +686,9 @@ pub async fn ask_again(only: Option<&str>) -> (usize, usize, Vec<String>) {
         if user.last_login.unwrap_or(user.created) < since {
             continue;
         }
-        let Some(source) = find(&of).filter(|s| s.active) else { continue };
+        // The node's own accounts are each node's: the one that leads
+        // cannot speak for the node someone signed in on.
+        let Some(source) = find(&of).filter(|s| s.active && !s.is_the_node_s()) else { continue };
         asked += 1;
         let now = match ask(&source, &user.name, None).await {
             Err(why) => {
@@ -834,12 +939,31 @@ pub async fn create(Extension(me): Extension<Claims>, Json(mut said): Json<Said>
         netbios: None,
         created: Utc::now(),
     };
-    let source = with(blank, said);
+    let roles_said = said.roles.is_some();
+    let mut source = with(blank, said);
+    if source.is_the_node_s() {
+        source.groups_by = "node".into();
+        source.name_attr = "name".into();
+        source.group_attr = "group".into();
+        if !roles_said {
+            // The groups an administrator makes on the nodes for this.
+            source.roles = [("caiman-admins", ROLE_ADMIN), ("caiman-operators", ROLE_OPERATOR), ("caiman-viewers", ROLE_VIEWER)]
+                .map(|(group, role)| GroupRole { group: group.into(), role: role.into() })
+                .to_vec();
+        }
+        if known().iter().any(Source::is_the_node_s) {
+            return Err(refuse(StatusCode::CONFLICT, "the accounts of the nodes are a source already: there is one PAM on each node"));
+        }
+        if pam_helper().is_none() {
+            return Err(refuse(StatusCode::BAD_REQUEST, NO_HELPER));
+        }
+    }
     if let Some(why) = wrong_with(&source) {
         return Err(refuse(StatusCode::BAD_REQUEST, &why));
     }
     keep(&source).await?;
-    events::note(Level::Info, None, format!("{} added the source {}: whoever its directory knows, and is in a group with a role, can sign in.", me.sub, source.name));
+    let whose = if source.is_the_node_s() { "has an account on the node they sign in on" } else { "its directory knows" };
+    events::note(Level::Info, None, format!("{} added the source {}: whoever {whose}, and is in a group with a role, can sign in.", me.sub, source.name));
     in_the_clear_said(&source, &me.sub);
     Ok(Json(shown(&source)))
 }
@@ -856,6 +980,17 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
     }
     keep(&source).await?;
     events::note(Level::Info, None, format!("{} changed the source {}.", me.sub, source.name));
+    if source.is_the_node_s() && source.active && before.roles != source.roles {
+        // Nobody can be asked about again from here: whoever came in
+        // under the old table comes in again under the new one.
+        let mut ended = 0;
+        for user in users::all().into_iter().filter(|u| u.source.as_deref() == Some(&source.name) && u.left.is_none()) {
+            ended += usize::from(users::left(&user.name, "the roles of its source were changed").await);
+        }
+        let mut answer = shown(&source);
+        answer["sessionsLookedAt"] = json!(ended);
+        return Ok(Json(answer));
+    }
     if !before.sends_passwords_in_the_clear() {
         in_the_clear_said(&source, &me.sub);
     }
@@ -907,10 +1042,10 @@ pub async fn test(Path(name): Path<String>, body: Option<Json<Tried>>) -> Result
     // A name nobody has is still a question the directory must answer.
     let asked = who.clone().unwrap_or_else(|| "caimanos-looks-whether-it-answers".into());
     let answer = match ask(&source, &asked, None).await {
-        Err(why) => return Ok(Json(json!({ "source": name, "answers": false, "why": why }))),
+        Err(why) => return Ok(Json(json!({ "source": name, "kind": source.kind, "answers": false, "why": why }))),
         Ok(answer) => answer,
     };
-    let mut said = json!({ "source": name, "answers": true });
+    let mut said = json!({ "source": name, "kind": source.kind, "answers": true });
     if let Some(who) = who {
         said["username"] = json!(who);
         match answer {
@@ -933,7 +1068,13 @@ pub async fn test(Path(name): Path<String>, body: Option<Json<Tried>>) -> Result
 
 /// `POST /api/auth/sources/:name/recheck` -- ask the directory again now.
 pub async fn recheck(Path(name): Path<String>) -> Result<Json<Value>, Refused> {
-    there_is(&name)?;
+    let source = there_is(&name)?;
+    if source.is_the_node_s() {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "The accounts of the nodes are not asked about again: each node has its own, and a session ends by itself after a day, or at once when the roles of the source change or the user is disabled",
+        ));
+    }
     let (asked, changed, silent) = ask_again(Some(&name)).await;
     Ok(Json(json!({ "source": name, "askedAbout": asked, "changed": changed, "answers": silent.is_empty() })))
 }
@@ -1013,7 +1154,9 @@ mod tests {
         };
         assert!(wrong(|s| s.name = "Office".into()).is_some());
         assert!(wrong(|s| s.name = "local".into()).is_some());
-        assert!(wrong(|s| s.kind = "pam".into()).is_some());
+        assert!(wrong(|s| s.kind = "kerberos".into()).is_some());
+        // The node's accounts have nothing of a directory.
+        assert!(wrong(|s| s.kind = KIND_PAM.into()).is_some());
         assert!(wrong(|s| s.domain = Some("example.org".into())).is_some());
         assert!(wrong(|s| s.servers.clear()).is_some());
         assert!(wrong(|s| s.servers = vec!["directory.example.org".into()]).is_some());
@@ -1127,6 +1270,28 @@ mod tests {
         assert_eq!(why_shut(&said("525")), None);
         assert_eq!(why_shut("Invalid credentials"), None);
         assert_eq!(why_shut(""), None);
+    }
+
+    #[test]
+    fn the_accounts_of_the_node_are_a_source_with_only_roles() {
+        let node = Source {
+            name: "node".into(),
+            kind: KIND_PAM.into(),
+            servers: vec![],
+            base: String::new(),
+            roles: vec![GroupRole { group: "caiman-viewers".into(), role: ROLE_VIEWER.into() }, GroupRole { group: "sudo".into(), role: ROLE_ADMIN.into() }],
+            ..a_source()
+        };
+        assert_eq!(wrong_with(&node), None);
+        assert!(!node.sends_passwords_in_the_clear());
+        // Unix groups have no DN: the name is all there is.
+        let groups = |all: &[&str]| all.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        assert_eq!(node.role_for(&groups(&["ana", "caiman-viewers"])), Some(ROLE_VIEWER));
+        assert_eq!(node.role_for(&groups(&["ana", "caiman-viewers", "sudo"])), Some(ROLE_ADMIN));
+        assert_eq!(node.role_for(&groups(&["ana"])), None);
+        let mut wrong = node.clone();
+        wrong.roles.push(GroupRole { group: "wheel".into(), role: "root".into() });
+        assert!(wrong_with(&wrong).is_some());
     }
 
     #[tokio::test]
