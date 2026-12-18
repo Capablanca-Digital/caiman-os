@@ -122,6 +122,19 @@ pub enum Source {
         #[arg(long)]
         order: Option<u32>,
     },
+    /// Add the accounts of the nodes themselves, checked by each node's
+    /// PAM: someone signs in on the nodes where they have an account.
+    /// Their role comes from their groups there; to begin with,
+    /// caiman-admins, caiman-operators and caiman-viewers. root never
+    /// signs in this way.
+    AddPam {
+        /// What the source is called here.
+        #[arg(default_value = "node")]
+        name: String,
+        /// Its place among the sources; the lowest is asked first.
+        #[arg(long)]
+        order: Option<u32>,
+    },
     /// Give a role to a group of the directory: whoever is in it signs in
     /// with that role. In several groups, the highest role counts.
     Map {
@@ -236,6 +249,22 @@ pub async fn run(run: &mut Run, command: Source) -> Done {
             let answer = run.api.post("/api/auth/sources", Some(said)).await?;
             told(run, &answer, format!("The source {name} is added. Nobody can sign in through it yet: give a role to a group with\n  caimanos auth source map {name} GROUP ROLE\nand see whether it answers with\n  caimanos auth source test {name}"));
         }
+        Source::AddPam { name, order } => {
+            let mut said = json!({ "name": name, "kind": "pam" });
+            if let Some(order) = order {
+                said["order"] = json!(order);
+            }
+            let answer = run.api.post("/api/auth/sources", Some(said)).await?;
+            told(
+                run,
+                &answer,
+                format!(
+                    "The source {name} is added. Whoever has an account on a node, and is there in the group caiman-admins, caiman-operators or caiman-viewers, signs in on that node.
+Another group: caimanos auth source map {name} GROUP ROLE
+See what a node says of someone: caimanos auth source test {name} USERNAME"
+                ),
+            );
+        }
         Source::Map { name, group, role } => {
             let mut roles = roles_of(&one(run, &name).await?);
             roles.retain(|r| !r["group"].as_str().is_some_and(|g| g.eq_ignore_ascii_case(&group)));
@@ -258,9 +287,14 @@ pub async fn run(run: &mut Run, command: Source) -> Done {
             if run.out.format != Format::Table {
                 run.out.whatever(&answer);
             } else if answer["answers"] != true {
-                run.out.say(format!("The directory of {name} does not answer this node: {}", answer["why"].as_str().unwrap_or("it did not say why")));
+                let what = if answer["kind"] == "pam" { "PAM does not answer on this node".to_string() } else { format!("The directory of {name} does not answer this node") };
+                run.out.say(format!("{what}: {}", answer["why"].as_str().unwrap_or("it did not say why")));
             } else {
-                run.out.say(format!("The directory of {name} answers."));
+                if answer["kind"] == "pam" {
+                    run.out.say("PAM answers on this node. Every node has its own accounts: ask each one.".to_string());
+                } else {
+                    run.out.say(format!("The directory of {name} answers."));
+                }
                 if let Some(who) = answer["username"].as_str() {
                     if let Some(why) = answer["shut"].as_str() {
                         run.out.say(format!("{who} is there, and could not sign in: {why}."));

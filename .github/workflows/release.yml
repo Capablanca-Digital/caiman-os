@@ -61,6 +61,11 @@ jobs:
               echo "✓ $bin  $(du -sh $OUT | cut -f1)"
             fi
           done
+          # caiman-pam asks PAM for caiman-api, so it is linked against the
+          # system's own libraries: for Debian 12 and later, Ubuntu 22.04
+          # and later.
+          cc -O2 -Wall -Wextra -Werror -o dist/caiman-pam-linux-amd64 pam/caiman-pam.c -l:libpam.so.0
+          echo "✓ caiman-pam  $(du -sh dist/caiman-pam-linux-amd64 | cut -f1)"
           cd dist && sha256sum * > SHA256SUMS
 
       - uses: actions/upload-artifact@v4

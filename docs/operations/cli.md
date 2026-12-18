@@ -613,7 +613,42 @@ of Microsoft's. Not there: signing in without a password (Kerberos),
 several domains of a forest through their trusts, joining the node to the
 domain.
 
-Not there yet: PAM, and all of this in Havana.
+### The accounts of the nodes themselves (PAM)
+
+    caimanos auth source add-pam              # the source is called "node"
+    caimanos auth source test node ana        # what this node says of ana
+    caimanos auth source map node wheel admin # another group of the node
+
+Whoever has an account on a node signs in to that node with the password
+the system checks there, however the node checks it (PAM, as the service
+`caiman`: `/etc/pam.d/caiman`, written the first time with the system's
+usual checks and left alone if you write your own).
+
+- **Each node has its own accounts.** Someone signs in on the nodes where
+  they have one; the session they get is good on every node. To have the
+  same people on all nodes, make the same accounts on all of them.
+- The role comes from the groups the account is in on that node. To begin
+  with: `caiman-admins`, `caiman-operators`, `caiman-viewers`. Make those
+  groups on the nodes (`groupadd caiman-viewers; usermod -aG
+  caiman-viewers ana`) or give a role to the groups there are with `auth
+  source map`. An account in none of them does not sign in.
+- `root` never signs in this way, whatever its groups.
+- An account the node keeps out (expired, or locked by the system) is
+  refused. But nobody is asked about again: a node cannot ask another
+  about its accounts. A session lasts until it ends by itself (a day),
+  or until you disable the user (`caimanos user disable`), or change the
+  roles of the source, which ends the sessions of everyone who came in
+  through it.
+- There is one such source, and it needs `caiman-pam` on each node, the
+  small program that asks PAM for `caiman-api` (which is one static
+  executable and cannot load PAM itself). It is looked for in
+  `/usr/local/bin`, `/usr/libexec` and `/usr/lib/caiman`. On a node
+  without it nobody signs in through this source; everything else goes on.
+  Built with `cc -O2 -o caiman-pam pam/caiman-pam.c -l:libpam.so.0`, and
+  published with each release for Debian 12 and Ubuntu 22.04 or later.
+  The installer does not put it on the nodes yet.
+
+Not there yet: all of this in Havana.
 
 A profile is an API and the token for it. One per cluster:
 
