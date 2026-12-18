@@ -127,6 +127,22 @@ Pulsa **New VM**.
 
 NVMe y e1000 son para invitados sin controladores virtio, como las máquinas importadas de otro hipervisor.
 
+El formulario sigue más abajo:
+
+![Parte baja del formulario New virtual machine](../img/04-maquina-nueva-abajo.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **SSH public key for root** | Opcional. Clave pública con la que entrar como `root` por SSH. |
+| **Root password** | Opcional. Clave de `root` dentro de la máquina. |
+| **Network** (abajo) | **NAT**, **Bridge** o **None**. |
+
+La clave pública y la clave de `root` se entregan al invitado por cloud-init, junto con su nombre y su dirección.
+
+Pulsa **Create virtual machine**. El botón dice **Creating** mientras se clona la imagen; en el laboratorio tardó unos segundos. Al terminar, la máquina aparece la primera de la lista, ya encendida, con su panel abierto y el aviso "created" abajo a la derecha. Si no elegiste nodo, el cluster la pone en el que tiene más sitio.
+
+![Máquina recién creada](../img/04-maquina-creada.jpg)
+
 Si la máquina no puede arrancar con lo elegido (por ejemplo, falta la imagen en ese nodo), la consola la rechaza y dice por qué.
 
 ### El detalle de una máquina
@@ -183,7 +199,65 @@ Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por q
 | **Change where it may be** | En qué nodos puede estar y de qué máquinas debe mantenerse separada. Solo en un cluster. |
 | **Delete** | Borra la máquina y los discos creados con ella. Pide confirmación. |
 
-*Pendiente de captura: los diálogos de mover, clonar, editar, reglas de colocación y borrar, y los discos de una máquina.*
+Con la máquina apagada el menú cambia: lo que pide que esté encendida queda en gris ("Only while it is running") y se activan **Clone** y **Edit**.
+
+![Menú Actions de una máquina apagada](../img/04-maquina-acciones-apagada.jpg)
+
+### Mover una máquina a otro nodo
+
+**Actions**, **Move to another node**. Elige el nodo de destino y pulsa **Move**; **Leave it here** cierra sin mover.
+
+![Mover una máquina](../img/04-maquina-mover.jpg)
+
+Una máquina encendida sigue funcionando mientras su memoria se copia al otro nodo y solo se para un momento al final. Su dirección y sus conexiones abiertas van con ella, y su disco se queda en el almacén compartido. Si el otro nodo no puede recibirla, sigue en el suyo. **How it is moved** despliega las opciones del traslado.
+
+En el laboratorio, mover una máquina de 1 GiB recién arrancada tardó 2,4 segundos y la tuvo parada 18 milisegundos. Es una medida de un laboratorio anidado, tomada del historial de la propia máquina, no una cifra que esperar en otro sitio.
+
+### Los discos y el historial de una máquina
+
+Al final de **Details** están los discos y lo que le ha pasado a la máquina.
+
+![Discos e historial de una máquina](../img/04-maquina-discos-historia.jpg)
+
+- **Disks**: el disco de arranque (se borra con la máquina) y los volúmenes conectados. **Add a disk** conecta otro y **Detach** lo desconecta; las dos cosas piden la máquina apagada. Un volumen creado aparte se conserva cuando se borra la máquina.
+- **What happened to it**: los sucesos de esa máquina, los mismos que en [Activity](#9-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
+
+### Editar una máquina
+
+Con la máquina apagada, **Actions**, **Edit**.
+
+![Editar una máquina](../img/04-maquina-editar.jpg)
+
+Se puede cambiar el nombre, las vCPU, la memoria, la tarjeta de red, el tipo de disco, la red y la dirección. **Save** guarda; los cambios valen desde el siguiente arranque.
+
+### Dónde puede estar una máquina
+
+**Actions**, **Change where it may be**.
+
+![Reglas de colocación](../img/04-maquina-colocacion.jpg)
+
+- Nodos en los que puede estar: marca los nodos en los que puede estar. Sin ninguno marcado, puede estar en cualquiera.
+- **Group kept on different nodes**: las máquinas con el mismo nombre de grupo se mantienen en nodos distintos, por ejemplo dos réplicas de un mismo servicio.
+
+Al guardar no se mueve nada: las reglas cuentan la próxima vez que la máquina se coloque o se traslade.
+
+### Clonar una máquina
+
+Con la máquina apagada, **Actions**, **Clone**. Pon el nombre de la copia y pulsa **Clone**.
+
+![Clonar una máquina](../img/04-maquina-clonar.jpg)
+
+Se hace una copia entera de su disco, en el mismo nodo y el mismo almacén. La copia arranca cuando está lista, con una dirección propia. Un disco grande tarda.
+
+### Borrar una máquina
+
+**Actions**, **Delete**.
+
+![Confirmación de borrar una máquina](../img/04-maquina-borrar.jpg)
+
+No se puede deshacer. Con la máquina se borran sus discos, salvo los volúmenes creados aparte: esos se desconectan y se quedan en Storage. La confirmación los nombra. **Keep it** cierra sin borrar.
+
+*Pendiente de captura: el formulario de **Add a disk** y una clonación llevada hasta el final.*
 
 ---
 
@@ -267,9 +341,11 @@ Rellena **Add a network** y pulsa **Add the network**:
 | **Range** | Rango para direcciones fijas, por ejemplo `10.0.20.0/24`. |
 | **Gateway** | Opcional. Puerta de enlace. |
 
-**Remove** quita una red. Está desactivado mientras la red tenga máquinas.
+La red nueva aparece en la tabla y la llevan todos los nodos:
 
-*Pendiente de captura: alta y baja de una red.*
+![Red recién añadida](../img/06-red-creada.jpg)
+
+**Remove** quita una red. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
 
 ---
 
@@ -300,7 +376,27 @@ Pulsa **New volume**.
 
 En un almacén sobre LUN, un volumen nuevo se borra entero (se llena de ceros) al crearlo, salvo que desmarques la casilla que lo ofrece. Tarda en proporción al tamaño.
 
-*Pendiente de captura: crear, conectar, desconectar y borrar un volumen.*
+Pulsa **Make the volume**. El volumen aparece en la tabla, sin conectar (**Attached to: none**) y con **Kept** en la última columna: se conserva cuando se borre la máquina que lo lleve.
+
+![Volumen recién creado](../img/07-volumen-creado.jpg)
+
+#### Conectar un volumen a una máquina
+
+Pulsa **Attach** en su fila, elige la máquina y pulsa **Attach**.
+
+![Conectar un volumen](../img/07-volumen-conectar.jpg)
+
+Solo se puede con una máquina apagada. Su sistema ve el volumen en el siguiente arranque, con la ruta que indica el diálogo (`/dev/disk/by-id/virtio-` seguido del identificador del volumen).
+
+**Detach** lo desconecta, también con la máquina apagada.
+
+#### Borrar un volumen
+
+Un volumen sin conectar tiene el botón **Delete**.
+
+![Confirmación de borrar un volumen](../img/07-volumen-borrar.jpg)
+
+Se borra el volumen con todo lo que tenga dentro. No se puede deshacer.
 
 ### Stores: los almacenes
 
@@ -557,7 +653,19 @@ Ten en cuenta que:
 - "Last used" se apunta cada diez minutos como mucho;
 - sea cual sea su papel, un token nunca lee ni cambia usuarios, tokens, orígenes ni claves, ni lee lo que un nodo necesita para unirse.
 
-*Pendiente de captura: el token recién creado y la lista con tokens.*
+![Token recién creado](../img/12-token-creado.jpg)
+
+(En la captura el valor del token está tapado.) La ventana dice también hasta cuándo dura y cómo se usa: un programa lo envía en la cabecera `Authorization: Bearer`, y la línea de órdenes lo lee de la variable `CAIMANOS_TOKEN`. **Copy** lo copia; **I have kept it** cierra la ventana.
+
+#### La lista de tokens
+
+![Lista de tokens](../img/12-tokens-lista.jpg)
+
+Por token: nombre y comienzo de su valor (para reconocerlo), papel, estado, hasta cuándo dura, último uso, y cuándo y quién lo hizo. **Disable** lo desactiva sin quitarlo y **Remove** lo quita.
+
+![Confirmación de quitar un token](../img/12-token-quitar.jpg)
+
+Al quitarlo, el programa que lo tiene es rechazado en todos los nodos desde ese momento y el token no se puede recuperar. Lo que el programa hizo se queda como está.
 
 ---
 
