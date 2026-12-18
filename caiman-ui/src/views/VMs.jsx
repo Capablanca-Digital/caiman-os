@@ -519,7 +519,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
       ) : isUnknown(vm) ? (
         <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
       ) : !admin ? (
-        <p className="vm-note pad">You have read-only access. Sign in as administrator to start, stop or delete this virtual machine.</p>
+        <p className="vm-note pad">You have read-only access. An operator or an administrator starts, stops or deletes this virtual machine.</p>
       ) : asking === 'delete' ? (
         <div className="vm-confirm" role="alert">
           <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
