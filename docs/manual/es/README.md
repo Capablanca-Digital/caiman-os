@@ -211,7 +211,7 @@ Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por q
 | Acción | Qué hace |
 |---|---|
 | **Move to another node** | Encendida, sigue funcionando mientras se traslada. Apagada, llega apagada y se enciende allí. |
-| **Clone** | Una máquina nueva con una copia de su disco. Pide que esté apagada. |
+| **Clone** | Una máquina nueva con una copia de sus discos. Pide que esté apagada, salvo que se clone desde una de sus instantáneas. |
 | **Take a snapshot** | Guarda la máquina como está ahora para poder volver a ese momento. Ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina). |
 
 **Cambios**
@@ -317,6 +317,18 @@ Tras volver con memoria la máquina aparece **Suspended** y el botón de encendi
 
 Volver también pone los procesadores y la memoria que la máquina tenía entonces. Una máquina suspendida puede volver a una instantánea: pierde lo que tenía en memoria al suspenderla, y la confirmación lo avisa.
 
+#### Clonar desde una instantánea
+
+**Clone**, en la fila de la instantánea, o **Actions**, **Clone** y elegirla en **From**. La máquina nueva sale de los discos que guarda la instantánea, con los procesadores y la memoria de entonces. La máquina original no se toca y puede seguir encendida: así se saca una copia de una máquina sin pararla.
+
+![Clonar desde una instantánea con la máquina encendida](../img/04-instantanea-clonar.jpg)
+
+Con la máquina encendida o suspendida, la opción de clonarla "as it is now" está en gris y solo se puede elegir una instantánea. La memoria que guarde la instantánea no se usa: el clon es otra máquina en la red, con otra dirección, y arranca de cero.
+
+![Clon hecho desde una instantánea](../img/04-instantanea-clon-hecho.jpg)
+
+En el laboratorio, clonar desde una instantánea una máquina con tres discos (6, 1 y 1 GiB) tardó 2,6 segundos en un almacén XFS por NFS, compartiendo bloques, y 17,8 segundos una de dos discos en un almacén ext4, con copia entera. Son medidas de un laboratorio anidado.
+
 #### Borrar una instantánea
 
 **Delete**, en su fila. La máquina no se toca; lo que se pierde es poder volver a ese momento.
@@ -344,17 +356,17 @@ Al guardar no se mueve nada: las reglas cuentan la próxima vez que la máquina 
 
 ### Clonar una máquina
 
-Con la máquina apagada, **Actions**, **Clone**. Pon el nombre de la copia y pulsa **Clone**.
+Con la máquina apagada, **Actions**, **Clone**. Pon el nombre de la copia y pulsa **Clone**. Si la máquina tiene instantáneas, el formulario enseña además **From**, para clonar desde una de ellas: ver [Clonar desde una instantánea](#clonar-desde-una-instantánea).
 
 ![Clonar una máquina](../img/04-maquina-clonar.jpg)
 
-Se hace una copia entera de su disco, en el mismo nodo y el mismo almacén. La copia arranca cuando está lista, con una dirección propia. Un disco grande tarda.
+Se copian todos sus discos, en el mismo nodo y el mismo almacén. La copia arranca cuando está lista, con una dirección propia. Donde el almacén no puede compartir bloques, los discos grandes tardan.
 
 ![Clon terminado y encendido](../img/04-maquina-clon-hecho.jpg)
 
 En el laboratorio, el clon de una máquina con un disco de 3 GiB estaba encendido unos 20 segundos después.
 
-Una máquina con más de un disco no se puede clonar todavía: la consola lo rechaza y explica que el clon solo copiaría el primero. Quita o desconecta antes los discos de más.
+Los discos de más del clon son suyos y se borran con él, aunque en el original fueran un volumen creado aparte; ese volumen no se toca. No se clona una máquina que tenga como disco un dispositivo del nodo, ni una que arranque de un almacén sobre LUN y tenga más de un disco.
 
 ### Borrar una máquina
 
@@ -414,8 +426,9 @@ caimanos vm snapshot revert manual-vm-1 antes-de-actualizar
 caimanos vm snapshot revert manual-vm-1 en-marcha --disks-only
 caimanos vm snapshot delete manual-vm-1 antes-de-actualizar
 
-# Clonar (apagada) y borrar
+# Clonar (apagada, o desde una instantánea aunque esté encendida) y borrar
 caimanos vm clone manual-vm-1 --name manual-vm-copia
+caimanos vm clone manual-vm-1 --name manual-vm-copia-2 --snapshot antes-de-actualizar
 caimanos vm delete manual-vm-1
 ```
 
