@@ -9,6 +9,22 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Clones of every disk, and from a snapshot
+
+- A clone copies every disk of the machine, not only the first: a
+  machine with more than one disk is no longer refused. The copies of
+  its other disks are the clone's own and are deleted with it, also
+  where the original's was a volume made apart. If one cannot be
+  copied there is no clone, and what was copied is removed.
+- `caimanos vm clone NAME --name N --snapshot S` (`snapshot` in the
+  request) makes the new machine of the disks a snapshot holds, with
+  the processors and memory size of then. The machine may be running:
+  its own disks are not read. The memory a snapshot holds is not used.
+- Havana: the Clone form has "From", the machine as it is now or one
+  of its snapshots, and each snapshot has a Clone button.
+- Still refused: a machine with a device of the node as a disk, and one
+  that starts from a store on a LUN and has more than one disk.
+
 ### Snapshots in Havana
 
 - A machine's detail has a Snapshots section, between its disks and

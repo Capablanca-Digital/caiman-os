@@ -298,6 +298,16 @@ fn find(state: &VmState, asked: &str) -> Result<Snapshot> {
         .ok_or_else(|| invalid(format!("{} has no snapshot called {asked}", state.name)))
 }
 
+/// A snapshot's disks as files to copy, for a clone made from it: the
+/// one the machine starts from, and the others in their order.
+pub fn files_of(state: &VmState, asked: &str) -> Result<(Snapshot, PathBuf, Vec<(Kept, PathBuf)>)> {
+    let snapshot = find(state, asked)?;
+    let dir = dir_of(state).join(&snapshot.id);
+    let boot = snapshot.disks.iter().find(|d| d.id == "boot").map(|d| dir.join(&d.file)).ok_or_else(|| invalid(format!("the snapshot {} holds no disk to start a machine from", snapshot.name)))?;
+    let others = snapshot.disks.iter().filter(|d| d.id != "boot").map(|d| (d.clone(), dir.join(&d.file))).collect();
+    Ok((snapshot, boot, others))
+}
+
 fn name_given(name: &str, others: &[Snapshot]) -> Result<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > NAME_AT_MOST || name.chars().any(char::is_control) {

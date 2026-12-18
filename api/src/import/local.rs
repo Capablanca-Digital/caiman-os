@@ -264,6 +264,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         nested_virt: None,
         disk_gib: None,
         clone_of: None,
+        clone_disks: vec![],
         placed_because: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());

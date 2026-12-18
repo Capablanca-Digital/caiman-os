@@ -250,12 +250,18 @@ pub enum Vm {
         #[arg(long, value_name = "NODES")]
         nodes: Option<String>,
     },
-    /// Make a new machine with a copy of a stopped machine's disk.
+    /// Make a new machine with a copy of every disk of a stopped machine,
+    /// or of one of its snapshots.
     Clone {
         vm: String,
         /// The name of the new machine.
         #[arg(long, value_name = "NAME")]
         name: String,
+        /// Copy the disks this snapshot of the machine holds, by its name
+        /// or id, instead of the machine's as they are now. The machine
+        /// may be running then. The memory a snapshot holds is not used.
+        #[arg(long, value_name = "SNAPSHOT")]
+        snapshot: Option<String>,
     },
     /// The machine's disks: see them, give it one more, take one away.
     #[command(subcommand)]
@@ -553,10 +559,17 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             }
             run.out.one(if after.is_object() { &after } else { &found }, ONE);
         }
-        Vm::Clone { vm, name } => {
+        Vm::Clone { vm, name, snapshot } => {
             let found = find(run, &vm).await?;
-            let made = run.api.post(&format!("/api/vms/{}/clone", id_of(&found)), Some(json!({ "name": name }))).await?;
-            run.out.say(format!("Cloned {} as {}.", called(&found), called(&made)));
+            let mut asked = json!({ "name": name });
+            if let Some(snapshot) = &snapshot {
+                asked["snapshot"] = json!(snapshot);
+            }
+            let made = run.api.post(&format!("/api/vms/{}/clone", id_of(&found)), Some(asked)).await?;
+            match &snapshot {
+                Some(snapshot) => run.out.say(format!("Cloned {} as {}, from its snapshot {snapshot}.", called(&found), called(&made))),
+                None => run.out.say(format!("Cloned {} as {}.", called(&found), called(&made))),
+            }
             run.out.one(&made, ONE);
         }
         Vm::Disk(Disk::List { vm }) => {
