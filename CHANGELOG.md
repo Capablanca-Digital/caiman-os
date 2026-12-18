@@ -90,6 +90,10 @@ What follows is on `main` and in no ISO yet.
 
 ### A new volume on a LUN is zeroed whole
 
+- Havana: a Tokens tab in Users and roles. An administrator makes a token
+  for a program there (name, role, how long it lasts), sees it once with a
+  button to copy it, and disables, enables or removes the ones there are.
+  "API keys" is no longer listed among what is planned.
 - A volume made on a store that is on a LUN held whatever the LUN had
   in that place, which could be what a deleted volume had: only its
   first blocks were zeroed. It is now zeroed whole before the request

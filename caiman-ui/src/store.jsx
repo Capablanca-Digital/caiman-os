@@ -35,13 +35,6 @@ export const INITIAL_ALERTS = [
   { id: 'al-4', name: 'Disk Usage',   metric: 'disk',   threshold: 85, op: '>', severity: 'warn', active: false, fired: 0 },
 ]
 
-export const INITIAL_APIKEYS = [
-  { id: 'key-1', name: 'CI/CD Pipeline', prefix: 'caim_ci_', created: '2026-04-01', last: '2026-05-05', perms: ['vms:read','vms:create'], active: true },
-  { id: 'key-2', name: 'Monitoring Bot', prefix: 'caim_mo_', created: '2026-03-15', last: '2026-05-05', perms: ['vms:read','nodes:read'],  active: true },
-  { id: 'key-3', name: 'Backup Agent',   prefix: 'caim_bk_', created: '2026-02-10', last: '2026-05-04', perms: ['snapshots:*','vms:read'], active: true },
-  { id: 'key-4', name: 'Old Key',        prefix: 'caim_ol_', created: '2025-11-01', last: '2026-01-10', perms: ['vms:*'],                  active: false },
-]
-
 export const INITIAL_TENANTS = [
   { id: 't1', name: 'prod', color: '#22c55e', vms: 4, vcpus: 15, ram: 11264, quota_vcpus: 32, quota_ram: 32768, members: 5, role: 'admin'  },
   { id: 't2', name: 'dev',  color: '#60a5fa', vms: 2, vcpus: 4,  ram: 2048,  quota_vcpus: 16, quota_ram: 16384, members: 8, role: 'viewer' },
@@ -179,7 +172,6 @@ export function AppProvider({ children }) {
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
   const [tenants]                 = useState(INITIAL_TENANTS)
   const [alerts, setAlerts]       = useState(INITIAL_ALERTS)
-  const [apiKeys, setApiKeys]     = useState(INITIAL_APIKEYS)
   const [backups]                 = useState(INITIAL_BACKUPS)
   const [gpus, setGpus]           = useState(INITIAL_GPUS)
   const [view, setView]           = useState('dashboard')
@@ -332,15 +324,14 @@ export function AppProvider({ children }) {
     showToast('Snapshot created: ' + vm.name)
   }
   const deleteSnapshot = (id) => { setSnaps(prev => prev.filter(s => s.id !== id)); showToast('Snapshot deleted') }
-  const revokeKey      = (id) => { setApiKeys(prev => prev.map(k => k.id === id ? { ...k, active: false } : k)); showToast('API key revoked') }
   const toggleAlert    = (id) => setAlerts(prev => prev.map(a => a.id === id ? { ...a, active: !a.active } : a))
 
   return (
     <AppContext.Provider value={{
-      nodes, membership, vms, snapshots, tenants, alerts, apiKeys, backups, gpus,
+      nodes, membership, vms, snapshots, tenants, alerts, backups, gpus,
       view, setView, toast, showToast, isLive, history, lastUpdated, unreachable,
       deleteVM, stopVM, startVM, migrateVM, createSnapshot,
-      deleteSnapshot, revokeKey, toggleAlert, migrating,
+      deleteSnapshot, toggleAlert, migrating,
       segRules: SEG_RULES, drsRules: DRS_RULES,
       refreshData: fetchClusterData,
       scope, everywhere, refreshEverywhere: fetchEverywhere,
