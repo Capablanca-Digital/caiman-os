@@ -5,12 +5,6 @@ import { useApp } from '../store.jsx'
 // there is nothing to measure until it is built.
 
 export const PLANNED = {
-  snapshots: {
-    name: 'Snapshots',
-    what: 'Keep a point-in-time copy of a virtual machine disk and go back to it.',
-    today: 'Not available. A disk or a volume is a plain file on a node or on the store the nodes share, or a whole block device.',
-    when: 'Phase 1, with thin-provisioned local storage.',
-  },
   network: {
     name: 'Networking',
     what: 'A policy for what each virtual machine may reach.',

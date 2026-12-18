@@ -3,6 +3,7 @@ import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
+import VmSnapshots from './VmSnapshots.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -347,7 +348,7 @@ function ActionsMenu({ groups, disabled }) {
   )
 }
 
-function Detail({ vm, admin, members, onAction, onClose }) {
+function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
   const [tab, setTab] = useState('details')
   const [lines, setLines] = useState([])
   const [busy, setBusy] = useState(false)
@@ -380,6 +381,10 @@ function Detail({ vm, admin, members, onAction, onClose }) {
   const [volumes, setVolumes] = useState([])
   useEffect(() => { setVolumes([]) }, [vm.id])
   const kept = volumes.filter(v => !v.withMachine)
+  // Its snapshots, as their list found them: they go with the machine.
+  // The entry of the menu opens the form of that list.
+  const [snaps, setSnaps] = useState(0)
+  const [takeAsked, setTakeAsked] = useState(0)
 
   useEffect(() => {
     if (tab !== 'console') return
@@ -471,7 +476,8 @@ function Detail({ vm, admin, members, onAction, onClose }) {
         off: members.length < 2 ? 'This node is in no cluster' : !shared ? 'Only for machines on the shared store' : paused ? 'Continue it first' : suspended ? whileSuspended : elsewhere.length === 0 && 'No other node is responding',
         run: () => ask('move') },
       { label: 'Clone', hint: 'A new machine with a copy of its disk', off: on ? notOff : suspended && whileSuspended, run: () => ask('clone') },
-      { label: 'Take a snapshot', off: 'Not available yet', run: () => {} },
+      { label: 'Take a snapshot', hint: on ? 'It as it is now, kept to go back to; it stops for a moment' : 'It as it is now, kept to go back to',
+        off: suspended && whileSuspended, run: () => { setTab('details'); setTakeAsked(n => n + 1) } },
     ]],
     ['Change', [
       { label: 'Edit', hint: 'Name, processors, memory, network card and disk bus', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
@@ -525,7 +531,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
           <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
           <p className="vm-note">{kept.length === 0
             ? 'Its disks are deleted with it.'
-            : `Its disks are deleted with it, except ${kept.length === 1 ? 'the volume' : 'the volumes'} ${kept.map(v => v.name).join(', ')}, made apart: ${kept.length === 1 ? 'it is' : 'they are'} detached and kept in Storage.`}</p>
+            : `Its disks are deleted with it, except ${kept.length === 1 ? 'the volume' : 'the volumes'} ${kept.map(v => v.name).join(', ')}, made apart: ${kept.length === 1 ? 'it is' : 'they are'} detached and kept in Storage.`}{snaps > 0 && ` Its ${snaps === 1 ? 'snapshot is' : `${snaps} snapshots are`} deleted with it too.`}</p>
           <div>
             <button className="vm-btn danger solid" onClick={() => run('delete')} disabled={busy}>Delete</button>
             <button className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Keep it</button>
@@ -703,6 +709,7 @@ function Detail({ vm, admin, members, onAction, onClose }) {
             {facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
           </dl>
           <VmDisks vm={vm} admin={admin} onVolumes={setVolumes} />
+          <VmSnapshots vm={vm} admin={admin} openTake={takeAsked} onCount={setSnaps} onChanged={onChanged} />
           <History vmId={vm.id} />
         </div>
       ) : (
@@ -911,7 +918,7 @@ export default function VMs() {
         )}
       </div>
 
-      {selected && <Detail vm={selected} admin={admin} members={members} onAction={act} onClose={() => setSelectedId(null)} />}
+      {selected && <Detail vm={selected} admin={admin} members={members} onAction={act} onChanged={load} onClose={() => setSelectedId(null)} />}
       {creating && <NewVm members={members} onClose={() => setCreating(false)} onCreated={(vm) => { showToast(`${vm.name} created`); load(); setSelectedId(vm.id) }} />}
     </div>
   )

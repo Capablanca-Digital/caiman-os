@@ -327,7 +327,7 @@ export default function Storage() {
       )}
 
       {!failed && volumes && (
-        <p className="st-foot">Not here yet: disks replicated across the nodes themselves, snapshots, changing a volume's size, and attaching to a running machine.</p>
+        <p className="st-foot">Not here yet: disks replicated across the nodes themselves, changing a volume's size, and attaching to a running machine. Snapshots are of a whole machine, in its detail under Virtual machines.</p>
       )}
 
       </>}
