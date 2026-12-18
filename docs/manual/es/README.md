@@ -1,0 +1,605 @@
+# Manual de Havana, la consola de Caimanos
+
+Este manual enseña a usar Havana, la consola web de Caimanos, pantalla por pantalla. Está escrito para quien administra u opera un cluster y no ha visto la consola antes.
+
+- Versión de la consola: 1.3.0 (se lee al pie de la barra lateral).
+- Las capturas se tomaron en un cluster de laboratorio de tres nodos (`nodo-1`, `nodo-2`, `nodo-3`). Los nombres, direcciones y cifras que aparecen son de ese laboratorio.
+- La consola está en inglés. El manual nombra cada botón y cada rótulo tal como se ve en pantalla, en **negrita**, y lo explica en español.
+- Las fechas se muestran con el idioma y el formato del navegador de quien mira.
+
+> **Borrador.** Los apartados marcados con *Pendiente de captura* describen lo que hace la consola según su código, pero todavía no se han recorrido en el laboratorio para este manual.
+
+## Índice
+
+1. [Entrar en Havana](#1-entrar-en-havana)
+2. [La pantalla de un vistazo](#2-la-pantalla-de-un-vistazo)
+3. [Overview: el resumen](#3-overview-el-resumen)
+4. [Virtual machines: las máquinas virtuales](#4-virtual-machines-las-máquinas-virtuales)
+5. [Nodes: los nodos del cluster](#5-nodes-los-nodos-del-cluster)
+6. [Networks: las redes](#6-networks-las-redes)
+7. [Storage: volúmenes, almacenes y SAN](#7-storage-volúmenes-almacenes-y-san)
+8. [DRS: el reparto de máquinas entre nodos](#8-drs-el-reparto-de-máquinas-entre-nodos)
+9. [Activity: lo que ha pasado](#9-activity-lo-que-ha-pasado)
+10. [Topology: el cluster en un dibujo](#10-topology-el-cluster-en-un-dibujo)
+11. [Import: traer una máquina](#11-import-traer-una-máquina)
+12. [Users and roles: quién entra y qué puede hacer](#12-users-and-roles-quién-entra-y-qué-puede-hacer)
+13. [Varios clusters en la misma consola](#13-varios-clusters-en-la-misma-consola)
+14. [Lo que todavía no existe](#14-lo-que-todavía-no-existe)
+15. [Qué ve cada papel](#15-qué-ve-cada-papel)
+
+---
+
+## 1. Entrar en Havana
+
+Havana se abre con un navegador en la dirección de cualquier nodo, puerto 8765. Si el cluster tiene una dirección propia (ver [Nodes](#5-nodes-los-nodos-del-cluster)), conviene abrir la consola en esa dirección: así sigue respondiendo aunque un nodo se pare.
+
+Nadie entra sin cuenta. La pantalla de entrada pide **Username** y **Password**. La cuenta puede ser:
+
+- `admin`, el administrador con el que se montó el cluster;
+- un usuario creado en **Users and roles**;
+- una cuenta de un directorio, de un dominio o de los propios nodos, si el administrador añadió ese origen (ver [Sign-in sources](#sign-in-sources-otros-sitios-donde-se-comprueba-la-clave)).
+
+Cinco claves erróneas seguidas hacen que ese nombre tenga que esperar medio minuto.
+
+La sesión dura un día. Cuando caduca, la consola vuelve a la pantalla de entrada con el aviso "Your session ended. Sign in again."
+
+Para salir, pulsa **Sign out** arriba a la derecha.
+
+*Pendiente de captura: la pantalla de entrada.*
+
+### Tema claro y tema nocturno
+
+El botón **Night** (o **Light**, según el tema activo) de la barra superior cambia entre los dos temas. La elección se recuerda en ese navegador. Todas las capturas de este manual están en el tema claro; así se ve el nocturno:
+
+![Overview en el tema nocturno](../img/01-tema-nocturno.jpg)
+
+---
+
+## 2. La pantalla de un vistazo
+
+Todas las pantallas comparten el mismo armazón.
+
+![Overview, con las partes de la pantalla](../img/03-overview.jpg)
+
+**Barra lateral (izquierda).** De arriba abajo:
+
+- **Overview**, el resumen del cluster.
+- **Clusters**, los clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 13](#13-varios-clusters-en-la-misma-consola)). El punto verde indica que el cluster contesta.
+- **Compute**: Virtual machines, Nodes, Networks, Storage, DRS, Activity, Topology e Import.
+- **Access**: Users and roles.
+- **Planned**: páginas de lo que aún no está construido (ver [capítulo 14](#14-lo-que-todavía-no-existe)).
+- **Pie**: nombre del cluster y número de nodos, cuántas máquinas están encendidas y la versión de la consola. Si el cluster deja de contestar, el pie pasa a rojo y dice **Reconnecting**.
+
+**Barra superior.** A la izquierda, el cluster y la sección en la que estás y el título de la página. A la derecha, el botón del tema, tu nombre con tu papel (al pulsarlo vas a **Users and roles**) y **Sign out**.
+
+**Avisos.** El resultado de cada acción aparece unos segundos en un recuadro abajo a la derecha.
+
+**Pantallas estrechas.** Por debajo de 900 píxeles de ancho la barra lateral se esconde y se abre con el botón de tres rayas de la barra superior.
+
+---
+
+## 3. Overview: el resumen
+
+Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectura está arriba (**Updated**).
+
+![Overview](../img/03-overview.jpg)
+
+- **Cuatro tarjetas**: uso de CPU y número de hilos del cluster, memoria usada sobre el total, máquinas virtuales (encendidas, vCPU y memoria asignadas) y nodos que informan.
+- **Health**: un anillo con las máquinas encendidas sobre el total, y cuatro líneas: si la API del nodo contesta, cuántos nodos informan, cuántas máquinas están encendidas y tu nivel de acceso.
+- **Resource usage**: gráfico de CPU y memoria. Empieza cuando abres la página, porque el nodo todavía no guarda historia.
+- **Tarjeta del nodo**: CPU, memoria y disco del nodo al que está conectada la consola, tiempo encendido, máquinas que lleva y tráfico de red.
+- **Virtual machines**: la lista de máquinas con su estado, vCPU, memoria, dirección y nodo. **New VM** lleva a crear una.
+- **Recent activity**: los últimos sucesos. **See all** abre [Activity](#9-activity-lo-que-ha-pasado).
+
+Más abajo, dos listas informativas: lo que se gana con un cluster (alta disponibilidad, traslado en vivo, DRS) y lo que todavía no está construido.
+
+---
+
+## 4. Virtual machines: las máquinas virtuales
+
+![Lista de máquinas](../img/04-maquinas-lista.jpg)
+
+Arriba, cuatro tarjetas: número de máquinas (encendidas y apagadas), vCPU asignadas, memoria asignada y nodos en uso con cuántas lleva cada uno.
+
+Debajo, un buscador por nombre (**Search by name**), tres filtros (**All**, **Running**, **Stopped**) y el botón **New VM**.
+
+La tabla da, por máquina: nombre, estado, nodo, vCPU, memoria, dirección, forma de arranque y tiempo encendida.
+
+**Estados que puede mostrar una máquina:** Running (encendida), Starting (arrancando), Stopped (apagada), Paused (en pausa), Suspended (suspendida a disco), Recovering (el cluster la está recuperando), Error y Unknown (el cluster no sabe de ella en este momento).
+
+### Crear una máquina
+
+Pulsa **New VM**.
+
+![Formulario New virtual machine](../img/04-maquina-nueva.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre de la máquina. Letras, cifras, guiones, guiones bajos y puntos. |
+| **Node** | En qué nodo se crea. Por defecto, el nodo en el que has iniciado sesión. |
+| **Network** | La red propia del nodo detrás de NAT, o una de las redes del sitio (ver [Networks](#6-networks-las-redes)). |
+| **Size** | Small, Medium o Large rellenan vCPU y memoria; también puedes escribirlos a mano en **vCPU** y **Memory, MiB**. |
+| **Boot from** | **Its own disk (UEFI)**: arranca de su disco, clonado de una imagen. **Caimanos kernel**: arranca con el núcleo que da Caimanos. |
+| **Image** | Fichero del almacén de imágenes. Se clona para esta máquina y se arranca sin modificar. |
+| **Disk kept on** | Dónde vive el disco. En un almacén, cualquier nodo puede llevar la máquina: se puede mover y se arranca en otro nodo si el suyo se pierde. En el disco de un nodo, la máquina queda atada a ese nodo. |
+| **Disk** | virtio (lo más rápido) o NVMe. |
+| **Network card** | virtio (lo más rápido) o e1000. |
+
+NVMe y e1000 son para invitados sin controladores virtio, como las máquinas importadas de otro hipervisor.
+
+Si la máquina no puede arrancar con lo elegido (por ejemplo, falta la imagen en ese nodo), la consola la rechaza y dice por qué.
+
+### El detalle de una máquina
+
+Al pulsar una fila se abre un panel a la derecha.
+
+![Detalle de una máquina](../img/04-maquina-detalle.jpg)
+
+Arriba, el nombre, el estado, el botón de la acción más habitual (**Shut down** si está encendida) y el menú **Actions**. Debajo, dos pestañas:
+
+- **Details**: vCPU, memoria y CPU de ahora mismo; dirección, MAC, nodo, dónde vive el disco, arranque, tipo de disco y de tarjeta, red, fechas de creación y de arranque, e identificador. Al final, **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
+- **Console**: la consola serie de la máquina.
+
+![Consola serie](../img/04-maquina-consola.jpg)
+
+En **Console** se lee lo que la máquina escribe por su puerto serie. Para enviarle una línea, escríbela abajo y pulsa **Send** o Intro. Quien tiene papel de solo lectura no ve consolas.
+
+### El menú Actions
+
+![Menú Actions](../img/04-maquina-acciones.jpg)
+
+Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por qué (por ejemplo, "It is already on" o "Stop it first").
+
+**Power**
+
+| Acción | Qué hace |
+|---|---|
+| **Start** | La enciende. Si estaba suspendida, se llama **Start from where it was** y sigue desde ese momento. |
+| **Shut down** | Pide a su sistema que se apague. |
+| **Restart** | La apaga y la vuelve a encender. |
+| **Force stop** | La para de golpe, como tirar del cable. Pide confirmación. |
+| **Reset** | La para de golpe y la arranca de nuevo. Pide confirmación. |
+
+**Hold**
+
+| Acción | Qué hace |
+|---|---|
+| **Pause** / **Continue** | La detiene en memoria donde está, y la reanuda. |
+| **Suspend to disk** | Guarda su estado y libera su memoria. |
+
+**Move and copy**
+
+| Acción | Qué hace |
+|---|---|
+| **Move to another node** | Encendida, sigue funcionando mientras se traslada. Apagada, llega apagada y se enciende allí. |
+| **Clone** | Una máquina nueva con una copia de su disco. Pide que esté apagada. |
+| **Take a snapshot** | Todavía no disponible. |
+
+**Cambios**
+
+| Acción | Qué hace |
+|---|---|
+| **Edit** | Nombre, procesadores, memoria, tarjeta de red y tipo de disco. Pide que esté apagada. |
+| **Change where it may be** | En qué nodos puede estar y de qué máquinas debe mantenerse separada. Solo en un cluster. |
+| **Delete** | Borra la máquina y los discos creados con ella. Pide confirmación. |
+
+*Pendiente de captura: los diálogos de mover, clonar, editar, reglas de colocación y borrar, y los discos de una máquina.*
+
+---
+
+## 5. Nodes: los nodos del cluster
+
+![Nodes](../img/05-nodos.jpg)
+
+Arriba se lee cuántos miembros tiene el cluster y cuál lo dirige (**led by**), la dirección del cluster y en qué nodo está ahora, y cómo hablan los miembros entre sí.
+
+La tabla da, por nodo: nombre y dirección, estado, relación con el almacén compartido (**Writing** cuando lo está usando con normalidad), papel (**Leader** o **Member**), CPU, memoria, máquinas que lleva, tiempo encendido y el botón **Empty**.
+
+### Detalle de un nodo
+
+Pulsa el nombre de un nodo.
+
+![Detalle de un nodo](../img/05-nodo-detalle.jpg)
+
+Muestra su estado, papel, dirección, identificador de miembro, uso de procesador y de memoria, cuánta memoria y cuántos procesadores se han dado a sus máquinas y hasta cuánto se puede dar (esos límites se fijan en [DRS](#8-drs-el-reparto-de-máquinas-entre-nodos)), si acepta máquinas nuevas, y la lista de sus máquinas con dónde vive el disco de cada una.
+
+Las máquinas con el disco en el propio nodo se quedan en él cuando se vacía, y no se arrancan en otro nodo si este se pierde.
+
+### Vaciar un nodo para mantenimiento
+
+Pulsa **Empty** en la fila del nodo.
+
+![Confirmación de vaciar un nodo](../img/05-nodo-vaciar.jpg)
+
+Al confirmar con **Empty it**, las máquinas del nodo que viven en un almacén compartido se trasladan a los demás nodos, una tras otra y sin pararse. Las que tienen el disco en ese nodo se quedan donde están. No se pone nada nuevo en el nodo hasta que lo devuelvas al servicio. **Leave it** cierra sin hacer nada.
+
+Con el nodo vacío aparecen las acciones para devolverlo al servicio, reiniciarlo (**Restart**) o apagarlo (**Switch off**). Un nodo apagado no se puede encender desde Havana: hay que encenderlo en la propia máquina. Un miembro que no contesta y está perdido para siempre se saca del cluster con **Remove**; para volver tendría que unirse otra vez como nodo nuevo.
+
+*Pendiente de captura: un nodo vaciado y sus acciones.*
+
+### Cuando un nodo deja de contestar
+
+![Parte baja de Nodes](../img/05-nodos-abajo.jpg)
+
+**When a node goes silent** fija cuánto espera el cluster antes de dar a otro nodo las máquinas de uno que calla. Vale para todos los nodos. Hay tres perfiles:
+
+| Perfil | Un nodo sin almacén mata sus máquinas a los | Un nodo colgado se reinicia a los | Las máquinas de un nodo callado se recogen a los |
+|---|---|---|---|
+| **Patient** | 40 s | 60 s | 90 s |
+| **Normal** | 20 s | 30 s | 45 s |
+| **Fast** | 15 s | 20 s | 30 s |
+
+**Patient** aguanta una parada larga del almacén compartido, a cambio de que las máquinas tarden más en volver. **Fast** las devuelve antes, pero exige un almacén que conteste sin paradas y un servidor NFS que suelte los cerrojos de un nodo muerto en 20 segundos o menos.
+
+### Añadir un nodo
+
+Un nodo con Caimanos instalado se une con un token de este cluster. **Get a token** muestra el token y la orden que hay que ejecutar en el nodo nuevo, poniendo en lugar de `THAT-NODE` la dirección por la que los demás nodos lo alcanzan.
+
+### Dirección del cluster
+
+Es una dirección que siempre lleva uno de los nodos. Abrir la consola en ella evita depender de un nodo concreto. **Change** permite cambiarla o quitarla.
+
+### Clave del administrador
+
+**Administrator password** cambia la clave de `admin`. Es una para todo el cluster. Al cambiarla, se cierran las demás sesiones abiertas del administrador; la tuya sigue. Los usuarios tienen sus propias claves en [Users and roles](#12-users-and-roles-quién-entra-y-qué-puede-hacer).
+
+*Pendiente de captura: el token para añadir un nodo y los formularios de dirección y de clave.*
+
+---
+
+## 6. Networks: las redes
+
+![Networks](../img/06-redes.jpg)
+
+Hay dos clases de red:
+
+- **La red interna** (`default`). Es la misma en todos los nodos. Cada máquina sale al exterior a través del nodo en el que está, detrás de NAT. Entre nodos viaja por un túnel VXLAN, sin cifrar.
+- **Las redes del sitio.** Una máquina en una de ellas está en tu propia red, con una dirección que es la misma la lleve el nodo que la lleve. La tabla da el nombre, la VLAN, el rango, la puerta de enlace, cuántas máquinas hay en ella y qué nodos la llevan.
+
+### Añadir una red
+
+Rellena **Add a network** y pulsa **Add the network**:
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre de la red. |
+| **VLAN** | Opcional. Número de VLAN. |
+| **Range** | Rango para direcciones fijas, por ejemplo `10.0.20.0/24`. |
+| **Gateway** | Opcional. Puerta de enlace. |
+
+**Remove** quita una red. Está desactivado mientras la red tenga máquinas.
+
+*Pendiente de captura: alta y baja de una red.*
+
+---
+
+## 7. Storage: volúmenes, almacenes y SAN
+
+Storage tiene tres pestañas: **Volumes**, **Stores** y **SAN**.
+
+### Volumes: los discos de datos
+
+![Storage, pestaña Volumes](../img/07-almacenamiento-volumenes.jpg)
+
+Las tarjetas de arriba dan el espacio que queda en cada sitio: cada almacén y el disco de cada nodo. El espacio se cuenta por lo prometido a máquinas y volúmenes, no por lo que han escrito hasta ahora. Qué porcentaje de cada sitio se puede prometer se fija en [DRS](#8-drs-el-reparto-de-máquinas-entre-nodos).
+
+La tabla da, por volumen: nombre e identificador, dónde vive, tamaño, nodo, a qué máquina está conectado y qué le pasa cuando se borra esa máquina. A la derecha, **Attach**, **Detach** o **Delete** según el caso. Un volumen solo se conecta o se desconecta con la máquina apagada; si no se puede, la consola lo dice al lado del botón.
+
+#### Crear un volumen
+
+Pulsa **New volume**.
+
+![Formulario New volume](../img/07-volumen-nuevo.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre del volumen. Los nombres pueden repetirse; lo que lo distingue es su identificador. |
+| **Kept on** | **A store**: un fichero en un almacén que montan todos los nodos; la máquina que lo lleve puede seguir moviéndose y arrancar en otro nodo. **A node's disk**: en el disco de un nodo. **Block device**: un dispositivo de bloques entero. |
+| **Store** | En qué almacén, con el espacio libre de cada uno. |
+| **Size, GiB** | Tamaño. |
+
+En un almacén sobre LUN, un volumen nuevo se borra entero (se llena de ceros) al crearlo, salvo que desmarques la casilla que lo ofrece. Tarda en proporción al tamaño.
+
+*Pendiente de captura: crear, conectar, desconectar y borrar un volumen.*
+
+### Stores: los almacenes
+
+Un almacén es un sitio donde viven discos y al que llegan todos los nodos. Se da de alta una vez y cada nodo lo monta o lo activa por sí mismo.
+
+![Storage, pestaña Stores](../img/07-almacenes.jpg)
+
+La tabla da el nombre, la clase (NFS o LUN), el origen, en cuántos nodos está listo, el tamaño y el espacio libre. Un almacén montado por el administrador fuera de Caimanos aparece como **Mounted by the administrator** y no se quita desde aquí.
+
+#### Añadir un almacén NFS
+
+Pulsa **Add a store** y deja **NFS**.
+
+![Formulario Add a store, NFS](../img/07-almacen-nuevo-nfs.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre del almacén. |
+| **Server** | Dirección o nombre del servidor NFS. |
+| **Export** | Directorio que exporta el servidor. |
+| **Mount options** | Solo opciones que dicen cómo hablar con el servidor (`vers`, `proto`, `timeo`, `rsize`, `wsize`, `nconnect`). Nunca `soft`. `nosuid` y `nodev` se añaden siempre. |
+
+El nodo en el que estás lo monta primero, y el almacén solo se da de alta si eso funciona.
+
+#### Añadir un almacén sobre un LUN
+
+En **Add a store**, elige **A LUN, by iSCSI or Fibre Channel**. Caimanos crea un grupo de volúmenes en el LUN y cada disco es un volumen lógico, activo solo donde corre su máquina. El LUN tiene que verse desde todos los nodos: si ninguno ve un LUN, añade antes el destino iSCSI en la pestaña **SAN**.
+
+*Pendiente de captura: alta de un almacén sobre LUN con un LUN a la vista, y baja de un almacén.*
+
+### SAN: lo que los nodos ven por iSCSI y Fibre Channel
+
+![Storage, pestaña SAN](../img/07-san-vacia.jpg)
+
+- **iSCSI targets**: los destinos dados de alta. Un destino se introduce una vez; cada nodo inicia sesión en él por todos sus portales y vuelve a hacerlo tras un reinicio. Fibre Channel no pide dar nada de alta: los LUN que presenta la cabina aparecen abajo.
+- **Nodes on the SAN**: por nodo, su iniciador iSCSI (el nombre que hay que autorizar en la cabina), sus puertos de Fibre Channel, el estado de multipath y cuántos LUN ve.
+- **LUNs**: los LUN que ven los nodos. Los discos propios de un nodo no salen aquí.
+
+**Look again** vuelve a mirar ahora. Lo que ven los demás nodos es lo que cada uno dijo por última vez, con hasta medio minuto de retraso.
+
+#### Añadir un destino iSCSI
+
+Pulsa **Add an iSCSI target**.
+
+![Formulario Add an iSCSI target](../img/07-san-destino-nuevo.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre con el que lo verás aquí. |
+| **Portals** | Direcciones IPv4, con el puerto si no es el 3260, separadas por comas. Con más de una, cada una es un camino y multipath los une. |
+| **Target name** | Opcional. Si se deja vacío, se pregunta al primer portal, que debe ofrecer un solo destino. |
+| **CHAP user** y **CHAP secret** | Opcionales. El secreto lo guarda el cluster para que sus nodos inicien sesión y no se vuelve a mostrar. |
+
+El nodo en el que estás inicia sesión primero, y el destino solo se da de alta si alcanza al menos un portal.
+
+*Pendiente de captura: la pestaña SAN con un destino y sus LUN. Fibre Channel no se ha podido probar en el laboratorio: no hay cabina.*
+
+---
+
+## 8. DRS: el reparto de máquinas entre nodos
+
+DRS mira cuánto se ha dado a las máquinas de cada nodo y aconseja, o hace, los traslados que igualan los nodos.
+
+![DRS](../img/08-drs.jpg)
+
+Arriba se lee la distancia entre el nodo más lleno y el más vacío, y a partir de qué distancia se aconsejan traslados con el nivel elegido. La tabla da, por nodo, qué parte se ha dado a sus máquinas, cuántas lleva, la memoria y los procesadores.
+
+Un nodo cuenta como lleno por lo que se dio a sus máquinas encendidas, no por lo que usan en este minuto.
+
+Si hay traslados aconsejados, aparecen en una lista con un botón para aplicar uno o todos. Si no, se lee **No move is advised**.
+
+### Who makes the moves: quién hace los traslados
+
+| Modo | Qué hace |
+|---|---|
+| **Off** | No aconseja ni mueve nada. Las máquinas nuevas se siguen colocando donde hay más sitio. |
+| **Advise** | Dice qué traslados igualarían los nodos. Nada se mueve hasta que lo ordenes. |
+| **Automatic** | El cluster hace los traslados él mismo, una máquina cada vez y sin pararla. |
+
+### How hard: con cuánta fuerza
+
+| Nivel | Cuándo actúa |
+|---|---|
+| **Low** | Solo lo muy desequilibrado: nodos a más de un 40 % de distancia. En automático, tras 15 minutos así y como mucho 2 traslados por hora. |
+| **Medium** | Nodos a más de un 20 %. En automático, tras 5 minutos y como mucho 6 traslados por hora. |
+| **High** | Mantiene los nodos cerca: más de un 10 %. En automático, tras un minuto y hasta 20 traslados por hora. |
+
+### How much of a node is promised: cuánto se puede prometer
+
+![Límites de DRS](../img/08-drs-limites.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Memory that may be given, % of a node's** | A 100, nunca más memoria de la que hay. Por encima, se promete memoria que el nodo no tiene. Entre 50 y 400. |
+| **Processors of machines for each of a node** | Cuántos procesadores de máquinas comparten uno del nodo. Entre 1 y 32. |
+| **Disk that may be promised, % of what there is** | Del disco de un nodo y de los almacenes, para máquinas y volúmenes. A 100, nunca más de lo que hay. Entre 50 y 1000. |
+
+**Save** guarda los límites. Cuentan para las máquinas que se creen, se enciendan o se muevan desde ese momento. No se para ni se mueve nada de lo que ya corre.
+
+---
+
+## 9. Activity: lo que ha pasado
+
+![Activity](../img/09-actividad.jpg)
+
+Lista los últimos 500 sucesos del cluster, agrupados por día. Cada uno lleva la hora, una etiqueta, el texto, quién lo pidió (**Asked by**) y qué nodo lo contó (**Said by**).
+
+Etiquetas:
+
+- **Done**: algo que se hizo.
+- **Handled**: un problema que el cluster resolvió solo.
+- **Needs you**: algo que pide la atención de una persona.
+
+Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los problemas (**Problems**) o solo lo que te necesita (**Needs you**).
+
+![Activity filtrada por Needs you](../img/09-actividad-necesita.jpg)
+
+Aquí queda escrito también quién entra, quién crea o quita usuarios, orígenes y tokens, y qué hizo cada uno.
+
+---
+
+## 10. Topology: el cluster en un dibujo
+
+![Topology](../img/10-topologia.jpg)
+
+Un árbol con el cluster arriba, sus nodos en fila y, debajo de cada nodo, las máquinas encendidas que lleva. Cada nodo muestra su uso de CPU, núcleos, memoria y número de máquinas. Cada máquina, su uso de CPU y su memoria. Es una pantalla para mirar: no tiene acciones.
+
+---
+
+## 11. Import: traer una máquina
+
+Import crea una máquina a partir de una imagen de disco. Lo usa un operador o un administrador; quien solo tiene lectura no ve esta sección.
+
+![Import, paso 1: origen](../img/11-importar-origen.jpg)
+
+### Importar una imagen de disco
+
+1. Copia la imagen (qcow2 o raw) al directorio `/var/lib/caiman/imports` del nodo al que está conectada la consola.
+2. En **Source**, elige **Disk image on the node** y pulsa **Continue**.
+3. En **Image**, elige el fichero. **Refresh** vuelve a leer el directorio.
+
+   ![Import, paso 2: imagen](../img/11-importar-imagen.jpg)
+
+4. Pulsa **Import**. La consola muestra el avance real de la conversión y, al terminar, la máquina creada. **View virtual machines** lleva a la lista.
+
+Las imágenes VMDK no se leen: conviértelas antes a qcow2 o raw.
+
+### Los demás orígenes
+
+Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt / OLVM y Nutanix AHV aparecen en la lista. Hoy solo listan las máquinas del origen; no las traen. Para traer una, exporta su disco, cópialo al nodo e impórtalo como imagen.
+
+*Pendiente de captura: una importación en marcha y terminada.*
+
+---
+
+## 12. Users and roles: quién entra y qué puede hacer
+
+![Users and roles](../img/12-usuarios.jpg)
+
+Arriba está tu cuenta: nombre, papel, lo que ese papel permite y hasta cuándo dura tu sesión. **Change my password** cambia tu clave.
+
+Debajo, tres pestañas: **Users**, **Sign-in sources** y **Tokens**.
+
+### Los tres papeles
+
+| Papel | Qué puede hacer |
+|---|---|
+| **Read-only** | Mira máquinas, nodos, almacenes, redes y sucesos. No cambia nada y no ve consolas. |
+| **Operator** | Lleva las máquinas: las crea, enciende, para, mueve, cambia y borra, con sus discos y volúmenes; usa sus consolas e importa. |
+| **Administrator** | Todo: además de llevar máquinas, los nodos, los almacenes y la SAN, las redes, DRS, el cluster y sus usuarios. |
+
+Los usuarios son del cluster: uno creado en cualquier nodo entra en todos.
+
+### Users: los usuarios
+
+La tabla da, por usuario, el nombre, el papel, por dónde entra (**Kept here** si su clave se guarda en el cluster, o el nombre del origen), el estado, la última entrada y cuándo se añadió. Desde cada fila se le cambia el papel o la clave, se desactiva, se vuelve a activar o se quita.
+
+`admin`, el administrador con el que se montó el cluster, no se puede quitar, desactivar ni cambiar de papel.
+
+#### Añadir un usuario
+
+Pulsa **Add a user**.
+
+![Formulario Add a user](../img/12-usuario-nuevo.jpg)
+
+Escribe el nombre, elige el papel y pon una clave de 12 caracteres o más, dos veces. Dile tú la clave a esa persona; podrá cambiarla al entrar, en esta misma página.
+
+*Pendiente de captura: la lista con usuarios y el cambio de papel y de clave.*
+
+### Sign-in sources: otros sitios donde se comprueba la clave
+
+Un origen dice quién es alguien y en qué grupos está. Aquí, cada grupo recibe un papel. Los usuarios guardados en el cluster, y `admin`, nunca dependen de un origen.
+
+![Sign-in sources](../img/12-origenes-vacio.jpg)
+
+Quien entra por un origen recibe un usuario aquí la primera vez, con el papel de sus grupos.
+
+A un directorio o a un dominio se le vuelve a preguntar cada cinco minutos por quienes entraron por él: a quien ya no está, o se quedó sin papel, se le cierra lo que tenía abierto. Un origen que no contesta no cierra la sesión de nadie, pero nadie nuevo entra por él mientras tanto. Para cambiar los servidores o el certificado de un origen hay que quitarlo y volver a añadirlo, o usar la línea de órdenes.
+
+Pulsa **Add a source** y elige la clase.
+
+#### LDAP directory
+
+![Alta de un directorio LDAP](../img/12-origen-nuevo-ldap.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name here** | Nombre del origen en Caimanos. |
+| **Servers** | Uno por línea, se prueban por orden. Por ejemplo `ldaps://directory.example.org`. |
+| **Where people are** | Rama del directorio donde están las personas. |
+| **Account that looks people up** y **Its password** | Opcional. Cuenta con la que se busca a las personas. |
+| **Attribute with the name** | Atributo con el nombre de entrada, por defecto `uid`. |
+| **Groups are found** | **On the person** (un atributo de la persona, por defecto `memberOf`) o **By searching**. |
+| **Certificate of the authority that signs the servers', in PEM** | Si se deja vacío, valen las autoridades en las que confía el nodo. |
+
+#### Active Directory domain
+
+![Alta de un dominio de Active Directory](../img/12-origen-nuevo-ad.jpg)
+
+Las personas entran con su nombre de inicio de sesión, solo o como `nombre@example.org` o `EXAMPLE\nombre`. Un grupo cuenta para quien está en él directamente o a través de otro grupo.
+
+Se pide el dominio, los controladores de dominio (uno por línea), la cuenta que busca a las personas y su clave y, opcionales, bajo qué rama mirar, el nombre corto del dominio y el certificado de la autoridad. El certificado de los servidores se comprueba siempre. La clave de la cuenta la guarda el cluster y no se vuelve a mostrar.
+
+Probado en laboratorio contra un dominio Samba. No se ha probado contra un Active Directory de Microsoft.
+
+#### Accounts of the nodes
+
+![Alta de las cuentas de los nodos](../img/12-origen-nuevo-pam.jpg)
+
+Cada nodo comprueba sus propias cuentas, a través de PAM. Una persona entra en los nodos donde tiene cuenta; `root` nunca entra así. El papel sale de los grupos de la cuenta en ese nodo, para empezar `caiman-admins`, `caiman-operators` y `caiman-viewers`.
+
+*Pendiente de captura: un origen dado de alta, la prueba de una cuenta (**Test**) y los papeles por grupo.*
+
+### Tokens: la entrada de los programas
+
+Un token deja entrar a un programa sin la clave de nadie: un guion, una copia de seguridad, un monitor. Tiene un nombre, un papel y un final, y nunca administra quién entra.
+
+![Tokens](../img/12-tokens-vacio.jpg)
+
+#### Crear un token
+
+Pulsa **Add a token**.
+
+![Formulario Add a token](../img/12-token-nuevo.jpg)
+
+Ponle un nombre (es como lo llamarán los sucesos de Activity), elige el papel y cuánto dura: 30 días, 90 días, un año, sin final u otra fecha. Pulsa **Make the token**.
+
+El token se muestra una sola vez, justo después. Cópialo y guárdalo entonces: el cluster solo conserva lo necesario para reconocerlo.
+
+Ten en cuenta que:
+
+- un token desactivado o quitado se rechaza en todos los nodos en dos segundos;
+- uno caducado sigue en la lista hasta que se quita, y no se puede alargar: hay que hacer otro;
+- "Last used" se apunta cada diez minutos como mucho;
+- sea cual sea su papel, un token nunca lee ni cambia usuarios, tokens, orígenes ni claves, ni lee lo que un nodo necesita para unirse.
+
+*Pendiente de captura: el token recién creado y la lista con tokens.*
+
+---
+
+## 13. Varios clusters en la misma consola
+
+La misma consola puede mostrar más de un cluster. En **Clusters**, en la barra lateral, pulsa **Connect a cluster**.
+
+![Formulario Connect a cluster](../img/13-conectar-cluster.jpg)
+
+Escribe la dirección del otro cluster (mejor su dirección de cluster, si la tiene: la consola sigue así al nodo que lo dirija), un nombre para mostrarlo, y el usuario y la clave de una cuenta de ese cluster. La clave se envía a ese cluster y no se guarda en ningún sitio; lo que se guarda, en este navegador, es la sesión que devuelve.
+
+Pulsa el nombre de un cluster para pasar a él. La **×** de su fila hace que este navegador lo olvide; el cluster no cambia.
+
+Con más de un cluster conectado se puede elegir verlos todos a la vez (**All clusters**). En ese modo, Overview, Virtual machines, Nodes y Activity muestran juntos los de todos; lo que se configura cluster a cluster pregunta antes cuál.
+
+*Pendiente de captura: las vistas de todos los clusters. El laboratorio tiene un solo cluster y esta parte no se ha visto contra dos reales.*
+
+---
+
+## 14. Lo que todavía no existe
+
+El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Cada página dice qué está planeado, qué hay hoy en su lugar y dónde está en la hoja de ruta.
+
+![Página Planned de Snapshots](../img/14-planeado-snapshots.jpg)
+
+| Página | Qué será | Hoy |
+|---|---|---|
+| **Snapshots** | Guardar una copia de un disco en un momento y volver a ella. | No disponible. |
+| **Networking** | Una política de a qué puede llegar cada máquina. | Las redes del sitio están en Networks. No hay reglas entre máquinas. |
+| **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
+| **Alerts** | Reglas que avisan cuando un nodo o una máquina necesita atención. | No disponible. Overview enseña lo de ahora, sin historia. |
+| **Backup** | Copias programadas de las máquinas, y restaurarlas. | No disponible. |
+| **Logs and audit** | Un solo sitio donde leer qué pasó y quién lo hizo. | La consola serie de cada máquina, en Virtual machines. Los registros de los servicios están en el nodo. |
+
+---
+
+## 15. Qué ve cada papel
+
+La consola enseña a cada persona solo lo que su papel le deja hacer.
+
+- **Administrator** ve y hace todo lo descrito en este manual.
+- **Operator** lleva las máquinas, sus discos y volúmenes, sus consolas e Import. No cambia nodos, almacenes, SAN, redes, DRS ni usuarios.
+- **Read-only** mira. No ve **Import** en la barra lateral ni las consolas de las máquinas, y no tiene botones que cambien algo.
+
+*Pendiente de captura: la consola vista por un operador y por un usuario de solo lectura.*
