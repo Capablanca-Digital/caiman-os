@@ -3,6 +3,7 @@ import { useApp } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
 import Sources from './Sources.jsx'
+import Tokens from './Tokens.jsx'
 
 // Who may sign in to the cluster, and what each may do. Users are the
 // cluster's: one added here signs in on every node. `admin`, the
@@ -273,9 +274,11 @@ export default function Users() {
         <div className="st-tabs" role="tablist" aria-label="Users and roles">
           <button role="tab" aria-selected={tab === 'users'} className={tab === 'users' ? 'on' : ''} onClick={() => setTab('users')}>Users</button>
           <button role="tab" aria-selected={tab === 'sources'} className={tab === 'sources' ? 'on' : ''} onClick={() => setTab('sources')}>Sign-in sources</button>
+          <button role="tab" aria-selected={tab === 'tokens'} className={tab === 'tokens' ? 'on' : ''} onClick={() => setTab('tokens')}>Tokens</button>
         </div>
       )}
       {admin && tab === 'sources' && <Sources onChanged={load} />}
+      {admin && tab === 'tokens' && <Tokens />}
 
       {admin && users && tab === 'users' && (
         <div className="st-panel">
@@ -329,7 +332,7 @@ export default function Users() {
       <p className="st-foot">
         Users are the cluster’s: one added on any node signs in on every node. Nobody signs in without an account.
         Five wrong passwords in a row make a name wait half a minute. Someone who signs in through a source (a directory, a domain, the accounts of the nodes) gets a user here the first time, with the role of their groups.
-        Not here yet: groups, projects, and keys for programs.
+        A program comes in with a token, made in Tokens. Not here yet: groups and projects.
       </p>
       </>)}
 

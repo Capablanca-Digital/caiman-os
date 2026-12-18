@@ -86,7 +86,11 @@ What follows is on `main` and in no ISO yet.
   Whatever its role it never manages users, tokens, sign-in sources or
   passwords. The cluster keeps only a SHA-256 of it. Disabling or
   removing one keeps it out on every node at once. Only administrators
-  make them. Havana does not show them yet.
+  make them.
+- Havana: a Tokens tab in Users and roles. An administrator makes a token
+  for a program there (name, role, how long it lasts), sees it once with a
+  button to copy it, and disables, enables or removes the ones there are.
+  "API keys" is no longer listed among what is planned.
 
 ### A new volume on a LUN is zeroed whole
 

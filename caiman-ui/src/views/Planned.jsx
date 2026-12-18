@@ -35,12 +35,6 @@ export const PLANNED = {
     today: 'Not available. The backup service is an outline with its interfaces defined.',
     when: 'Not scheduled yet.',
   },
-  apikeys: {
-    name: 'API keys',
-    what: 'Long-lived keys for scripts and other systems, each limited to what it needs.',
-    today: 'Scripts sign in as a user, with the role that user has, and receive a token that lasts a day.',
-    when: 'Not scheduled yet.',
-  },
   logs: {
     name: 'Logs and audit',
     what: 'One place to read what happened on the platform and who did it.',
