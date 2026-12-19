@@ -597,11 +597,12 @@ caimanos network delete manual-red       # refused while machines are on it
 
 ![Firewall with two groups](../img/07-firewall.jpg)
 
-This is where you decide what may reach each machine. It is done with **groups**:
+This is where you decide what may reach each machine and, if you want, what it may open. It is done with **groups**:
 
-- A group is a name for some machines, plus the **rules** that say what is let in to those machines.
+- A group is a name for some machines, plus the **rules** that say what is let in to those machines and what they are let open.
 - A machine in no group **is not filtered**: everything reaches it, as before.
-- A machine in a group takes only what the rules of its groups let in, and the answers to what it asked for itself. What the machine sends is not restricted.
+- A machine in a group takes only what the rules of its groups let in, and the answers to what it asked for itself.
+- What a machine opens is not restricted, unless one of its groups **limits what goes out** (below).
 
 Only an administrator changes groups, rules and machines. An operator and a read-only user see the page with no buttons.
 
@@ -619,7 +620,7 @@ A new group has no rules and no machines, and changes nothing until you give it 
 
 ### Adding a rule
 
-**Add a rule**, in the group's heading, lets something in to its machines:
+**Let something in**, in the group's heading, lets something in to its machines. (In the capture, taken earlier, the button behind was called Add a rule.)
 
 ![Adding a rule](../img/07-firewall-regla.jpg)
 
@@ -629,11 +630,31 @@ A new group has no rules and no machines, and changes nothing until you give it 
 | **What** | **Everything**, **TCP**, **UDP** or **Ping (ICMP)**. |
 | **Ports** | Only with TCP and UDP: `5432`, `80,443` or `8000-8100`. Empty means all of them. |
 
-Rules only let things in: there are no rules that forbid. What no rule lets in does not come in.
+Rules only let things through: there are no rules that forbid. What no rule lets in does not come in.
+
+A group takes up to 10,000 rules. The page shows the first 200 of each group; a long list is given at once with `caimanos firewall rule set`.
 
 A rule **from a group** knows its machines by their network card, so it holds between machines on the same network. Across two networks, use a range of addresses.
 
 **Remove**, to the right of each rule, removes it. Connections already open go on until they close.
+
+### Limiting what machines open
+
+**Let something out** adds a rule for what goes out: where the group's machines may open connections to. The fields are the same, with **To** (a group, a range of addresses or anywhere) in place of From:
+
+![Adding a rule for what goes out](../img/07-firewall-salida.jpg)
+
+A rule for what goes out does nothing by itself: it counts once the group limits what goes out, and the dialog says so. That way you can add every rule first and close afterwards.
+
+Under its rules, each group says **Its machines open anything** with the button **Limit what goes out**. When you press it the console says what changes:
+
+![Limiting what a group's machines open](../img/07-firewall-limitar.jpg)
+
+From then on the group's machines open only what a rule lets out. They still answer what they are let in, and what the network needs to work still passes (ARP, IPv6 neighbour discovery and asking for an address by DHCP). **Looking up names does not pass by itself**: it needs a rule out to UDP 53. Connections already open go on.
+
+**Let anything out** lets everything out again; the rules for what goes out are kept.
+
+A machine in several groups has what it opens limited if any of them limits it, and opens what the rules of all of them let out.
 
 ### Putting machines in and taking them out
 
@@ -655,9 +676,13 @@ A machine can be in several groups: it takes what the rules of all of them let i
 
 ### The groups in a machine's detail
 
-Each machine's detail, in Virtual machines, has a **Firewall** section with its groups and what they let in. **Change its groups** changes them right there, by ticking and unticking.
+Each machine's detail, in Virtual machines, has a **Firewall** section with its groups, what they let in (**From**) and what they let out (**To**). **Change its groups** changes them right there, by ticking and unticking.
 
 ![The Firewall section in a machine's detail](../img/07-firewall-detalle-maquina.jpg)
+
+Below is **what was dropped**: under **On its way in**, what tried to reach the machine and no rule let in; under **On its way out**, if what it opens is limited, what the machine tried to open and no rule let out. Each says how many frames were dropped and the last attempts, with address, protocol and port. In the capture the machine asks a server outside for the time (UDP 123) and no rule lets that out: this is how you see which rule is missing.
+
+The list keeps up to 256 different TCP and UDP attempts each way for an hour. It is emptied every time a rule of the cluster changes and when the machine moves to another node.
 
 A clone is born in the same groups as the machine it was made from.
 
@@ -670,8 +695,7 @@ The rules are applied by each node. The **On each node** table says of each one:
 
 ### What it does not do yet
 
-- It does not restrict what a machine sends.
-- There is no list of what was dropped.
+- The list of what was dropped is emptied by every change of rules, and does not record ping or IPv6.
 - After a live move, a connection the machine opened and on which it only receives stays stopped until the machine sends something on it or opens it again.
 
 ### Firewall with caimanos
@@ -683,6 +707,11 @@ caimanos firewall status                                # what each node says
 caimanos firewall group create databases
 caimanos firewall rule add databases --from web --proto tcp --ports 5432
 caimanos firewall rule add web --from any --proto tcp --ports 80,443
+caimanos firewall rule add web --to databases --proto tcp --ports 5432   # a rule for what goes out
+caimanos firewall rule add web --to any --proto udp --ports 53
+caimanos firewall group limit-out web on                # limit what they open; off to stop
+caimanos firewall dropped manual-web                    # what was dropped for it
+caimanos firewall rule set databases --file rules.txt   # all the rules of a group at once
 caimanos firewall vm manual-db --group databases        # put the machine in the group
 caimanos firewall vm manual-db --none                   # take it out of all of them
 caimanos firewall rule delete databases r-6527dd77

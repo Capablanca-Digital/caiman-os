@@ -598,11 +598,12 @@ caimanos network delete manual-red       # se rechaza si tiene máquinas
 
 ![Firewall con dos grupos](../img/07-firewall.jpg)
 
-Aquí se decide qué puede llegar a cada máquina. Se hace con **grupos**:
+Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abrir ella. Se hace con **grupos**:
 
-- Un grupo es un nombre para unas cuantas máquinas, más las **reglas** que dicen qué se deja entrar a esas máquinas.
+- Un grupo es un nombre para unas cuantas máquinas, más las **reglas** que dicen qué se deja entrar a esas máquinas y qué se les deja abrir.
 - Una máquina que no está en ningún grupo **no se filtra**: le llega todo, como siempre.
-- Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas de sus grupos, y las respuestas a lo que ella misma pidió. Lo que la máquina envía no se restringe.
+- Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas de sus grupos, y las respuestas a lo que ella misma pidió.
+- Lo que una máquina abre no se restringe, salvo que uno de sus grupos **limite la salida** (más abajo).
 
 Solo un administrador cambia grupos, reglas y máquinas. El operador y el usuario de solo lectura ven la página sin botones.
 
@@ -620,7 +621,7 @@ Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que 
 
 ### Añadir una regla
 
-**Add a rule**, en la cabecera del grupo, deja entrar algo a sus máquinas:
+**Let something in**, en la cabecera del grupo, deja entrar algo a sus máquinas. (En la captura, tomada antes, el botón del fondo se llamaba Add a rule.)
 
 ![Añadir una regla](../img/07-firewall-regla.jpg)
 
@@ -630,11 +631,31 @@ Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que 
 | **What** | **Everything**, **TCP**, **UDP** o **Ping (ICMP)**. |
 | **Ports** | Solo con TCP y UDP: `5432`, `80,443` o `8000-8100`. Vacío vale por todos. |
 
-Las reglas solo dejan entrar: no hay reglas de prohibir. Lo que ninguna regla deja entrar, no entra.
+Las reglas solo dejan pasar: no hay reglas de prohibir. Lo que ninguna regla deja entrar, no entra.
+
+Un grupo admite hasta 10.000 reglas. La página enseña las primeras 200 de cada grupo; una lista larga se pone de una vez con `caimanos firewall rule set`.
 
 Una regla **desde un grupo** reconoce a sus máquinas por su tarjeta de red, así que vale entre máquinas de la misma red. Entre dos redes distintas, usa un rango de direcciones.
 
 **Remove**, a la derecha de cada regla, la quita. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
+
+### Limitar lo que las máquinas abren
+
+**Let something out** añade una regla de salida: a dónde pueden abrir conexiones las máquinas del grupo. Los campos son los mismos, con **To** (un grupo, un rango de direcciones o cualquiera) en lugar de From:
+
+![Añadir una regla de salida](../img/07-firewall-salida.jpg)
+
+Una regla de salida no hace nada por sí sola: cuenta cuando el grupo limita la salida, y el diálogo lo recuerda. Así puedes poner primero todas las reglas y cerrar después.
+
+Bajo las reglas, cada grupo dice **Its machines open anything** con el botón **Limit what goes out**. Al pulsarlo la consola avisa de lo que cambia:
+
+![Limitar lo que abren las máquinas de un grupo](../img/07-firewall-limitar.jpg)
+
+Desde ese momento las máquinas del grupo abren solo lo que deja salir una regla. Siguen contestando a lo que se les deja entrar, y siguen pasando lo que la red necesita para funcionar (ARP, descubrimiento de vecinos de IPv6 y pedir dirección por DHCP). **Buscar nombres no pasa solo**: hace falta una regla de salida a UDP 53. Las conexiones ya abiertas siguen.
+
+**Let anything out** vuelve a dejar salir todo; las reglas de salida se quedan guardadas.
+
+Una máquina que está en varios grupos tiene la salida limitada si la limita cualquiera de ellos, y abre lo que dejan salir las reglas de todos.
 
 ### Meter y sacar máquinas
 
@@ -656,9 +677,13 @@ Una máquina puede estar en varios grupos: recibe lo que dejan entrar las reglas
 
 ### Los grupos en el detalle de una máquina
 
-El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall** con sus grupos y lo que dejan entrar. **Change its groups** los cambia ahí mismo, marcando y desmarcando.
+El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall** con sus grupos, lo que dejan entrar (**From**) y lo que dejan salir (**To**). **Change its groups** los cambia ahí mismo, marcando y desmarcando.
 
 ![El apartado Firewall en el detalle de una máquina](../img/07-firewall-detalle-maquina.jpg)
+
+Debajo está **lo que se ha tirado**: en **On its way in**, lo que quiso llegar a la máquina y ninguna regla dejó entrar; en **On its way out**, si su salida está limitada, lo que la máquina quiso abrir y ninguna regla dejó salir. De cada uno se lee cuántas tramas se han tirado y los últimos intentos, con dirección, protocolo y puerto. En la captura, la máquina pregunta la hora a un servidor de fuera (UDP 123) y no hay regla que lo deje salir: así se ve qué regla falta.
+
+La lista guarda hasta 256 intentos distintos de TCP y UDP por sentido durante una hora. Se vacía cada vez que cambia una regla del cluster y cuando la máquina se traslada a otro nodo.
 
 Un clon nace en los mismos grupos que la máquina de la que sale.
 
@@ -671,8 +696,7 @@ Las reglas las aplica cada nodo. La tabla **On each node** dice de cada uno:
 
 ### Lo que no hace todavía
 
-- No restringe lo que una máquina envía.
-- No hay lista de lo que se ha tirado.
+- La lista de lo que se ha tirado se vacía con cada cambio de reglas, y no recoge ping ni IPv6.
 - Tras un traslado en vivo, una conexión que abrió la máquina y por la que solo recibe se queda parada hasta que la máquina envía algo por ella o la vuelve a abrir.
 
 ### Firewall con caimanos
@@ -684,6 +708,11 @@ caimanos firewall status                                # lo que dice cada nodo
 caimanos firewall group create databases
 caimanos firewall rule add databases --from web --proto tcp --ports 5432
 caimanos firewall rule add web --from any --proto tcp --ports 80,443
+caimanos firewall rule add web --to databases --proto tcp --ports 5432   # regla de salida
+caimanos firewall rule add web --to any --proto udp --ports 53
+caimanos firewall group limit-out web on                # limitar lo que abren; off para dejarlo
+caimanos firewall dropped manual-web                    # lo que se le ha tirado
+caimanos firewall rule set databases --file reglas.txt  # todas las reglas de un grupo de una vez
 caimanos firewall vm manual-db --group databases        # meter la máquina en el grupo
 caimanos firewall vm manual-db --none                   # sacarla de todos
 caimanos firewall rule delete databases r-6527dd77
