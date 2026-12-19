@@ -85,6 +85,14 @@ after another, as before this change, about 1,150. Loading a set of
 10,000 ranges took 0.7 s, and one of 50,000 took 14 s, which is why the
 limit is where it is. Havana shows the first 200 rules of a group.
 
+With the whole of it in the same laboratory (three nodes, the two
+machines on different nodes, about 1,040 new connections a second with
+no rules): 10,000 rules given to a group at once were taken in 0.7 s and
+were on the three nodes 6 s later; a node loaded that table in 0.6 s;
+new connections went on at about 1,020 a second, and what should pass
+and what should not was the same as with six rules. Every change still
+loads the whole table again.
+
 ## Who may change it
 
 Groups, rules and which machines are in a group are the administrator's.
