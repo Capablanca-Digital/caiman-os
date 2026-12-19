@@ -59,7 +59,7 @@ export default function VmGroups({ vm }) {
       ) : (
         <ul>
           <li><div className="vd-row"><div><b>{mine.join(', ')}</b><span>{mine.length === 1 ? 'its group' : 'its groups'}</span>
-            <small>It takes only what {mine.length === 1 ? 'this group' : 'these groups'} let in, and the answers to what it asks for.</small></div></div></li>
+            <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for.</small></div></div></li>
           {rules.length === 0
             ? <li><div className="vd-row"><div><span>No rule lets anything in.</span></div></div></li>
             : rules.map(r => (

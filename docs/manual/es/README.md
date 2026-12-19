@@ -19,16 +19,17 @@ También en [inglés](../en/README.md).
 4. [Virtual machines: las máquinas virtuales](#4-virtual-machines-las-máquinas-virtuales)
 5. [Nodes: los nodos del cluster](#5-nodes-los-nodos-del-cluster)
 6. [Networks: las redes](#6-networks-las-redes)
-7. [Storage: volúmenes, almacenes y SAN](#7-storage-volúmenes-almacenes-y-san)
-8. [DRS: el reparto de máquinas entre nodos](#8-drs-el-reparto-de-máquinas-entre-nodos)
-9. [Activity: lo que ha pasado](#9-activity-lo-que-ha-pasado)
-10. [Topology: el cluster en un dibujo](#10-topology-el-cluster-en-un-dibujo)
-11. [Import: traer una máquina](#11-import-traer-una-máquina)
-12. [Users and roles: quién entra y qué puede hacer](#12-users-and-roles-quién-entra-y-qué-puede-hacer)
-13. [Varios clusters en la misma consola](#13-varios-clusters-en-la-misma-consola)
-14. [Lo que todavía no existe](#14-lo-que-todavía-no-existe)
-15. [Qué ve cada papel](#15-qué-ve-cada-papel)
-16. [La línea de órdenes: caimanos](#16-la-línea-de-órdenes-caimanos)
+7. [Firewall: las reglas entre máquinas](#7-firewall-las-reglas-entre-máquinas)
+8. [Storage: volúmenes, almacenes y SAN](#8-storage-volúmenes-almacenes-y-san)
+9. [DRS: el reparto de máquinas entre nodos](#9-drs-el-reparto-de-máquinas-entre-nodos)
+10. [Activity: lo que ha pasado](#10-activity-lo-que-ha-pasado)
+11. [Topology: el cluster en un dibujo](#11-topology-el-cluster-en-un-dibujo)
+12. [Import: traer una máquina](#12-import-traer-una-máquina)
+13. [Users and roles: quién entra y qué puede hacer](#13-users-and-roles-quién-entra-y-qué-puede-hacer)
+14. [Varios clusters en la misma consola](#14-varios-clusters-en-la-misma-consola)
+15. [Lo que todavía no existe](#15-lo-que-todavía-no-existe)
+16. [Qué ve cada papel](#16-qué-ve-cada-papel)
+17. [La línea de órdenes: caimanos](#17-la-línea-de-órdenes-caimanos)
 
 ---
 
@@ -67,10 +68,10 @@ Todas las pantallas comparten el mismo armazón.
 **Barra lateral (izquierda).** De arriba abajo:
 
 - **Overview**, el resumen del cluster.
-- **Clusters**, los clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 13](#13-varios-clusters-en-la-misma-consola)). El punto verde indica que el cluster contesta.
-- **Compute**: Virtual machines, Nodes, Networks, Storage, DRS, Activity, Topology e Import.
+- **Clusters**, los clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). El punto verde indica que el cluster contesta.
+- **Compute**: Virtual machines, Nodes, Networks, Firewall, Storage, DRS, Activity, Topology e Import.
 - **Access**: Users and roles.
-- **Planned**: páginas de lo que aún no está construido (ver [capítulo 14](#14-lo-que-todavía-no-existe)).
+- **Planned**: páginas de lo que aún no está construido (ver [capítulo 15](#15-lo-que-todavía-no-existe)).
 - **Pie**: nombre del cluster y número de nodos, cuántas máquinas están encendidas y la versión de la consola. Si el cluster deja de contestar, el pie pasa a rojo y dice **Reconnecting**.
 
 **Barra superior.** A la izquierda, el cluster y la sección en la que estás y el título de la página. A la derecha, el botón del tema, tu nombre con tu papel (al pulsarlo vas a **Users and roles**) y **Sign out**.
@@ -81,7 +82,7 @@ Todas las pantallas comparten el mismo armazón.
 
 ### Lo mismo con caimanos
 
-Casi todo lo que hace Havana se puede hacer también con `caimanos`, la línea de órdenes. Cada capítulo termina con un apartado como este. Cómo entrar y las opciones comunes están en el [capítulo 16](#16-la-línea-de-órdenes-caimanos).
+Casi todo lo que hace Havana se puede hacer también con `caimanos`, la línea de órdenes. Cada capítulo termina con un apartado como este. Cómo entrar y las opciones comunes están en el [capítulo 17](#17-la-línea-de-órdenes-caimanos).
 
 ```bash
 caimanos ping            # si la API contesta, y su versión
@@ -101,7 +102,7 @@ Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectu
 - **Resource usage**: gráfico de CPU y memoria. Empieza cuando abres la página, porque el nodo todavía no guarda historia.
 - **Tarjeta del nodo**: CPU, memoria y disco del nodo al que está conectada la consola, tiempo encendido, máquinas que lleva y tráfico de red.
 - **Virtual machines**: la lista de máquinas con su estado, vCPU, memoria, dirección y nodo. **New VM** lleva a crear una.
-- **Recent activity**: los últimos sucesos. **See all** abre [Activity](#9-activity-lo-que-ha-pasado).
+- **Recent activity**: los últimos sucesos. **See all** abre [Activity](#10-activity-lo-que-ha-pasado).
 
 Más abajo, dos listas informativas: lo que se gana con un cluster (alta disponibilidad, traslado en vivo, DRS) y lo que todavía no está construido.
 
@@ -243,7 +244,7 @@ Al final de **Details** están los discos y lo que le ha pasado a la máquina.
 ![Discos e historial de una máquina](../img/04-maquina-discos-historia.jpg)
 
 - **Disks**: el disco de arranque (se borra con la máquina) y los volúmenes conectados. **Add a disk** conecta otro y **Detach** lo desconecta; las dos cosas piden la máquina apagada. Un volumen creado aparte se conserva cuando se borra la máquina.
-- **What happened to it**: los sucesos de esa máquina, los mismos que en [Activity](#9-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
+- **What happened to it**: los sucesos de esa máquina, los mismos que en [Activity](#10-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
 
 #### Añadir un disco
 
@@ -452,7 +453,7 @@ Pulsa el nombre de un nodo.
 
 ![Detalle de un nodo](../img/05-nodo-detalle.jpg)
 
-Muestra su estado, papel, dirección, identificador de miembro, uso de procesador y de memoria, cuánta memoria y cuántos procesadores se han dado a sus máquinas y hasta cuánto se puede dar (esos límites se fijan en [DRS](#8-drs-el-reparto-de-máquinas-entre-nodos)), si acepta máquinas nuevas, y la lista de sus máquinas con dónde vive el disco de cada una.
+Muestra su estado, papel, dirección, identificador de miembro, uso de procesador y de memoria, cuánta memoria y cuántos procesadores se han dado a sus máquinas y hasta cuánto se puede dar (esos límites se fijan en [DRS](#9-drs-el-reparto-de-máquinas-entre-nodos)), si acepta máquinas nuevas, y la lista de sus máquinas con dónde vive el disco de cada una.
 
 Las máquinas con el disco en el propio nodo se quedan en él cuando se vacía, y no se arrancan en otro nodo si este se pierde.
 
@@ -508,7 +509,7 @@ Es una dirección que siempre lleva uno de los nodos. Abrir la consola en ella e
 
 ### Clave del administrador
 
-**Administrator password** cambia la clave de `admin`. Es una para todo el cluster. Al cambiarla, se cierran las demás sesiones abiertas del administrador; la tuya sigue. Los usuarios tienen sus propias claves en [Users and roles](#12-users-and-roles-quién-entra-y-qué-puede-hacer).
+**Administrator password** cambia la clave de `admin`. Es una para todo el cluster. Al cambiarla, se cierran las demás sesiones abiertas del administrador; la tuya sigue. Los usuarios tienen sus propias claves en [Users and roles](#13-users-and-roles-quién-entra-y-qué-puede-hacer).
 
 **Change it** abre el formulario: la clave nueva, de 12 caracteres o más, se escribe dos veces y se guarda con **Change the password**.
 
@@ -593,7 +594,105 @@ caimanos network delete manual-red       # se rechaza si tiene máquinas
 
 ---
 
-## 7. Storage: volúmenes, almacenes y SAN
+## 7. Firewall: las reglas entre máquinas
+
+![Firewall con dos grupos](../img/07-firewall.jpg)
+
+Aquí se decide qué puede llegar a cada máquina. Se hace con **grupos**:
+
+- Un grupo es un nombre para unas cuantas máquinas, más las **reglas** que dicen qué se deja entrar a esas máquinas.
+- Una máquina que no está en ningún grupo **no se filtra**: le llega todo, como siempre.
+- Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas de sus grupos, y las respuestas a lo que ella misma pidió. Lo que la máquina envía no se restringe.
+
+Solo un administrador cambia grupos, reglas y máquinas. El operador y el usuario de solo lectura ven la página sin botones.
+
+Sin ningún grupo la página lo dice, y enseña abajo lo que cuenta cada nodo:
+
+![Firewall sin grupos](../img/07-firewall-vacio.jpg)
+
+### Añadir un grupo
+
+**Add a group** pide un nombre (letras minúsculas, cifras y guiones) y, si quieres, una descripción.
+
+![Añadir un grupo](../img/07-firewall-grupo-nuevo.jpg)
+
+Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que le pones alguna.
+
+### Añadir una regla
+
+**Add a rule**, en la cabecera del grupo, deja entrar algo a sus máquinas:
+
+![Añadir una regla](../img/07-firewall-regla.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **From** | De dónde viene: **A group** (las máquinas de un grupo), **A range of addresses** (por ejemplo `10.20.0.0/24`) o **Anywhere** (cualquiera, también lo de fuera del cluster). |
+| **What** | **Everything**, **TCP**, **UDP** o **Ping (ICMP)**. |
+| **Ports** | Solo con TCP y UDP: `5432`, `80,443` o `8000-8100`. Vacío vale por todos. |
+
+Las reglas solo dejan entrar: no hay reglas de prohibir. Lo que ninguna regla deja entrar, no entra.
+
+Una regla **desde un grupo** reconoce a sus máquinas por su tarjeta de red, así que vale entre máquinas de la misma red. Entre dos redes distintas, usa un rango de direcciones.
+
+**Remove**, a la derecha de cada regla, la quita. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
+
+### Meter y sacar máquinas
+
+**Put a machine in** mete una máquina en el grupo. Si la máquina no estaba en ninguno, la consola avisa de que a partir de ese momento se cierra a todo lo que las reglas no dejen entrar:
+
+![Meter una máquina en un grupo](../img/07-firewall-meter-maquina.jpg)
+
+Si el grupo no tiene ninguna regla, el aviso dice además que no le llegará nada, tampoco tú por su red. Pon antes la regla que te deja entrar a administrarla.
+
+La **×** junto al nombre de una máquina la saca del grupo. Si era su último grupo, vuelve a no estar filtrada, y la consola lo dice antes:
+
+![Sacar una máquina de un grupo](../img/07-firewall-sacar-maquina.jpg)
+
+Una máquina puede estar en varios grupos: recibe lo que dejan entrar las reglas de todos.
+
+**Remove**, en la cabecera del grupo, borra el grupo con sus reglas. Tiene que estar vacío y no puede nombrarlo ninguna regla de otro grupo; si no, se rechaza diciendo por qué:
+
+![Borrar un grupo con máquinas se rechaza](../img/07-firewall-borrar-rechazado.jpg)
+
+### Los grupos en el detalle de una máquina
+
+El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall** con sus grupos y lo que dejan entrar. **Change its groups** los cambia ahí mismo, marcando y desmarcando.
+
+![El apartado Firewall en el detalle de una máquina](../img/07-firewall-detalle-maquina.jpg)
+
+Un clon nace en los mismos grupos que la máquina de la que sale.
+
+### On each node: lo que dice cada nodo
+
+Las reglas las aplica cada nodo. La tabla **On each node** dice de cada uno:
+
+- **Can filter**: si puede cargar las reglas. Un nodo sin el paquete `nftables` no puede, y lo dice. En un nodo que no puede, una máquina que está en un grupo no arranca, ni se traslada ni se recupera allí.
+- **Has these rules**: si ya tiene el último cambio. Un cambio llega a todos los nodos en cinco segundos como mucho; mientras tanto se lee **Not yet**.
+
+### Lo que no hace todavía
+
+- No restringe lo que una máquina envía.
+- No hay lista de lo que se ha tirado.
+- Tras un traslado en vivo, una conexión que abrió la máquina y por la que solo recibe se queda parada hasta que la máquina envía algo por ella o la vuelve a abrir.
+
+### Firewall con caimanos
+
+```bash
+caimanos firewall list                                  # grupos, máquinas y número de reglas
+caimanos firewall rules                                 # todas las reglas
+caimanos firewall status                                # lo que dice cada nodo
+caimanos firewall group create databases
+caimanos firewall rule add databases --from web --proto tcp --ports 5432
+caimanos firewall rule add web --from any --proto tcp --ports 80,443
+caimanos firewall vm manual-db --group databases        # meter la máquina en el grupo
+caimanos firewall vm manual-db --none                   # sacarla de todos
+caimanos firewall rule delete databases r-6527dd77
+caimanos firewall group delete databases
+```
+
+---
+
+## 8. Storage: volúmenes, almacenes y SAN
 
 Storage tiene tres pestañas: **Volumes**, **Stores** y **SAN**.
 
@@ -601,7 +700,7 @@ Storage tiene tres pestañas: **Volumes**, **Stores** y **SAN**.
 
 ![Storage, pestaña Volumes](../img/07-almacenamiento-volumenes.jpg)
 
-Las tarjetas de arriba dan el espacio que queda en cada sitio: cada almacén y el disco de cada nodo. El espacio se cuenta por lo prometido a máquinas y volúmenes, no por lo que han escrito hasta ahora. Qué porcentaje de cada sitio se puede prometer se fija en [DRS](#8-drs-el-reparto-de-máquinas-entre-nodos).
+Las tarjetas de arriba dan el espacio que queda en cada sitio: cada almacén y el disco de cada nodo. El espacio se cuenta por lo prometido a máquinas y volúmenes, no por lo que han escrito hasta ahora. Qué porcentaje de cada sitio se puede prometer se fija en [DRS](#9-drs-el-reparto-de-máquinas-entre-nodos).
 
 La tabla da, por volumen: nombre e identificador, dónde vive, tamaño, nodo, a qué máquina está conectado y qué le pasa cuando se borra esa máquina. A la derecha, **Attach**, **Detach** o **Delete** según el caso. Un volumen solo se conecta o se desconecta con la máquina apagada; si no se puede, la consola lo dice al lado del botón.
 
@@ -766,7 +865,7 @@ Un volumen nuevo en un almacén sobre LUN se pone a cero entero, y eso tarda lo 
 
 ---
 
-## 8. DRS: el reparto de máquinas entre nodos
+## 9. DRS: el reparto de máquinas entre nodos
 
 DRS mira cuánto se ha dado a las máquinas de cada nodo y aconseja, o hace, los traslados que igualan los nodos.
 
@@ -820,7 +919,7 @@ caimanos drs apply --all                 # sigue hasta que los nodos queden pare
 
 ---
 
-## 9. Activity: lo que ha pasado
+## 10. Activity: lo que ha pasado
 
 ![Activity](../img/09-actividad.jpg)
 
@@ -850,7 +949,7 @@ caimanos events -f                       # sigue enseñando los nuevos; Ctrl-C p
 
 ---
 
-## 10. Topology: el cluster en un dibujo
+## 11. Topology: el cluster en un dibujo
 
 ![Topology](../img/10-topologia.jpg)
 
@@ -862,7 +961,7 @@ No hay dibujo en la línea de órdenes. `caimanos node list` y `caimanos vm list
 
 ---
 
-## 11. Import: traer una máquina
+## 12. Import: traer una máquina
 
 Import crea una máquina a partir de una imagen de disco. Lo usa un operador o un administrador; quien solo tiene lectura no ve esta sección.
 
@@ -902,7 +1001,7 @@ Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt 
 
 ---
 
-## 12. Users and roles: quién entra y qué puede hacer
+## 13. Users and roles: quién entra y qué puede hacer
 
 ![Users and roles](../img/12-usuarios.jpg)
 
@@ -1109,7 +1208,7 @@ caimanos auth token remove copias
 
 ---
 
-## 13. Varios clusters en la misma consola
+## 14. Varios clusters en la misma consola
 
 La misma consola puede mostrar más de un cluster. En **Clusters**, en la barra lateral, pulsa **Connect a cluster**.
 
@@ -1136,15 +1235,14 @@ caimanos --profile produccion vm list    # una sola orden contra otro perfil
 
 ---
 
-## 14. Lo que todavía no existe
+## 15. Lo que todavía no existe
 
 El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Cada página dice qué está planeado, qué hay hoy en su lugar y dónde está en la hoja de ruta.
 
-![Página Planned de Networking](../img/14-planeado-networking.jpg)
+![Página Planned de GPU passthrough](../img/14-planeado-gpu.jpg)
 
 | Página | Qué será | Hoy |
 |---|---|---|
-| **Networking** | Una política de a qué puede llegar cada máquina. | Las redes del sitio están en Networks. No hay reglas entre máquinas. |
 | **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
 | **Alerts** | Reglas que avisan cuando un nodo o una máquina necesita atención. | No disponible. Overview enseña lo de ahora, sin historia. |
 | **Backup** | Copias programadas de las máquinas, y restaurarlas. | No disponible. |
@@ -1152,7 +1250,7 @@ El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Ca
 
 ---
 
-## 15. Qué ve cada papel
+## 16. Qué ve cada papel
 
 La consola enseña a cada persona solo lo que su papel le deja hacer.
 
@@ -1164,7 +1262,7 @@ Ve y hace todo lo descrito en este manual.
 
 ### Operator
 
-Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones.
+Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones. En **Firewall** lee los grupos y las reglas, sin botones.
 
 ![Nodes visto por un operador](../img/15-operador-nodos.jpg)
 
@@ -1188,7 +1286,7 @@ En **Users and roles** ve solo su propia cuenta, con **Change my password**, y l
 
 ---
 
-## 16. La línea de órdenes: caimanos
+## 17. La línea de órdenes: caimanos
 
 `caimanos` hace desde un terminal lo mismo que Havana, y sirve además para guiones. Es un cliente de la API: funciona igual en un nodo que en tu propio equipo. Este manual pone al final de cada capítulo las órdenes que corresponden a esa pantalla; aquí va lo común a todas. La referencia completa está en [docs/operations/cli.md](../../operations/cli.md).
 
@@ -1204,7 +1302,7 @@ Sin `-u` entra como `admin`. En el propio nodo, la cuenta `root` del sistema no 
 
 ### Contra qué cluster
 
-Sin decir nada, `caimanos` habla con el nodo en el que se ejecuta. Desde otro equipo se le dice la dirección con `--api`, o se guarda en un perfil (ver [capítulo 13](#13-varios-clusters-en-la-misma-consola)).
+Sin decir nada, `caimanos` habla con el nodo en el que se ejecuta. Desde otro equipo se le dice la dirección con `--api`, o se guarda en un perfil (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)).
 
 ```bash
 caimanos --api http://10.100.0.250:8765 vm list

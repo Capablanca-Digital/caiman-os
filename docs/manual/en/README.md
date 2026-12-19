@@ -19,16 +19,17 @@ Also available in [Spanish](../es/README.md).
 4. [Virtual machines](#4-virtual-machines)
 5. [Nodes](#5-nodes)
 6. [Networks](#6-networks)
-7. [Storage: volumes, stores and SAN](#7-storage-volumes-stores-and-san)
-8. [DRS: spreading machines across nodes](#8-drs-spreading-machines-across-nodes)
-9. [Activity: what has happened](#9-activity-what-has-happened)
-10. [Topology: the cluster as a drawing](#10-topology-the-cluster-as-a-drawing)
-11. [Import: bringing a machine in](#11-import-bringing-a-machine-in)
-12. [Users and roles: who signs in and what they may do](#12-users-and-roles-who-signs-in-and-what-they-may-do)
-13. [Several clusters in one console](#13-several-clusters-in-one-console)
-14. [What does not exist yet](#14-what-does-not-exist-yet)
-15. [What each role sees](#15-what-each-role-sees)
-16. [The command line: caimanos](#16-the-command-line-caimanos)
+7. [Firewall: rules between machines](#7-firewall-rules-between-machines)
+8. [Storage: volumes, stores and SAN](#8-storage-volumes-stores-and-san)
+9. [DRS: spreading machines across nodes](#9-drs-spreading-machines-across-nodes)
+10. [Activity: what has happened](#10-activity-what-has-happened)
+11. [Topology: the cluster as a drawing](#11-topology-the-cluster-as-a-drawing)
+12. [Import: bringing a machine in](#12-import-bringing-a-machine-in)
+13. [Users and roles: who signs in and what they may do](#13-users-and-roles-who-signs-in-and-what-they-may-do)
+14. [Several clusters in one console](#14-several-clusters-in-one-console)
+15. [What does not exist yet](#15-what-does-not-exist-yet)
+16. [What each role sees](#16-what-each-role-sees)
+17. [The command line: caimanos](#17-the-command-line-caimanos)
 
 ---
 
@@ -67,10 +68,10 @@ Every screen shares the same frame.
 **Sidebar (left).** From top to bottom:
 
 - **Overview**, the summary of the cluster.
-- **Clusters**, the clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 13](#13-several-clusters-in-one-console)). The green dot means the cluster answers.
-- **Compute**: Virtual machines, Nodes, Networks, Storage, DRS, Activity, Topology and Import.
+- **Clusters**, the clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). The green dot means the cluster answers.
+- **Compute**: Virtual machines, Nodes, Networks, Firewall, Storage, DRS, Activity, Topology and Import.
 - **Access**: Users and roles.
-- **Planned**: pages for what is not built yet (see [chapter 14](#14-what-does-not-exist-yet)).
+- **Planned**: pages for what is not built yet (see [chapter 15](#15-what-does-not-exist-yet)).
 - **Foot**: the cluster's name and number of nodes, how many machines are running and the console version. If the cluster stops answering, the foot turns red and says **Reconnecting**.
 
 **Top bar.** On the left, the cluster and section you are in and the page title. On the right, the theme button, your name with your role (pressing it takes you to **Users and roles**) and **Sign out**.
@@ -81,7 +82,7 @@ Every screen shares the same frame.
 
 ### The same with caimanos
 
-Almost everything Havana does can also be done with `caimanos`, the command line. Each chapter ends with a section like this one. How to log in and the common options are in [chapter 16](#16-the-command-line-caimanos).
+Almost everything Havana does can also be done with `caimanos`, the command line. Each chapter ends with a section like this one. How to log in and the common options are in [chapter 17](#17-the-command-line-caimanos).
 
 ```bash
 caimanos ping            # whether the API answers, and its version
@@ -101,7 +102,7 @@ This is the first screen after signing in. It refreshes by itself; the time of t
 - **Resource usage**: a chart of CPU and memory. It starts when you open the page, because the node does not keep history yet.
 - **Node card**: CPU, memory and disk of the node the console is connected to, how long it has been up, the machines it runs and network traffic.
 - **Virtual machines**: the list of machines with their state, vCPUs, memory, address and node. **New VM** goes to create one.
-- **Recent activity**: the latest events. **See all** opens [Activity](#9-activity-what-has-happened).
+- **Recent activity**: the latest events. **See all** opens [Activity](#10-activity-what-has-happened).
 
 Further down, two informative lists: what a cluster gives you (high availability, live moves, DRS) and what is not built yet.
 
@@ -243,7 +244,7 @@ At the end of **Details** are the disks and what has happened to the machine.
 ![Disks and history of a machine](../img/04-maquina-discos-historia.jpg)
 
 - **Disks**: the boot disk (deleted with the machine) and the attached volumes. **Add a disk** attaches another and **Detach** detaches it; both need the machine stopped. A volume created on its own is kept when the machine is deleted.
-- **What happened to it**: the events of that machine, the same as in [Activity](#9-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
+- **What happened to it**: the events of that machine, the same as in [Activity](#10-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
 
 #### Adding a disk
 
@@ -452,7 +453,7 @@ Press the name of a node.
 
 ![Detail of a node](../img/05-nodo-detalle.jpg)
 
-It shows its state, role, address, member identifier, processor and memory use, how much memory and how many processors have been given to its machines and how much may be given (those limits are set in [DRS](#8-drs-spreading-machines-across-nodes)), whether it accepts new machines, and the list of its machines with where each one's disk lives.
+It shows its state, role, address, member identifier, processor and memory use, how much memory and how many processors have been given to its machines and how much may be given (those limits are set in [DRS](#9-drs-spreading-machines-across-nodes)), whether it accepts new machines, and the list of its machines with where each one's disk lives.
 
 Machines whose disk is on the node itself stay on it when it is emptied, and are not started on another node if this one is lost.
 
@@ -508,7 +509,7 @@ It is an address that one of the nodes always holds. Opening the console there a
 
 ### Administrator password
 
-**Administrator password** changes the password of `admin`. There is one for the whole cluster. Changing it ends the administrator's other open sessions; yours goes on. Users have their own passwords in [Users and roles](#12-users-and-roles-who-signs-in-and-what-they-may-do).
+**Administrator password** changes the password of `admin`. There is one for the whole cluster. Changing it ends the administrator's other open sessions; yours goes on. Users have their own passwords in [Users and roles](#13-users-and-roles-who-signs-in-and-what-they-may-do).
 
 **Change it** opens the form: the new password, 12 characters or more, is typed twice and saved with **Change the password**.
 
@@ -592,7 +593,105 @@ caimanos network delete manual-red       # refused while machines are on it
 
 ---
 
-## 7. Storage: volumes, stores and SAN
+## 7. Firewall: rules between machines
+
+![Firewall with two groups](../img/07-firewall.jpg)
+
+This is where you decide what may reach each machine. It is done with **groups**:
+
+- A group is a name for some machines, plus the **rules** that say what is let in to those machines.
+- A machine in no group **is not filtered**: everything reaches it, as before.
+- A machine in a group takes only what the rules of its groups let in, and the answers to what it asked for itself. What the machine sends is not restricted.
+
+Only an administrator changes groups, rules and machines. An operator and a read-only user see the page with no buttons.
+
+With no group the page says so, and shows below what each node reports:
+
+![Firewall with no groups](../img/07-firewall-vacio.jpg)
+
+### Adding a group
+
+**Add a group** asks for a name (lower-case letters, digits and hyphens) and, if you like, a description.
+
+![Adding a group](../img/07-firewall-grupo-nuevo.jpg)
+
+A new group has no rules and no machines, and changes nothing until you give it some.
+
+### Adding a rule
+
+**Add a rule**, in the group's heading, lets something in to its machines:
+
+![Adding a rule](../img/07-firewall-regla.jpg)
+
+| Field | What it is |
+|---|---|
+| **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`) or **Anywhere** (anyone, including what is outside the cluster). |
+| **What** | **Everything**, **TCP**, **UDP** or **Ping (ICMP)**. |
+| **Ports** | Only with TCP and UDP: `5432`, `80,443` or `8000-8100`. Empty means all of them. |
+
+Rules only let things in: there are no rules that forbid. What no rule lets in does not come in.
+
+A rule **from a group** knows its machines by their network card, so it holds between machines on the same network. Across two networks, use a range of addresses.
+
+**Remove**, to the right of each rule, removes it. Connections already open go on until they close.
+
+### Putting machines in and taking them out
+
+**Put a machine in** puts a machine in the group. If the machine was in no group, the console warns that from then on it is closed to everything the rules do not let in:
+
+![Putting a machine in a group](../img/07-firewall-meter-maquina.jpg)
+
+If the group has no rule, the warning also says that nothing will reach it, not even you through its network. Add first the rule that lets you in to manage it.
+
+The **×** next to a machine's name takes it out of the group. If that was its last group it is unfiltered again, and the console says so first:
+
+![Taking a machine out of a group](../img/07-firewall-sacar-maquina.jpg)
+
+A machine can be in several groups: it takes what the rules of all of them let in.
+
+**Remove**, in the group's heading, deletes the group and its rules. It has to be empty and no rule of another group may name it; otherwise it is refused, saying why:
+
+![Removing a group that has machines is refused](../img/07-firewall-borrar-rechazado.jpg)
+
+### The groups in a machine's detail
+
+Each machine's detail, in Virtual machines, has a **Firewall** section with its groups and what they let in. **Change its groups** changes them right there, by ticking and unticking.
+
+![The Firewall section in a machine's detail](../img/07-firewall-detalle-maquina.jpg)
+
+A clone is born in the same groups as the machine it was made from.
+
+### On each node
+
+The rules are applied by each node. The **On each node** table says of each one:
+
+- **Can filter**: whether it can load the rules. A node without the `nftables` package cannot, and says so. On a node that cannot, a machine that is in a group does not start, and is not moved or recovered there.
+- **Has these rules**: whether it has the last change already. A change reaches every node within five seconds; until then it reads **Not yet**.
+
+### What it does not do yet
+
+- It does not restrict what a machine sends.
+- There is no list of what was dropped.
+- After a live move, a connection the machine opened and on which it only receives stays stopped until the machine sends something on it or opens it again.
+
+### Firewall with caimanos
+
+```bash
+caimanos firewall list                                  # groups, machines and number of rules
+caimanos firewall rules                                 # every rule
+caimanos firewall status                                # what each node says
+caimanos firewall group create databases
+caimanos firewall rule add databases --from web --proto tcp --ports 5432
+caimanos firewall rule add web --from any --proto tcp --ports 80,443
+caimanos firewall vm manual-db --group databases        # put the machine in the group
+caimanos firewall vm manual-db --none                   # take it out of all of them
+caimanos firewall rule delete databases r-6527dd77
+caimanos firewall group delete databases
+```
+
+---
+
+## 8. Storage: volumes, stores and SAN
 
 Storage has three tabs: **Volumes**, **Stores** and **SAN**.
 
@@ -600,7 +699,7 @@ Storage has three tabs: **Volumes**, **Stores** and **SAN**.
 
 ![Storage, Volumes tab](../img/07-almacenamiento-volumenes.jpg)
 
-The cards at the top give the space left in each place: each store and each node's disk. Space is counted by what is promised to machines and volumes, not by what they have written so far. What percentage of each place may be promised is set in [DRS](#8-drs-spreading-machines-across-nodes).
+The cards at the top give the space left in each place: each store and each node's disk. Space is counted by what is promised to machines and volumes, not by what they have written so far. What percentage of each place may be promised is set in [DRS](#9-drs-spreading-machines-across-nodes).
 
 The table gives, for each volume: name and identifier, where it lives, size, node, which machine it is attached to and what happens to it when that machine is deleted. On the right, **Attach**, **Detach** or **Delete** as the case may be. A volume is attached or detached only with the machine stopped; when it cannot be done, the console says so beside the button.
 
@@ -765,7 +864,7 @@ A new volume on a store that is on a LUN is zeroed whole, which takes as long as
 
 ---
 
-## 8. DRS: spreading machines across nodes
+## 9. DRS: spreading machines across nodes
 
 DRS looks at how much has been given to the machines of each node and advises, or makes, the moves that even the nodes out.
 
@@ -818,7 +917,7 @@ caimanos drs apply --all                 # goes on until the nodes are close eno
 
 ---
 
-## 9. Activity: what has happened
+## 10. Activity: what has happened
 
 ![Activity](../img/09-actividad.jpg)
 
@@ -847,7 +946,7 @@ caimanos events -f                       # keeps showing new ones; Ctrl-C to sto
 
 ---
 
-## 10. Topology: the cluster as a drawing
+## 11. Topology: the cluster as a drawing
 
 ![Topology](../img/10-topologia.jpg)
 
@@ -859,7 +958,7 @@ There is no drawing on the command line. `caimanos node list` and `caimanos vm l
 
 ---
 
-## 11. Import: bringing a machine in
+## 12. Import: bringing a machine in
 
 Import makes a machine from a disk image. An operator or an administrator uses it; someone with read-only access does not see this section.
 
@@ -899,7 +998,7 @@ Proxmox VE, VMware vSphere, AWS EC2, KVM / libvirt, OpenStack, Oracle VM, oVirt 
 
 ---
 
-## 12. Users and roles: who signs in and what they may do
+## 13. Users and roles: who signs in and what they may do
 
 ![Users and roles](../img/12-usuarios.jpg)
 
@@ -1106,7 +1205,7 @@ caimanos auth token remove copias
 
 ---
 
-## 13. Several clusters in one console
+## 14. Several clusters in one console
 
 The same console can show more than one cluster. In **Clusters**, in the sidebar, press **Connect a cluster**.
 
@@ -1133,15 +1232,14 @@ caimanos --profile produccion vm list    # a single command against another prof
 
 ---
 
-## 14. What does not exist yet
+## 15. What does not exist yet
 
 The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each page says what is planned, what there is today in its place and where it stands on the roadmap.
 
-![The Planned page for Networking](../img/14-planeado-networking.jpg)
+![The Planned page for GPU passthrough](../img/14-planeado-gpu.jpg)
 
 | Page | What it will be | Today |
 |---|---|---|
-| **Networking** | A policy of what each machine can reach. | The site's networks are in Networks. There are no rules between machines. |
 | **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
 | **Alerts** | Rules that warn when a node or a machine needs attention. | Not available. Overview shows the present, without history. |
 | **Backup** | Scheduled copies of the machines, and restoring them. | Not available. |
@@ -1149,7 +1247,7 @@ The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each
 
 ---
 
-## 15. What each role sees
+## 16. What each role sees
 
 The console shows each person only what their role lets them do.
 
@@ -1161,7 +1259,7 @@ Sees and does everything described in this manual.
 
 ### Operator
 
-Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons.
+Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons. In **Firewall** an operator reads the groups and rules, with no buttons.
 
 ![Nodes as seen by an operator](../img/15-operador-nodos.jpg)
 
@@ -1185,7 +1283,7 @@ In **Users and roles** they see only their own account, with **Change my passwor
 
 ---
 
-## 16. The command line: caimanos
+## 17. The command line: caimanos
 
 `caimanos` does from a terminal what Havana does, and also serves for scripts. It is a client of the API: it works the same on a node as on your own computer. This manual puts at the end of each chapter the commands that match that screen; here is what is common to all of them. The full reference is in [docs/operations/cli.md](../../operations/cli.md).
 
@@ -1201,7 +1299,7 @@ Without `-u` it logs in as `admin`. On a node itself, the system's `root` accoun
 
 ### Which cluster
 
-With nothing said, `caimanos` talks to the node it runs on. From another computer, give it the address with `--api`, or save it in a profile (see [chapter 13](#13-several-clusters-in-one-console)).
+With nothing said, `caimanos` talks to the node it runs on. From another computer, give it the address with `--api`, or save it in a profile (see [chapter 14](#14-several-clusters-in-one-console)).
 
 ```bash
 caimanos --api http://10.100.0.250:8765 vm list
