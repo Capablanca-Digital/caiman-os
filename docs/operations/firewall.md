@@ -108,9 +108,13 @@ shows it, with a counter on every rule and on what each machine dropped.
 
 ## Limits
 
-- Not tested on external networks and VLANs yet, nor through a live move.
-  Connections open during a move are not carried in the destination's
-  connection tracking; they are expected to go on after a retransmission.
+- A live move does not carry the open connections to the destination's
+  connection tracking. Measured in a nested laboratory: a conversation
+  that comes in under a rule goes on (largest gap 0.3 s), and so does one
+  the machine opened as soon as the machine sends something on it. A
+  conversation the machine opened and on which it only receives stays
+  stopped after the move, until the machine sends on it or opens it
+  again.
 - Between two networks, traffic arrives with the hardware address of
   whatever routed it. There a rule's source can only be a range of
   addresses, not a group.
