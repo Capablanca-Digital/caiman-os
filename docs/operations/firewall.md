@@ -146,6 +146,17 @@ ranges in a group: one rule more took 0.03 s and one less 0.07 s, where
 loading the whole table took 0.47 s; with 50,000, 0.03 s and 0.06 s
 where the whole table took 9.5 s.
 
+With the whole of it again (three nodes, timed from before the order is
+given over ssh on one node, which is about 0.3 s of it): a rule more or
+less, a machine in or out of a group, or a group limiting what goes out
+was on the node that took the order 0.35 s later and on the other two
+0.35 to 0.75 s later, where it used to be 5 to 6.5 s; 9,998 rules given
+at once were on the three nodes in 1.4 to 1.9 s, and 120 new connections
+opened meanwhile all got through; with those in place, one rule more or
+less was on the three nodes in 1.0 s. A table changed piece by piece
+through all of that was the same, line for line, as the one a node
+loaded whole.
+
 ## Who may change it
 
 Groups, rules and which machines are in a group are the administrator's.
