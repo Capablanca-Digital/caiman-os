@@ -69,7 +69,7 @@ export default function VmGroups({ vm }) {
       ) : (
         <ul>
           <li><div className="vd-row"><div><b>{mine.join(', ')}</b><span>{mine.length === 1 ? 'its group' : 'its groups'}</span>
-            <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for. {limited ? 'It opens only what their rules let out.' : 'It opens anything.'}</small></div></div></li>
+            <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for. {limited ? `It opens only what ${mine.length === 1 ? 'its rules' : 'their rules'} let out.` : 'It opens anything.'}</small></div></div></li>
           {rules.length === 0
             ? <li><div className="vd-row"><div><span>No rule lets anything in.</span></div></div></li>
             : rules.map(r => (
@@ -83,7 +83,7 @@ export default function VmGroups({ vm }) {
               <b>{title}</b><span>{dropped[key].dropped == null ? 'Dropped frames not counted' : `${dropped[key].dropped.toLocaleString()} frame${dropped[key].dropped === 1 ? '' : 's'} dropped`}</span>
               {(dropped[key].last || []).length === 0
                 ? <small>No attempt dropped in the last hour, or since the rules were last loaded on {dropped.node || 'its node'}.</small>
-                : <small>The last ones: {dropped[key].last.slice(0, 8).map(a => `${word} ${a.address} ${String(a.protocol).toUpperCase()} ${a.port} (${a.packets}, ${ago(a.secondsAgo)})`).join('; ')}{dropped[key].last.length > 8 ? `; and ${dropped[key].last.length - 8} more, with caimanos firewall dropped ${vm.name}` : ''}.</small>}
+                : <small>The last ones: {dropped[key].last.slice(0, 8).map(a => `${word} ${a.address} ${String(a.protocol).toUpperCase()} ${a.port} (${a.packets} frame${a.packets === 1 ? '' : 's'}, ${ago(a.secondsAgo)})`).join('; ')}{dropped[key].last.length > 8 ? `; and ${dropped[key].last.length - 8} more, with caimanos firewall dropped ${vm.name}` : ''}.</small>}
             </div></div></li>
           ))}
           {total > rules.length && <li><div className="vd-row"><div><span>And {(total - rules.length).toLocaleString()} more rules. All of them are in Firewall.</span></div></div></li>}
