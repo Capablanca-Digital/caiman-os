@@ -8,8 +8,9 @@ use crate::fail::Done;
 use crate::output::Column;
 use crate::Run;
 
-const GROUPS: &[Column] = &[("group", &["name"]), ("machines", &["machineNames"]), ("rules", &["ruleCount"]), ("description", &["description"])];
-const RULES: &[Column] = &[("group", &["group"]), ("rule", &["id"]), ("from", &["fromText"]), ("protocol", &["protocol"]), ("ports", &["portsText"])];
+const GROUPS: &[Column] = &[("group", &["name"]), ("machines", &["machineNames"]), ("rules", &["ruleCount"]), ("limits what goes out", &["limitOut"]), ("description", &["description"])];
+const RULES: &[Column] = &[("group", &["group"]), ("rule", &["id"]), ("lets", &["direction"]), ("from or to", &["fromText"]), ("protocol", &["protocol"]), ("ports", &["portsText"])];
+const DROPPED: &[Column] = &[("way", &["way"]), ("address", &["address"]), ("protocol", &["protocol"]), ("port", &["port"]), ("frames", &["packets"]), ("seconds ago", &["secondsAgo"])];
 const MACHINE: &[Column] = &[("machine", &["name"]), ("id", &["id"]), ("groups", &["groups"])];
 const NODES: &[Column] = &[("node", &["name"]), ("can filter", &["ready"]), ("has these rules", &["current"]), ("why not", &["why"])];
 
@@ -28,6 +29,12 @@ pub enum Firewall {
     /// What a group's machines take.
     #[command(subcommand)]
     Rule(Rule),
+    /// What was dropped on its way to a machine and out of it: the last
+    /// attempts the node that runs it remembers, and how many frames in all.
+    Dropped {
+        /// The machine's name or id.
+        machine: String,
+    },
     /// Put a machine in groups, or take it out of all of them.
     Vm {
         /// The machine's name or id.
@@ -53,17 +60,28 @@ pub enum Group {
     /// Remove a group. Refused while machines are in it or rules name it.
     #[command(visible_alias = "rm")]
     Delete { name: String },
+    /// Whether the group's machines open only what a rule lets out (on),
+    /// or anything (off, as a group is made).
+    LimitOut {
+        name: String,
+        #[arg(value_parser = ["on", "off"])]
+        how: String,
+    },
 }
 
 #[derive(Subcommand)]
 pub enum Rule {
-    /// Let traffic into the machines of a group.
+    /// Let traffic into the machines of a group, or with --to let them
+    /// open towards somewhere.
     Add {
-        /// The group whose machines take it.
+        /// The group whose machines take it, or open it.
         group: String,
-        /// Where from: a group, a range such as 10.20.0.0/24, an address, or any.
-        #[arg(long, value_name = "FROM", default_value = "any")]
-        from: String,
+        /// Where from: a group, a range such as 10.20.0.0/24, an address, or any. That is any without --from or --to.
+        #[arg(long, value_name = "FROM", conflicts_with = "to")]
+        from: Option<String>,
+        /// Where to, for a rule that lets the group's machines open: a group, a range, an address, or any.
+        #[arg(long, value_name = "TO")]
+        to: Option<String>,
         /// tcp, udp or icmp. Without it: everything.
         #[arg(long, value_name = "PROTOCOL")]
         proto: Option<String>,
@@ -74,6 +92,8 @@ pub enum Rule {
     /// Give a group all its rules at once, from a file, in place of the
     /// ones it has. One rule a line: FROM, then PROTOCOL, then PORTS, as
     /// in `10.20.0.0/24 tcp 5432` or `web udp 53,123` or `any icmp`.
+    /// A line that begins with `out` lets out, to what follows:
+    /// `out any udp 53`.
     /// Empty lines and lines that begin with # are skipped.
     Set {
         group: String,
@@ -147,16 +167,19 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
             run.api.delete(&format!("/api/firewall/groups/{name}")).await?;
             run.out.say(format!("Group {name} is removed."));
         }
-        Firewall::Rule(Rule::Add { group, from, proto, ports }) => {
+        Firewall::Rule(Rule::Add { group, from, to, proto, ports }) => {
             let mut body = Map::new();
-            body.insert("from".into(), json!(from));
+            match to {
+                Some(to) => body.insert("to".into(), json!(to)),
+                None => body.insert("from".into(), json!(from.unwrap_or_else(|| "any".into()))),
+            };
             for (key, value) in [("protocol", proto), ("ports", ports)] {
                 if let Some(value) = value {
                     body.insert(key.into(), json!(value));
                 }
             }
             let made = run.api.post(&format!("/api/firewall/groups/{group}/rules"), Some(Value::Object(body))).await?;
-            run.out.say(format!("Rule {} is added to the group {group}: its machines take {}.", made["id"].as_str().unwrap_or(""), made["says"].as_str().unwrap_or("it")));
+            run.out.say(format!("Rule {} is added to the group {group}: its machines {} {}.", made["id"].as_str().unwrap_or(""), if made["direction"].as_str() == Some("out") { "may open" } else { "take" }, made["says"].as_str().unwrap_or("it")));
             run.out.one(&made, &RULES[1..]);
         }
         Firewall::Rule(Rule::Set { group, file }) => {
@@ -164,15 +187,21 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
             let mut rules = Vec::new();
             for (n, line) in text.lines().enumerate() {
                 let words: Vec<&str> = line.split_whitespace().collect();
-                let rule = match words.as_slice() {
+                // `out` first: the rule lets out, to what follows.
+                let (end, words) = match words.as_slice() {
+                    ["out", rest @ ..] if !rest.is_empty() => ("to", rest),
+                    all => ("from", all),
+                };
+                let mut rule = Map::new();
+                match words {
                     [] => continue,
                     [first, ..] if first.starts_with('#') => continue,
-                    [from] => json!({ "from": from }),
-                    [from, protocol] => json!({ "from": from, "protocol": protocol }),
-                    [from, protocol, ports] => json!({ "from": from, "protocol": protocol, "ports": ports }),
+                    [other] => { rule.insert(end.into(), json!(other)); }
+                    [other, protocol] => { rule.insert(end.into(), json!(other)); rule.insert("protocol".into(), json!(protocol)); }
+                    [other, protocol, ports] => { rule.insert(end.into(), json!(other)); rule.insert("protocol".into(), json!(protocol)); rule.insert("ports".into(), json!(ports)); }
                     _ => return Err(Fail::usage(format!("line {} of {file} has more than FROM PROTOCOL PORTS: {line}", n + 1))),
                 };
-                rules.push(rule);
+                rules.push(Value::Object(rule));
             }
             let set = run.api.put(&format!("/api/firewall/groups/{group}/rules"), Some(json!({ "rules": rules }))).await?;
             run.out.say(format!("The group {group} has {} rules now, in place of the ones it had.", set["rules"].as_u64().unwrap_or(0)));
@@ -180,6 +209,44 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
         Firewall::Rule(Rule::Delete { group, id }) => {
             run.api.delete(&format!("/api/firewall/groups/{group}/rules/{id}")).await?;
             run.out.say(format!("Rule {id} of the group {group} is removed."));
+        }
+        Firewall::Group(Group::LimitOut { name, how }) => {
+            let on = how == "on";
+            let now = run.api.put(&format!("/api/firewall/groups/{name}"), Some(json!({ "limitOut": on }))).await?;
+            if on {
+                let rules = now["rulesOut"].as_u64().unwrap_or(0);
+                run.out.say(format!("The machines of {name} open only what a rule lets out now; the group has {rules} rule{} to let out. They still answer what they are let in.", if rules == 1 { "" } else { "s" }));
+                run.out.say(format!("Looking up names needs a rule too, if it has none: caimanos firewall rule add {name} --to any --proto udp --ports 53"));
+            } else {
+                run.out.say(format!("The machines of {name} open anything again."));
+            }
+        }
+        Firewall::Dropped { machine } => {
+            let answer = run.api.get(&format!("/api/firewall/machines/{machine}/dropped")).await?;
+            let name = answer["name"].as_str().unwrap_or(&machine).to_string();
+            if answer["filtered"].as_bool() != Some(true) {
+                run.out.say(format!("{name} is in no group: nothing is dropped for it."));
+                run.out.rows(&answer, &[], DROPPED);
+                return Ok(());
+            }
+            let mut rows = Vec::new();
+            for (way, key) in [("in", "in"), ("out", "out")] {
+                let side = &answer[key];
+                if side.is_null() {
+                    continue;
+                }
+                let count = side["dropped"].as_u64().map_or("an unknown number of".to_string(), |n| n.to_string());
+                run.out.say(format!("{} {name}: {count} frames dropped since the rules were last loaded on {}.", if way == "in" { "On their way to" } else { "On their way out of" }, answer["node"].as_str().unwrap_or("its node")));
+                for seen in side["last"].as_array().into_iter().flatten() {
+                    let mut row = seen.clone();
+                    row["way"] = json!(way);
+                    rows.push(row);
+                }
+            }
+            if answer["out"].is_null() {
+                run.out.say(format!("Nothing {name} opens is dropped: none of its groups limits what goes out."));
+            }
+            run.out.rows(&answer, &rows, DROPPED);
         }
         Firewall::Vm { machine, groups, none } => {
             if groups.is_empty() && !none {

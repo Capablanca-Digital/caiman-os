@@ -15,15 +15,21 @@ export default function VmGroups({ vm }) {
   const [picking, setPicking] = useState(null)   // the names ticked, while changing
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [dropped, setDropped] = useState(null)
 
   const load = async (mine = () => true) => {
     // A node older than these rules, or in no cluster, has none to tell of.
     const d = await storageCall('GET', '/api/firewall?most=20').catch(() => null)
     if (mine()) setData(d)
+    // What its node dropped for it; a node older than that says nothing.
+    const seen = d?.clustered && groupsOf(d, vm.id).length > 0
+      ? await storageCall('GET', `/api/firewall/machines/${encodeURIComponent(vm.id)}/dropped`).catch(() => null)
+      : null
+    if (mine()) setDropped(seen)
   }
   useEffect(() => {
     let mine = true
-    setData(null); setPicking(null); setError('')
+    setData(null); setPicking(null); setError(''); setDropped(null)
     load(() => mine)
     return () => { mine = false }
   }, [vm.id])
@@ -33,6 +39,9 @@ export default function VmGroups({ vm }) {
   const mine = groupsOf(data, vm.id)
   const total = all.filter(g => mine.includes(g.name)).reduce((n, g) => n + countOf(g), 0)
   const rules = all.filter(g => mine.includes(g.name)).flatMap(g => (g.rules || []).map(r => ({ ...r, group: g.name })))
+  const limited = all.some(g => mine.includes(g.name) && g.limitOut)
+  const ago = (s) => s < 90 ? `${s} s ago` : `${Math.round(s / 60)} min ago`
+  const sides = dropped?.filtered ? [['in', 'On its way in', 'from'], ['out', 'On its way out', 'to']].filter(([key]) => dropped[key]) : []
   const save = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
@@ -60,15 +69,23 @@ export default function VmGroups({ vm }) {
       ) : (
         <ul>
           <li><div className="vd-row"><div><b>{mine.join(', ')}</b><span>{mine.length === 1 ? 'its group' : 'its groups'}</span>
-            <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for.</small></div></div></li>
+            <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for. {limited ? 'It opens only what their rules let out.' : 'It opens anything.'}</small></div></div></li>
           {rules.length === 0
             ? <li><div className="vd-row"><div><span>No rule lets anything in.</span></div></div></li>
             : rules.map(r => (
               <li key={r.group + r.id}><div className="vd-row"><div>
-                <b>From {r.fromText}</b><span>{r.protocol ? r.protocol.toUpperCase() : 'everything'}{r.portsText ? ` ${r.portsText}` : ''}</span>
+                <b>{r.direction === 'out' ? 'To' : 'From'} {r.fromText}</b><span>{r.protocol ? r.protocol.toUpperCase() : 'everything'}{r.portsText ? ` ${r.portsText}` : ''}</span>
                 {mine.length > 1 && <small>A rule of {r.group}</small>}
               </div></div></li>
             ))}
+          {sides.map(([key, title, word]) => (
+            <li key={key}><div className="vd-row"><div>
+              <b>{title}</b><span>{dropped[key].dropped == null ? 'Dropped frames not counted' : `${dropped[key].dropped.toLocaleString()} frame${dropped[key].dropped === 1 ? '' : 's'} dropped`}</span>
+              {(dropped[key].last || []).length === 0
+                ? <small>No attempt dropped in the last hour, or since the rules were last loaded on {dropped.node || 'its node'}.</small>
+                : <small>The last ones: {dropped[key].last.slice(0, 8).map(a => `${word} ${a.address} ${String(a.protocol).toUpperCase()} ${a.port} (${a.packets}, ${ago(a.secondsAgo)})`).join('; ')}{dropped[key].last.length > 8 ? `; and ${dropped[key].last.length - 8} more, with caimanos firewall dropped ${vm.name}` : ''}.</small>}
+            </div></div></li>
+          ))}
           {total > rules.length && <li><div className="vd-row"><div><span>And {(total - rules.length).toLocaleString()} more rules. All of them are in Firewall.</span></div></div></li>}
         </ul>
       )}

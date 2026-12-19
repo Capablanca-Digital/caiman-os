@@ -23,6 +23,14 @@ What follows is on `main` and in no ISO yet.
   whether each node has the rules loaded. The administrator's to change.
 - A node needs the `nftables` package. One without it says so, and does
   not start a machine that is in a group.
+- A group can limit what its machines open: then they open only what a
+  rule lets out, to a group, a range of addresses or anywhere
+  (`caimanos firewall rule add GROUP --to ...`,
+  `caimanos firewall group limit-out GROUP on`). They still answer what
+  they are let in.
+- What was dropped for a machine, on its way in and out: how many frames
+  and the last attempts, with `caimanos firewall dropped MACHINE` and in
+  the machine's detail in Havana.
 - A clone is born in the groups of the machine it was made from. A
   machine in a group is placed, moved and recovered only on nodes that
   can load the rules.

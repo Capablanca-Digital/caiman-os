@@ -766,6 +766,7 @@ mod tests {
             (&delete, "/api/networks/lan"),
             (&post, "/api/firewall/groups"),
             (&delete, "/api/firewall/groups/web"),
+            (&put, "/api/firewall/groups/web"),
             (&post, "/api/firewall/groups/web/rules"),
             (&put, "/api/firewall/groups/web/rules"),
             (&delete, "/api/firewall/groups/web/rules/r-1"),

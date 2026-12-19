@@ -3,7 +3,9 @@
 //! A machine belongs to no group or to some. One that is in no group is
 //! not filtered, as before this existed. One that is in a group takes only
 //! what a rule of one of its groups allows, and the answers to what it
-//! started itself; what it sends is not restricted.
+//! started itself. What it sends is not restricted, unless one of its
+//! groups limits what its machines open: then it opens only what a rule
+//! of one of its groups lets out, and still answers what it was let in.
 //!
 //! A rule allows; there is nothing to deny and no order among rules. It
 //! belongs to the group it lets traffic into, and says where that traffic
@@ -51,6 +53,10 @@ const EVERY: Duration = Duration::from_secs(5);
 /// rules in sets, this many cost nothing when a connection opens, and the
 /// table still loads in under a second.
 const MOST_RULES: usize = 10_000;
+/// Attempts that were dropped that a node remembers for one machine, each
+/// way, and for how long after the last time it saw one.
+const SEEN: usize = 256;
+const SEEN_FOR: Duration = Duration::from_secs(3600);
 
 fn state_key(node: u64) -> String {
     format!("node/{node}/firewall")
@@ -66,6 +72,9 @@ pub struct Group {
     pub description: Option<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Its machines open only what a rule lets out. Off: they open anything.
+    #[serde(default)]
+    pub limit_out: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -92,7 +101,13 @@ pub enum Protocol {
 #[serde(rename_all = "camelCase")]
 pub struct Rule {
     pub id: String,
+    /// The other end: where it comes from, or where it goes for a rule
+    /// that lets out.
     pub from: From,
+    /// Lets the group's machines open towards the other end, and not
+    /// the other end reach them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out: bool,
     /// None: everything, whatever it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<Protocol>,
@@ -270,12 +285,15 @@ fn lots(mut pairs: Vec<Pair>) -> Vec<Vec<Pair>> {
 /// What a group lets in to its machines: its sets, and the lines of its
 /// chain. However many rules name ranges of addresses, they are looked up
 /// in sets, in one step, and not read one after another.
-fn group_rules(group: &Group, with_members: &BTreeSet<String>) -> (String, Vec<String>) {
+fn group_rules(group: &Group, with_members: &BTreeSet<String>, out: bool) -> (String, Vec<String>) {
     let name = in_table(&group.name);
+    // A rule that lets in looks at who sent it; one that lets out, at
+    // who it is for. The sets of each have names of their own.
+    let (end, sets_named) = if out { ("daddr", ["oa", "oi", "ot", "ou"]) } else { ("saddr", ["ca", "ci", "ct", "cu"]) };
     let mut anywhere = Lets::default();
     let mut from_groups: BTreeMap<&str, Lets> = BTreeMap::new();
     let mut from_spans: BTreeMap<(u32, u32), Lets> = BTreeMap::new();
-    for rule in &group.rules {
+    for rule in group.rules.iter().filter(|r| r.out == out) {
         match &rule.from {
             From::Any => anywhere.add(rule),
             // A group nobody is in lets nothing in, and has no set to name.
@@ -292,18 +310,18 @@ fn group_rules(group: &Group, with_members: &BTreeSet<String>) -> (String, Vec<S
     let mut lines = Vec::new();
     anywhere.lines("", &mut lines);
     for (other, lets) in &from_groups {
-        lets.lines(&format!("ether saddr @g_{} ", in_table(other)), &mut lines);
+        lets.lines(&format!("ether {end} @g_{} ", in_table(other)), &mut lines);
     }
     // Ranges of addresses: one set for everything, one for ping, and
     // sets of (addresses, ports) for TCP and for UDP.
     let whole = |pick: &dyn Fn(&Lets) -> bool| merged_spans(from_spans.iter().filter(|(_, lets)| pick(lets)).map(|(span, _)| *span).collect());
-    for (set, spans, what) in [("ca", whole(&|l| l.everything), ""), ("ci", whole(&|l| l.icmp && !l.everything), "meta l4proto icmp ")] {
+    for (set, spans, what) in [(sets_named[0], whole(&|l| l.everything), ""), (sets_named[1], whole(&|l| l.icmp && !l.everything), "meta l4proto icmp ")] {
         if !spans.is_empty() {
             sets += &format!("\tset {set}_{name} {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", spans.iter().map(|s| span_text(*s)).collect::<Vec<_>>().join(", "));
-            lines.push(format!("ip saddr @{set}_{name} {what}counter accept"));
+            lines.push(format!("ip {end} @{set}_{name} {what}counter accept"));
         }
     }
-    for (set, word) in [("ct", "tcp"), ("cu", "udp")] {
+    for (set, word) in [(sets_named[2], "tcp"), (sets_named[3], "udp")] {
         let pairs: Vec<Pair> = from_spans
             .iter()
             .filter(|(_, lets)| !lets.everything)
@@ -312,7 +330,7 @@ fn group_rules(group: &Group, with_members: &BTreeSet<String>) -> (String, Vec<S
         for (n, lot) in lots(pairs).into_iter().enumerate() {
             let elements: Vec<String> = lot.iter().map(|(span, (a, b))| format!("{} . {}", span_text(*span), if a == b { a.to_string() } else { format!("{a}-{b}") })).collect();
             sets += &format!("\tset {set}_{name}_{n} {{\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", elements.join(", "));
-            lines.push(format!("ip saddr . {word} dport @{set}_{name}_{n} counter accept"));
+            lines.push(format!("ip {end} . {word} dport @{set}_{name}_{n} counter accept"));
         }
     }
     (sets, lines)
@@ -345,16 +363,36 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
     let all: BTreeSet<&str> = members.iter().map(|m| m.mac.as_str()).collect();
     t += &format!("\tset pinned {{\n\t\ttype ether_addr\n\t\telements = {{ {} }}\n\t}}\n", all.into_iter().collect::<Vec<_>>().join(", "));
 
-    // What each group lets in, once, for all its machines.
+    // What each group lets in, and what it lets out if it has rules for
+    // that, once, for all its machines.
     let mut chains = String::new();
+    let mut lets_out: BTreeSet<&str> = BTreeSet::new();
     for group in with_members.iter().filter_map(|g| known.get(g.as_str())) {
-        let (sets, lines) = group_rules(group, &with_members);
-        t += &sets;
-        chains += &format!("\tchain in_{} {{\n", in_table(&group.name));
-        for line in lines {
-            chains += &format!("\t\t{line}\n");
+        for out in [false, true] {
+            if out && !group.rules.iter().any(|r| r.out) {
+                continue;
+            }
+            if out {
+                lets_out.insert(group.name.as_str());
+            }
+            let (sets, lines) = group_rules(group, &with_members, out);
+            t += &sets;
+            chains += &format!("\tchain {}_{} {{\n", if out { "out" } else { "in" }, in_table(&group.name));
+            for line in lines {
+                chains += &format!("\t\t{line}\n");
+            }
+            chains += "\t}\n";
         }
-        chains += "\t}\n";
+    }
+    // What was dropped on its way to each machine, and on its way out of
+    // one whose groups limit that: the last attempts, each with its count.
+    // A set that is full takes no more, and the drop is counted all the same.
+    let limited = |m: &Member| m.groups.iter().any(|g| known.get(g.as_str()).is_some_and(|g| g.limit_out));
+    for m in &members {
+        let tap = in_table(&tap_of(&m.id));
+        for side in if limited(m) { &["di", "do"][..] } else { &["di"][..] } {
+            t += &format!("\tset {side}_{tap} {{\n\t\ttype ipv4_addr . inet_proto . inet_service\n\t\tsize {SEEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t\tcounter\n\t}}\n", SEEN_FOR.as_secs());
+        }
     }
     t += &chains;
 
@@ -368,6 +406,20 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
             t += &format!("\t\tip saddr != {ip} counter drop\n");
             t += &format!("\t\tether type arp arp saddr ip != {{ {ip}, 0.0.0.0 }} counter drop\n");
         }
+        if limited(m) {
+            // What it opens: only what a rule of one of its groups lets
+            // out. It still answers what it was let in, finds its
+            // neighbours and renews its address.
+            t += "\t\tct state established,related accept\n";
+            t += "\t\tether type arp accept\n";
+            t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept\n";
+            t += "\t\tudp sport 68 udp dport 67 accept\n";
+            for g in m.groups.iter().filter(|g| lets_out.contains(g.as_str())) {
+                t += &format!("\t\tjump out_{}\n", in_table(g));
+            }
+            t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @do_{tap} {{ ip daddr . meta l4proto . th dport }}\n");
+            t += "\t\tcounter drop\n";
+        }
         t += "\t}\n";
         // What reaches it.
         t += &format!("\tchain to_{tap} {{\n");
@@ -380,6 +432,7 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         for g in m.groups.iter().filter(|g| known.contains_key(g.as_str())) {
             t += &format!("\t\tjump in_{}\n", in_table(g));
         }
+        t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @di_{tap} {{ ip saddr . meta l4proto . th dport }}\n");
         t += "\t\tcounter drop\n\t}\n";
     }
 
@@ -652,7 +705,7 @@ fn rule_words(rule: &Rule) -> String {
         From::Cidr(c) => c.clone(),
         From::Any => "anywhere".to_string(),
     };
-    format!("{what} from {from}")
+    format!("{what} {} {from}", if rule.out { "to" } else { "from" })
 }
 
 /// A rule with what it says in words beside it, for whoever shows it.
@@ -663,6 +716,7 @@ fn in_words(r: &Rule) -> Value {
         From::Cidr(cidr) => cidr.clone(),
         From::Any => "anywhere".to_string(),
     });
+    rule["direction"] = json!(if r.out { "out" } else { "in" });
     rule["portsText"] = json!(r.ports.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(","));
     rule["says"] = json!(rule_words(r));
     rule
@@ -732,7 +786,7 @@ pub async fn create_group(Json(new): Json<NewGroup>) -> axum::response::Response
         return refuse(StatusCode::BAD_REQUEST, "any is how a rule says anywhere; give the group another name");
     }
     let description = new.description.map(|d| d.trim().chars().take(200).collect::<String>()).filter(|d| !d.is_empty());
-    let group = Group { name: name.clone(), description, rules: Vec::new(), created_at: Utc::now() };
+    let group = Group { name: name.clone(), description, rules: Vec::new(), limit_out: false, created_at: Utc::now() };
     match cluster.write(Command::Swap { key: format!("{PREFIX}{name}"), expect: None, value: Some(json!(group)) }).await {
         Ok(reply) if reply.applied => {}
         Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a group named {name}")),
@@ -758,7 +812,7 @@ pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response 
     }
     let named_by: Vec<String> = groups(&cluster).await.into_iter().filter(|g| g.name != name && g.rules.iter().any(|r| r.from == From::Group(name.clone()))).map(|g| g.name).collect();
     if !named_by.is_empty() {
-        return refuse(StatusCode::CONFLICT, format!("rules of {} let the group {name} in; remove those rules first", named_by.join(", ")));
+        return refuse(StatusCode::CONFLICT, format!("rules of {} name the group {name}; remove those rules first", named_by.join(", ")));
     }
     match cluster.write(Command::Swap { key, expect: Some(current), value: None }).await {
         Ok(reply) if reply.applied => {}
@@ -775,6 +829,9 @@ pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response 
 pub struct NewRule {
     /// A group's name, a range such as `10.20.0.0/24`, or `any`.
     from: Option<String>,
+    /// The same, for a rule that lets the group's machines open towards
+    /// it. A rule says `from` or `to`, not both.
+    to: Option<String>,
     protocol: Option<String>,
     /// `5432`, `8000-8100`, `80,443`.
     ports: Option<String>,
@@ -819,12 +876,17 @@ fn parse_cidr(text: &str) -> Option<String> {
 
 /// The rule asked for, without an id yet, or what is wrong with it.
 fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String> {
-    let from = match new.from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+    let to = new.to.as_deref().map(str::trim).filter(|f| !f.is_empty());
+    let out = to.is_some();
+    if out && new.from.as_deref().map(str::trim).is_some_and(|f| !f.is_empty()) {
+        return Err("a rule lets in from somewhere or lets out to somewhere; say from or to, not both".into());
+    }
+    let from = match to.or(new.from.as_deref().map(str::trim).filter(|f| !f.is_empty())) {
         None | Some("any") => From::Any,
         Some(text) if text.contains('/') => From::Cidr(parse_cidr(text).ok_or_else(|| format!("{text} is not a range of addresses such as 10.20.0.0/24"))?),
         Some(text) if text.parse::<Ipv4Addr>().is_ok() => From::Cidr(format!("{text}/32")),
         Some(text) if known.contains(text) => From::Group(text.to_string()),
-        Some(text) => return Err(format!("there is no group named {text}; a rule lets in a group, a range such as 10.20.0.0/24, or any")),
+        Some(text) => return Err(format!("there is no group named {text}; a rule names a group, a range such as 10.20.0.0/24, or any")),
     };
     let protocol = match new.protocol.as_deref().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).as_deref() {
         None | Some("any") | Some("all") => None,
@@ -840,7 +902,7 @@ fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String>
     if !ports.is_empty() && !matches!(protocol, Some(Protocol::Tcp) | Some(Protocol::Udp)) {
         return Err("ports go with tcp or udp; say which".into());
     }
-    Ok(Rule { id: String::new(), from, protocol, ports })
+    Ok(Rule { id: String::new(), from, out, protocol, ports })
 }
 
 /// `POST /api/firewall/groups/:name/rules`
@@ -856,7 +918,7 @@ pub async fn add_rule(Path(name): Path<String>, Json(new): Json<NewRule>) -> axu
     };
     rule.id = format!("r-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let added = change_group(&cluster, &name, |group| {
-        if group.rules.iter().any(|r| r.from == rule.from && r.protocol == rule.protocol && r.ports == rule.ports) {
+        if group.rules.iter().any(|r| r.from == rule.from && r.out == rule.out && r.protocol == rule.protocol && r.ports == rule.ports) {
             return Err(format!("the group {} already has that rule", group.name));
         }
         if group.rules.len() >= MOST_RULES {
@@ -868,7 +930,7 @@ pub async fn add_rule(Path(name): Path<String>, Json(new): Json<NewRule>) -> axu
     .await;
     match added {
         Ok(_) => {
-            note(Level::Info, None, format!("An administrator added a rule to the group {name}: its machines take {}.", rule_words(&rule)));
+            note(Level::Info, None, format!("An administrator added a rule to the group {name}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
             (StatusCode::CREATED, Json(in_words(&rule))).into_response()
         }
         Err(no) => no,
@@ -900,7 +962,7 @@ pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> a
             Err(why) => return refuse(StatusCode::BAD_REQUEST, format!("rule {}: {why}", n + 1)),
         };
         // Said twice is said once.
-        if rules.iter().rev().take(64).any(|r| r.from == rule.from && r.protocol == rule.protocol && r.ports == rule.ports) {
+        if rules.iter().rev().take(64).any(|r| r.from == rule.from && r.out == rule.out && r.protocol == rule.protocol && r.ports == rule.ports) {
             continue;
         }
         loop {
@@ -952,6 +1014,136 @@ pub async fn remove_rule(Path((name, id)): Path<(String, String)>) -> axum::resp
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GroupChange {
+    limit_out: bool,
+}
+
+/// `PUT /api/firewall/groups/:name`: whether the group's machines open
+/// only what a rule lets out.
+pub async fn update_group(Path(name): Path<String>, Json(asked): Json<GroupChange>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    match change_group(&cluster, &name, |group| {
+        group.limit_out = asked.limit_out;
+        Ok(())
+    })
+    .await
+    {
+        Ok(group) => {
+            let lets_out = group.rules.iter().filter(|r| r.out).count();
+            let now = if asked.limit_out {
+                format!("open only what a rule lets out now ({lets_out} rule{} to let out). Looking up names is not let out unless a rule says so", if lets_out == 1 { "" } else { "s" })
+            } else {
+                "open anything again".to_string()
+            };
+            note(Level::Info, None, format!("An administrator changed the group {name}: its machines {now}."));
+            Json(json!({ "group": name, "limitOut": group.limit_out, "rulesOut": lets_out })).into_response()
+        }
+        Err(no) => no,
+    }
+}
+
+/// What nftables remembers of one side of a machine: who, what, how
+/// many frames and how long ago the last one.
+async fn seen(set: &str) -> Vec<Value> {
+    let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, set]).output().await else { return Vec::new() };
+    serde_json::from_slice::<Value>(&out.stdout).map(|read| seen_in(&read)).unwrap_or_default()
+}
+
+/// The same, from what `nft -j list set` wrote.
+fn seen_in(read: &Value) -> Vec<Value> {
+    let mut all = Vec::new();
+    for part in read["nftables"].as_array().into_iter().flatten() {
+        for elem in part["set"]["elem"].as_array().into_iter().flatten() {
+            let elem = &elem["elem"];
+            let Some([address, protocol, port]) = elem["val"]["concat"].as_array().map(Vec::as_slice) else { continue };
+            let left = elem["expires"].as_u64().unwrap_or(0);
+            all.push(json!({
+                "address": address,
+                "protocol": protocol,
+                "port": port,
+                "packets": elem["counter"]["packets"].as_u64().unwrap_or(0),
+                "secondsAgo": SEEN_FOR.as_secs().saturating_sub(left),
+            }));
+        }
+    }
+    all.sort_by_key(|a| a["secondsAgo"].as_u64());
+    all
+}
+
+/// The frames a chain dropped at its end, all of them.
+async fn dropped_count(chain: &str) -> Option<u64> {
+    let out = tokio::process::Command::new(nft()).args(["-j", "list", "chain", "bridge", TABLE, chain]).output().await.ok()?;
+    let read: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let rules: Vec<&Value> = read["nftables"].as_array()?.iter().filter(|part| part.get("rule").is_some()).collect();
+    rules.last()?["rule"]["expr"].as_array()?.iter().find_map(|e| e["counter"]["packets"].as_u64())
+}
+
+/// What this node dropped for a machine it runs.
+pub async fn dropped_here(id: &str) -> Value {
+    let tap = in_table(&tap_of(id));
+    json!({
+        "in": { "dropped": dropped_count(&format!("to_{tap}")).await, "last": seen(&format!("di_{tap}")).await },
+        "out": { "dropped": dropped_count(&format!("from_{tap}")).await, "last": seen(&format!("do_{tap}")).await },
+        "most": SEEN,
+        "keptSeconds": SEEN_FOR.as_secs(),
+    })
+}
+
+/// `GET /cluster/firewall/dropped/:id`, for the other members.
+pub async fn dropped_for_peers(Path(id): Path<String>) -> axum::response::Response {
+    Json(dropped_here(&id).await).into_response()
+}
+
+/// `GET /api/firewall/machines/:id/dropped`: what was dropped on its way
+/// to a machine and out of it, as the node that runs it remembers.
+pub async fn dropped(Path(id): Path<String>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let Some(record) = crate::registry::records(&cluster).await.into_iter().find(|r| r.id == id || r.name == id) else {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no machine {id}"));
+    };
+    if record.groups.is_empty() {
+        return Json(json!({ "id": record.id, "name": record.name, "groups": [], "filtered": false })).into_response();
+    }
+    let groups = groups(&cluster).await;
+    let limited = groups.iter().any(|g| g.limit_out && record.groups.contains(&g.name));
+    let mut answer = if record.owner == cluster.id() {
+        dropped_here(&record.id).await
+    } else {
+        let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr) else {
+            return refuse(StatusCode::CONFLICT, format!("the node that runs {} is not a member any more", record.name));
+        };
+        let (http, addr) = crate::cluster::to(&addr).await;
+        let asked = http.get(format!("{addr}/cluster/firewall/dropped/{}", record.id)).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(10)).send().await;
+        match asked {
+            Ok(said) if said.status().is_success() => said.json::<Value>().await.unwrap_or(Value::Null),
+            _ => return refuse(StatusCode::BAD_GATEWAY, format!("the node that runs {} does not answer", record.name)),
+        }
+    };
+    if !answer.is_object() {
+        answer = json!({});
+    }
+    answer["id"] = json!(record.id);
+    answer["name"] = json!(record.name);
+    answer["groups"] = json!(record.groups);
+    answer["filtered"] = json!(true);
+    answer["limitOut"] = json!(limited);
+    if !limited {
+        // Nothing it opens is dropped: what its chain counts last is
+        // frames it sent as someone else.
+        answer["out"] = Value::Null;
+    }
+    answer["node"] = json!(crate::timing::name_of(&cluster, record.owner).await);
+    Json(answer).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineGroups {
     groups: Vec<String>,
 }
@@ -993,11 +1185,11 @@ mod tests {
     use super::*;
 
     fn group(name: &str, rules: Vec<Rule>) -> Group {
-        Group { name: name.into(), description: None, rules, created_at: DateTime::<Utc>::MIN_UTC }
+        Group { name: name.into(), description: None, rules, limit_out: false, created_at: DateTime::<Utc>::MIN_UTC }
     }
 
     fn rule(from: From, protocol: Option<Protocol>, ports: &[(u16, u16)]) -> Rule {
-        Rule { id: "r-1".into(), from, protocol, ports: ports.to_vec() }
+        Rule { id: "r-1".into(), from, out: false, protocol, ports: ports.to_vec() }
     }
 
     fn member(id: &str, mac: &str, ip: Option<&str>, groups: &[&str]) -> Member {
@@ -1038,7 +1230,7 @@ mod tests {
         let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap().split("\n\t}").next().unwrap();
         let lines: Vec<&str> = db.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.first(), Some(&"ct state established,related accept"));
-        assert_eq!(&lines[lines.len() - 2..], ["jump in_db", "counter drop"], "{db}");
+        assert_eq!(&lines[lines.len() - 3..], ["jump in_db", "meta l4proto { tcp, udp } update @di_caimaaaa0002 { ip saddr . meta l4proto . th dport }", "counter drop"], "{db}");
         let chain = |name: &str| t.split(&format!("chain {name} {{")).nth(1).unwrap().split("\n\t}").next().unwrap().to_string();
         assert_eq!(chain("in_db").trim(), "ether saddr @g_web tcp dport 5432 counter accept");
         // A web machine: two ports from anywhere, and ssh from one address.
@@ -1075,7 +1267,12 @@ mod tests {
     /// names, so that it can be given to `nft -c -f` by hand.
     #[test]
     fn the_example_can_be_written_out() {
-        let (groups, members) = web_and_db();
+        let (mut groups, members) = web_and_db();
+        // With a group that limits what its machines open, of every shape.
+        groups[1].limit_out = true;
+        for (to, protocol, ports) in [(From::Any, Some(Protocol::Udp), vec![(53, 53)]), (From::Group("db".into()), Some(Protocol::Tcp), vec![(5432, 5432)]), (From::Cidr("10.9.0.0/24".into()), Some(Protocol::Tcp), vec![(443, 443), (8000, 8100)]), (From::Cidr("10.8.0.0/16".into()), None, vec![]), (From::Cidr("10.7.0.1/32".into()), Some(Protocol::Icmp), vec![])] {
+            groups[1].rules.push(Rule { id: "r-2".into(), from: to, out: true, protocol, ports });
+        }
         if let Ok(path) = std::env::var("CAIMAN_TABLE_OUT") {
             std::fs::write(path, script(table(&groups, &members).as_deref())).unwrap();
         }
@@ -1111,6 +1308,78 @@ mod tests {
     }
 
     #[test]
+    fn a_group_that_limits_what_goes_out_and_what_is_remembered_of_drops() {
+        let (mut groups, members) = web_and_db();
+        // Nothing changes for a group that only has a rule to let out.
+        let mut lets = rule(From::Cidr("10.9.0.0/24".into()), Some(Protocol::Tcp), &[(443, 443)]);
+        lets.out = true;
+        let mut names = rule(From::Any, Some(Protocol::Udp), &[(53, 53)]);
+        names.out = true;
+        let mut to_db = rule(From::Group("db".into()), Some(Protocol::Tcp), &[(5432, 5432)]);
+        to_db.out = true;
+        groups[1].rules.extend([lets, names, to_db]);
+        let open = table(&groups, &members).unwrap();
+        assert!(open.contains("chain out_web {"), "{open}");
+        assert!(!open.contains("jump out_web"), "{open}");
+        assert!(!open.contains("set do_"), "{open}");
+        // Every machine in a group remembers what was dropped on its way in.
+        assert_eq!(open.matches("update @di_").count(), members.len(), "{open}");
+        assert!(open.contains("size 256"), "{open}");
+
+        groups[1].limit_out = true;
+        let limited = table(&groups, &members).unwrap();
+        assert_ne!(mark_in(&open), mark_in(&limited));
+        assert!(limited.contains("ip daddr . tcp dport @ot_web_0 counter accept"), "{limited}");
+        assert!(limited.contains("10.9.0.0-10.9.0.255 . 443"), "{limited}");
+        assert!(limited.contains("udp dport 53 counter accept"), "{limited}");
+        assert!(limited.contains("ether daddr @g_db tcp dport 5432 counter accept"), "{limited}");
+        // Only the machines of that group are limited, after being
+        // checked for who they are, and they still answer.
+        let web_machines = members.iter().filter(|m| m.groups.contains("web")).count();
+        assert_eq!(limited.matches("jump out_web").count(), web_machines, "{limited}");
+        assert_eq!(limited.matches("update @do_").count(), web_machines, "{limited}");
+        let from = limited.split("chain from_").nth(1).unwrap();
+        let from = &from[..from.find("\t}\n").unwrap()];
+        if from.contains("jump out_web") {
+            let at = |what: &str| from.find(what).unwrap_or_else(|| panic!("{what} in {from}"));
+            assert!(at("ether saddr !=") < at("ct state established,related accept"));
+            assert!(at("ct state established,related accept") < at("jump out_web"));
+            assert!(at("jump out_web") < at("update @do_"));
+            assert!(from.trim_end().ends_with("counter drop"), "{from}");
+        }
+        // The rules that let in are as they were.
+        assert!(limited.contains("ether saddr @g_web tcp dport 5432 counter accept"), "{limited}");
+    }
+
+    #[test]
+    fn what_was_dropped_is_read_from_what_nft_says() {
+        // As nftables 1.0.9 writes a set with two attempts in it.
+        let read = json!({"nftables": [{"metainfo": {"version": "1.0.9"}}, {"set": {"family": "bridge", "name": "di_x", "table": "caiman_microseg", "type": ["ipv4_addr", "inet_proto", "inet_service"], "size": 256, "flags": ["timeout", "dynamic"], "timeout": 3600,
+            "elem": [{"elem": {"val": {"concat": ["1.2.3.4", "tcp", 80]}, "expires": 3000, "counter": {"packets": 3, "bytes": 180}}}, {"elem": {"val": {"concat": ["10.0.0.9", "udp", 53]}, "expires": 3599, "counter": {"packets": 1, "bytes": 70}}}]}}]});
+        let seen = seen_in(&read);
+        assert_eq!(seen.len(), 2);
+        // The latest first.
+        assert_eq!(seen[0], json!({ "address": "10.0.0.9", "protocol": "udp", "port": 53, "packets": 1, "secondsAgo": 1 }));
+        assert_eq!(seen[1]["secondsAgo"], 600);
+        assert!(seen_in(&json!({"nftables": [{"set": {"name": "di_x"}}]})).is_empty());
+    }
+
+    #[test]
+    fn a_rule_says_from_or_to() {
+        let known: BTreeSet<String> = ["web".to_string()].into();
+        let out = checked_rule(&NewRule { from: None, to: Some("10.0.0.0/8".into()), protocol: Some("tcp".into()), ports: Some("443".into()) }, &known).unwrap();
+        assert!(out.out);
+        assert_eq!(out.from, From::Cidr("10.0.0.0/8".into()));
+        assert_eq!(rule_words(&out), "TCP 443 to 10.0.0.0/8");
+        assert!(checked_rule(&NewRule { from: Some("web".into()), to: Some("any".into()), protocol: None, ports: None }, &known).is_err());
+        // A rule kept before there were rules to let out lets in.
+        let old: Rule = serde_json::from_value(json!({ "id": "r-1", "from": "any" })).unwrap();
+        assert!(!old.out);
+        let old: Group = serde_json::from_value(json!({ "name": "web", "createdAt": "2026-01-01T00:00:00Z" })).unwrap();
+        assert!(!old.limit_out);
+    }
+
+    #[test]
     fn many_rules_are_a_few_sets_and_not_many_lines() {
         let r = |from: &str, protocol: Option<Protocol>, ports: &[(u16, u16)]| rule(From::Cidr(from.into()), protocol, ports);
         let rules = vec![
@@ -1129,7 +1398,7 @@ mod tests {
             rule(From::Any, Some(Protocol::Udp), &[(53, 53), (50, 60)]),
             rule(From::Any, Some(Protocol::Tcp), &[]),
         ];
-        let (sets, lines) = group_rules(&group("big", rules), &BTreeSet::new());
+        let (sets, lines) = group_rules(&group("big", rules), &BTreeSet::new(), false);
         assert_eq!(
             lines,
             [
@@ -1151,7 +1420,7 @@ mod tests {
         // The most a group takes: as many lines as kinds of rule, soon made.
         let many: Vec<Rule> = (0..MOST_RULES as u32).map(|i| r(&format!("{}/24", Ipv4Addr::from(0x0b00_0000 + (i << 8))), Some(Protocol::Tcp), &[(1024 + (i % 60000) as u16, 1034 + (i % 60000) as u16)])).collect();
         let started = std::time::Instant::now();
-        let (sets, lines) = group_rules(&group("big", many), &BTreeSet::new());
+        let (sets, lines) = group_rules(&group("big", many), &BTreeSet::new(), false);
         assert_eq!(lines, ["ip saddr . tcp dport @ct_big_0 counter accept"]);
         assert_eq!(sets.matches(" . ").count(), MOST_RULES + 1);
         assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
@@ -1161,9 +1430,9 @@ mod tests {
     fn what_a_rule_may_say() {
         let known: BTreeSet<String> = ["web".to_string(), "db-1".to_string()].into();
         let ask = |from: Option<&str>, protocol: Option<&str>, ports: Option<&str>| {
-            checked_rule(&NewRule { from: from.map(String::from), protocol: protocol.map(String::from), ports: ports.map(String::from) }, &known)
+            checked_rule(&NewRule { from: from.map(String::from), to: None, protocol: protocol.map(String::from), ports: ports.map(String::from) }, &known)
         };
-        assert_eq!(ask(Some("web"), Some("TCP"), Some("5432")).unwrap(), Rule { id: String::new(), from: From::Group("web".into()), protocol: Some(Protocol::Tcp), ports: vec![(5432, 5432)] });
+        assert_eq!(ask(Some("web"), Some("TCP"), Some("5432")).unwrap(), Rule { id: String::new(), from: From::Group("web".into()), out: false, protocol: Some(Protocol::Tcp), ports: vec![(5432, 5432)] });
         assert_eq!(ask(None, None, None).unwrap().from, From::Any);
         assert_eq!(ask(Some("any"), Some("icmp"), None).unwrap().protocol, Some(Protocol::Icmp));
         assert_eq!(ask(Some("10.20.0.0/24"), Some("udp"), Some("53, 8000-8100,53")).unwrap().ports, vec![(53, 53), (8000, 8100)]);
