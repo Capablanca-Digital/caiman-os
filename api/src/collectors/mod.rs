@@ -23,7 +23,6 @@ use crate::state::AppState;
 pub mod node;
 pub mod vm;
 pub mod xdp;
-pub mod microseg;
 pub mod kube;
 pub mod storage;
 pub mod gpu;

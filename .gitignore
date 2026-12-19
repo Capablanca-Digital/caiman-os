@@ -13,7 +13,6 @@ target/
 *.order
 .tmp_versions/
 kernel/ebpf/*.o
-microseg/ebpf/*.o
 Module.symvers
 modules.order
 
