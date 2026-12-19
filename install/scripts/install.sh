@@ -72,6 +72,7 @@ case "$PKG" in
   dnf|yum)
     $PKG install -y -q \
         iproute2 \
+        nftables \
         kernel-devel \
         gcc \
         make \

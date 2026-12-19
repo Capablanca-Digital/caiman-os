@@ -42,6 +42,7 @@ mod pr;
 mod san;
 mod stores;
 mod events;
+mod firewall;
 mod images;
 mod guard;
 mod monitor;
@@ -1660,6 +1661,8 @@ async fn main() {
         tokio::spawn(networks::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
+        // What may reach each machine: the table of rules, as the record says.
+        tokio::spawn(firewall::run());
         // A machine whose monitor died on a healthy node is started again.
         tokio::spawn(monitor::run());
         // What keeps two nodes from running one machine: see guard.rs.
@@ -1731,6 +1734,12 @@ async fn main() {
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
+            .route("/api/firewall",                   get(firewall::list))
+            .route("/api/firewall/groups",            post(firewall::create_group))
+            .route("/api/firewall/groups/:name",      axum::routing::delete(firewall::delete_group))
+            .route("/api/firewall/groups/:name/rules", post(firewall::add_rule))
+            .route("/api/firewall/groups/:name/rules/:id", axum::routing::delete(firewall::remove_rule))
+            .route("/api/firewall/machines/:id",      axum::routing::put(firewall::set_machine))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
             .route("/api/cluster/placement",          get(placement_h))

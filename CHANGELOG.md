@@ -9,6 +9,24 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Rules between machines (micro-segmentation)
+
+- A machine can be put in groups, and a group has rules that let traffic
+  into its machines: from another group, from a range of addresses or
+  from anywhere, for a protocol and ports or for everything. A machine in
+  a group takes only that and the answers to what it started; a machine
+  in no group is not filtered, as before.
+- Kept in the cluster's record and applied by every node with nftables
+  on each machine's own interface. Who a frame comes from is told by its
+  hardware address, and a machine in a group can send only as itself.
+- `caimanos firewall`: groups, rules, the groups of a machine, and
+  whether each node has the rules loaded. The administrator's to change.
+- A node needs the `nftables` package. One without it says so, and does
+  not start a machine that is in a group.
+- The internal network only so far; not in Havana yet. See
+  `docs/operations/firewall.md`.
+- The `microseg/` skeleton, which never built, is removed.
+
 ### Snapshots on stores on a LUN
 
 - A machine whose disks are on stores on a LUN has snapshots too. Such

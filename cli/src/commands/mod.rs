@@ -3,6 +3,7 @@ pub mod cluster;
 pub mod drs;
 pub mod events;
 pub mod image;
+pub mod firewall;
 pub mod network;
 pub mod san;
 pub mod source;

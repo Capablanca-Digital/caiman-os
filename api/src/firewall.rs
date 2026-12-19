@@ -1,0 +1,899 @@
+//! What each virtual machine may be reached by: micro-segmentation.
+//!
+//! A machine belongs to no group or to some. One that is in no group is
+//! not filtered, as before this existed. One that is in a group takes only
+//! what a rule of one of its groups allows, and the answers to what it
+//! started itself; what it sends is not restricted.
+//!
+//! A rule allows; there is nothing to deny and no order among rules. It
+//! belongs to the group it lets traffic into, and says where that traffic
+//! may come from: another group, a range of addresses, or anywhere.
+//!
+//! Groups and rules are the cluster's, kept in the record under `fw/`. The
+//! groups of a machine are in the machine's own record and go where it
+//! goes. Every node turns the same record into the same table of nftables,
+//! in the bridge family, and loads it whole: `nft -f` changes everything
+//! or nothing.
+//!
+//! Who a frame comes from is told by its hardware address, which the
+//! record always has and which crosses the tunnel between nodes as it is.
+//! So that it can be trusted, a machine in a group can send only with its
+//! own, and no other machine of a node can send with one that belongs to
+//! a machine in a group.
+//!
+//! The table names every machine of the cluster that is in a group, by the
+//! name its tap will have, on every node: wherever a machine starts, lands
+//! or is recovered, its rules are there before its tap is.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::Json;
+use caiman_cluster::types::Command;
+use caiman_cluster::Cluster;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::events::{note, Level};
+use crate::registry::VmRecord;
+
+const PREFIX: &str = "fw/group/";
+pub const TABLE: &str = "caiman_microseg";
+/// The tunnel between nodes: its name begins as the taps' do.
+const TUNNEL: &str = crate::overlay::TUNNEL;
+const EVERY: Duration = Duration::from_secs(5);
+/// Rules a group may have. Each is a line of the table for each of its
+/// machines.
+const MOST_RULES: usize = 64;
+
+fn state_key(node: u64) -> String {
+    format!("node/{node}/firewall")
+}
+
+// ---- what is kept -------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Where traffic a rule allows may come from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum From {
+    /// The machines of a group.
+    Group(String),
+    /// A range of IPv4 addresses, as `10.20.0.0/24`.
+    Cidr(String),
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: String,
+    pub from: From,
+    /// None: everything, whatever it carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<Protocol>,
+    /// Ports and ranges of ports, in order; empty for all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<(u16, u16)>,
+}
+
+/// What the table needs to know of one machine.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Member {
+    pub id: String,
+    pub mac: String,
+    pub ip: Option<Ipv4Addr>,
+    pub groups: BTreeSet<String>,
+}
+
+impl Member {
+    fn of(r: &VmRecord) -> Option<Self> {
+        // An id goes into the table as part of a name: only what a name takes.
+        if r.groups.is_empty() || r.id.is_empty() || !r.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return None;
+        }
+        Some(Member { id: r.id.clone(), mac: clean_mac(&r.mac)?, ip: r.ip.as_deref().and_then(|ip| ip.trim().parse().ok()), groups: r.groups.iter().cloned().collect() })
+    }
+}
+
+/// A hardware address as nftables is to read it, or nothing if it is not
+/// one: what goes into the table is never text someone else chose.
+fn clean_mac(mac: &str) -> Option<String> {
+    let mac = mac.trim().to_lowercase();
+    let parts: Vec<&str> = mac.split(':').collect();
+    (parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))).then_some(mac)
+}
+
+/// The name of a machine's tap: what `caiman-cni` and the monitor use.
+pub fn tap_of(vm_id: &str) -> String {
+    format!("caim{}", &vm_id[vm_id.len().saturating_sub(8)..])
+}
+
+fn good_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 32 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-') && !name.ends_with('-')
+}
+
+/// A name of the table made from one of ours: letters, digits and
+/// underscores only.
+fn in_table(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+// ---- the table ----------------------------------------------------------------------------
+
+/// A short mark of what a table says, kept in the table itself: a node
+/// knows what it has loaded by reading it back.
+fn mark_of(body: &str) -> String {
+    // FNV-1a, 64 bits: enough to tell two tables apart, with no secret in it.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in body.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn ports_text(ports: &[(u16, u16)]) -> String {
+    let one = |(a, b): &(u16, u16)| if a == b { a.to_string() } else { format!("{a}-{b}") };
+    match ports {
+        [only] => one(only),
+        many => format!("{{ {} }}", many.iter().map(one).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// The line of one rule, for the chain of a machine it lets traffic into.
+fn rule_line(rule: &Rule, with_members: &BTreeSet<String>) -> Option<String> {
+    let from = match &rule.from {
+        // A group nobody is in lets nothing in, and has no set to name.
+        From::Group(group) if !with_members.contains(group) => return None,
+        From::Group(group) => format!("ether saddr @g_{} ", in_table(group)),
+        From::Cidr(cidr) => format!("ip saddr {cidr} "),
+        From::Any => String::new(),
+    };
+    let what = match (rule.protocol, rule.ports.is_empty()) {
+        (None, _) => String::new(),
+        (Some(Protocol::Icmp), _) => "meta l4proto { icmp, ipv6-icmp } ".to_string(),
+        (Some(Protocol::Tcp), true) => "meta l4proto tcp ".to_string(),
+        (Some(Protocol::Udp), true) => "meta l4proto udp ".to_string(),
+        (Some(Protocol::Tcp), false) => format!("tcp dport {} ", ports_text(&rule.ports)),
+        (Some(Protocol::Udp), false) => format!("udp dport {} ", ports_text(&rule.ports)),
+    };
+    Some(format!("{from}{what}counter accept"))
+}
+
+/// The whole table for these groups and machines, or nothing when no
+/// machine is in a group: then there is nothing to filter and no table.
+///
+/// The same on every node, whatever machines it runs.
+pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
+    let known: BTreeMap<&str, &Group> = groups.iter().map(|g| (g.name.as_str(), g)).collect();
+    let mut members: Vec<&Member> = members.iter().filter(|m| m.groups.iter().any(|g| known.contains_key(g.as_str()))).collect();
+    members.sort();
+    members.dedup_by(|a, b| a.id == b.id);
+    if members.is_empty() {
+        return None;
+    }
+    // Who is in each group.
+    let mut macs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for m in &members {
+        for g in m.groups.iter().filter(|g| known.contains_key(g.as_str())) {
+            macs.entry(g.as_str()).or_default().insert(m.mac.as_str());
+        }
+    }
+    let with_members: BTreeSet<String> = macs.keys().map(|g| g.to_string()).collect();
+    let mut t = String::new();
+    for (group, macs) in &macs {
+        t += &format!("\tset g_{} {{\n\t\ttype ether_addr\n\t\telements = {{ {} }}\n\t}}\n", in_table(group), macs.iter().copied().collect::<Vec<_>>().join(", "));
+    }
+    let all: BTreeSet<&str> = members.iter().map(|m| m.mac.as_str()).collect();
+    t += &format!("\tset pinned {{\n\t\ttype ether_addr\n\t\telements = {{ {} }}\n\t}}\n", all.into_iter().collect::<Vec<_>>().join(", "));
+
+    for m in &members {
+        let tap = in_table(&tap_of(&m.id));
+        // What the machine sends: only as itself.
+        t += &format!("\tchain from_{tap} {{\n\t\tether saddr != {} counter drop\n", m.mac);
+        t += &format!("\t\tether type arp arp saddr ether != {} counter drop\n", m.mac);
+        if let Some(ip) = m.ip {
+            t += "\t\tip saddr 0.0.0.0 udp dport 67 accept\n";
+            t += &format!("\t\tip saddr != {ip} counter drop\n");
+            t += &format!("\t\tether type arp arp saddr ip != {{ {ip}, 0.0.0.0 }} counter drop\n");
+        }
+        t += "\t}\n";
+        // What reaches it.
+        t += &format!("\tchain to_{tap} {{\n");
+        t += "\t\tct state established,related accept\n";
+        t += "\t\tether type arp accept\n";
+        t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n";
+        let mut lines = BTreeSet::new();
+        for g in m.groups.iter().filter_map(|g| known.get(g.as_str())) {
+            for rule in &g.rules {
+                if let Some(line) = rule_line(rule, &with_members) {
+                    lines.insert(line);
+                }
+            }
+        }
+        for line in lines {
+            t += &format!("\t\t{line}\n");
+        }
+        t += "\t\tcounter drop\n\t}\n";
+    }
+
+    let jumps = |chain: &str| members.iter().map(|m| { let tap = tap_of(&m.id); format!("\"{tap}\" : goto {chain}_{}", in_table(&tap)) }).collect::<Vec<_>>().join(", ");
+    // Before anything else is decided about a frame a machine sent.
+    t += "\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n";
+    t += &format!("\t\tiifname vmap {{ {} }}\n", jumps("from"));
+    t += &format!("\t\tiifname \"caim*\" iifname != \"{TUNNEL}\" ether saddr @pinned counter drop\n\t}}\n");
+    // From another machine, of this node or of another.
+    t += "\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n";
+    t += &format!("\t\toifname vmap {{ {} }}\n\t}}\n", jumps("to"));
+    // From the node itself, and from whatever it routes to its machines.
+    t += "\tchain output {\n\t\ttype filter hook output priority 0; policy accept;\n";
+    t += "\t\tudp sport 67 udp dport 68 accept\n";
+    t += &format!("\t\toifname vmap {{ {} }}\n\t}}\n", jumps("to"));
+
+    Some(format!("table bridge {TABLE} {{\n\tcomment \"caimanos {}\"\n{t}}}\n", mark_of(&t)))
+}
+
+/// The mark a table text carries.
+fn mark_in(table: &str) -> Option<&str> {
+    let rest = table.split_once("comment \"caimanos ")?.1;
+    rest.split('"').next()
+}
+
+/// What is given to `nft -f` to have exactly `table`, or no table at all.
+fn script(table: Option<&str>) -> String {
+    // Naming the table first makes deleting it safe when it is not there.
+    let clear = format!("table bridge {TABLE}\ndelete table bridge {TABLE}\n");
+    match table {
+        Some(table) => format!("{clear}{table}"),
+        None => clear,
+    }
+}
+
+// ---- on this node -------------------------------------------------------------------------
+
+fn nft() -> String {
+    std::env::var("CAIMAN_NFT").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "nft".into())
+}
+
+async fn loaded_mark() -> Result<Option<String>, String> {
+    let out = tokio::process::Command::new(nft()).args(["list", "table", "bridge", TABLE]).output().await.map_err(|e| missing(&e))?;
+    if !out.status.success() {
+        // No such table: nothing is loaded. Anything else is a fault.
+        let said = String::from_utf8_lossy(&out.stderr);
+        return if said.contains("No such file or directory") || said.contains("does not exist") { Ok(None) } else { Err(format!("nft list: {}", said.trim())) };
+    }
+    Ok(mark_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_string))
+}
+
+fn missing(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "this node has no nft; install the nftables package".into()
+    } else {
+        format!("running nft: {e}")
+    }
+}
+
+async fn load(text: &str) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new(nft())
+        .args(["-f", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| missing(&e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).await.map_err(|e| format!("giving nft the table: {e}"))?;
+    }
+    let out = child.wait_with_output().await.map_err(|e| format!("waiting for nft: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("nft did not take the table: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// Make this node's table what the record asks for. Says whether the
+/// record asks for one at all, and what the node has now: the mark of
+/// the table, or nothing when there is none to have.
+async fn apply(cluster: &Cluster) -> (bool, Result<Option<String>, String>) {
+    let groups = groups(cluster).await;
+    let members: Vec<Member> = crate::registry::records(cluster).await.iter().filter_map(Member::of).collect();
+    let wanted = table(&groups, &members);
+    (wanted.is_some(), make_it(wanted).await)
+}
+
+async fn make_it(wanted: Option<String>) -> Result<Option<String>, String> {
+    let wanted_mark = wanted.as_deref().and_then(mark_in).map(str::to_string);
+    if wanted.is_none() && !std::path::Path::new("/sys/module/nf_tables").exists() {
+        // Nothing asked for and nothing that could hold a table.
+        return Ok(None);
+    }
+    if loaded_mark().await? == wanted_mark {
+        return Ok(wanted_mark);
+    }
+    if wanted.is_some() {
+        // Following connections between ports of a bridge is a module of
+        // its own; nft asks for it too, where it can.
+        let _ = tokio::process::Command::new("modprobe").arg("nf_conntrack_bridge").output().await;
+    }
+    load(&script(wanted.as_deref())).await?;
+    Ok(wanted_mark)
+}
+
+static CHANGED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+
+fn changed() -> &'static tokio::sync::Notify {
+    CHANGED.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Runs for the life of the API: keeps this node's table as the record
+/// says, and says in the record whether it could.
+pub async fn run() {
+    let mut last: Option<Value> = None;
+    loop {
+        if let Some(cluster) = crate::cluster::current().await {
+            let (needed, done) = apply(&cluster).await;
+            let state = match done {
+                Ok(mark) => json!({ "ready": true, "table": mark }),
+                Err(why) => json!({ "ready": false, "why": why }),
+            };
+            if last.as_ref() != Some(&state) {
+                match (state["ready"].as_bool(), state["table"].as_str()) {
+                    (Some(true), Some(_)) => note(Level::Info, None, "The rules between machines are loaded on this node."),
+                    (Some(true), None) if last.as_ref().is_some_and(|l| l["table"].is_string()) => note(Level::Info, None, "No machine is in a group any more: this node filters nothing between machines."),
+                    (Some(true), None) => {}
+                    // A node that cannot filter is a fault only once there is
+                    // something to filter; until then the record says so and
+                    // that is all.
+                    _ if !needed => {}
+                    _ => note(Level::Error, None, format!("The rules between machines could not be loaded on this node: {}. Machines that are in a group will not start here.", state["why"].as_str().unwrap_or("?"))),
+                }
+                last = Some(state.clone());
+            }
+            if cluster.status().has_quorum && cluster.get(&state_key(cluster.id())).await.as_ref() != Some(&state) {
+                let _ = cluster.write(Command::Put { key: state_key(cluster.id()), value: state }).await;
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(EVERY) => {}
+            _ = changed().notified() => {}
+        }
+    }
+}
+
+/// Called before a machine's tap is made on this node. A machine that is
+/// in a group does not get one unless its rules are loaded: it must never
+/// run unfiltered.
+pub async fn before_tap(vm_id: &str) -> Result<(), String> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    let Some(record) = crate::registry::record(&cluster, vm_id).await else { return Ok(()) };
+    if record.groups.is_empty() {
+        return Ok(());
+    }
+    apply(&cluster).await.1.map(|_| ()).map_err(|why| {
+        format!("{} is in the group{} {} and the rules between machines cannot be loaded on this node ({why}), so it is not started here", record.name, if record.groups.len() == 1 { "" } else { "s" }, record.groups.join(", "))
+    })
+}
+
+// ---- the record ---------------------------------------------------------------------------
+
+pub async fn groups(cluster: &Cluster) -> Vec<Group> {
+    let mut all: Vec<Group> = cluster.list(PREFIX).await.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
+fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Response {
+    (status, Json(json!({ "error": why.into() }))).into_response()
+}
+
+async fn the_cluster() -> Result<Cluster, axum::response::Response> {
+    crate::cluster::current().await.ok_or_else(|| refuse(StatusCode::CONFLICT, "this node is in no cluster; rules between machines are kept in a cluster's record"))
+}
+
+fn cannot_change(e: impl std::fmt::Display) -> axum::response::Response {
+    refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}"))
+}
+
+/// Change one group, if it is still what was read. Says what `change`
+/// refused, or that there is no such group.
+async fn change_group(cluster: &Cluster, name: &str, change: impl Fn(&mut Group) -> Result<(), String>) -> Result<Group, axum::response::Response> {
+    let key = format!("{PREFIX}{name}");
+    for _ in 0..5 {
+        let Some(current) = cluster.get(&key).await else {
+            return Err(refuse(StatusCode::NOT_FOUND, format!("there is no group named {name}")));
+        };
+        let mut group: Group = serde_json::from_value(current.clone()).map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("the group {name} cannot be read: {e}")))?;
+        change(&mut group).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))?;
+        match cluster.write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(json!(group)) }).await {
+            Ok(reply) if reply.applied => {
+                changed().notify_one();
+                return Ok(group);
+            }
+            Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(e) => return Err(cannot_change(e)),
+        }
+    }
+    Err(refuse(StatusCode::CONFLICT, format!("the group {name} kept changing; try again")))
+}
+
+// ---- the API ------------------------------------------------------------------------------
+
+fn rule_words(rule: &Rule) -> String {
+    let what = match (rule.protocol, rule.ports.is_empty()) {
+        (None, _) => "everything".to_string(),
+        (Some(Protocol::Icmp), _) => "ICMP".to_string(),
+        (Some(p), true) => format!("all of {}", if p == Protocol::Tcp { "TCP" } else { "UDP" }),
+        (Some(p), false) => format!("{} {}", if p == Protocol::Tcp { "TCP" } else { "UDP" }, rule.ports.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(", ")),
+    };
+    let from = match &rule.from {
+        From::Group(g) => format!("the group {g}"),
+        From::Cidr(c) => c.clone(),
+        From::Any => "anywhere".to_string(),
+    };
+    format!("{what} from {from}")
+}
+
+/// A rule with what it says in words beside it, for whoever shows it.
+fn in_words(r: &Rule) -> Value {
+    let mut rule = json!(r);
+    rule["fromText"] = json!(match &r.from {
+        From::Group(group) => format!("group {group}"),
+        From::Cidr(cidr) => cidr.clone(),
+        From::Any => "anywhere".to_string(),
+    });
+    rule["portsText"] = json!(r.ports.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}-{b}") }).collect::<Vec<_>>().join(","));
+    rule["says"] = json!(rule_words(r));
+    rule
+}
+
+/// `GET /api/firewall`: the groups, their rules and machines, and whether
+/// each node has them loaded.
+pub async fn list() -> axum::response::Response {
+    let Some(cluster) = crate::cluster::current().await else {
+        return Json(json!({ "groups": [], "nodes": [], "clustered": false })).into_response();
+    };
+    let groups = groups(&cluster).await;
+    let records = crate::registry::records(&cluster).await;
+    let mut names = BTreeMap::new();
+    for member in cluster.status().members {
+        names.insert(member.id, crate::timing::name_of(&cluster, member.id).await);
+    }
+    let members: Vec<Member> = records.iter().filter_map(Member::of).collect();
+    let wanted = table(&groups, &members).as_deref().and_then(mark_in).map(str::to_string);
+    let out: Vec<Value> = groups
+        .iter()
+        .map(|g| {
+            let machines: Vec<Value> = records
+                .iter()
+                .filter(|r| r.groups.contains(&g.name))
+                .map(|r| json!({ "id": r.id, "name": r.name, "node": names.get(&r.owner), "mac": r.mac, "ip": r.ip }))
+                .collect();
+            let mut entry = json!(g);
+            // The rules again in words, for whoever shows them.
+            entry["rules"] = g
+                .rules
+                .iter()
+                .map(in_words)
+                .collect();
+            entry["machineNames"] = json!(machines.iter().filter_map(|m| m["name"].as_str()).collect::<Vec<_>>());
+            entry["machines"] = json!(machines);
+            entry
+        })
+        .collect();
+    let mut nodes = Vec::new();
+    for (id, name) in &names {
+        let state = cluster.get(&state_key(*id)).await.unwrap_or(Value::Null);
+        // Ready is not enough: it has to be this table and not an older one.
+        let current = state["ready"].as_bool() == Some(true) && state["table"].as_str() == wanted.as_deref();
+        nodes.push(json!({ "name": name, "ready": state["ready"].as_bool().unwrap_or(false), "current": current, "why": state.get("why"), "reported": !state.is_null() }));
+    }
+    Json(json!({ "groups": out, "nodes": nodes, "clustered": true, "filtering": wanted.is_some() })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewGroup {
+    name: String,
+    description: Option<String>,
+}
+
+/// `POST /api/firewall/groups`
+pub async fn create_group(Json(new): Json<NewGroup>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let name = new.name.trim().to_lowercase();
+    if !good_name(&name) {
+        return refuse(StatusCode::BAD_REQUEST, "a group's name is 1 to 32 lowercase letters, digits and hyphens");
+    }
+    if name == "any" {
+        return refuse(StatusCode::BAD_REQUEST, "any is how a rule says anywhere; give the group another name");
+    }
+    let description = new.description.map(|d| d.trim().chars().take(200).collect::<String>()).filter(|d| !d.is_empty());
+    let group = Group { name: name.clone(), description, rules: Vec::new(), created_at: Utc::now() };
+    match cluster.write(Command::Swap { key: format!("{PREFIX}{name}"), expect: None, value: Some(json!(group)) }).await {
+        Ok(reply) if reply.applied => {}
+        Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a group named {name}")),
+        Err(e) => return cannot_change(e),
+    }
+    note(Level::Info, None, format!("An administrator made the group {name}. A machine put in it takes nothing until a rule of the group allows it."));
+    (StatusCode::CREATED, Json(json!(group))).into_response()
+}
+
+/// `DELETE /api/firewall/groups/:name`
+pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let key = format!("{PREFIX}{name}");
+    let Some(current) = cluster.get(&key).await else {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no group named {name}"));
+    };
+    let inside = crate::registry::records(&cluster).await.into_iter().filter(|r| r.groups.contains(&name)).count();
+    if inside > 0 {
+        return refuse(StatusCode::CONFLICT, format!("{inside} virtual machine{} in the group {name}; take them out first", if inside == 1 { " is" } else { "s are" }));
+    }
+    let named_by: Vec<String> = groups(&cluster).await.into_iter().filter(|g| g.name != name && g.rules.iter().any(|r| r.from == From::Group(name.clone()))).map(|g| g.name).collect();
+    if !named_by.is_empty() {
+        return refuse(StatusCode::CONFLICT, format!("rules of {} let the group {name} in; remove those rules first", named_by.join(", ")));
+    }
+    match cluster.write(Command::Swap { key, expect: Some(current), value: None }).await {
+        Ok(reply) if reply.applied => {}
+        Ok(_) => return refuse(StatusCode::CONFLICT, format!("the group {name} changed meanwhile; try again")),
+        Err(e) => return cannot_change(e),
+    }
+    changed().notify_one();
+    note(Level::Info, None, format!("An administrator removed the group {name}."));
+    Json(json!({ "removed": name })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewRule {
+    /// A group's name, a range such as `10.20.0.0/24`, or `any`.
+    from: Option<String>,
+    protocol: Option<String>,
+    /// `5432`, `8000-8100`, `80,443`.
+    ports: Option<String>,
+}
+
+fn parse_ports(text: &str) -> Result<Vec<(u16, u16)>, String> {
+    let wrong = || format!("ports are numbers from 1 to 65535, ranges such as 8000-8100, and lists such as 80,443; not {text:?}");
+    let mut ports = Vec::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim().parse::<u16>().map_err(|_| wrong())?, b.trim().parse::<u16>().map_err(|_| wrong())?),
+            None => {
+                let p = part.parse::<u16>().map_err(|_| wrong())?;
+                (p, p)
+            }
+        };
+        if a == 0 || a > b {
+            return Err(wrong());
+        }
+        ports.push((a, b));
+    }
+    ports.sort();
+    ports.dedup();
+    if ports.len() > 15 {
+        return Err("a rule takes 15 ports or ranges at most; make another rule for the rest".into());
+    }
+    Ok(ports)
+}
+
+/// A range as nftables is to read it: an IPv4 network's own address and
+/// its length, and nothing else.
+fn parse_cidr(text: &str) -> Option<String> {
+    let (addr, len) = text.trim().split_once('/')?;
+    let len: u32 = len.parse().ok()?;
+    let addr: Ipv4Addr = addr.parse().ok()?;
+    if len > 32 {
+        return None;
+    }
+    let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+    (u32::from(addr) & !mask == 0).then(|| format!("{addr}/{len}"))
+}
+
+/// The rule asked for, without an id yet, or what is wrong with it.
+fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String> {
+    let from = match new.from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        None | Some("any") => From::Any,
+        Some(text) if text.contains('/') => From::Cidr(parse_cidr(text).ok_or_else(|| format!("{text} is not a range of addresses such as 10.20.0.0/24"))?),
+        Some(text) if text.parse::<Ipv4Addr>().is_ok() => From::Cidr(format!("{text}/32")),
+        Some(text) if known.contains(text) => From::Group(text.to_string()),
+        Some(text) => return Err(format!("there is no group named {text}; a rule lets in a group, a range such as 10.20.0.0/24, or any")),
+    };
+    let protocol = match new.protocol.as_deref().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).as_deref() {
+        None | Some("any") | Some("all") => None,
+        Some("tcp") => Some(Protocol::Tcp),
+        Some("udp") => Some(Protocol::Udp),
+        Some("icmp") => Some(Protocol::Icmp),
+        Some(other) => return Err(format!("{other} is not a protocol a rule knows; it is tcp, udp, icmp, or none for everything")),
+    };
+    let ports = match new.ports.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        None => Vec::new(),
+        Some(text) => parse_ports(text)?,
+    };
+    if !ports.is_empty() && !matches!(protocol, Some(Protocol::Tcp) | Some(Protocol::Udp)) {
+        return Err("ports go with tcp or udp; say which".into());
+    }
+    Ok(Rule { id: String::new(), from, protocol, ports })
+}
+
+/// `POST /api/firewall/groups/:name/rules`
+pub async fn add_rule(Path(name): Path<String>, Json(new): Json<NewRule>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
+    let mut rule = match checked_rule(&new, &known) {
+        Ok(rule) => rule,
+        Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+    };
+    rule.id = format!("r-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let added = change_group(&cluster, &name, |group| {
+        if group.rules.iter().any(|r| r.from == rule.from && r.protocol == rule.protocol && r.ports == rule.ports) {
+            return Err(format!("the group {} already has that rule", group.name));
+        }
+        if group.rules.len() >= MOST_RULES {
+            return Err(format!("the group {} has {MOST_RULES} rules, the most a group takes", group.name));
+        }
+        group.rules.push(rule.clone());
+        Ok(())
+    })
+    .await;
+    match added {
+        Ok(_) => {
+            note(Level::Info, None, format!("An administrator added a rule to the group {name}: its machines take {}.", rule_words(&rule)));
+            (StatusCode::CREATED, Json(in_words(&rule))).into_response()
+        }
+        Err(no) => no,
+    }
+}
+
+/// `DELETE /api/firewall/groups/:name/rules/:id`
+pub async fn remove_rule(Path((name, id)): Path<(String, String)>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let removed = change_group(&cluster, &name, |group| {
+        let before = group.rules.len();
+        group.rules.retain(|r| r.id != id);
+        if group.rules.len() == before {
+            return Err(format!("the group {} has no rule {id}", group.name));
+        }
+        Ok(())
+    })
+    .await;
+    match removed {
+        Ok(_) => {
+            note(Level::Info, None, format!("An administrator removed the rule {id} of the group {name}."));
+            Json(json!({ "removed": id })).into_response()
+        }
+        Err(no) => no,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineGroups {
+    groups: Vec<String>,
+}
+
+/// `PUT /api/firewall/machines/:id`: the groups a machine is in, all of
+/// them; an empty list takes it out of every group.
+///
+/// Not under `/api/vms`: who may run machines may not decide what reaches
+/// them.
+pub async fn set_machine(Path(id): Path<String>, Json(asked): Json<MachineGroups>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
+    let wanted: BTreeSet<String> = asked.groups.iter().map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty()).collect();
+    if let Some(unknown) = wanted.iter().find(|g| !known.contains(*g)) {
+        return refuse(StatusCode::BAD_REQUEST, format!("there is no group named {unknown}"));
+    }
+    let wanted: Vec<String> = wanted.into_iter().collect();
+    match crate::registry::set_groups(&cluster, &id, wanted.clone()).await {
+        Ok(Some(record)) => {
+            changed().notify_one();
+            let now = match wanted.as_slice() {
+                [] => "in no group now: nothing filters what reaches it".to_string(),
+                [one] => format!("in the group {one} now: it takes only what the group's rules allow"),
+                many => format!("in the groups {} now: it takes only what their rules allow", many.join(", ")),
+            };
+            note(Level::Info, Some((&record.id, &record.name)), format!("An administrator changed the groups of this machine. It is {now}. Other nodes learn it within {} seconds.", EVERY.as_secs()));
+            Json(json!({ "id": record.id, "name": record.name, "groups": record.groups })).into_response()
+        }
+        Ok(None) => refuse(StatusCode::NOT_FOUND, format!("there is no machine {id}")),
+        Err(e) => cannot_change(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(name: &str, rules: Vec<Rule>) -> Group {
+        Group { name: name.into(), description: None, rules, created_at: DateTime::<Utc>::MIN_UTC }
+    }
+
+    fn rule(from: From, protocol: Option<Protocol>, ports: &[(u16, u16)]) -> Rule {
+        Rule { id: "r-1".into(), from, protocol, ports: ports.to_vec() }
+    }
+
+    fn member(id: &str, mac: &str, ip: Option<&str>, groups: &[&str]) -> Member {
+        Member { id: id.into(), mac: mac.into(), ip: ip.map(|ip| ip.parse().unwrap()), groups: groups.iter().map(|g| g.to_string()).collect() }
+    }
+
+    fn web_and_db() -> (Vec<Group>, Vec<Member>) {
+        let groups = vec![
+            group("db", vec![rule(From::Group("web".into()), Some(Protocol::Tcp), &[(5432, 5432)])]),
+            group("web", vec![rule(From::Any, Some(Protocol::Tcp), &[(80, 80), (443, 443)]), rule(From::Cidr("10.101.0.1/32".into()), Some(Protocol::Tcp), &[(22, 22)])]),
+        ];
+        let members = vec![
+            member("vm-aaaa0001", "02:ca:00:00:00:01", Some("10.101.0.11"), &["web"]),
+            member("vm-aaaa0002", "02:ca:00:00:00:02", Some("10.101.0.12"), &["db"]),
+            member("vm-aaaa0003", "02:ca:00:00:00:03", None, &["web"]),
+        ];
+        (groups, members)
+    }
+
+    #[test]
+    fn nobody_in_a_group_means_no_table() {
+        let (groups, _) = web_and_db();
+        assert_eq!(table(&groups, &[]), None);
+        // In a group that does not exist is in none.
+        assert_eq!(table(&groups, &[member("vm-1", "02:ca:00:00:00:09", None, &["gone"])]), None);
+        assert_eq!(script(None), "table bridge caiman_microseg\ndelete table bridge caiman_microseg\n");
+    }
+
+    #[test]
+    fn a_machine_takes_what_its_groups_allow_and_nothing_else() {
+        let (groups, members) = web_and_db();
+        let t = table(&groups, &members).unwrap();
+        // Who is who is told by hardware address.
+        assert!(t.contains("set g_web {\n\t\ttype ether_addr\n\t\telements = { 02:ca:00:00:00:01, 02:ca:00:00:00:03 }"), "{t}");
+        assert!(t.contains("set g_db {\n\t\ttype ether_addr\n\t\telements = { 02:ca:00:00:00:02 }"), "{t}");
+        // The database: answers, ARP, the web machines on its port, and
+        // then nothing.
+        let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        let lines: Vec<&str> = db.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.first(), Some(&"ct state established,related accept"));
+        assert!(lines.contains(&"ether saddr @g_web tcp dport 5432 counter accept"), "{db}");
+        assert_eq!(lines.last(), Some(&"counter drop"));
+        assert!(!db.contains("dport { 80"), "{db}");
+        // A web machine: two ports from anywhere, and ssh from one address.
+        let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap();
+        assert!(web.contains("tcp dport { 80, 443 } counter accept"), "{t}");
+        assert!(web.contains("ip saddr 10.101.0.1/32 tcp dport 22 counter accept"), "{t}");
+        // Every machine in a group is looked at, coming and going, by its tap.
+        assert!(t.contains("oifname vmap { \"caimaaaa0001\" : goto to_caimaaaa0001, \"caimaaaa0002\" : goto to_caimaaaa0002, \"caimaaaa0003\" : goto to_caimaaaa0003 }"), "{t}");
+        assert!(t.contains("iifname vmap { \"caimaaaa0001\" : goto from_caimaaaa0001,"), "{t}");
+    }
+
+    #[test]
+    fn a_machine_in_a_group_sends_only_as_itself() {
+        let (groups, members) = web_and_db();
+        let t = table(&groups, &members).unwrap();
+        let from = t.split("chain from_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        assert!(from.contains("ether saddr != 02:ca:00:00:00:01 counter drop"), "{from}");
+        assert!(from.contains("ip saddr != 10.101.0.11 counter drop"), "{from}");
+        assert!(from.contains("arp saddr ip != { 10.101.0.11, 0.0.0.0 } counter drop"), "{from}");
+        // One whose address the cluster does not know is held to its
+        // hardware address alone.
+        let unknown = t.split("chain from_caimaaaa0003 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        assert!(unknown.contains("ether saddr != 02:ca:00:00:00:03") && !unknown.contains("ip saddr"), "{unknown}");
+        // And nobody else on a node sends as one of them; the tunnel may,
+        // it carries them from their own nodes.
+        assert!(t.contains("iifname \"caim*\" iifname != \"caiman-vx\" ether saddr @pinned counter drop"), "{t}");
+        assert!(t.contains("set pinned {\n\t\ttype ether_addr\n\t\telements = { 02:ca:00:00:00:01, 02:ca:00:00:00:02, 02:ca:00:00:00:03 }"), "{t}");
+    }
+
+    /// Writes the table of the example to the file `CAIMAN_TABLE_OUT`
+    /// names, so that it can be given to `nft -c -f` by hand.
+    #[test]
+    fn the_example_can_be_written_out() {
+        let (groups, members) = web_and_db();
+        if let Ok(path) = std::env::var("CAIMAN_TABLE_OUT") {
+            std::fs::write(path, script(table(&groups, &members).as_deref())).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_same_record_gives_the_same_table_on_every_node() {
+        let (groups, mut members) = web_and_db();
+        let one = table(&groups, &members).unwrap();
+        members.reverse();
+        let mut turned = groups.clone();
+        turned.reverse();
+        let other = table(&turned, &members).unwrap();
+        assert_eq!(one, other);
+        assert_eq!(mark_in(&one).map(str::len), Some(16));
+        // And another record, another mark.
+        members.pop();
+        assert_ne!(mark_in(&table(&groups, &members).unwrap()), mark_in(&one));
+    }
+
+    #[test]
+    fn a_rule_from_a_group_nobody_is_in_lets_nothing_in() {
+        let groups = vec![group("db", vec![rule(From::Group("web".into()), None, &[])]), group("web", vec![])];
+        let t = table(&groups, &[member("vm-aaaa0002", "02:ca:00:00:00:02", None, &["db"])]).unwrap();
+        assert!(!t.contains("g_web"), "{t}");
+        // With someone in it, a rule with no protocol lets in every frame.
+        let t = table(&groups, &[member("vm-aaaa0002", "02:ca:00:00:00:02", None, &["db"]), member("vm-aaaa0001", "02:ca:00:00:00:01", None, &["web"])]).unwrap();
+        assert!(t.contains("\t\tether saddr @g_web counter accept\n"), "{t}");
+        // A web machine has no rule of its own: it takes answers only.
+        let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 3, "{web}");
+    }
+
+    #[test]
+    fn what_a_rule_may_say() {
+        let known: BTreeSet<String> = ["web".to_string(), "db-1".to_string()].into();
+        let ask = |from: Option<&str>, protocol: Option<&str>, ports: Option<&str>| {
+            checked_rule(&NewRule { from: from.map(String::from), protocol: protocol.map(String::from), ports: ports.map(String::from) }, &known)
+        };
+        assert_eq!(ask(Some("web"), Some("TCP"), Some("5432")).unwrap(), Rule { id: String::new(), from: From::Group("web".into()), protocol: Some(Protocol::Tcp), ports: vec![(5432, 5432)] });
+        assert_eq!(ask(None, None, None).unwrap().from, From::Any);
+        assert_eq!(ask(Some("any"), Some("icmp"), None).unwrap().protocol, Some(Protocol::Icmp));
+        assert_eq!(ask(Some("10.20.0.0/24"), Some("udp"), Some("53, 8000-8100,53")).unwrap().ports, vec![(53, 53), (8000, 8100)]);
+        assert_eq!(ask(Some("10.101.0.1"), None, None).unwrap().from, From::Cidr("10.101.0.1/32".into()));
+        for (from, protocol, ports) in [
+            (Some("nobody"), None, None),
+            (Some("10.20.0.7/24"), None, None),
+            (Some("10.20.0.0/33"), None, None),
+            (Some("web"), Some("gre"), None),
+            (Some("web"), None, Some("80")),
+            (Some("web"), Some("icmp"), Some("80")),
+            (Some("web"), Some("tcp"), Some("0")),
+            (Some("web"), Some("tcp"), Some("90-80")),
+            (Some("web"), Some("tcp"), Some("80; drop")),
+            (Some("web; flush ruleset"), None, None),
+        ] {
+            assert!(ask(from, protocol, ports).is_err(), "{from:?} {protocol:?} {ports:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_what_was_checked_reaches_the_table() {
+        assert_eq!(clean_mac(" 02:CA:00:00:00:01 "), Some("02:ca:00:00:00:01".into()));
+        for bad in ["02:ca:00:00:00", "02:ca:00:00:00:0g", "02:ca:00:00:00:01 } ; flush ruleset", ""] {
+            assert_eq!(clean_mac(bad), None, "{bad}");
+        }
+        assert!(good_name("db-1") && !good_name("db_1") && !good_name("-db") && !good_name("DB") && !good_name(""));
+        assert_eq!(tap_of("vm-f20bfaeb"), "caimf20bfaeb");
+    }
+}

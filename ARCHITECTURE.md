@@ -462,12 +462,12 @@ NVIDIA's licensed drivers and are not functional today.
 
 ### 5.8 Micro-segmentation
 
-Status: designed, not built.
+Status: partial (`api/src/firewall.rs`).
 
-Nothing filters traffic between virtual machines today. The design is a
-firewall per machine: groups and allow rules kept in the cluster's
+A firewall per machine: groups and allow rules kept in the cluster's
 record, applied by each node's API on the machine's own interface with
-nftables (bridge family, with connection tracking). The earlier
+nftables (bridge family, with connection tracking). See
+`docs/operations/firewall.md`. The earlier
 `microseg/` crate, a compiler from Kubernetes CRDs to BPF maps that
 never built, has been removed.
 

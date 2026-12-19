@@ -520,6 +520,25 @@ network needs no naming: it is there, and `cluster network` shows it.
 Without `--cidr`, machines on the network take their address from the
 site's DHCP. See [networks.md](networks.md).
 
+## Rules between machines
+
+What each machine may be reached by. A machine in no group is not
+filtered; one in a group takes only what the rules of its groups allow.
+
+    caimanos firewall group create db
+    caimanos firewall rule add db --from web --proto tcp --ports 5432
+    caimanos firewall rule add db --from 10.20.0.0/24 --proto icmp
+    caimanos firewall vm db-1 --group db
+    caimanos firewall vm db-1 --none        # out of every group
+    caimanos firewall list                  # groups and their machines
+    caimanos firewall rules [GROUP]
+    caimanos firewall rule delete db r-2a8018b3
+    caimanos firewall group delete db
+    caimanos firewall status                # whether each node has them loaded
+
+`--from` takes a group, a range, an address or `any`. Only an
+administrator changes these. See [firewall.md](firewall.md).
+
 ## Events
 
 What has happened in the cluster, oldest first.
@@ -841,8 +860,7 @@ everything it did give.
 The command line covers what the API does today. There are no commands
 for things the API cannot do:
 
-- backup;
-- micro-segmentation.
+- backup.
 
 They will be added together with the API for each. Also not here yet: the
 interactive console of a machine, imports from other platforms, and
