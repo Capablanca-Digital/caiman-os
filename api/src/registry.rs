@@ -446,7 +446,9 @@ pub async fn created(state: &VmState, reserved: Option<&str>) {
     // The address in the record is the one claimed for it, whatever the
     // node's network set-up reported back.
     let ip = reserved.map(str::to_string).or_else(|| state.ip.clone());
-    let record = VmRecord::of(state, cluster.id(), Desired::Running, ip);
+    let mut record = VmRecord::of(state, cluster.id(), Desired::Running, ip);
+    // A clone is born in the groups of the machine it was made from.
+    record.groups = crate::firewall::born_in(&state.id);
     // Not fatal: the machine runs, and the next pass of `run` enters it.
     if let Err(e) = enter(&cluster, &record).await {
         warn!("cluster: {} runs here but is not in the record yet: {e:#}", state.id);
@@ -692,6 +694,11 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
         let carry = crate::networks::carriers(cluster, &network).await;
         able.retain(|id| carry.contains(id));
     }
+    // One that is in a group, only where its rules can be loaded.
+    if !r.groups.is_empty() {
+        let filter = crate::firewall::able(cluster).await;
+        able.retain(|id| filter.contains(id));
+    }
     let all = stored(cluster).await;
     let (capacity, load) = picture(cluster, &all).await;
     let wanted = to_place(r);
@@ -745,6 +752,10 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         } {
             let carry = crate::networks::carriers(cluster, &network).await;
             only_on = Some(only_on.map_or_else(|| carry.iter().copied().collect(), |tied| tied.into_iter().filter(|id| carry.contains(id)).collect()));
+        }
+        if !r.groups.is_empty() {
+            let filter = crate::firewall::able(cluster).await;
+            only_on = Some(only_on.map_or_else(|| filter.iter().copied().collect(), |tied| tied.into_iter().filter(|id| filter.contains(id)).collect()));
         }
         machine_names.insert(r.id.clone(), r.name.clone());
         machines.push(crate::placement::Movable { id: r.id.clone(), on: r.owner, vcpus: r.cpus as u32, mem_mib: r.mem_mib, apart: r.apart.clone(), only_on });
@@ -984,6 +995,15 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         return Err(not_now(format!("{} is being moved to {} right now; wait for that to end", old.name, node_name(&cluster, there).await)));
     }
     let state = VmState::load(id).with_context(|| format!("{id} is not on this node"))?;
+    if !old.groups.is_empty() && !crate::firewall::able(&cluster).await.contains(&target.id) {
+        return Err(invalid(format!(
+            "{} is in the group{} {}, and {} cannot load the rules between machines (see: caimanos firewall status)",
+            state.name,
+            if old.groups.len() == 1 { "" } else { "s" },
+            old.groups.join(", "),
+            host_of(&addr)
+        )));
+    }
     if let Some(name) = &state.network {
         if let Some(network) = crate::networks::find(name).await {
             if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
@@ -1963,6 +1983,13 @@ async fn take_over(cluster: &Cluster) {
                 }
                 None => able.clone(),
             },
+        };
+        // One that is in a group goes only where its rules can be loaded.
+        let able = if old.groups.is_empty() {
+            able
+        } else {
+            let filter = crate::firewall::able(cluster).await;
+            able.into_iter().filter(|id| filter.contains(id)).collect()
         };
         let target = match taker(&old, &able, &capacity, &load, &limits) {
             Ok(chosen) => chosen.node,

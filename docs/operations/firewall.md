@@ -98,20 +98,29 @@ shows it, with a counter on every rule and on what each machine dropped.
 - A node whose API is stopped keeps the table it had. A node with no
   majority keeps applying what it last saw.
 - With no machine in any group the table is removed.
+- A machine that is in a group is placed, moved and recovered only on
+  nodes that can load the rules.
+- A clone is born in the groups of the machine it was made from, and its
+  rules are loaded before it starts.
+- On an external network, what the site's DHCP answers a machine is let
+  in when it comes from outside the node, not from another machine of the
+  node.
 
 ## Limits
 
-- Not tested on external networks and VLANs yet, nor through a live move.
-  Connections open during a move are not carried in the destination's
-  connection tracking; they are expected to go on after a retransmission.
+- A live move does not carry the open connections to the destination's
+  connection tracking. Measured in a nested laboratory: a conversation
+  that comes in under a rule goes on (largest gap 0.3 s), and so does one
+  the machine opened as soon as the machine sends something on it. A
+  conversation the machine opened and on which it only receives stays
+  stopped after the move, until the machine sends on it or opens it
+  again.
 - Between two networks, traffic arrives with the hardware address of
   whatever routed it. There a rule's source can only be a range of
   addresses, not a group.
 - On an external network, anything on that network segment outside the
   cluster can send with any hardware address. Rules from a group are only
   as good as that segment.
-- A clone starts in no group, whatever groups the machine it was made
-  from is in.
 - Nothing restricts what a machine sends, and nothing lists what was
   dropped beyond the counters on the node.
 - The node itself is not protected from its machines by this.

@@ -863,6 +863,10 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         disk_gib: None,
         clone_of: Some(first),
         clone_disks,
+        groups: match cluster::current().await {
+            Some(cluster) => registry::record(&cluster, id).await.map(|r| r.groups).unwrap_or_default(),
+            None => Vec::new(),
+        },
         placed_because: None,
     };
     let answer = create_here(request).await;
