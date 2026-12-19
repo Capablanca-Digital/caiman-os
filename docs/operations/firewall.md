@@ -22,8 +22,8 @@ What follows from that:
 - **A machine in no group is not filtered.** Nothing changes for a cluster
   until a machine is put in a group.
 - **A machine in a group takes only what a rule of one of its groups
-  allows**, and the answers to what it started itself. What it sends is
-  not restricted.
+  allows**, and the answers to what it started itself. What it opens is
+  not restricted, unless one of its groups limits what goes out (below).
 - Always let in to a machine in a group: ARP, IPv6 neighbour discovery,
   and what its node's DHCP answers. A rule with no protocol lets in every
   kind of frame, IPv6 included; without one, IPv6 and anything that is not
@@ -56,6 +56,53 @@ first address of the network:
 ```bash
 caimanos firewall rule add db --from 10.100.0.1 --proto tcp --ports 22
 ```
+
+## What a machine may open
+
+A group is made with its machines free to open anything. A group can
+**limit what goes out**; a machine in any group that does opens only what
+a rule of one of its groups lets out.
+
+```bash
+caimanos firewall rule add web --to any --proto udp --ports 53
+caimanos firewall rule add web --to db --proto tcp --ports 5432
+caimanos firewall rule add web --to 10.30.0.0/16 --proto tcp --ports 443
+caimanos firewall group limit-out web on
+```
+
+- A rule that lets out says where to: a group, a range of addresses or
+  anywhere, and a protocol and ports as the others. Adding one changes
+  nothing until the group limits what goes out, so the rules can be
+  written first and the limit turned on after.
+- Always let out of a limited machine: the answers to what it was let
+  in, ARP, IPv6 neighbour discovery, and asking for and renewing its
+  address by DHCP. **Looking up names is not**: it needs its rule, as the
+  first one above.
+- `caimanos firewall group limit-out web off` lets its machines open
+  anything again; the rules stay.
+- A rule to a group holds between machines on the same network, as a rule
+  from a group does.
+- The 10,000 rules a group takes count those that let in and those that
+  let out together. In a file for `rule set`, a line that begins with
+  `out` lets out: `out any udp 53`.
+
+## What was dropped
+
+`caimanos firewall dropped MACHINE` (and a machine's detail in Havana, and
+`GET /api/firewall/machines/ID/dropped`) shows what the node that runs a
+machine dropped on its way to it, and on its way out if it is limited:
+how many frames in all, and the last attempts over TCP and UDP, each with
+the address at the other end, the port, how many frames and how long ago.
+Anyone who can see the machine can read it.
+
+- A node remembers 256 attempts for each machine each way, each for an
+  hour after it was last seen. When that is full, a new attempt is counted
+  in the total and not listed.
+- Other protocols (ping, IPv6) are counted in the total and not listed.
+- The list and the counts start again whenever the rules are loaded
+  again on that node, which today is whenever any group, rule or
+  machine's groups change in the cluster, and when the machine moves to
+  another node.
 
 ## Many rules
 
@@ -157,8 +204,8 @@ shows it, with a counter on every rule and on what each machine dropped.
 - On an external network, anything on that network segment outside the
   cluster can send with any hardware address. Rules from a group are only
   as good as that segment.
-- Nothing restricts what a machine sends, and nothing lists what was
-  dropped beyond the counters on the node.
+- What was dropped is forgotten whenever the rules are loaded again; see
+  above.
 - The node itself is not protected from its machines by this.
 - A node that is in no cluster has no rules: they are kept in a cluster's
   record.

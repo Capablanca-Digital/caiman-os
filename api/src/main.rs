@@ -1740,10 +1740,11 @@ async fn main() {
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
             .route("/api/firewall",                   get(firewall::list))
             .route("/api/firewall/groups",            post(firewall::create_group))
-            .route("/api/firewall/groups/:name",      axum::routing::delete(firewall::delete_group))
+            .route("/api/firewall/groups/:name",      axum::routing::delete(firewall::delete_group).put(firewall::update_group))
             .route("/api/firewall/groups/:name/rules", post(firewall::add_rule).put(firewall::set_rules))
             .route("/api/firewall/groups/:name/rules/:id", axum::routing::delete(firewall::remove_rule))
             .route("/api/firewall/machines/:id",      axum::routing::put(firewall::set_machine))
+            .route("/api/firewall/machines/:id/dropped", get(firewall::dropped))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
             .route("/api/cluster/placement",          get(placement_h))
@@ -1803,6 +1804,7 @@ async fn main() {
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))
             .route("/cluster/storage", get(stores::for_peers))
+            .route("/cluster/firewall/dropped/:id", get(firewall::dropped_for_peers))
             .layer(middleware::from_fn(events::asked_through_a_member));
 
         // The members' own port serves what members ask of each other and
