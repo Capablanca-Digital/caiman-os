@@ -11,6 +11,17 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- A change of rules, or of the machines in a group, no longer loads a
+  node's whole table again: the node gives nftables only what differs,
+  in one go. What a machine's node remembered of what it dropped, and
+  what it counted, now stays through changes that are not that
+  machine's. The whole table is still loaded when a node's table is not
+  the one its API left, and the first time after this version.
+- The node where a change is asked tells the others, which apply it at
+  once and no longer at their next look, up to 5 seconds later.
+- A node no longer reads its whole table every 5 seconds to know whether
+  it is up to date.
+
 - A machine can be put in groups, and a group has rules that let traffic
   into its machines: from another group, from a range of addresses or
   from anywhere, for a protocol and ports or for everything. A machine in

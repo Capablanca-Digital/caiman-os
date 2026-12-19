@@ -99,10 +99,12 @@ Anyone who can see the machine can read it.
   hour after it was last seen. When that is full, a new attempt is counted
   in the total and not listed.
 - Other protocols (ping, IPv6) are counted in the total and not listed.
-- The list and the counts start again whenever the rules are loaded
-  again on that node, which today is whenever any group, rule or
-  machine's groups change in the cluster, and when the machine moves to
-  another node.
+- The list and the counts of a machine stay through changes that are not
+  its own: a rule more or less in any group, another machine in or out of
+  a group. They start again when the groups of that machine change, when
+  one of its groups starts or stops limiting what goes out, when the
+  machine moves to another node, and when its node loads the whole table
+  again (see "How it is applied").
 
 ## Many rules
 
@@ -137,8 +139,12 @@ machines on different nodes, about 1,040 new connections a second with
 no rules): 10,000 rules given to a group at once were taken in 0.7 s and
 were on the three nodes 6 s later; a node loaded that table in 0.6 s;
 new connections went on at about 1,020 a second, and what should pass
-and what should not was the same as with six rules. Every change still
-loads the whole table again.
+and what should not was the same as with six rules. That was when every
+change loaded the whole table again; now a node changes only what
+differs. With nft alone on one node of that laboratory, and 10,000
+ranges in a group: one rule more took 0.03 s and one less 0.07 s, where
+loading the whole table took 0.47 s; with 50,000, 0.03 s and 0.06 s
+where the whole table took 9.5 s.
 
 ## Who may change it
 
@@ -161,9 +167,25 @@ rather than started unfiltered.
 ## How it is applied
 
 Every node turns the cluster's record into one table of nftables,
-`bridge caiman_microseg`, and loads it whole with `nft -f`: all of it
-changes or none of it. `nft list table bridge caiman_microseg` on a node
-shows it, with a counter on every rule and on what each machine dropped.
+`bridge caiman_microseg`. `nft list table bridge caiman_microseg` on a
+node shows it, with a counter on every rule and on what each machine
+dropped.
+
+- The first time, the node loads the table whole. After that it works
+  out what differs between the table it loaded and the one the record
+  asks for now, and gives nft only that, in one go: a rule more or less
+  is an element more or less in a set; a machine more or less is its own
+  chains, its own list of what was dropped and its line in the map of
+  network cards. All of a change goes in or none of it does.
+- The table says which record it was made from in the name of an empty
+  chain, `m_` and sixteen digits; a node reads that, not the table, to
+  know whether it is up to date.
+- A node loads the whole table again, as the first time, when its table
+  is not the one its API left there (the name of that chain is another,
+  or there is no table), when a change piece by piece is refused, and
+  when the table was loaded by a version before this one. The API's log
+  says when a change piece by piece was refused. Restarting the API does
+  not load the table again if it is the one the record asks for.
 
 - Who a frame comes from is told by its hardware address, which the
   record has for every machine and which crosses the tunnel between nodes
@@ -174,10 +196,10 @@ shows it, with a counter on every rule and on what each machine dropped.
 - The table names every machine of the cluster that is in a group, on
   every node, by the name its tap will have. Wherever a machine starts,
   lands after a move or is recovered, its rules are already there.
-- A node looks at the record every 5 seconds, and at once on the node
-  where the change was asked. A machine put in a group is filtered on its
-  own node at once; the other nodes count it as a member of its group
-  within 5 seconds.
+- The node where a change is asked sees to its table at once and tells
+  the other nodes, which do the same. Every node also looks at the
+  record every 5 seconds, so a node that did not hear it has the change
+  within 5 seconds all the same.
 - A node whose API is stopped keeps the table it had. A node with no
   majority keeps applying what it last saw.
 - With no machine in any group the table is removed.

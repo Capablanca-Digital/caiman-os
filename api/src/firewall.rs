@@ -436,26 +436,159 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         t += "\t\tcounter drop\n\t}\n";
     }
 
+    // Which chain each machine's card goes to: maps with a name, so that
+    // a machine comes and goes without the rest being written again.
     let jumps = |chain: &str| members.iter().map(|m| { let tap = tap_of(&m.id); format!("\"{tap}\" : goto {chain}_{}", in_table(&tap)) }).collect::<Vec<_>>().join(", ");
+    for way in ["from", "to"] {
+        t += &format!("\tmap {way}_taps {{\n\t\ttype ifname : verdict\n\t\telements = {{ {} }}\n\t}}\n", jumps(way));
+    }
     // Before anything else is decided about a frame a machine sent.
     t += "\tchain pre {\n\t\ttype filter hook prerouting priority 0; policy accept;\n";
-    t += &format!("\t\tiifname vmap {{ {} }}\n", jumps("from"));
+    t += "\t\tiifname vmap @from_taps\n";
     t += &format!("\t\tiifname \"caim*\" iifname != \"{TUNNEL}\" ether saddr @pinned counter drop\n\t}}\n");
     // From another machine, of this node or of another.
     t += "\tchain forward {\n\t\ttype filter hook forward priority 0; policy accept;\n";
-    t += &format!("\t\toifname vmap {{ {} }}\n\t}}\n", jumps("to"));
+    t += "\t\toifname vmap @to_taps\n\t}\n";
     // From the node itself, and from whatever it routes to its machines.
     t += "\tchain output {\n\t\ttype filter hook output priority 0; policy accept;\n";
     t += "\t\tudp sport 67 udp dport 68 accept\n";
-    t += &format!("\t\toifname vmap {{ {} }}\n\t}}\n", jumps("to"));
+    t += "\t\toifname vmap @to_taps\n\t}\n";
 
-    Some(format!("table bridge {TABLE} {{\n\tcomment \"caimanos {}\"\n{t}}}\n", mark_of(&t)))
+    // The mark is the name of a chain nothing goes to: a name can be
+    // changed along with the rest, and read without reading the table.
+    Some(format!("table bridge {TABLE} {{\n{t}\tchain {MARK}{} {{\n\t}}\n}}\n", mark_of(&t)))
 }
+
+const MARK: &str = "m_";
 
 /// The mark a table text carries.
 fn mark_in(table: &str) -> Option<&str> {
-    let rest = table.split_once("comment \"caimanos ")?.1;
-    rest.split('"').next()
+    table.lines().find_map(|l| l.trim().strip_prefix("chain ")?.strip_prefix(MARK)?.split_whitespace().next())
+}
+
+// ---- from one table to another ------------------------------------------------------------
+
+/// One thing a table holds, as its text says it.
+#[derive(Debug, PartialEq, Eq)]
+struct Piece<'a> {
+    /// `set`, `map` or `chain`.
+    kind: &'a str,
+    name: &'a str,
+    /// What it is: a set's type and flags, a chain's hook. It cannot be
+    /// changed once made.
+    head: Vec<&'a str>,
+    /// What it holds: a set's elements, a chain's lines, in order.
+    body: Vec<&'a str>,
+}
+
+/// The pieces of a table written by `table`. Nothing if the text is not
+/// of that shape.
+fn pieces(table: &str) -> Option<Vec<Piece<'_>>> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut open = false;
+    for line in table.lines().skip(1) {
+        if line == "}" {
+            break;
+        }
+        let Some(inner) = line.strip_prefix("\t\t") else {
+            if line == "\t}" && open {
+                open = false;
+                continue;
+            }
+            let mut words = line.strip_prefix('\t')?.split(' ');
+            let (kind, name) = (words.next()?, words.next()?);
+            if open || !matches!(kind, "set" | "map" | "chain") || words.next() != Some("{") {
+                return None;
+            }
+            out.push(Piece { kind, name, head: Vec::new(), body: Vec::new() });
+            open = true;
+            continue;
+        };
+        let piece = out.last_mut().filter(|_| open)?;
+        if piece.kind == "chain" {
+            if inner.starts_with("type ") {
+                piece.head.push(inner)
+            } else {
+                piece.body.push(inner)
+            }
+        } else if let Some(elements) = inner.strip_prefix("elements = { ") {
+            piece.body.extend(elements.strip_suffix(" }")?.split(", "));
+        } else {
+            piece.head.push(inner);
+        }
+    }
+    (!open).then_some(out)
+}
+
+/// What is given to `nft -f` to turn the table `old` into the table
+/// `new`, touching only what differs: a rule more or less is an element
+/// more or less in a set, a machine more or less is its own chains and
+/// its line in the maps. What a machine's chains counted and what was
+/// remembered of its drops stay, unless it is its own chains that change.
+///
+/// Nothing when it cannot be done piece by piece; then the whole table is
+/// loaded again. A set is never emptied and filled again: for a set of
+/// ranges that costs far more than loading everything.
+fn difference(old: &str, new: &str) -> Option<String> {
+    let (was, is) = (pieces(old)?, pieces(new)?);
+    let before: BTreeMap<&str, &Piece> = was.iter().map(|p| (p.name, p)).collect();
+    let now: BTreeMap<&str, &Piece> = is.iter().map(|p| (p.name, p)).collect();
+    let t = format!("bridge {TABLE}");
+    let (mut make, mut fewer, mut more, mut lines, mut gone) = (String::new(), String::new(), String::new(), String::new(), String::new());
+    for p in &is {
+        let b = before.get(p.name);
+        if b.is_some_and(|b| b.kind != p.kind || b.head != p.head) {
+            return None;
+        }
+        match (p.kind, b) {
+            ("chain", _) => {
+                match b {
+                    None if p.head.is_empty() => make += &format!("add chain {t} {}\n", p.name),
+                    None => make += &format!("add chain {t} {} {{ {} }}\n", p.name, p.head.join(" ")),
+                    Some(b) if b.body == p.body => continue,
+                    Some(_) => lines += &format!("flush chain {t} {}\n", p.name),
+                }
+                for line in &p.body {
+                    lines += &format!("add rule {t} {} {line}\n", p.name);
+                }
+            }
+            (kind, None) => {
+                let elements = if p.body.is_empty() { String::new() } else { format!(" elements = {{ {} }}", p.body.join(", ")) };
+                make += &format!("add {kind} {t} {} {{ {};{elements} }}\n", p.name, p.head.join("; "));
+            }
+            (kind, Some(b)) => {
+                let (had, has): (BTreeSet<&str>, BTreeSet<&str>) = (b.body.iter().copied().collect(), p.body.iter().copied().collect());
+                // Of a map, what is looked up is enough to name an element to take out.
+                let out: Vec<&str> = had.difference(&has).map(|e| if kind == "map" { e.split(" : ").next().unwrap_or(e) } else { e }).collect();
+                let add: Vec<&str> = has.difference(&had).copied().collect();
+                if !out.is_empty() {
+                    fewer += &format!("delete element {t} {} {{ {} }}\n", p.name, out.join(", "));
+                }
+                if !add.is_empty() {
+                    more += &format!("add element {t} {} {{ {} }}\n", p.name, add.join(", "));
+                }
+            }
+        }
+    }
+    // What is no longer there goes last: chains emptied first, since one
+    // may name another, then the chains, then the sets they named. The
+    // old mark is one of those chains.
+    let left: Vec<&Piece> = was.iter().filter(|p| !now.contains_key(p.name)).collect();
+    for p in left.iter().filter(|p| p.kind == "chain" && !p.body.is_empty()) {
+        gone += &format!("flush chain {t} {}\n", p.name);
+    }
+    for kind in ["chain", "set"] {
+        for p in left.iter().filter(|p| p.kind == kind) {
+            gone += &format!("delete {kind} {t} {}\n", p.name);
+        }
+    }
+    if was.iter().any(|p| p.kind == "map" && !now.contains_key(p.name)) {
+        return None;
+    }
+    // New sets and chains first, so that what follows can name them;
+    // elements out before elements in, so that a range can give way to a
+    // wider one.
+    Some(format!("{make}{fewer}{more}{lines}{gone}"))
 }
 
 /// What is given to `nft -f` to have exactly `table`, or no table at all.
@@ -474,14 +607,22 @@ fn nft() -> String {
     std::env::var("CAIMAN_NFT").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "nft".into())
 }
 
-async fn loaded_mark() -> Result<Option<String>, String> {
-    let out = tokio::process::Command::new(nft()).args(["list", "table", "bridge", TABLE]).output().await.map_err(|e| missing(&e))?;
+/// What this node's table says of itself, without reading the table:
+/// its mark, `Some(None)` for a table that carries none (one loaded by an
+/// earlier version), nothing when there is no table.
+async fn loaded_mark() -> Result<Option<Option<String>>, String> {
+    let out = tokio::process::Command::new(nft()).args(["list", "chains", "bridge"]).output().await.map_err(|e| missing(&e))?;
     if !out.status.success() {
-        // No such table: nothing is loaded. Anything else is a fault.
-        let said = String::from_utf8_lossy(&out.stderr);
-        return if said.contains("No such file or directory") || said.contains("does not exist") { Ok(None) } else { Err(format!("nft list: {}", said.trim())) };
+        return Err(format!("nft list: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(mark_in(&String::from_utf8_lossy(&out.stdout)).map(str::to_string))
+    Ok(mark_among(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// The same, from what `nft list chains bridge` printed.
+fn mark_among(chains: &str) -> Option<Option<String>> {
+    let ours = chains.split_once(&format!("table bridge {TABLE} {{\n"))?.1;
+    let ours = ours.split("\n}").next().unwrap_or(ours);
+    Some(mark_in(ours).map(str::to_string))
 }
 
 fn missing(e: &std::io::Error) -> String {
@@ -530,25 +671,55 @@ async fn apply(cluster: &Cluster) -> (bool, Result<Option<String>, String>) {
     (wanted.is_some(), make_it(wanted).await)
 }
 
+/// The table this process last loaded on this node, whole. With it a
+/// change is made piece by piece; without it, or when the node's table
+/// is not that one any more, the whole table is loaded again.
+static LOADED: std::sync::OnceLock<tokio::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+
 async fn make_it(wanted: Option<String>) -> Result<Option<String>, String> {
     let wanted_mark = wanted.as_deref().and_then(mark_in).map(str::to_string);
     if wanted.is_none() && !std::path::Path::new("/sys/module/nf_tables").exists() {
         // Nothing asked for and nothing that could hold a table.
         return Ok(None);
     }
-    if loaded_mark().await? == wanted_mark {
+    // One change at a time: each starts from what the one before left.
+    let mut loaded = LOADED.get_or_init(Default::default).lock().await;
+    let there = loaded_mark().await?;
+    if there.clone().map(|mark| mark.unwrap_or_default()) == wanted_mark {
+        if loaded.as_deref().and_then(mark_in) != wanted_mark.as_deref() {
+            *loaded = wanted;
+        }
         return Ok(wanted_mark);
     }
-    if wanted.is_some() {
-        // Following connections between ports of a bridge is a module of
-        // its own; nft asks for it too, where it can.
+    let Some(table) = wanted.as_deref() else {
+        *loaded = None;
+        load(&script(None)).await?;
+        return Ok(None);
+    };
+    // Following connections between ports of a bridge is a module of
+    // its own; nft asks for it too, where it can.
+    if there.is_none() {
         let _ = tokio::process::Command::new("modprobe").arg("nf_conntrack_bridge").output().await;
     }
-    load(&script(wanted.as_deref())).await?;
-    Ok(wanted_mark)
+    // Only from the very table this process loaded and the node still has.
+    let small = loaded.as_deref().filter(|was| there.as_ref().is_some_and(|mark| mark.as_deref() == mark_in(was))).and_then(|was| difference(was, table));
+    let done = match small {
+        Some(change) => match load(&change).await {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                // All of it or none of it went in: the table is as it was.
+                tracing::warn!("rules between machines: not piece by piece ({why}); loading the whole table");
+                note(Level::Warn, None, format!("A change to the rules between machines could not be made piece by piece on this node ({why}); the whole table is loaded again."));
+                load(&script(Some(table))).await
+            }
+        },
+        None => load(&script(Some(table))).await,
+    };
+    // After a failure nothing is known of what the node has.
+    *loaded = done.is_ok().then(|| table.to_string());
+    done.map(|()| wanted_mark)
 }
 
-/// How long a machine that was being made is waited for in the record.
 const STILL_COMING: Duration = Duration::from_secs(120);
 static COMING: std::sync::OnceLock<std::sync::Mutex<Vec<(Member, std::time::Instant)>>> = std::sync::OnceLock::new();
 
@@ -598,6 +769,37 @@ static CHANGED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::
 
 fn changed() -> &'static tokio::sync::Notify {
     CHANGED.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Something the table is made from changed here: this node sees to its
+/// table now, and the others are told to, so that none waits for its
+/// next round. A node that does not hear it has its round all the same.
+fn tell_all(cluster: &Cluster) {
+    look_now();
+    let me = cluster.id();
+    for member in cluster.status().members.into_iter().filter(|m| m.id != me) {
+        tokio::spawn(async move {
+            let (http, addr) = crate::cluster::to(&member.addr).await;
+            let _ = http.post(format!("{addr}/cluster/firewall/changed")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(3)).send().await;
+        });
+    }
+}
+
+/// The record may reach this node a moment after the word that it
+/// changed does: it looks now and once more.
+fn look_now() {
+    changed().notify_one();
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        changed().notify_one();
+    });
+}
+
+/// `POST /cluster/firewall/changed`, between nodes: another node changed
+/// a group, a rule or a machine's groups.
+pub async fn changed_for_peers() -> StatusCode {
+    look_now();
+    StatusCode::NO_CONTENT
 }
 
 /// Runs for the life of the API: keeps this node's table as the record
@@ -681,7 +883,7 @@ async fn change_group(cluster: &Cluster, name: &str, change: impl Fn(&mut Group)
         change(&mut group).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))?;
         match cluster.write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(json!(group)) }).await {
             Ok(reply) if reply.applied => {
-                changed().notify_one();
+                tell_all(cluster);
                 return Ok(group);
             }
             Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -819,7 +1021,7 @@ pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response 
         Ok(_) => return refuse(StatusCode::CONFLICT, format!("the group {name} changed meanwhile; try again")),
         Err(e) => return cannot_change(e),
     }
-    changed().notify_one();
+    tell_all(&cluster);
     note(Level::Info, None, format!("An administrator removed the group {name}."));
     Json(json!({ "removed": name })).into_response()
 }
@@ -1166,7 +1368,7 @@ pub async fn set_machine(Path(id): Path<String>, Json(asked): Json<MachineGroups
     let wanted: Vec<String> = wanted.into_iter().collect();
     match crate::registry::set_groups(&cluster, &id, wanted.clone()).await {
         Ok(Some(record)) => {
-            changed().notify_one();
+            tell_all(&cluster);
             let now = match wanted.as_slice() {
                 [] => "in no group now: nothing filters what reaches it".to_string(),
                 [one] => format!("in the group {one} now: it takes only what the group's rules allow"),
@@ -1241,8 +1443,10 @@ mod tests {
         // A set and a chain are defined before the line that names them.
         assert!(t.find("set ct_web_0").unwrap() < t.find("chain in_web").unwrap() && t.find("chain in_web").unwrap() < t.find("jump in_web").unwrap());
         // Every machine in a group is looked at, coming and going, by its tap.
-        assert!(t.contains("oifname vmap { \"caimaaaa0001\" : goto to_caimaaaa0001, \"caimaaaa0002\" : goto to_caimaaaa0002, \"caimaaaa0003\" : goto to_caimaaaa0003 }"), "{t}");
-        assert!(t.contains("iifname vmap { \"caimaaaa0001\" : goto from_caimaaaa0001,"), "{t}");
+        assert!(t.contains("map to_taps {\n\t\ttype ifname : verdict\n\t\telements = { \"caimaaaa0001\" : goto to_caimaaaa0001, \"caimaaaa0002\" : goto to_caimaaaa0002, \"caimaaaa0003\" : goto to_caimaaaa0003 }"), "{t}");
+        assert!(t.contains("map from_taps {\n\t\ttype ifname : verdict\n\t\telements = { \"caimaaaa0001\" : goto from_caimaaaa0001,"), "{t}");
+        assert_eq!(t.matches("oifname vmap @to_taps").count(), 2, "{t}");
+        assert!(t.contains("iifname vmap @from_taps"), "{t}");
     }
 
     #[test]
@@ -1462,4 +1666,322 @@ mod tests {
         assert!(good_name("db-1") && !good_name("db_1") && !good_name("-db") && !good_name("DB") && !good_name(""));
         assert_eq!(tap_of("vm-f20bfaeb"), "caimf20bfaeb");
     }
+
+    // ---- from one table to another ----
+
+    /// What `nft list chains bridge` prints, and what is read from it.
+    #[test]
+    fn the_mark_is_read_from_the_names_of_the_chains() {
+        let (groups, members) = web_and_db();
+        let t = table(&groups, &members).unwrap();
+        let mark = mark_in(&t).unwrap().to_string();
+        let said = format!("table bridge other {{\n\tchain m_ffff {{\n\t}}\n}}\ntable bridge caiman_microseg {{\n\tchain in_web {{\n\t}}\n\tchain forward {{\n\t\ttype filter hook forward priority filter; policy accept;\n\t}}\n\tchain m_{mark} {{\n\t}}\n}}\ntable bridge after {{\n\tchain m_eeee {{\n\t}}\n}}\n");
+        assert_eq!(mark_among(&said), Some(Some(mark)));
+        // A table an earlier version loaded carries no such chain.
+        assert_eq!(mark_among("table bridge caiman_microseg {\n\tchain pre {\n\t}\n}\ntable bridge after {\n\tchain m_eeee {\n\t}\n}\n"), Some(None));
+        assert_eq!(mark_among("table bridge after {\n\tchain m_eeee {\n\t}\n}\n"), None);
+        assert_eq!(mark_among(""), None);
+    }
+
+    #[test]
+    fn a_table_is_read_back_in_its_pieces() {
+        let (groups, members) = web_and_db();
+        let t = table(&groups, &members).unwrap();
+        let all = pieces(&t).unwrap();
+        let named = |n: &str| all.iter().find(|p| p.name == n).unwrap_or_else(|| panic!("no {n} in {t}"));
+        assert_eq!(named("g_web").body, ["02:ca:00:00:00:01", "02:ca:00:00:00:03"]);
+        assert_eq!(named("ct_web_0").head, ["type ipv4_addr . inet_service", "flags interval"]);
+        assert_eq!(named("to_taps").body.len(), 3);
+        assert_eq!(named("forward").head, ["type filter hook forward priority 0; policy accept;"]);
+        assert_eq!(named("forward").body, ["oifname vmap @to_taps"]);
+        assert_eq!(named("di_caimaaaa0001").body, Vec::<&str>::new());
+        assert!(all.iter().any(|p| p.kind == "chain" && p.name.starts_with("m_") && p.body.is_empty()));
+        // Every line of the table is in one piece or another.
+        let lines: usize = all.iter().map(|p| 2 + p.head.len() + if p.kind == "chain" { p.body.len() } else { usize::from(!p.body.is_empty()) }).sum();
+        assert_eq!(lines + 2, t.lines().count());
+        assert_eq!(pieces("not a table"), Some(vec![]));
+        assert_eq!(pieces("table bridge x {\n\tsomething else {\n\t}\n}\n"), None);
+    }
+
+    /// One rule more is one element more, and nothing of any machine is
+    /// written again.
+    #[test]
+    fn a_rule_more_is_an_element_more() {
+        let (mut groups, members) = web_and_db();
+        let before = table(&groups, &members).unwrap();
+        groups[1].rules.push(rule(From::Cidr("10.50.0.0/24".into()), Some(Protocol::Tcp), &[(8080, 8090)]));
+        let after = table(&groups, &members).unwrap();
+        let change = difference(&before, &after).unwrap();
+        let lines: Vec<&str> = change.lines().collect();
+        assert_eq!(lines, [
+            &format!("add chain bridge caiman_microseg m_{}", mark_in(&after).unwrap())[..],
+            "add element bridge caiman_microseg ct_web_0 { 10.50.0.0-10.50.0.255 . 8080-8090 }",
+            &format!("delete chain bridge caiman_microseg m_{}", mark_in(&before).unwrap())[..],
+        ]);
+        // And taking it away again.
+        let back = difference(&after, &before).unwrap();
+        assert!(back.contains("delete element bridge caiman_microseg ct_web_0 { 10.50.0.0-10.50.0.255 . 8080-8090 }"), "{back}");
+        assert!(!back.contains("flush"), "{back}");
+    }
+
+    /// A machine more is its own chains, its own list of what was dropped
+    /// and its line in the maps; the chains of the others stay.
+    #[test]
+    fn a_machine_more_leaves_the_others_as_they_were() {
+        let (groups, mut members) = web_and_db();
+        let before = table(&groups, &members).unwrap();
+        members.push(member("vm-aaaa0004", "02:ca:00:00:00:04", Some("10.101.0.14"), &["db"]));
+        let after = table(&groups, &members).unwrap();
+        let change = difference(&before, &after).unwrap();
+        for wanted in [
+            "add set bridge caiman_microseg di_caimaaaa0004 { type ipv4_addr . inet_proto . inet_service; size 256; flags dynamic,timeout; timeout 3600s; counter; }",
+            "add chain bridge caiman_microseg to_caimaaaa0004\n",
+            "add element bridge caiman_microseg g_db { 02:ca:00:00:00:04 }",
+            "add element bridge caiman_microseg pinned { 02:ca:00:00:00:04 }",
+            "add element bridge caiman_microseg to_taps { \"caimaaaa0004\" : goto to_caimaaaa0004 }",
+            "add rule bridge caiman_microseg to_caimaaaa0004 jump in_db",
+        ] {
+            assert!(change.contains(wanted), "no {wanted} in\n{change}");
+        }
+        assert!(!change.contains("flush"), "{change}");
+        assert!(!change.contains("aaaa0001") && !change.contains("aaaa0002"), "{change}");
+        // And when it goes: out of the map first, then its chains, then its set.
+        let back = difference(&after, &before).unwrap();
+        let at = |what: &str| back.find(what).unwrap_or_else(|| panic!("no {what} in\n{back}"));
+        assert!(at("delete element bridge caiman_microseg to_taps { \"caimaaaa0004\" }") < at("delete chain bridge caiman_microseg to_caimaaaa0004"));
+        assert!(at("delete chain bridge caiman_microseg to_caimaaaa0004") < at("delete set bridge caiman_microseg di_caimaaaa0004"));
+    }
+
+    /// What a change written by `difference` leaves of a table, done by
+    /// hand: in order, refusing what nft would refuse for naming something
+    /// that is not there, or taking away something still named.
+    fn changed_by(table: &str, change: &str) -> Result<BTreeMap<String, (String, Vec<String>, Vec<String>)>, String> {
+        let mut all: BTreeMap<String, (String, Vec<String>, Vec<String>)> =
+            pieces(table).unwrap().into_iter().map(|p| (p.name.to_string(), (p.kind.to_string(), p.head.iter().map(|s| s.to_string()).collect(), p.body.iter().map(|s| s.to_string()).collect()))).collect();
+        let inside = |text: &str| -> Vec<String> { text.trim().strip_prefix("{ ").and_then(|t| t.strip_suffix(" }")).unwrap_or_else(|| panic!("{text}")).split(", ").map(str::to_string).collect() };
+        // What a line of a chain, or an element of a map, names.
+        let names = |text: &str| -> Vec<String> {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let mut out: Vec<String> = words.iter().filter_map(|w| w.strip_prefix('@')).map(str::to_string).collect();
+            out.extend(words.windows(2).filter(|w| w[0] == "jump" || w[0] == "goto").map(|w| w[1].to_string()));
+            out
+        };
+        for line in change.lines() {
+            let rest = line.replacen(" bridge caiman_microseg ", " ", 1);
+            let mut words = rest.splitn(4, ' ');
+            let (verb, what, name, more) = (words.next().unwrap(), words.next().unwrap(), words.next().unwrap().to_string(), words.next().unwrap_or(""));
+            match (verb, what) {
+                ("add", "chain") => {
+                    let head = if more.is_empty() { vec![] } else { vec![more.strip_prefix("{ ").unwrap().strip_suffix(" }").unwrap().to_string()] };
+                    if all.insert(name.clone(), ("chain".into(), head, vec![])).is_some() {
+                        return Err(format!("{name} is there already"));
+                    }
+                }
+                ("add", "set" | "map") => {
+                    let said = more.strip_prefix("{ ").unwrap().strip_suffix(" }").unwrap();
+                    let (head, elements) = match said.split_once("; elements = ") {
+                        Some((head, elements)) => (head, inside(elements)),
+                        None => (said.strip_suffix(';').unwrap(), vec![]),
+                    };
+                    if all.insert(name.clone(), (what.into(), head.split("; ").map(str::to_string).collect(), elements)).is_some() {
+                        return Err(format!("{name} is there already"));
+                    }
+                }
+                ("add", "element") | ("delete", "element") => {
+                    let given = inside(more);
+                    for chain in given.iter().flat_map(|e| names(e)) {
+                        if verb == "add" && !all.contains_key(&chain) {
+                            return Err(format!("{name} is to name {chain}, which is not there"));
+                        }
+                    }
+                    let (kind, _, body) = all.get_mut(&name).ok_or(format!("no {name} to change the elements of"))?;
+                    for e in given {
+                        let at = body.iter().position(|b| if kind == "map" && verb == "delete" { b.split(" : ").next() == Some(&e) } else { *b == e });
+                        match (verb, at) {
+                            ("add", None) => body.push(e),
+                            ("delete", Some(at)) => { body.remove(at); }
+                            _ => return Err(format!("{verb} {e} in {name}: it is {}there", if at.is_some() { "" } else { "not " })),
+                        }
+                    }
+                }
+                ("flush", "chain") => all.get_mut(&name).ok_or(format!("no {name} to flush"))?.2.clear(),
+                ("add", "rule") => {
+                    if let Some(missing) = names(more).into_iter().find(|n| !all.contains_key(n)) {
+                        return Err(format!("a line of {name} names {missing}, which is not there"));
+                    }
+                    all.get_mut(&name).ok_or(format!("no {name} to add a line to"))?.2.push(more.to_string());
+                }
+                ("delete", "chain" | "set") => {
+                    all.remove(&name).ok_or(format!("no {name} to delete"))?;
+                    if let Some((by, _)) = all.iter().find(|(_, (_, _, body))| body.iter().any(|line| names(line).contains(&name))) {
+                        return Err(format!("{name} is deleted while {by} names it"));
+                    }
+                }
+                _ => return Err(format!("what is {line}")),
+            }
+        }
+        Ok(all)
+    }
+
+    /// Groups, rules and machines made up from a number, the same for
+    /// the same number.
+    fn made_up(seed: u64) -> (Vec<Group>, Vec<Member>) {
+        use rand::{Rng, SeedableRng};
+        let mut r = rand::rngs::StdRng::seed_from_u64(seed);
+        let names = ["web", "db", "app", "ops"];
+        let mut groups = Vec::new();
+        for name in names.iter().filter(|_| r.gen_bool(0.8)).copied().collect::<Vec<_>>() {
+            let mut g = group(name, vec![]);
+            g.limit_out = r.gen_bool(0.3);
+            for n in 0..r.gen_range(0..7) {
+                let from = match r.gen_range(0..4) {
+                    0 => From::Any,
+                    1 => From::Group(names[r.gen_range(0..4)].into()),
+                    _ => From::Cidr(format!("10.{}.{}.0/{}", r.gen_range(0..3), r.gen_range(0..4), [16, 23, 24, 24][r.gen_range(0..4)])),
+                };
+                let protocol = [None, Some(Protocol::Tcp), Some(Protocol::Tcp), Some(Protocol::Udp), Some(Protocol::Icmp)][r.gen_range(0..5)];
+                let ports = if matches!(protocol, Some(Protocol::Tcp | Protocol::Udp)) && r.gen_bool(0.8) { let a = r.gen_range(1..6) * 100; vec![(a, a + r.gen_range(0..150))] } else { vec![] };
+                g.rules.push(Rule { id: format!("r-{n}"), from, out: r.gen_bool(0.3), protocol, ports });
+            }
+            groups.push(g);
+        }
+        let mut members = Vec::new();
+        for n in 1..=6u8 {
+            let mine: Vec<&str> = names.iter().filter(|_| r.gen_bool(0.3)).copied().collect();
+            if !mine.is_empty() {
+                members.push(member(&format!("vm-aaaa000{n}"), &format!("02:ca:00:00:00:0{n}"), r.gen_bool(0.7).then(|| format!("10.101.0.1{n}")).as_deref(), &mine));
+            }
+        }
+        (groups, members)
+    }
+
+    /// The change from any table to any other leaves exactly the other:
+    /// what is loaded piece by piece is what would be loaded whole.
+    ///
+    /// With `CAIMAN_NFT_REAL=1`, as root, nft itself is asked as well:
+    /// the table changed piece by piece is listed and compared with the
+    /// same table loaded whole.
+    #[test]
+    fn a_table_changed_piece_by_piece_is_the_table_loaded_whole() {
+        let real = std::env::var("CAIMAN_NFT_REAL").is_ok();
+        let run = |text: &str| {
+            use std::io::Write;
+            let mut child = std::process::Command::new(nft()).args(["-f", "-"]).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{}\n{text}", String::from_utf8_lossy(&out.stderr));
+        };
+        let listed = || {
+            // Without what it counted, and in an order that does not depend on how it got there.
+            let out = std::process::Command::new(nft()).args(["-s", "list", "table", "bridge", TABLE]).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).replace(",\n", ", ");
+            let text = text.trim().strip_prefix(&format!("table bridge {TABLE} {{\n")).unwrap().strip_suffix("\n}").unwrap().to_string();
+            let mut blocks: Vec<String> = text.split("\n\n").map(|block| {
+                let mut lines: Vec<String> = block.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+                for l in lines.iter_mut().filter(|l| l.starts_with("elements = { ")) {
+                    let mut e: Vec<&str> = l["elements = { ".len()..l.len() - 2].split(", ").collect();
+                    e.sort();
+                    *l = e.join(", ");
+                }
+                lines.join("\n")
+            }).collect();
+            blocks.sort();
+            blocks.join("\n\n")
+        };
+        let mut tried = 0;
+        for seed in 0..(if real { 60 } else { 400 }) {
+            let (Some(a), Some(b)) = (made_up(seed).pipe(|(g, m)| table(&g, &m)), made_up(seed + 1).pipe(|(g, m)| table(&g, &m))) else { continue };
+            if a == b {
+                continue;
+            }
+            let Some(change) = difference(&a, &b) else { panic!("no change piece by piece from\n{a}\nto\n{b}") };
+            let wanted: BTreeMap<String, (String, Vec<String>, Vec<String>)> = changed_by(&b, "").unwrap();
+            let got = changed_by(&a, &change).unwrap_or_else(|why| panic!("{why}\n{change}\nfrom\n{a}\nto\n{b}"));
+            let sorted = |mut all: BTreeMap<String, (String, Vec<String>, Vec<String>)>| {
+                for (kind, _, body) in all.values_mut() {
+                    if kind != "chain" {
+                        body.sort();
+                    }
+                }
+                all
+            };
+            assert_eq!(sorted(got), sorted(wanted), "{change}\nfrom\n{a}\nto\n{b}");
+            if real {
+                run(&script(Some(&a)));
+                run(&change);
+                let by_pieces = listed();
+                run(&script(Some(&b)));
+                let whole = listed();
+                if by_pieces != whole {
+                    let differ: Vec<String> = by_pieces.lines().filter(|l| !whole.lines().any(|w| w == *l)).map(|l| format!("< {l}")).chain(whole.lines().filter(|l| !by_pieces.lines().any(|w| w == *l)).map(|l| format!("> {l}"))).collect();
+                    let first = by_pieces.lines().zip(whole.lines()).position(|(a, b)| a != b).unwrap_or(0);
+                    let around = |t: &str| t.lines().skip(first.saturating_sub(4)).take(8).collect::<Vec<_>>().join("\n");
+                    panic!("seed {seed}: piece by piece (<) is not the whole (>):\n{}\n--- by pieces\n{}\n--- whole\n{}\n{change}", differ.join("\n"), around(&by_pieces), around(&whole));
+                }
+            }
+            tried += 1;
+        }
+        if real {
+            run(&script(None));
+        }
+        assert!(tried > if real { 30 } else { 200 }, "{tried}");
+    }
+
+    /// With `CAIMAN_NFT_REAL=1`, as root: this node's table follows what is
+    /// asked piece by piece, keeps what it remembered of a machine nothing
+    /// changed for, and is loaded whole again when it is not the table
+    /// this process left.
+    #[tokio::test]
+    async fn a_node_changes_its_table_piece_by_piece_and_whole_when_it_must() {
+        if std::env::var("CAIMAN_NFT_REAL").is_err() {
+            return;
+        }
+        let nft_says = |args: &[&str]| String::from_utf8_lossy(&std::process::Command::new(nft()).args(args).output().unwrap().stdout).to_string();
+        let remembered = || nft_says(&["list", "set", "bridge", TABLE, "di_caimaaaa0002"]).contains("1.2.3.4 . tcp . 22");
+        let (mut groups, mut members) = web_and_db();
+        let first = table(&groups, &members).unwrap();
+        assert_eq!(make_it(Some(first.clone())).await.unwrap().as_deref(), mark_in(&first));
+        nft_says(&["add", "element", "bridge", TABLE, "di_caimaaaa0002", "{ 1.2.3.4 . tcp . 22 }"]);
+        assert!(remembered());
+        // A rule more, a machine more, a group that limits: piece by piece.
+        groups[1].rules.push(rule(From::Cidr("10.50.0.0/24".into()), Some(Protocol::Tcp), &[(8080, 8090)]));
+        members.push(member("vm-aaaa0004", "02:ca:00:00:00:04", Some("10.101.0.14"), &["web"]));
+        groups[1].limit_out = true;
+        let second = table(&groups, &members).unwrap();
+        assert_eq!(make_it(Some(second.clone())).await.unwrap().as_deref(), mark_in(&second));
+        assert!(remembered(), "what was remembered of a machine nothing changed for is gone");
+        assert_eq!(loaded_mark().await.unwrap(), Some(mark_in(&second).map(str::to_string)));
+        assert!(nft_says(&["list", "table", "bridge", TABLE]).contains("10.50.0.0/24 . 8080-8090"));
+        // Asked again, nothing is done.
+        make_it(Some(second.clone())).await.unwrap();
+        assert!(remembered());
+        // Someone else changed the table: it is not the one this process left.
+        std::process::Command::new(nft()).args(["-f", "-"]).stdin(std::process::Stdio::piped()).spawn().map(|mut c| { use std::io::Write; c.stdin.take().unwrap().write_all(script(Some(&first)).as_bytes()).unwrap(); c.wait().unwrap() }).unwrap();
+        nft_says(&["add", "element", "bridge", TABLE, "di_caimaaaa0002", "{ 1.2.3.4 . tcp . 22 }"]);
+        groups[1].rules.pop();
+        let third = table(&groups, &members).unwrap();
+        assert_eq!(make_it(Some(third.clone())).await.unwrap().as_deref(), mark_in(&third));
+        assert!(!remembered(), "the table was not loaded whole");
+        assert_eq!(loaded_mark().await.unwrap(), Some(mark_in(&third).map(str::to_string)));
+        // A table of an earlier version, with no mark of this kind.
+        nft_says(&["delete", "table", "bridge", TABLE]);
+        nft_says(&["add", "table", "bridge", TABLE]);
+        nft_says(&["add", "chain", "bridge", TABLE, "pre"]);
+        assert_eq!(loaded_mark().await.unwrap(), Some(None));
+        assert_eq!(make_it(Some(third.clone())).await.unwrap().as_deref(), mark_in(&third));
+        assert!(!nft_says(&["list", "chains", "bridge"]).contains("chain pre {\n\t}"));
+        // And no machine in a group any more.
+        assert_eq!(make_it(None).await.unwrap(), None);
+        if std::path::Path::new("/sys/module/nf_tables").exists() {
+            assert_eq!(loaded_mark().await.unwrap(), None);
+        }
+        nft_says(&["delete", "table", "bridge", TABLE]);
+    }
+
+    trait Pipe: Sized {
+        fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
+            f(self)
+        }
+    }
+    impl<T> Pipe for T {}
 }
