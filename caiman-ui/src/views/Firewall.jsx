@@ -14,6 +14,9 @@ const RANGE = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/
 const PORTS = /^\s*\d{1,5}(\s*-\s*\d{1,5})?(\s*,\s*\d{1,5}(\s*-\s*\d{1,5})?)*\s*$/
 const PROTOCOLS = [['', 'Everything'], ['tcp', 'TCP'], ['udp', 'UDP'], ['icmp', 'Ping (ICMP)']]
 const PROTOCOL_WORD = { tcp: 'TCP', udp: 'UDP', icmp: 'ICMP' }
+// A group's rules can be thousands, made by a program: the page shows the first of them.
+export const SHOWN = 200
+export const countOf = (g) => g.ruleCount ?? (g.rules || []).length
 const group = (name) => `/api/firewall/groups/${encodeURIComponent(name)}`
 
 // The groups a machine is in, from what the node says of each group.
@@ -153,7 +156,7 @@ function Member({ data, into, vms, onDone, onClose }) {
           </label>
         )}
         {vm && (already.length === 0
-          ? <p className="st-amber">{vm.name} is in no group, so nothing is filtered for it today. From now on it takes only what the rules of {into.name} let in{(into.rules || []).length === 0 ? ', and the group has no rule: nothing reaches it, not even you through its network' : ''}. Connections open now go on.</p>
+          ? <p className="st-amber">{vm.name} is in no group, so nothing is filtered for it today. From now on it takes only what the rules of {into.name} let in{countOf(into) === 0 ? ', and the group has no rule: nothing reaches it, not even you through its network' : ''}. Connections open now go on.</p>
           : <p>{vm.name} is in {already.join(', ')} already. It will take what those rules let in and what the rules of {into.name} let in.</p>)}
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
@@ -208,7 +211,7 @@ export default function Firewall() {
   const [failed, setFailed] = useState(null)
   const [asking, setAsking] = useState(null)
 
-  const load = () => call('GET', '/api/firewall')
+  const load = () => call('GET', `/api/firewall?most=${SHOWN}`)
     .then(d => { setData(d); setFailed(null) })
     .catch(e => setFailed({ status: e.status, message: e.message }))
   useEffect(() => {
@@ -279,7 +282,7 @@ export default function Firewall() {
               ))}
           </div>
 
-          {(g.rules || []).length === 0 ? (
+          {countOf(g) === 0 ? (
             <p className="fw-none">No rule: its machines take nothing but the answers to what they ask for.</p>
           ) : (
             <div className="st-panel">
@@ -296,6 +299,7 @@ export default function Firewall() {
                   ))}
                 </tbody>
               </table>
+              {countOf(g) > g.rules.length && <p className="fw-more">These are the first {g.rules.length} of its {countOf(g).toLocaleString()} rules. The rest are read with <code>caimanos firewall rules {g.name}</code>.</p>}
             </div>
           )}
         </section>
@@ -355,6 +359,7 @@ const CSS = `
 .fw-chip button:hover { background: var(--panel2); color: var(--red); }
 .fw-chip button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .fw-chip:not(:has(button)) { padding-right: 12px; }
+.fw-more { color: var(--dim); padding: 10px 14px; border-top: 1px solid var(--line); }
 .fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 12px; padding: 12px 16px; }
 .fw .st-note { color: var(--dim); margin-bottom: 14px !important; }
 .fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }

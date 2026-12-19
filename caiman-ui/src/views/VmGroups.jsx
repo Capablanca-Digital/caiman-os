@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { isAdministrator } from '../components/clusters/ClusterStore.js'
 import { storageCall } from './Storage.jsx'
-import { groupsOf, setGroups } from './Firewall.jsx'
+import { groupsOf, setGroups, countOf } from './Firewall.jsx'
 
 // A machine's groups in its detail: what filters what reaches it. Anyone
 // reads them; only an administrator changes them, here or in Firewall.
@@ -18,7 +18,7 @@ export default function VmGroups({ vm }) {
 
   const load = async (mine = () => true) => {
     // A node older than these rules, or in no cluster, has none to tell of.
-    const d = await storageCall('GET', '/api/firewall').catch(() => null)
+    const d = await storageCall('GET', '/api/firewall?most=20').catch(() => null)
     if (mine()) setData(d)
   }
   useEffect(() => {
@@ -31,6 +31,7 @@ export default function VmGroups({ vm }) {
   if (!data?.clustered) return null
   const all = data.groups || []
   const mine = groupsOf(data, vm.id)
+  const total = all.filter(g => mine.includes(g.name)).reduce((n, g) => n + countOf(g), 0)
   const rules = all.filter(g => mine.includes(g.name)).flatMap(g => (g.rules || []).map(r => ({ ...r, group: g.name })))
   const save = async (e) => {
     e.preventDefault()
@@ -68,6 +69,7 @@ export default function VmGroups({ vm }) {
                 {mine.length > 1 && <small>A rule of {r.group}</small>}
               </div></div></li>
             ))}
+          {total > rules.length && <li><div className="vd-row"><div><span>And {(total - rules.length).toLocaleString()} more rules. All of them are in Firewall.</span></div></div></li>}
         </ul>
       )}
 
@@ -78,7 +80,7 @@ export default function VmGroups({ vm }) {
             {all.map(g => (
               <label key={g.name} className="vg-tick">
                 <input type="checkbox" checked={picking.includes(g.name)} onChange={() => tick(g.name)} />
-                <span>{g.name}<small>{(g.rules || []).length === 0 ? 'No rule' : `${g.rules.length} rule${g.rules.length === 1 ? '' : 's'}`}{g.description ? `. ${g.description}` : ''}</small></span>
+                <span>{g.name}<small>{countOf(g) === 0 ? 'No rule' : `${countOf(g)} rule${countOf(g) === 1 ? '' : 's'}`}{g.description ? `. ${g.description}` : ''}</small></span>
               </label>
             ))}
           </fieldset>

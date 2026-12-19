@@ -31,6 +31,12 @@ What follows is on `main` and in no ISO yet.
   detail shows its groups and what they let in. Everyone reads; only an
   administrator changes. "Networking" leaves the planned list. See
   `docs/operations/firewall.md`.
+- A group takes up to 10,000 rules, from 64. A node keeps rules from
+  ranges of addresses in sets and looks them up in one step: measured in
+  a nested laboratory, 10,000 of them cost nothing when a connection
+  opens, where read one after another they cost 40%. `caimanos firewall
+  rule set GROUP --file FILE`, and `PUT` on a group's rules, give a group
+  all its rules at once.
 - The `microseg/` skeleton, which never built, is removed.
 
 ### Snapshots on stores on a LUN
