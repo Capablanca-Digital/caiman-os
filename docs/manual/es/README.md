@@ -300,6 +300,8 @@ En el laboratorio, con una máquina de 1 GiB y disco de 3 GiB en un almacén XFS
 
 Cada instantánea dice cuándo se tomó y quién la pidió, qué guarda (**Disks** o **Disks and memory**, y **taken while running** si la máquina estaba encendida), cuánto ocupan sus discos y si comparte bloques con ellos (**sharing blocks with the disks**: solo ocupa lo que cambie desde entonces) o es una copia entera (**a whole copy**).
 
+En un almacén sobre LUN no hay ficheros ni bloques que compartir: la instantánea es una copia entera de cada disco, guardada en el mismo almacén, y solo se toma con la máquina apagada. Tomarla y volver a ella tardan lo que tarde copiar los discos, y volver necesita sitio en el almacén para una copia más mientras dura. No se toma de una máquina que tiene discos en un LUN y discos en ficheros a la vez, y de estas instantáneas no se clona.
+
 #### Volver a una instantánea
 
 **Revert** pide la máquina apagada; encendida, el botón está en gris ("Stop it first"). Pide confirmación, porque lo que los discos tienen ahora se pierde. La instantánea se queda y se puede volver a ella más veces.

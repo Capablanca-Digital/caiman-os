@@ -300,6 +300,8 @@ In the lab, with a machine of 1 GiB and a 3 GiB disk in an XFS store served over
 
 Each snapshot says when it was taken and who asked for it, what it holds (**Disks** or **Disks and memory**, and **taken while running** if the machine was on), how large its disks are and whether it shares blocks with them (**sharing blocks with the disks**: it takes only what changes since) or is a whole copy (**a whole copy**).
 
+A store on a LUN has no files and no blocks to share: a snapshot there is a whole copy of each disk, kept on the same store, and it is taken only with the machine stopped. Taking it and going back to it take as long as copying the disks does, and going back needs room on the store for one more copy while it lasts. A machine that has disks on a LUN and disks that are files at once is not taken, and a clone is not made from these snapshots.
+
 #### Going back to a snapshot
 
 **Revert** needs the machine stopped; while it runs the button is grey ("Stop it first"). It asks first, because what the disks hold now is lost. The snapshot stays and can be gone back to again.

@@ -243,6 +243,48 @@ pub fn deactivate(store: &str, volume: &str) -> std::result::Result<(), String> 
     tool("lvchange", &["-an", &format!("{}/{volume}", vg_of(store))], 60).map(|_| ())
 }
 
+/// Every logical volume of a store, by name.
+pub fn names(store: &str) -> std::result::Result<Vec<String>, String> {
+    Ok(tool("lvs", &["--noheadings", "-o", "lv_name", &vg_of(store)], 20)?.split_whitespace().map(str::to_string).collect())
+}
+
+/// How large a logical volume is, as LVM says: it need not be active.
+pub fn bytes_of_volume(store: &str, volume: &str) -> std::result::Result<u64, String> {
+    let said = tool("lvs", &["--noheadings", "--units", "b", "--nosuffix", "-o", "lv_size", &format!("{}/{volume}", vg_of(store))], 20)?;
+    said.trim().parse().map_err(|_| format!("LVM gave no size for {volume}: {}", said.trim()))
+}
+
+/// Give a logical volume another name. Active or not: what has it open
+/// keeps it.
+pub fn rename(store: &str, from: &str, to: &str) -> std::result::Result<(), String> {
+    tool("lvrename", &[&vg_of(store), from, to], 60).map(|_| ())
+}
+
+/// Hold a volume's device the way a monitor holds its disk, so that no
+/// machine is started from it meanwhile on this node. It must be active.
+pub fn hold_device(store: &str, volume: &str) -> std::result::Result<std::fs::File, String> {
+    use std::os::fd::AsRawFd;
+    let device = path_of(store, volume);
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(&device).map_err(|e| format!("opening {device}: {e}"))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(format!("the volume {volume} is in use: its machine is running, or something else is being done with it"));
+    }
+    Ok(file)
+}
+
+/// Copy one volume over another of the same size, whole. Both active.
+pub fn copy_volume(store: &str, from: &str, to_store: &str, to: &str) -> std::result::Result<(), String> {
+    let (from, to) = (path_of(store, from), path_of(to_store, to));
+    let (has, takes) = (bytes_of(&from)?, bytes_of(&to)?);
+    if takes < has {
+        return Err(format!("{to} holds {takes} bytes and {from} has {has}: it does not fit"));
+    }
+    tool("dd", &[&format!("if={from}"), &format!("of={to}"), "bs=4M", "conv=notrunc,fsync", "status=none"], 6 * 3600)?;
+    // What the one written has past the end of the other is whatever the
+    // LUN held there before.
+    zero_from(&to, has)
+}
+
 /// The logical volumes of a store that are active on this node.
 pub(crate) fn active_here(store: &str) -> Vec<String> {
     let Ok(said) = tool("lvs", &["--noheadings", "-o", "lv_name,lv_active", &vg_of(store)], 20) else { return Vec::new() };
@@ -341,18 +383,84 @@ static FILLING: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
 /// it has no monitor yet, and is not to be taken for something left over.
 static STARTING: Mutex<BTreeMap<(String, String), Instant>> = Mutex::new(BTreeMap::new());
 
+/// One at a time: the round that deactivates what no machine has, and
+/// whoever activates a volume for something that is not running yet.
+/// Without it the round could look, find nothing that wants a volume a
+/// machine left active a moment ago, and deactivate it just after it was
+/// asked for again.
+static GATE: Mutex<()> = Mutex::new(());
+
 /// Activate a volume here for a machine that has no monitor yet, and
 /// keep it from being taken for something left over meanwhile.
 async fn activate_here(store: &str, volume: &str, name: &str) -> Result<()> {
     STARTING.lock().unwrap().insert((store.to_string(), volume.to_string()), Instant::now());
     let done = {
         let (store, volume) = (store.to_string(), volume.to_string());
-        tokio::task::spawn_blocking(move || activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })).await
+        tokio::task::spawn_blocking(move || {
+            let _turn = GATE.lock().unwrap_or_else(|e| e.into_inner());
+            activate(&store, &volume).and_then(|()| if std::path::Path::new(&path_of(&store, &volume)).exists() { Ok(()) } else { Err("its device did not appear".into()) })
+        })
+        .await
     };
     if let Err(why) = done.unwrap_or_else(|e| Err(e.to_string())) {
         bail!("the volume {volume} of the store {name} could not be activated on this node: {why}");
     }
     Ok(())
+}
+
+/// Volumes this node has active for something other than a running
+/// machine: a copy from one to another. Each is claimed in the record as
+/// a machine's would be, and is not taken for something left over.
+pub struct Active {
+    cluster: Cluster,
+    volumes: Vec<(String, String)>,
+}
+
+/// Activate here every one of `volumes` (store, volume), each claimed in
+/// the record first. All of them or none.
+pub async fn activate_all(cluster: &Cluster, volumes: &[(String, String)]) -> Result<Active> {
+    let mut active = Active { cluster: cluster.clone(), volumes: Vec::new() };
+    for (store, volume) in volumes {
+        let one = (store.clone(), volume.clone());
+        let step = async {
+            let name = crate::stores::name_of(cluster, store).await;
+            crate::stores::ready(cluster, store).await?;
+            // Nothing is written to a LUN this node has no key on.
+            if let Some(entry) = crate::stores::find(cluster, store).await {
+                crate::pr::tend(cluster, &entry).await.map_err(|why| anyhow!("this node may not write to the store {name} now: {why}"))?;
+            }
+            claim(cluster, store, volume).await?;
+            FILLING.lock().unwrap().insert(one.clone());
+            activate_here(store, volume, &name).await
+        };
+        let done = step.await;
+        active.volumes.push(one);
+        if let Err(e) = done {
+            active.let_go().await;
+            return Err(e);
+        }
+    }
+    Ok(active)
+}
+
+impl Active {
+    /// Deactivate them and give back what the record says of them. One
+    /// that something else has open by now is left to whoever has it.
+    pub async fn let_go(self) {
+        for (store, volume) in self.volumes {
+            let left = {
+                let (store, volume) = (store.clone(), volume.clone());
+                tokio::task::spawn_blocking(move || if exists(&store, &volume) { deactivate(&store, &volume) } else { Ok(()) }).await.unwrap_or_else(|e| Err(e.to_string()))
+            };
+            let one = (store.clone(), volume.clone());
+            STARTING.lock().unwrap().remove(&one);
+            FILLING.lock().unwrap().remove(&one);
+            match left {
+                Ok(()) => release(&self.cluster, &store, &volume).await,
+                Err(why) => info!("lvm: {store}/{volume} stays active here after a copy: {why}"),
+            }
+        }
+    }
 }
 
 /// Before a machine's monitor starts: activate here every volume it has
@@ -731,7 +839,11 @@ async fn round(cluster: &Cluster) {
         for store in &stores {
             for volume in active_here(store) {
                 let one = (store.clone(), volume.clone());
-                if in_use.contains(&one) || starting.contains(&one) {
+                // Asked again now, and nobody activates it meanwhile: what
+                // was looked at above may be a moment old.
+                let _turn = GATE.lock().unwrap_or_else(|e| e.into_inner());
+                let wanted = STARTING.lock().unwrap().contains_key(&one) || FILLING.lock().unwrap().contains(&one);
+                if in_use.contains(&one) || starting.contains(&one) || wanted {
                     still.insert(one);
                     continue;
                 }

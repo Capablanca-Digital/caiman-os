@@ -9,6 +9,23 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Snapshots on stores on a LUN
+
+- A machine whose disks are on stores on a LUN has snapshots too. Such
+  a store shares no blocks, so a snapshot is a whole copy of each disk,
+  in a new logical volume of the same size on the same store, and it is
+  taken with the machine stopped. The list is kept in the cluster's
+  record, so whichever node has the machine finds it.
+- Refused before anything is made when the volume group has no room
+  for the copies. Going back copies each disk to a new volume and then
+  gives it the disk's name, so a copy that fails leaves the machine as
+  it was; it needs room for one more copy while it lasts.
+- Deleting a snapshot removes its volumes; deleting the machine removes
+  its snapshots. A store is not removed while a snapshot is kept on it.
+- Still refused, with the reason: a running machine there, a machine
+  with disks on a LUN and disks that are files, and a clone from one of
+  these snapshots.
+
 ### Clones of every disk, and from a snapshot
 
 - A clone copies every disk of the machine, not only the first: a
