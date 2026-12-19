@@ -149,6 +149,7 @@ const CSS = `
 .vd-btn:hover:not(:disabled) { background: var(--panel2); }
 .vd-btn:disabled { opacity: .55; cursor: default; }
 .vd-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); }
+.vd-btn.primary:hover:not(:disabled) { background: var(--green); filter: brightness(1.08); }
 .vd-btn.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 .vd-btn.danger.solid { background: var(--red); border-color: var(--red); color: var(--bg); }
 .vd-btn:focus-visible, .vd input:focus-visible, .vd select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }

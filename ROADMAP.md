@@ -54,7 +54,7 @@ real state, and dates are directional, not commitments.
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
 | Distributed storage | scaffolding |
-| Micro-segmentation — groups of machines and allow rules between them, API and CLI | partial: internal network only, not in the console |
+| Micro-segmentation — groups of machines and allow rules between them, API, CLI and console | partial: nothing restricts what a machine sends |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual

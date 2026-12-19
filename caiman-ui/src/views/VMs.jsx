@@ -4,6 +4,7 @@ import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
+import VmGroups from './VmGroups.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -729,6 +730,7 @@ function Detail({ vm, admin, members, onAction, onChanged, onClose }) {
           </dl>
           <VmDisks vm={vm} admin={admin} onVolumes={setVolumes} />
           <VmSnapshots vm={vm} admin={admin} openTake={takeAsked} onList={setSnapList} onClone={(s) => ask('clone', s.id)} onChanged={onChanged} />
+          <VmGroups vm={vm} />
           <History vmId={vm.id} />
         </div>
       ) : (
