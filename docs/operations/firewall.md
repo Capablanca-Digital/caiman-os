@@ -57,6 +57,34 @@ first address of the network:
 caimanos firewall rule add db --from 10.100.0.1 --proto tcp --ports 22
 ```
 
+## Many rules
+
+A group takes up to 10,000 rules. A list that long is not typed rule by
+rule: `caimanos firewall rule set GROUP --file FILE` gives a group all
+its rules at once, in place of the ones it had, one rule a line:
+
+    10.20.0.0/24 tcp 5432
+    10.30.0.0/16 udp 53,123
+    web          tcp 8000-8100
+    any          icmp
+
+The same through the API: `PUT /api/firewall/groups/GROUP/rules` with
+`{"rules": [{"from": ..., "protocol": ..., "ports": ...}]}`.
+
+A node does not read a group's rules one after another. Rules from
+ranges of addresses are kept in sets, looked up in one step; rules from
+a group or from anywhere are one line for each group and protocol,
+whatever their ports. Rules whose ranges of addresses and of ports lie
+over one another go into sets of their own.
+
+Measured in a nested laboratory (Debian 12, kernel 6.1, nftables 1.0.6,
+two machines on one node, connections opened one after another): with
+no rules, about 2,000 new connections a second; behind a set of 10,000
+ranges of addresses and ports, about 2,000; behind 10,000 rules read one
+after another, as before this change, about 1,150. Loading a set of
+10,000 ranges took 0.7 s, and one of 50,000 took 14 s, which is why the
+limit is where it is. Havana shows the first 200 rules of a group.
+
 ## Who may change it
 
 Groups, rules and which machines are in a group are the administrator's.

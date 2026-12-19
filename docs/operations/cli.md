@@ -533,6 +533,7 @@ filtered; one in a group takes only what the rules of its groups allow.
     caimanos firewall list                  # groups and their machines
     caimanos firewall rules [GROUP]
     caimanos firewall rule delete db r-2a8018b3
+    caimanos firewall rule set db --file rules.txt   # all its rules at once
     caimanos firewall group delete db
     caimanos firewall status                # whether each node has them loaded
 

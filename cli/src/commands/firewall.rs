@@ -1,5 +1,6 @@
 //! `caimanos firewall …`: what may reach each machine.
 
+use crate::Fail;
 use clap::Subcommand;
 use serde_json::{json, Map, Value};
 
@@ -69,6 +70,16 @@ pub enum Rule {
         /// 5432, 8000-8100, 80,443. With tcp or udp.
         #[arg(long, value_name = "PORTS")]
         ports: Option<String>,
+    },
+    /// Give a group all its rules at once, from a file, in place of the
+    /// ones it has. One rule a line: FROM, then PROTOCOL, then PORTS, as
+    /// in `10.20.0.0/24 tcp 5432` or `web udp 53,123` or `any icmp`.
+    /// Empty lines and lines that begin with # are skipped.
+    Set {
+        group: String,
+        /// The file with the rules; - for what is typed or piped in.
+        #[arg(long, value_name = "FILE")]
+        file: String,
     },
     /// Remove a rule, by the id `firewall rules` shows.
     #[command(visible_alias = "rm")]
@@ -147,6 +158,24 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
             let made = run.api.post(&format!("/api/firewall/groups/{group}/rules"), Some(Value::Object(body))).await?;
             run.out.say(format!("Rule {} is added to the group {group}: its machines take {}.", made["id"].as_str().unwrap_or(""), made["says"].as_str().unwrap_or("it")));
             run.out.one(&made, &RULES[1..]);
+        }
+        Firewall::Rule(Rule::Set { group, file }) => {
+            let text = if file == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&file) }.map_err(|e| Fail::usage(format!("{file} cannot be read: {e}")))?;
+            let mut rules = Vec::new();
+            for (n, line) in text.lines().enumerate() {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let rule = match words.as_slice() {
+                    [] => continue,
+                    [first, ..] if first.starts_with('#') => continue,
+                    [from] => json!({ "from": from }),
+                    [from, protocol] => json!({ "from": from, "protocol": protocol }),
+                    [from, protocol, ports] => json!({ "from": from, "protocol": protocol, "ports": ports }),
+                    _ => return Err(Fail::usage(format!("line {} of {file} has more than FROM PROTOCOL PORTS: {line}", n + 1))),
+                };
+                rules.push(rule);
+            }
+            let set = run.api.put(&format!("/api/firewall/groups/{group}/rules"), Some(json!({ "rules": rules }))).await?;
+            run.out.say(format!("The group {group} has {} rules now, in place of the ones it had.", set["rules"].as_u64().unwrap_or(0)));
         }
         Firewall::Rule(Rule::Delete { group, id }) => {
             run.api.delete(&format!("/api/firewall/groups/{group}/rules/{id}")).await?;
