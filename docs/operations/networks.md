@@ -147,7 +147,8 @@ packet is handled one at a time (this is what holds the tunnel at about
 ## Limits
 
 - One network card per machine.
-- No firewall between machines yet.
+- What a machine may be reached by is decided apart from its network:
+  see [Rules between virtual machines](firewall.md).
 - A machine behind NAT cannot be changed to an external network, or back;
   make a new one.
 - IPv4 only for fixed addresses.

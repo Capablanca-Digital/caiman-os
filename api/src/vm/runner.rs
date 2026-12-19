@@ -288,6 +288,10 @@ async fn cni_add(
 ) -> Result<(String, String)> {
     let tap_name = format!("caim{}", &vm_id[vm_id.len().saturating_sub(8)..]);
 
+    // A machine that is in a group never gets a tap its rules are not
+    // waiting for.
+    crate::firewall::before_tap(vm_id).await.map_err(|why| anyhow::anyhow!(why))?;
+
     let mut cni = Command::new(CNI_BINARY);
     if let Some(attach) = external {
         cni.env("CAIMAN_BRIDGE", &attach.bridge)
@@ -933,6 +937,11 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     let net_mode = state.net_mode.clone().unwrap_or_else(|| "nat".into());
     let cpus     = state.cpus;
     let mem_mib  = state.mem_mib;
+
+    // A machine that is in a group is not started, nor waited for, on a
+    // node that cannot load its rules: a stopped machine keeps its tap,
+    // so this is asked here and not only where taps are made.
+    crate::firewall::before_tap(id).await.map_err(|why| anyhow::anyhow!(why))?;
 
     // Recreate tap if gone
     let tap_exists = std::path::Path::new(&format!("/sys/class/net/{tap}")).exists();

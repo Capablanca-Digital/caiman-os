@@ -1,0 +1,119 @@
+# Rules between virtual machines
+
+Micro-segmentation: what each virtual machine may be reached by, decided
+per machine and not per network. Two machines on the same network, on the
+same node or on two, see each other only if a rule says so.
+
+It is in the API and in `caimanos firewall`. It is not in Havana yet.
+
+## How it works
+
+- A **group** is a name: `web`, `db`. It belongs to the cluster.
+- A **machine** is in no group or in several. Its groups are kept with it
+  and go where it goes: a move, a recovery on another node.
+- A **rule** belongs to a group and lets traffic into the machines of that
+  group. It says where from (another group, a range of addresses such as
+  `10.20.0.0/24`, or anywhere), and optionally a protocol (`tcp`, `udp`,
+  `icmp`) and ports. A rule only allows; there is no rule that denies and
+  no order among rules.
+
+What follows from that:
+
+- **A machine in no group is not filtered.** Nothing changes for a cluster
+  until a machine is put in a group.
+- **A machine in a group takes only what a rule of one of its groups
+  allows**, and the answers to what it started itself. What it sends is
+  not restricted.
+- Always let in to a machine in a group: ARP, IPv6 neighbour discovery,
+  and what its node's DHCP answers. A rule with no protocol lets in every
+  kind of frame, IPv6 included; without one, IPv6 and anything that is not
+  IP is dropped like the rest.
+- **A group with no rules isolates its machines**: they take answers only.
+
+## An example
+
+A database that only the web machines reach, and web machines open to
+everyone on two ports:
+
+```bash
+caimanos firewall group create web
+caimanos firewall group create db
+caimanos firewall rule add web --proto tcp --ports 80,443
+caimanos firewall rule add db --from web --proto tcp --ports 5432
+caimanos firewall vm web-1 --group web
+caimanos firewall vm db-1 --group db
+```
+
+`caimanos firewall list` shows the groups and who is in each,
+`caimanos firewall rules` the rules, and `caimanos firewall status` whether
+every node has them loaded. `caimanos firewall vm db-1 --none` takes a
+machine out of every group.
+
+To log in to a machine in a group from its own node, as before, there has
+to be a rule for it. On the internal network the node is the gateway, the
+first address of the network:
+
+```bash
+caimanos firewall rule add db --from 10.100.0.1 --proto tcp --ports 22
+```
+
+## Who may change it
+
+Groups, rules and which machines are in a group are the administrator's.
+An operator runs machines but does not decide what reaches them; operators
+and read-only accounts see the groups and rules.
+
+## What a node needs
+
+The `nftables` package (`nft`) and a Linux kernel with
+`nf_conntrack_bridge`, 5.3 or later. Debian 12 has the module and does
+not install `nft` by default: `apt-get install nftables`. The
+`nftables` service must stay disabled: started, it would empty the node's
+other rules.
+
+A node without `nft` says so (`caimanos firewall status`), and a machine
+that is in a group does not start there: it is refused, with the reason,
+rather than started unfiltered.
+
+## How it is applied
+
+Every node turns the cluster's record into one table of nftables,
+`bridge caiman_microseg`, and loads it whole with `nft -f`: all of it
+changes or none of it. `nft list table bridge caiman_microseg` on a node
+shows it, with a counter on every rule and on what each machine dropped.
+
+- Who a frame comes from is told by its hardware address, which the
+  record has for every machine and which crosses the tunnel between nodes
+  unchanged. A machine in a group can send only with its own hardware
+  address, and with its own IPv4 address when the cluster gave it one; no
+  other machine on a node can send with the hardware address of a machine
+  that is in a group.
+- The table names every machine of the cluster that is in a group, on
+  every node, by the name its tap will have. Wherever a machine starts,
+  lands after a move or is recovered, its rules are already there.
+- A node looks at the record every 5 seconds, and at once on the node
+  where the change was asked. A machine put in a group is filtered on its
+  own node at once; the other nodes count it as a member of its group
+  within 5 seconds.
+- A node whose API is stopped keeps the table it had. A node with no
+  majority keeps applying what it last saw.
+- With no machine in any group the table is removed.
+
+## Limits
+
+- Not tested on external networks and VLANs yet, nor through a live move.
+  Connections open during a move are not carried in the destination's
+  connection tracking; they are expected to go on after a retransmission.
+- Between two networks, traffic arrives with the hardware address of
+  whatever routed it. There a rule's source can only be a range of
+  addresses, not a group.
+- On an external network, anything on that network segment outside the
+  cluster can send with any hardware address. Rules from a group are only
+  as good as that segment.
+- A clone starts in no group, whatever groups the machine it was made
+  from is in.
+- Nothing restricts what a machine sends, and nothing lists what was
+  dropped beyond the counters on the node.
+- The node itself is not protected from its machines by this.
+- A node that is in no cluster has no rules: they are kept in a cluster's
+  record.

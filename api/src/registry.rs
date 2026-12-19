@@ -96,6 +96,9 @@ pub struct VmRecord {
     /// The only members it may be on, if it is tied to some.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_on: Option<Vec<u64>>,
+    /// The groups it is in, for what may reach it: see `firewall.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
 }
 
 /// The stores a machine in the record keeps disks on. One that is on a
@@ -180,6 +183,7 @@ impl VmRecord {
             moving_to: None,
             apart: None,
             only_on: None,
+            groups: Vec::new(),
         }
     }
 }
@@ -809,6 +813,28 @@ pub async fn set_rules(id: &str, apart: Option<String>, nodes: Option<Vec<String
             };
             note(Level::Info, Some((id, &r.name)), format!("Rules of where this machine may be: {rules}. They count from the next time it is placed or moved; it is not moved now."));
             return Ok(json!({ "id": id, "name": r.name, "apart": r.apart, "onlyOn": on }));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the record of {id} kept changing; try again")
+}
+
+/// Set the groups a machine is in, for what may reach it. The record as
+/// it is now, or nothing if there is no such machine. `id` may be its
+/// name.
+pub async fn set_groups(cluster: &Cluster, id: &str, groups: Vec<String>) -> Result<Option<VmRecord>> {
+    let id = match records(cluster).await.into_iter().find(|r| r.id == id || r.name == id) {
+        Some(r) => r.id,
+        None => return Ok(None),
+    };
+    let key = format!("{VM}{id}");
+    for _ in 0..5 {
+        let Some(current) = cluster.get(&key).await else { return Ok(None) };
+        let mut r = parse(current.clone()).context("the record of the machine cannot be read")?;
+        r.groups = groups.clone();
+        let reply = cluster.write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&r)?) }).await?;
+        if reply.applied {
+            return Ok(Some(r));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1602,6 +1628,7 @@ pub fn merge(
             if let Some(group) = &record.apart {
                 fields.insert("apart".into(), json!(group));
             }
+            fields.insert("groups".into(), json!(record.groups));
             if let Some(nodes) = &record.only_on {
                 fields.insert("onlyOn".into(), json!(nodes.iter().map(|id| id.to_string()).collect::<Vec<_>>()));
             }
@@ -2382,7 +2409,7 @@ mod tests {
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
             uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None, moving_to: None,
-            network: None, apart: None, only_on: None,
+            network: None, apart: None, only_on: None, groups: Vec::new(),
         }
     }
 

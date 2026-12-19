@@ -77,6 +77,9 @@ pub enum Command {
     /// Networks machines can be connected to.
     #[command(subcommand)]
     Network(commands::network::Network),
+    /// What may reach each machine: groups of machines and the rules between them.
+    #[command(subcommand)]
+    Firewall(commands::firewall::Firewall),
     /// Evening the nodes out: how full each is, and which moves would help.
     #[command(subcommand)]
     Drs(commands::drs::Drs),
@@ -156,6 +159,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Node(c) => commands::cluster::node(&mut run, c).await,
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
+        Command::Firewall(c) => commands::firewall::run(&mut run, c).await,
         Command::Image(c) => commands::image::run(&mut run, c).await,
         Command::Drs(c) => commands::drs::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,

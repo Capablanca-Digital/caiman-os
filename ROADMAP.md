@@ -54,7 +54,7 @@ real state, and dates are directional, not commitments.
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
 | Distributed storage | scaffolding |
-| Micro-segmentation | designed, not built |
+| Micro-segmentation — groups of machines and allow rules between them, API and CLI | partial: internal network only, not in the console |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
@@ -307,7 +307,9 @@ not on the critical path:
 
 - **Micro-segmentation**: rules per machine, by group, kept in the
   cluster's record and applied on each node with nftables on the
-  machine's own interface. Designed, not built. There is no kernel
+  machine's own interface. In the API and CLI for the internal
+  network; external networks, the console and rules for what a machine
+  sends are still to do. There is no kernel
   module and no eBPF program: the skeletons of both (`caiman_net.ko`,
   `microseg/`) never worked and were removed.
 - **Network speed of a machine**. The virtio card handed over one

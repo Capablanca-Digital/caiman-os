@@ -8,7 +8,7 @@ export const PLANNED = {
   network: {
     name: 'Networking',
     what: 'A policy for what each virtual machine may reach.',
-    today: 'The site\'s networks, with or without a VLAN, are in Networks, and the machines\' own network is one across the cluster. There are no rules between machines yet.',
+    today: 'The site\'s networks, with or without a VLAN, are in Networks, and the machines\' own network is one across the cluster. Rules between machines are in the API and in caimanos firewall, not in this console yet.',
     when: 'Not scheduled yet. It depends on work that has only been outlined.',
   },
   gpu: {
