@@ -15,7 +15,6 @@ COPY Cargo.toml ./
 COPY api/        api/
 COPY vmm/        vmm/
 COPY cni/        cni/
-COPY microseg/   microseg/
 COPY drs/        drs/
 COPY bts/        bts/
 COPY livemig/    livemig/

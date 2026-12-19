@@ -12,8 +12,6 @@
 //! GET  /api/drs/recommendations  DRS migration recs
 //! POST /api/drs/execute/:vm_id   execute a specific migration
 //! GET  /api/xdp/stats            XDP per-VM stats
-//! GET  /api/microseg/policies    MicroSegPolicy list
-//! GET  /api/microseg/audit       audit event log
 //! GET  /api/storage/vsan         VSAN volumes
 //! GET  /api/storage/vvols        vVols
 //! GET  /api/gpu/allocations      GPU allocation table
@@ -57,11 +55,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         // XDP
         .route("/xdp/stats",                get(xdp_stats))
         .route("/xdp/stats/:vm_id",         get(xdp_stats_vm))
-        // Micro-seg
-        .route("/microseg/policies",        get(microseg_policies))
-        .route("/microseg/policies",        post(create_microseg_policy))
-        .route("/microseg/audit",           get(microseg_audit))
-        .route("/microseg/stats",           get(microseg_stats))
         // Storage
         .route("/storage/vsan",             get(vsan_volumes))
         .route("/storage/vsan",             post(create_vsan_volume))
@@ -291,48 +284,6 @@ async fn xdp_stats_vm(State(s): State<Arc<AppState>>, Path(vm_id): Path<String>)
             "rxDrops": v.net_rx_drops,
         })))
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "vm not found"))
-}
-
-// ── Micro-seg ─────────────────────────────────────────────────────────────
-
-async fn microseg_policies(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    // Query Kubernetes API for MicroSegPolicy CRDs
-    Json(serde_json::json!({ "policies": [], "total": 0 }))
-}
-
-async fn create_microseg_policy(Json(_): Json<serde_json::Value>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "created" }))
-}
-
-async fn microseg_audit(
-    State(s): State<Arc<AppState>>,
-    Query(params): Query<std::collections::HashMap<String, String>>,
-) -> Json<serde_json::Value> {
-    let limit = params.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(100);
-    // Read from SQLite audit_events table
-    let events: Vec<serde_json::Value> = sqlx::query_as::<_, (i64, String, String, String, String, i64)>(
-        "SELECT id, src_ip, dst_ip, proto, verdict, timestamp_ns FROM audit_events ORDER BY id DESC LIMIT ?"
-    )
-    .bind(limit)
-    .fetch_all(&s.db)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|(id, src_ip, dst_ip, proto, verdict, ts)| serde_json::json!({
-        "id": id, "srcIp": src_ip, "dstIp": dst_ip,
-        "proto": proto, "verdict": verdict, "timestampNs": ts,
-    }))
-    .collect();
-
-    Json(serde_json::json!({ "events": events }))
-}
-
-async fn microseg_stats(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    let state = s.cluster.read().await;
-    Json(serde_json::json!({
-        "denies60s": state.microseg_denies_60s,
-        "xdpActive": true,
-    }))
 }
 
 // ── Storage ───────────────────────────────────────────────────────────────

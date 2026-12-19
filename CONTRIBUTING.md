@@ -324,7 +324,6 @@ Once approved, the reviewer or a maintainer will merge. We squash-merge so the r
 Changes to these paths need approval from a core maintainer, not just any contributor:
 
 - `vmm/` — anything touching KVM ioctls
-- `microseg/ebpf/` — eBPF programs
 - `storage/` (when replication ships) — anything touching the data path
 - `livemig/` — anything touching memory transfer
 - `.github/workflows/` — CI changes

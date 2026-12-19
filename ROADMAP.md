@@ -53,7 +53,8 @@ real state, and dates are directional, not commitments.
 | Placement — a new or recovered VM goes to the node with most room; a node can be emptied before maintenance | works in a lab with three nested nodes |
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
-| Distributed storage, micro-seg | scaffolding / skeleton |
+| Distributed storage | scaffolding |
+| Micro-segmentation | designed, not built |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
@@ -96,8 +97,8 @@ is solid.
       `CONFIG_VIRTIO_NET`).
 - [ ] LVM thin-pool local storage with snapshots.
 - [ ] Internal cleanup: unify `state.json` vocabulary, normalise per-VM file
-      layout, unify component versions, repository hygiene. `caiman-microseg`
-      does not build and has to be finished or removed from the workspace.
+      layout, unify component versions, repository hygiene. (`caiman-microseg`,
+      which never built, has been removed.)
 - [x] Windows guests: Windows Server 2025, imported from Microsoft's
       evaluation disk, boots on the emulated NVMe and e1000 with the drivers
       it ships with and is managed over its serial console (SAC). Getting
@@ -304,9 +305,11 @@ than migration and reliability for the environments Caimanos targets first.
 These are real and wanted, but they do not gate the value sequence above and are
 not on the critical path:
 
-- **Micro-segmentation enforcement**: eBPF on each machine's interface,
-  loaded by the API. There is no kernel module: the skeleton of one
-  (`caiman_net.ko`) never worked and was removed.
+- **Micro-segmentation**: rules per machine, by group, kept in the
+  cluster's record and applied on each node with nftables on the
+  machine's own interface. Designed, not built. There is no kernel
+  module and no eBPF program: the skeletons of both (`caiman_net.ko`,
+  `microseg/`) never worked and were removed.
 - **Network speed of a machine**. The virtio card handed over one
   received frame per pass and then slept 100 µs: 68 Mbit/s received,
   whatever the hardware. It now wakes on events and works in batches: in

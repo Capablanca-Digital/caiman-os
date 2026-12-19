@@ -6,14 +6,12 @@
 
 # Kernel / eBPF (requiere revisión de alguien con experiencia en kernel)
 /kernel/                   @your-org/caiman-kernel
-/microseg/ebpf/            @your-org/caiman-kernel
 
 # VMM (KVM directo, crítico)
 /vmm/                      @your-org/caiman-core @your-org/caiman-kernel
 
 # Networking
 /cni/                      @your-org/caiman-network
-/microseg/src/             @your-org/caiman-network
 
 # Storage
 /storage/                  @your-org/caiman-storage
@@ -31,5 +29,4 @@
 /Makefile                  @your-org/caiman-devops
 
 # Security-sensitive paths (require 2 reviewers)
-/microseg/                 @your-org/caiman-security @your-org/caiman-kernel
 /install/scripts/          @your-org/caiman-security @your-org/caiman-devops

@@ -13,7 +13,7 @@ NC   := \033[0m
 TICK := $(BRT)✓$(NC)
 
 .PHONY: all build iso qemu-test clean lint test docs help \
-        build-ebpf build-rust \
+        build-rust \
         publish push-images release
 
 help: ## Show this help
@@ -26,15 +26,7 @@ help: ## Show this help
 
 all: build ## Build everything (default)
 
-build: build-ebpf build-rust ## Build all components
-
-build-ebpf: ## Compile XDP/eBPF programs (requires clang + BPF headers)
-	@echo -e "$(BRT)━━ Building eBPF programs$(NC)"
-	clang -O2 -g -target bpf \
-		-I/usr/include/$(ARCH)-linux-gnu \
-		-c microseg/ebpf/xdp_microseg.c \
-		-o microseg/ebpf/xdp_microseg.o
-	@echo -e "$(TICK) eBPF programs compiled"
+build: build-rust ## Build all components
 
 build-rust: ## Build all Rust crates
 	@echo -e "$(BRT)━━ Building Rust workspace$(NC)"
@@ -140,5 +132,4 @@ release: lint test build iso ## Full release build
 clean: ## Clean build artifacts
 	cargo clean
 	rm -f caiman.iso caiman.iso.sha256
-	rm -f microseg/ebpf/*.o
 	cd ui && rm -rf dist node_modules

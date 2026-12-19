@@ -1,15 +1,11 @@
 kernel:
   - kernel/**
-  - microseg/ebpf/**
 
 vmm:
   - vmm/**
 
 cni:
   - cni/**
-
-microseg:
-  - microseg/**
 
 drs:
   - drs/**

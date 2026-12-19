@@ -460,14 +460,16 @@ VFIO-PCI passthrough is implemented for full GPU assignment to a VM.
 NVIDIA MIG and vGPU support are present as code skeletons but require
 NVIDIA's licensed drivers and are not functional today.
 
-### 5.8 caiman-microseg — micro-segmentation
+### 5.8 Micro-segmentation
 
-Status: partial (~286 lines).
+Status: designed, not built.
 
-Translates label-selector policies (Kubernetes CRD style) into BPF map
-entries. Nothing enforces them yet: the plan is an eBPF program on each
-machine's interface, loaded by the API. Today, identities are visible in
-the UI but policies are not enforced.
+Nothing filters traffic between virtual machines today. The design is a
+firewall per machine: groups and allow rules kept in the cluster's
+record, applied by each node's API on the machine's own interface with
+nftables (bridge family, with connection tracking). The earlier
+`microseg/` crate, a compiler from Kubernetes CRDs to BPF maps that
+never built, has been removed.
 
 ### 5.9 caiman-bts — backup, templates, snapshots
 
