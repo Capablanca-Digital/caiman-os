@@ -255,6 +255,11 @@ pub struct CreateVmRequest {
     /// order the guest is given them. Set by this node, as `clone_of`.
     #[serde(skip)]
     pub clone_disks: Vec<CloneDisk>,
+    /// A clone: the groups it is born in, for what may reach it: those
+    /// of the machine it is made from. Set by this node; never read from
+    /// a request, since who makes machines does not decide that.
+    #[serde(skip)]
+    pub groups: Vec<String>,
     /// Why this node: said by the node that chose it, when nobody named
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -706,6 +711,7 @@ async fn spawn_reserved(
 
     // 1. Setup network via CNI
     let net_mode = if external.is_some() { "external".to_string() } else { net_mode };
+    crate::firewall::before_new_tap(&id, &mac, fixed_ip, &req.groups).await.map_err(|why| anyhow::anyhow!(why))?;
     let (tap_name, ip_config) = cni_add(&id, &net_mode, &uplink, fixed_ip, external.as_ref().map(|(_, a)| a)).await?;
 
     // 2. Write initial state

@@ -98,6 +98,13 @@ shows it, with a counter on every rule and on what each machine dropped.
 - A node whose API is stopped keeps the table it had. A node with no
   majority keeps applying what it last saw.
 - With no machine in any group the table is removed.
+- A machine that is in a group is placed, moved and recovered only on
+  nodes that can load the rules.
+- A clone is born in the groups of the machine it was made from, and its
+  rules are loaded before it starts.
+- On an external network, what the site's DHCP answers a machine is let
+  in when it comes from outside the node, not from another machine of the
+  node.
 
 ## Limits
 
@@ -110,8 +117,6 @@ shows it, with a counter on every rule and on what each machine dropped.
 - On an external network, anything on that network segment outside the
   cluster can send with any hardware address. Rules from a group are only
   as good as that segment.
-- A clone starts in no group, whatever groups the machine it was made
-  from is in.
 - Nothing restricts what a machine sends, and nothing lists what was
   dropped beyond the counters on the node.
 - The node itself is not protected from its machines by this.

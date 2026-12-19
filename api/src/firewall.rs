@@ -227,6 +227,9 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         t += "\t\tct state established,related accept\n";
         t += "\t\tether type arp accept\n";
         t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n";
+        // What the site's DHCP answers a machine of an external network:
+        // it comes in from outside the node, never from another tap.
+        t += "\t\tiifname != \"caim*\" udp sport 67 udp dport 68 accept\n";
         let mut lines = BTreeSet::new();
         for g in m.groups.iter().filter_map(|g| known.get(g.as_str())) {
             for rule in &g.rules {
@@ -322,7 +325,15 @@ async fn load(text: &str) -> Result<(), String> {
 /// the table, or nothing when there is none to have.
 async fn apply(cluster: &Cluster) -> (bool, Result<Option<String>, String>) {
     let groups = groups(cluster).await;
-    let members: Vec<Member> = crate::registry::records(cluster).await.iter().filter_map(Member::of).collect();
+    let records = crate::registry::records(cluster).await;
+    let mut members: Vec<Member> = records.iter().filter_map(Member::of).collect();
+    // Machines being made here that are born in a group: the record does
+    // not have them yet, and their rules must be there before their tap.
+    {
+        let mut coming = coming().lock().unwrap();
+        coming.retain(|(m, since)| since.elapsed() < STILL_COMING && !records.iter().any(|r| r.id == m.id));
+        members.extend(coming.iter().map(|(m, _)| m.clone()));
+    }
     let wanted = table(&groups, &members);
     (wanted.is_some(), make_it(wanted).await)
 }
@@ -343,6 +354,52 @@ async fn make_it(wanted: Option<String>) -> Result<Option<String>, String> {
     }
     load(&script(wanted.as_deref())).await?;
     Ok(wanted_mark)
+}
+
+/// How long a machine that was being made is waited for in the record.
+const STILL_COMING: Duration = Duration::from_secs(120);
+static COMING: std::sync::OnceLock<std::sync::Mutex<Vec<(Member, std::time::Instant)>>> = std::sync::OnceLock::new();
+
+fn coming() -> &'static std::sync::Mutex<Vec<(Member, std::time::Instant)>> {
+    COMING.get_or_init(Default::default)
+}
+
+/// Called before the tap of a machine that is being made in groups (a
+/// clone of a machine that is in them): its rules are loaded on this
+/// node first, as for a machine the record already has.
+pub async fn before_new_tap(vm_id: &str, mac: &str, ip: Option<&str>, groups: &[String]) -> Result<(), String> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    let Some(mac) = clean_mac(mac) else { return Err(format!("{mac} is not a hardware address")) };
+    let member = Member { id: vm_id.to_string(), mac, ip: ip.and_then(|ip| ip.trim().parse().ok()), groups: groups.iter().cloned().collect() };
+    {
+        let mut coming = coming().lock().unwrap();
+        coming.retain(|(m, _)| m.id != vm_id);
+        coming.push((member, std::time::Instant::now()));
+    }
+    apply(&cluster).await.1.map(|_| ()).map_err(|why| {
+        coming().lock().unwrap().retain(|(m, _)| m.id != vm_id);
+        format!("the machine is to be in the group{} {} and the rules between machines cannot be loaded on this node ({why}), so it is not made here", if groups.len() == 1 { "" } else { "s" }, groups.join(", "))
+    })
+}
+
+/// The groups a machine that was just made here was born in.
+pub fn born_in(vm_id: &str) -> Vec<String> {
+    coming().lock().unwrap().iter().find(|(m, _)| m.id == vm_id).map(|(m, _)| m.groups.iter().cloned().collect()).unwrap_or_default()
+}
+
+/// The members that can load the rules: where a machine that is in a
+/// group may be placed, moved or recovered.
+pub async fn able(cluster: &Cluster) -> BTreeSet<u64> {
+    let mut ids = BTreeSet::new();
+    for member in cluster.status().members {
+        if cluster.get(&state_key(member.id)).await.is_some_and(|s| s["ready"].as_bool() == Some(true)) {
+            ids.insert(member.id);
+        }
+    }
+    ids
 }
 
 static CHANGED: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
@@ -857,7 +914,8 @@ mod tests {
         assert!(t.contains("\t\tether saddr @g_web counter accept\n"), "{t}");
         // A web machine has no rule of its own: it takes answers only.
         let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
-        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 3, "{web}");
+        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 4, "{web}");
+        assert!(web.contains("iifname != \"caim*\" udp sport 67 udp dport 68 accept"), "{web}");
     }
 
     #[test]

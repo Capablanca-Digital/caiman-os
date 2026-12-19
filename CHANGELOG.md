@@ -23,7 +23,10 @@ What follows is on `main` and in no ISO yet.
   whether each node has the rules loaded. The administrator's to change.
 - A node needs the `nftables` package. One without it says so, and does
   not start a machine that is in a group.
-- The internal network only so far; not in Havana yet. See
+- A clone is born in the groups of the machine it was made from. A
+  machine in a group is placed, moved and recovered only on nodes that
+  can load the rules.
+- Not in Havana yet. See
   `docs/operations/firewall.md`.
 - The `microseg/` skeleton, which never built, is removed.
 
