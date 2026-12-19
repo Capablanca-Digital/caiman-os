@@ -61,7 +61,7 @@ function AddGroup({ taken, onDone, onClose }) {
   )
 }
 
-function AddRule({ into, groups, onDone, onClose }) {
+function AddRule({ into, out, groups, onDone, onClose }) {
   const [kind, setKind] = useState('group')
   const [from, setFrom] = useState(groups[0]?.name || '')
   const [range, setRange] = useState('')
@@ -76,7 +76,7 @@ function AddRule({ into, groups, onDone, onClose }) {
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
-    const body = { from: kind === 'any' ? 'any' : kind === 'group' ? from : range.trim() }
+    const body = { [out ? 'to' : 'from']: kind === 'any' ? 'any' : kind === 'group' ? from : range.trim() }
     if (protocol) body.protocol = protocol
     if (withPorts && ports.trim()) body.ports = ports.replace(/\s+/g, '')
     try { await call('POST', `${group(into.name)}/rules`, body); onDone(`A rule is added to ${into.name}`) }
@@ -85,13 +85,14 @@ function AddRule({ into, groups, onDone, onClose }) {
   return (
     <Veil busy={busy} onClose={onClose}>
       <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="fw-rule">
-        <h2 id="fw-rule">Let something in to {into.name}</h2>
-        <div className="st-field"><span>From</span>
-          <div className="st-seg" role="radiogroup" aria-label="From">
+        <h2 id="fw-rule">{out ? `Let the machines of ${into.name} open something` : `Let something in to ${into.name}`}</h2>
+        {out && !into.limitOut && <p className="st-note">The machines of {into.name} open anything today. This rule counts once the group limits what goes out.</p>}
+        <div className="st-field"><span>{out ? 'To' : 'From'}</span>
+          <div className="st-seg" role="radiogroup" aria-label={out ? 'To' : 'From'}>
             {[['group', 'A group'], ['range', 'A range of addresses'], ['any', 'Anywhere']].map(([value, word]) =>
               <button type="button" key={value} role="radio" aria-checked={kind === value} className={kind === value ? 'on' : ''} disabled={busy} onClick={() => setKind(value)}>{word}</button>)}
           </div>
-          {kind === 'any' && <small className="st-amber">Any machine, and anything outside the cluster that reaches the network.</small>}
+          {kind === 'any' && <small className="st-amber">{out ? 'Any machine, and anything outside the cluster.' : 'Any machine, and anything outside the cluster that reaches the network.'}</small>}
         </div>
         {kind === 'group' && (
           <label>Group
@@ -173,18 +174,27 @@ function Sure({ data, asking, onDone, onClose }) {
   const [error, setError] = useState('')
   const { what, of, rule, machine } = asking
   const left = machine ? groupsOf(data, machine.id).filter(g => g !== of.name) : []
-  const title = what === 'group' ? `Remove the group ${of.name}?` : what === 'rule' ? `Remove this rule of ${of.name}?` : `Take ${machine.name} out of ${of.name}?`
-  const says = what === 'group'
+  const letsOut = (of.rules || []).filter(r => r.direction === 'out').length
+  const title = what === 'limit' ? (of.limitOut ? `Let the machines of ${of.name} open anything?` : `Limit what the machines of ${of.name} open?`)
+    : what === 'group' ? `Remove the group ${of.name}?` : what === 'rule' ? `Remove this rule of ${of.name}?` : `Take ${machine.name} out of ${of.name}?`
+  const says = what === 'limit'
+    ? (of.limitOut
+      ? `The machines of ${of.name} open anything again. Its rules to let out stay, and count for nothing until it limits again.`
+      : `From then on the machines of ${of.name} open only what a rule lets out${letsOut === 0 ? ', and the group has none: they will open nothing' : ''}. They still answer what they are let in. Looking up names (UDP 53) needs a rule too. Connections open now go on.`)
+    : what === 'group'
     ? 'The group and its rules are removed. It has to be empty, and no rule of another group may name it.'
     : what === 'rule'
-      ? `${rule.says || 'What it lets in'} stops coming in to the machines of ${of.name}. Connections open under it go on until they close.`
+      ? (rule.direction === 'out'
+        ? `The machines of ${of.name} stop opening ${rule.says || 'what it lets out'}, if the group limits what goes out. Connections open under it go on until they close.`
+        : `${rule.says || 'What it lets in'} stops coming in to the machines of ${of.name}. Connections open under it go on until they close.`)
       : left.length === 0
         ? `${machine.name} will be in no group: nothing filters what reaches it from then on.`
         : `${machine.name} stays in ${left.join(', ')} and takes only what those rules let in.`
   const go = async () => {
     setBusy(true); setError('')
     try {
-      if (what === 'group') { await call('DELETE', group(of.name)); onDone(`Removed the group ${of.name}`) }
+      if (what === 'limit') { await call('PUT', group(of.name), { limitOut: !of.limitOut }); onDone(of.limitOut ? `The machines of ${of.name} open anything` : `The machines of ${of.name} open only what its rules let out`) }
+      else if (what === 'group') { await call('DELETE', group(of.name)); onDone(`Removed the group ${of.name}`) }
       else if (what === 'rule') { await call('DELETE', `${group(of.name)}/rules/${encodeURIComponent(rule.id)}`); onDone(`Removed a rule of ${of.name}`) }
       else { await setGroups(machine.id, left); onDone(`${machine.name} is out of ${of.name}`) }
     } catch (err) { setError(err.message); setBusy(false) }
@@ -193,11 +203,11 @@ function Sure({ data, asking, onDone, onClose }) {
     <Veil busy={busy} onClose={onClose}>
       <div className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="fw-sure">
         <h2 id="fw-sure">{title}</h2>
-        <p className={what === 'machine' && left.length === 0 ? 'st-amber' : ''}>{says}</p>
+        <p className={(what === 'machine' && left.length === 0) || (what === 'limit' && !of.limitOut) ? 'st-amber' : ''}>{says}</p>
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
           <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="button" className="st-btn danger solid" onClick={go} disabled={busy}>{busy ? 'Doing it' : what === 'machine' ? 'Take it out' : 'Remove'}</button>
+          <button type="button" className="st-btn danger solid" onClick={go} disabled={busy}>{busy ? 'Doing it' : what === 'limit' ? (of.limitOut ? 'Let anything out' : 'Limit it') : what === 'machine' ? 'Take it out' : 'Remove'}</button>
         </div>
       </div>
     </Veil>
@@ -264,7 +274,8 @@ export default function Firewall() {
               {g.description && <p>{g.description}</p>}
             </div>
             {admin && <>
-              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', of: g })}>Add a rule</button>
+              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', of: g })}>Let something in</button>
+              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', of: g, out: true })}>Let something out</button>
               <button className="st-btn" onClick={() => setAsking({ what: 'member', of: g })}>Put a machine in</button>
               <button className="st-btn danger" onClick={() => setAsking({ what: 'group', of: g })}>Remove</button>
             </>}
@@ -282,26 +293,33 @@ export default function Firewall() {
               ))}
           </div>
 
-          {countOf(g) === 0 ? (
-            <p className="fw-none">No rule: its machines take nothing but the answers to what they ask for.</p>
-          ) : (
-            <div className="st-panel">
-              <table>
-                <thead><tr><th>Lets in from</th><th>What</th><th>Ports</th><th><span className="st-sr">Actions</span></th></tr></thead>
-                <tbody>
-                  {g.rules.map(r => (
-                    <tr key={r.id}>
-                      <th scope="row">{r.fromText}</th>
-                      <td>{r.protocol ? PROTOCOL_WORD[r.protocol] || r.protocol : 'Everything'}</td>
-                      <td>{r.protocol === 'tcp' || r.protocol === 'udp' ? (r.portsText || 'All') : '—'}</td>
-                      <td className="st-acts">{admin && <button className="st-btn danger" aria-label={`Remove the rule from ${r.fromText}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r })}>Remove</button>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {countOf(g) > g.rules.length && <p className="fw-more">These are the first {g.rules.length} of its {countOf(g).toLocaleString()} rules. The rest are read with <code>caimanos firewall rules {g.name}</code>.</p>}
-            </div>
-          )}
+          {countOf(g) === 0 && <p className="fw-none">No rule: its machines take nothing but the answers to what they ask for.</p>}
+          {[false, true].map(out => {
+            const rules = g.rules.filter(r => (r.direction === 'out') === out)
+            if (rules.length === 0) return null
+            return (
+              <div className="st-panel" key={out ? 'out' : 'in'}>
+                <table>
+                  <thead><tr><th>{out ? 'Lets out to' : 'Lets in from'}</th><th>What</th><th>Ports</th><th><span className="st-sr">Actions</span></th></tr></thead>
+                  <tbody>
+                    {rules.map(r => (
+                      <tr key={r.id}>
+                        <th scope="row">{r.fromText}</th>
+                        <td>{r.protocol ? PROTOCOL_WORD[r.protocol] || r.protocol : 'Everything'}</td>
+                        <td>{r.protocol === 'tcp' || r.protocol === 'udp' ? (r.portsText || 'All') : '—'}</td>
+                        <td className="st-acts">{admin && <button className="st-btn danger" aria-label={`Remove the rule ${out ? 'to' : 'from'} ${r.fromText}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r })}>Remove</button>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          })}
+          {countOf(g) > g.rules.length && <p className="fw-more">These are the first {g.rules.length} of its {countOf(g).toLocaleString()} rules. The rest are read with <code>caimanos firewall rules {g.name}</code>.</p>}
+          <p className="fw-out">
+            <span>{g.limitOut ? 'Its machines open only what its rules let out.' : 'Its machines open anything.'}</span>
+            {admin && <button className="st-btn" onClick={() => setAsking({ what: 'limit', of: g })}>{g.limitOut ? 'Let anything out' : 'Limit what goes out'}</button>}
+          </p>
         </section>
       ))}
 
@@ -327,22 +345,24 @@ export default function Firewall() {
 
       {data?.clustered && (
         <p className="st-foot">
-          A machine in no group is not filtered. One in a group takes only what the rules of its groups let in, plus the answers to what it asked for; what it sends is not restricted.
+          A machine in no group is not filtered. One in a group takes only what the rules of its groups let in, plus the answers to what it asked for. What it opens is not restricted unless one of its groups limits what goes out: then it opens only what a rule lets out.
           A change reaches every node within five seconds. A rule from a group holds between machines on the same network; across two networks a rule needs a range of addresses.
           {!admin && ' Only an administrator changes groups, rules and the machines in them.'}
         </p>
       )}
 
       {asking?.what === 'add' && <AddGroup taken={groups.map(g => g.name)} onDone={done} onClose={() => setAsking(null)} />}
-      {asking?.what === 'rule-add' && <AddRule into={asking.of} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
+      {asking?.what === 'rule-add' && <AddRule into={asking.of} out={!!asking.out} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.what === 'member' && <Member data={data} into={asking.of} vms={vms} onDone={done} onClose={() => setAsking(null)} />}
-      {['group', 'rule', 'machine'].includes(asking?.what) && <Sure data={data} asking={asking} onDone={done} onClose={() => setAsking(null)} />}
+      {['group', 'rule', 'machine', 'limit'].includes(asking?.what) && <Sure data={data} asking={asking} onDone={done} onClose={() => setAsking(null)} />}
     </div>
   )
 }
 
 const CSS = `
 .fw-group { margin-bottom: 22px; }
+.fw-group .st-panel + .st-panel { margin-top: 10px; }
+.fw-out { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; font-size: 13px; color: var(--text-dim, inherit); }
 .fw-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .fw-top > div { margin-right: auto; min-width: 0; }
 .fw-top h2, .fw-nodes h2 { font-size: 15px; font-weight: 700; }

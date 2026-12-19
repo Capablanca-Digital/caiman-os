@@ -534,6 +534,9 @@ filtered; one in a group takes only what the rules of its groups allow.
     caimanos firewall rules [GROUP]
     caimanos firewall rule delete db r-2a8018b3
     caimanos firewall rule set db --file rules.txt   # all its rules at once
+    caimanos firewall rule add web --to db --proto tcp --ports 5432   # let web open it
+    caimanos firewall group limit-out web on   # web opens only what its rules let out
+    caimanos firewall dropped web-1         # what was dropped for a machine
     caimanos firewall group delete db
     caimanos firewall status                # whether each node has them loaded
 
