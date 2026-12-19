@@ -4,7 +4,7 @@ Micro-segmentation: what each virtual machine may be reached by, decided
 per machine and not per network. Two machines on the same network, on the
 same node or on two, see each other only if a rule says so.
 
-It is in the API and in `caimanos firewall`. It is not in Havana yet.
+It is in the API, in `caimanos firewall` and in Havana: the Firewall page has the groups, their rules and machines, and whether each node has them loaded; a machine's detail shows its groups. Only an administrator changes any of it.
 
 ## How it works
 

@@ -5,12 +5,6 @@ import { useApp } from '../store.jsx'
 // there is nothing to measure until it is built.
 
 export const PLANNED = {
-  network: {
-    name: 'Networking',
-    what: 'A policy for what each virtual machine may reach.',
-    today: 'The site\'s networks, with or without a VLAN, are in Networks, and the machines\' own network is one across the cluster. Rules between machines are in the API and in caimanos firewall, not in this console yet.',
-    when: 'Not scheduled yet. It depends on work that has only been outlined.',
-  },
   gpu: {
     name: 'GPU passthrough',
     what: 'Hand a physical GPU, or a share of one, to a virtual machine.',

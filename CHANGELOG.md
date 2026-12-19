@@ -26,7 +26,10 @@ What follows is on `main` and in no ISO yet.
 - A clone is born in the groups of the machine it was made from. A
   machine in a group is placed, moved and recovered only on nodes that
   can load the rules.
-- Not in Havana yet. See
+- In Havana: the Firewall page has the groups, their rules and their
+  machines, and says whether each node has the rules loaded. A machine's
+  detail shows its groups and what they let in. Everyone reads; only an
+  administrator changes. "Networking" leaves the planned list. See
   `docs/operations/firewall.md`.
 - The `microseg/` skeleton, which never built, is removed.
 
