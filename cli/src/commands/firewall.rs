@@ -10,6 +10,25 @@ use crate::Run;
 
 const GROUPS: &[Column] = &[("group", &["name"]), ("machines", &["machineNames"]), ("rules", &["ruleCount"]), ("limits what goes out", &["limitOut"]), ("description", &["description"])];
 const RULES: &[Column] = &[("group", &["group"]), ("rule", &["id"]), ("lets", &["direction"]), ("from or to", &["fromText"]), ("protocol", &["protocol"]), ("ports", &["portsText"])];
+/// Services with a name: what each speaks, as protocol and ports. The
+/// record keeps protocol and ports; the name is only a way to say them.
+const SERVICES: &[(&str, &[(&str, &str)])] = &[
+    ("ssh", &[("tcp", "22")]),
+    ("http", &[("tcp", "80")]),
+    ("https", &[("tcp", "443")]),
+    ("web", &[("tcp", "80,443")]),
+    ("dns", &[("udp", "53"), ("tcp", "53")]),
+    ("postgresql", &[("tcp", "5432")]),
+    ("mysql", &[("tcp", "3306")]),
+    ("rdp", &[("tcp", "3389")]),
+    ("ping", &[("icmp", "")]),
+];
+
+fn service_named(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    let name = name.to_ascii_lowercase();
+    SERVICES.iter().find(|s| s.0 == name).map(|s| s.1)
+}
+
 const DROPPED: &[Column] = &[("way", &["way"]), ("address", &["address"]), ("protocol", &["protocol"]), ("port", &["port"]), ("frames", &["packets"]), ("seconds ago", &["secondsAgo"])];
 const MACHINE: &[Column] = &[("machine", &["name"]), ("id", &["id"]), ("groups", &["groups"])];
 const NODES: &[Column] = &[("node", &["name"]), ("can filter", &["ready"]), ("has these rules", &["current"]), ("why not", &["why"])];
@@ -88,6 +107,9 @@ pub enum Rule {
         /// 5432, 8000-8100, 80,443. With tcp or udp.
         #[arg(long, value_name = "PORTS")]
         ports: Option<String>,
+        /// In place of --proto and --ports, a service by its name: ssh, http, https, web (80 and 443), dns, postgresql, mysql, rdp, ping.
+        #[arg(long, value_name = "SERVICE", conflicts_with_all = ["proto", "ports"])]
+        service: Option<String>,
     },
     /// Give a group all its rules at once, from a file, in place of the
     /// ones it has. One rule a line: FROM, then PROTOCOL, then PORTS, as
@@ -167,20 +189,31 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
             run.api.delete(&format!("/api/firewall/groups/{name}")).await?;
             run.out.say(format!("Group {name} is removed."));
         }
-        Firewall::Rule(Rule::Add { group, from, to, proto, ports }) => {
-            let mut body = Map::new();
-            match to {
-                Some(to) => body.insert("to".into(), json!(to)),
-                None => body.insert("from".into(), json!(from.unwrap_or_else(|| "any".into()))),
+        Firewall::Rule(Rule::Add { group, from, to, proto, ports, service }) => {
+            // A service by its name is one rule, or one for each protocol it speaks.
+            let whats: Vec<(Option<String>, Option<String>)> = match service {
+                Some(name) => service_named(&name)
+                    .ok_or_else(|| Fail::usage(format!("{name} is not a service this knows. It knows: {}. For anything else give --proto and --ports.", SERVICES.iter().map(|s| s.0).collect::<Vec<_>>().join(", "))))?
+                    .iter()
+                    .map(|(protocol, ports)| (Some(protocol.to_string()), (!ports.is_empty()).then(|| ports.to_string())))
+                    .collect(),
+                None => vec![(proto, ports)],
             };
-            for (key, value) in [("protocol", proto), ("ports", ports)] {
-                if let Some(value) = value {
-                    body.insert(key.into(), json!(value));
+            for (proto, ports) in whats {
+                let mut body = Map::new();
+                match &to {
+                    Some(to) => body.insert("to".into(), json!(to)),
+                    None => body.insert("from".into(), json!(from.clone().unwrap_or_else(|| "any".into()))),
+                };
+                for (key, value) in [("protocol", proto), ("ports", ports)] {
+                    if let Some(value) = value {
+                        body.insert(key.into(), json!(value));
+                    }
                 }
+                let made = run.api.post(&format!("/api/firewall/groups/{group}/rules"), Some(Value::Object(body))).await?;
+                run.out.say(format!("Rule {} is added to the group {group}: its machines {} {}.", made["id"].as_str().unwrap_or(""), if made["direction"].as_str() == Some("out") { "may open" } else { "take" }, made["says"].as_str().unwrap_or("it")));
+                run.out.one(&made, &RULES[1..]);
             }
-            let made = run.api.post(&format!("/api/firewall/groups/{group}/rules"), Some(Value::Object(body))).await?;
-            run.out.say(format!("Rule {} is added to the group {group}: its machines {} {}.", made["id"].as_str().unwrap_or(""), if made["direction"].as_str() == Some("out") { "may open" } else { "take" }, made["says"].as_str().unwrap_or("it")));
-            run.out.one(&made, &RULES[1..]);
         }
         Firewall::Rule(Rule::Set { group, file }) => {
             let text = if file == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&file) }.map_err(|e| Fail::usage(format!("{file} cannot be read: {e}")))?;

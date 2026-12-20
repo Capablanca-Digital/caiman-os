@@ -49,6 +49,21 @@ caimanos firewall vm db-1 --group db
 every node has them loaded. `caimanos firewall vm db-1 --none` takes a
 machine out of every group.
 
+A service that has a name can be said by it, in place of `--proto` and
+`--ports`: `ssh`, `http`, `https`, `web` (80 and 443), `dns`,
+`postgresql`, `mysql`, `rdp`, `ping`. The record keeps protocol and
+ports all the same; `dns` is two rules, one for UDP and one for TCP.
+
+```bash
+caimanos firewall rule add db --from web --service postgresql
+```
+
+In Havana, **Firewall** lists every rule of the cluster in one table, as
+where from, where to and which service, with a box to find one; **Add a
+rule** asks for those three and keeps the rule in the group it belongs
+to. The groups, their machines and whether a group limits what goes out
+are under **Groups**.
+
 To log in to a machine in a group from its own node, as before, there has
 to be a rule for it. On the internal network the node is the gateway, the
 first address of the network:

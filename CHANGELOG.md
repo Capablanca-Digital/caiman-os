@@ -11,6 +11,17 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- Havana's Firewall page opens on one table with every rule of the
+  cluster, as where from, where to and which service, with a box to find
+  one. One button adds a rule from those three and keeps it in the group
+  it belongs to; between a group that limits what it opens and another,
+  it offers to add the leave to open as well. Groups, their machines and
+  the limit on what goes out move to a second tab.
+- Services have names in Havana and in the CLI (`caimanos firewall rule
+  add db --from web --service postgresql`): SSH, HTTP, HTTPS, web, DNS,
+  PostgreSQL, MySQL, remote desktop, ping. The record still keeps
+  protocol and ports.
+
 - When a machine is deleted, every node has its kernel forget the
   conversations it followed for the machine's address. They used to stay
   for up to five days, and a machine given that address later was taken
