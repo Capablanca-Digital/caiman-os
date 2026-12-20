@@ -115,7 +115,10 @@ const sideSays = (side) => side.kind === 'any' ? 'any' : side.kind === 'group' ?
 
 function AddRule({ start, groups, onDone, onClose }) {
   const first = groups[0]?.name || ''
-  const [from, setFrom] = useState({ kind: 'group', group: first, range: '' })
+  // The two ends start as two different groups; with one group only, the
+  // other end is a range still to be typed, never "anywhere" by default.
+  const second = groups.find(g => g.name !== (start || first))?.name
+  const [from, setFrom] = useState(second ? { kind: 'group', group: second, range: '' } : { kind: 'range', group: first, range: '' })
   const [to, setTo] = useState({ kind: 'group', group: start || first, range: '' })
   const [service, setService] = useState('ssh')
   const [protocol, setProtocol] = useState('tcp')
