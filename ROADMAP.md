@@ -310,8 +310,7 @@ not on the critical path:
   machine's own interface. In the API, the CLI and the console, on the internal
   network and the site's networks, for what comes in and for what a
   machine opens, with a list of what was dropped. What a machine has open goes with it on a live
-  move. Still to do: removing a deleted machine's conversations from a
-  node's kernel. IPv6 is not tested. There is no kernel
+  move. IPv6 is not tested. There is no kernel
   module and no eBPF program: the skeletons of both (`caiman_net.ko`,
   `microseg/`) never worked and were removed.
 - **Network speed of a machine**. The virtio card handed over one

@@ -181,7 +181,7 @@ chroot "$ROOTFS" /sbin/apk add --no-cache --quiet \
     linux-lts mkinitfs kmod \
     bash tar xz util-linux parted e2fsprogs dosfstools \
     grub grub-efi grub-bios \
-    iproute2 iptables nftables openssh chrony curl ca-certificates nginx
+    iproute2 iptables nftables conntrack-tools openssh chrony curl ca-certificates nginx
 ok "packages installed"
 
 KVER=$(ls "$ROOTFS/lib/modules" | head -n1)

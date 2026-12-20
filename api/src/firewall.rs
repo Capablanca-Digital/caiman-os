@@ -1442,6 +1442,60 @@ pub async fn carried_for_peers(Path(id): Path<String>, Json(open): Json<Vec<Open
     }
 }
 
+// ---- what a node's kernel still follows of a machine that is gone --------------------------
+
+fn conntrack() -> String {
+    std::env::var("CAIMAN_CONNTRACK").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "conntrack".into())
+}
+
+/// This node's kernel forgets the conversations of the machine that had
+/// `ip`: those it began and those begun towards it. It kept them for
+/// days, and a machine given that address later would have been taken to
+/// have them open.
+async fn forget_with(tool: &str, ip: Ipv4Addr) -> Result<(), String> {
+    for side in ["--orig-src", "--orig-dst"] {
+        // It ends badly when it finds none to delete: that is no failure.
+        tokio::process::Command::new(tool)
+            .args(["-D", "-f", "ipv4", side, &ip.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "this node has no conntrack; install the conntrack package".to_string() } else { format!("running conntrack: {e}") })?;
+    }
+    Ok(())
+}
+
+async fn forget_here(ip: Ipv4Addr) {
+    if let Err(e) = forget_with(&conntrack(), ip).await {
+        tracing::warn!("rules between machines: what the machine that had {ip} had open is not forgotten here: {e}");
+    }
+}
+
+/// A machine that had `ip` is gone from the record: every node forgets
+/// what it had open. Not while another machine has that address, on
+/// another network: the kernel tells the two apart by nothing else.
+pub async fn forget_everywhere(cluster: &Cluster, ip: &str) {
+    let Ok(ip) = ip.parse::<Ipv4Addr>() else { return };
+    if crate::registry::records(cluster).await.iter().any(|r| r.ip.as_deref().and_then(|other| other.parse::<Ipv4Addr>().ok()) == Some(ip)) {
+        return;
+    }
+    tokio::spawn(forget_here(ip));
+    let me = cluster.id();
+    for member in cluster.status().members.into_iter().filter(|m| m.id != me) {
+        tokio::spawn(async move {
+            let (http, addr) = crate::cluster::to(&member.addr).await;
+            let _ = http.post(format!("{addr}/cluster/firewall/forget/{ip}")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(5)).send().await;
+        });
+    }
+}
+
+/// `POST /cluster/firewall/forget/:ip`, between nodes.
+pub async fn forget_for_peers(Path(ip): Path<Ipv4Addr>) -> StatusCode {
+    tokio::spawn(forget_here(ip));
+    StatusCode::NO_CONTENT
+}
+
 /// The frames a chain dropped at its end, all of them.
 async fn dropped_count(chain: &str) -> Option<u64> {
     let out = tokio::process::Command::new(nft()).args(["-j", "list", "chain", "bridge", TABLE, chain]).output().await.ok()?;
@@ -1681,6 +1735,23 @@ mod tests {
         // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP.
         assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 5, "{web}");
         assert!(web.contains("iifname != \"caim*\" udp sport 67 udp dport 68 accept"), "{web}");
+    }
+
+    #[tokio::test]
+    async fn a_node_forgets_what_a_machine_that_is_gone_had_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("caiman-forget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tool, said) = (dir.join("conntrack"), dir.join("said"));
+        // One that finds nothing to delete, as the real one says it.
+        std::fs::write(&tool, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", said.display())).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        forget_with(tool.to_str().unwrap(), "10.101.0.10".parse().unwrap()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), "-D -f ipv4 --orig-src 10.101.0.10\n-D -f ipv4 --orig-dst 10.101.0.10\n");
+        // A node without the tool says what it lacks.
+        let e = forget_with(dir.join("none").to_str().unwrap(), "10.101.0.10".parse().unwrap()).await.unwrap_err();
+        assert!(e.contains("install the conntrack package"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

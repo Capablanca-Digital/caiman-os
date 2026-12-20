@@ -361,6 +361,8 @@ pub async fn forget(cluster: &Cluster, id: &str) -> Result<()> {
     let reply = cluster.write(Command::Delete { key: format!("{VM}{id}") }).await?;
     if let Some(ip) = reply.previous.and_then(parse).and_then(|r| r.ip) {
         release_ip(cluster, id, &ip).await?;
+        // And no node goes on following what it had open.
+        crate::firewall::forget_everywhere(cluster, &ip).await;
     }
     Ok(())
 }
