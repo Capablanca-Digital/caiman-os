@@ -595,14 +595,17 @@ caimanos network delete manual-red       # refused while machines are on it
 
 ## 7. Firewall: rules between machines
 
-![Firewall with two groups](../img/07-firewall.jpg)
+![Firewall: every rule in one table](../img/07-firewall.jpg)
 
-This is where you decide what may reach each machine and, if you want, what it may open. It is done with **groups**:
+This is where you decide what may reach each machine and, if you want, what it may open. It is done with **groups** and **rules**:
 
-- A group is a name for some machines, plus the **rules** that say what is let in to those machines and what they are let open.
+- A group is a name for some machines.
+- A rule says **where** something comes from, **where** it goes and **which service** it is. It only lets something through: there are no rules that refuse, so their order does not matter.
 - A machine in no group **is not filtered**: everything reaches it, as before.
-- A machine in a group takes only what the rules of its groups let in, and the answers to what it asked for itself.
+- A machine in a group takes only what the rules to its groups let in, and the answers to what it asked for itself.
 - What a machine opens is not restricted, unless one of its groups **limits what goes out** (below).
+
+The page has two tabs. **Rules** is the table of every rule, one line each: From, To and Service. **Groups** is the list of groups with their machines.
 
 Only an administrator changes groups, rules and machines. An operator and a read-only user see the page with no buttons.
 
@@ -612,51 +615,74 @@ With no group the page says so, and shows below what each node reports:
 
 ### Adding a group
 
-**Add a group** asks for a name (lower-case letters, digits and hyphens) and, if you like, a description.
+**Add a group** (top right while there is none, and afterwards on the Groups tab) asks for a name (lowercase letters, digits and hyphens) and, if you want, a description.
 
 ![Adding a group](../img/07-firewall-grupo-nuevo.jpg)
 
-A new group has no rules and no machines, and changes nothing until you give it some.
+A group just made has no rules and no machines, and changes nothing until you give it some.
 
 ### Adding a rule
 
-**Let something in**, in the group's heading, lets something in to its machines. (In the capture, taken earlier, the button behind was called Add a rule.)
+**Add a rule**, top right on the Rules tab, is the one place where a rule is added, whether it lets something in or out. The same button is on each group of the Groups tab, and opens the dialog with that group already chosen.
 
 ![Adding a rule](../img/07-firewall-regla.jpg)
 
 | Field | What it is |
 |---|---|
-| **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`) or **Anywhere** (anyone, including what is outside the cluster). |
-| **What** | **Everything**, **TCP**, **UDP** or **Ping (ICMP)**. |
-| **Ports** | Only with TCP and UDP: `5432`, `80,443` or `8000-8100`. Empty means all of them. |
+| **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`) or **Anywhere** (anyone, also what is outside the cluster). |
+| **To** | Where it goes: the same, a group, a range or anywhere. |
+| **Service** | A service by its name: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 and 443), DNS (UDP 53 and TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping or Everything. **Other: a protocol and ports** asks for TCP or UDP and the ports: `5432`, `80,443` or `8000-8100`. |
 
-Rules only let things through: there are no rules that forbid. What no rule lets in does not come in.
+One of the two ends has to be a group, and the dialog says underneath, in words, what the rule will do:
 
-A group takes up to 10,000 rules. The page shows the first 200 of each group; a long list is given at once with `caimanos firewall rule set`.
+- If **To is a group**, the rule lets that **in** to the machines of that group.
+- If **To is a range or Anywhere**, From has to be a group, and the rule says what the machines of that group **may open** (a rule for what goes out, below).
 
-A rule **from a group** knows its machines by their network card, so it holds between machines on the same network. Across two networks, use a range of addresses.
+A service with two protocols, such as DNS, adds two rules, one for each protocol.
 
-**Remove**, to the right of each rule, removes it. Connections already open go on until they close.
+A group takes up to 10,000 rules. The table shows the first 200 of each group and says so when there are more; a long list is put in one go with `caimanos firewall rule set`.
+
+A rule **between two groups** knows the machines by their network card, so it holds between machines on the same network. Across two networks, use a range of addresses.
+
+### Finding and removing rules
+
+The **Find a rule** box filters the table by group, address or service, and says how many rules are left in view:
+
+![Finding rules in the table](../img/07-firewall-buscar.jpg)
+
+**Remove**, to the right of each rule, removes it after saying what stops getting through. Connections already open go on until they close.
+
+![Removing a rule](../img/07-firewall-quitar-regla.jpg)
 
 ### Limiting what machines open
 
-**Let something out** adds a rule for what goes out: where the group's machines may open connections to. The fields are the same, with **To** (a group, a range of addresses or anywhere) in place of From:
+A rule whose To is a range or Anywhere is a **rule for what goes out**: where the machines of the From group may open connections to. In the table it carries **what G may open** underneath.
 
 ![Adding a rule for what goes out](../img/07-firewall-salida.jpg)
 
-A rule for what goes out does nothing by itself: it counts once the group limits what goes out, and the dialog says so. That way you can add every rule first and close afterwards.
+A rule for what goes out does nothing by itself: it counts once the group limits what goes out. The dialog reminds you, and the table says it on each one (**not counted, it opens anything**). That way you can put all the rules first and close afterwards.
 
-Under its rules, each group says **Its machines open anything** with the button **Limit what goes out**. When you press it the console says what changes:
+On the Groups tab, each group says **Its machines open anything** with the button **Limit what goes out**. When you press it the console warns of what changes:
 
 ![Limiting what a group's machines open](../img/07-firewall-limitar.jpg)
 
-From then on the group's machines open only what a rule lets out. They still answer what they are let in, and what the network needs to work still passes (ARP, IPv6 neighbour discovery and asking for an address by DHCP). **Looking up names does not pass by itself**: it needs a rule out to UDP 53. Connections already open go on.
+From then on the group's machines open only what a rule lets out. They still answer what they are let in, and what the network needs to work still passes (ARP, IPv6 neighbour discovery and asking for an address by DHCP). **Looking up names does not pass by itself**: it needs a rule for what goes out with the DNS service. Connections already open go on.
 
-**Let anything out** lets everything out again; the rules for what goes out are kept.
+**Let anything out** lets everything out again; the rules for what goes out stay kept.
 
 A machine in several groups has what it opens limited if any of them limits it, and opens what the rules of all of them let out.
 
-### Putting machines in and taking them out
+**Between two groups, when the From group limits what goes out**, two rules are needed: the one that lets in to the To group and the one that lets out of the From group. The dialog sees it and comes with a box ticked to add both in one go:
+
+![A rule between two groups when the first limits what goes out](../img/07-firewall-regla-dos-grupos.jpg)
+
+In the table they are two lines with the same ends; the one for what goes out carries **what G may open** underneath.
+
+### The groups, and putting machines in and taking them out
+
+The **Groups** tab shows for each group its machines, how many rules name it (**See them** takes you to the table already filtered by that group) and whether it limits what goes out:
+
+![The Groups tab](../img/07-firewall-grupos.jpg)
 
 **Put a machine in** puts a machine in the group. If the machine was in no group, the console warns that from then on it is closed to everything the rules do not let in:
 
@@ -670,7 +696,7 @@ The **×** next to a machine's name takes it out of the group. If that was its l
 
 A machine can be in several groups: it takes what the rules of all of them let in.
 
-**Remove**, in the group's heading, deletes the group and its rules. It has to be empty and no rule of another group may name it; otherwise it is refused, saying why:
+**Remove**, to the right of the group, deletes the group and its rules. It has to be empty and no rule of another group may name it; otherwise it is refused, saying why:
 
 ![Removing a group that has machines is refused](../img/07-firewall-borrar-rechazado.jpg)
 
@@ -705,10 +731,11 @@ caimanos firewall list                                  # groups, machines and n
 caimanos firewall rules                                 # every rule
 caimanos firewall status                                # what each node says
 caimanos firewall group create databases
-caimanos firewall rule add databases --from web --proto tcp --ports 5432
-caimanos firewall rule add web --from any --proto tcp --ports 80,443
-caimanos firewall rule add web --to databases --proto tcp --ports 5432   # a rule for what goes out
-caimanos firewall rule add web --to any --proto udp --ports 53
+caimanos firewall rule add databases --from web --service postgresql   # a service by its name
+caimanos firewall rule add web --from any --service web                # TCP 80 and 443
+caimanos firewall rule add web --to databases --service postgresql     # a rule for what goes out
+caimanos firewall rule add web --to any --service dns                  # UDP 53 and TCP 53: two rules
+caimanos firewall rule add web --from 10.20.0.0/24 --proto tcp --ports 8000-8100   # a protocol and ports by hand
 caimanos firewall group limit-out web on                # limit what they open; off to stop
 caimanos firewall dropped manual-web                    # what was dropped for it
 caimanos firewall rule set databases --file rules.txt   # all the rules of a group at once

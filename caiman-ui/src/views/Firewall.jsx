@@ -12,8 +12,34 @@ import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
 const RANGE = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/
 const PORTS = /^\s*\d{1,5}(\s*-\s*\d{1,5})?(\s*,\s*\d{1,5}(\s*-\s*\d{1,5})?)*\s*$/
-const PROTOCOLS = [['', 'Everything'], ['tcp', 'TCP'], ['udp', 'UDP'], ['icmp', 'Ping (ICMP)']]
 const PROTOCOL_WORD = { tcp: 'TCP', udp: 'UDP', icmp: 'ICMP' }
+// Services with a name. The record keeps protocol and ports; the name is
+// only a way to say them and to read them. One that speaks two
+// protocols is two rules.
+export const SERVICES = [
+  { id: 'ssh', word: 'SSH', what: [['tcp', '22']] },
+  { id: 'http', word: 'HTTP', what: [['tcp', '80']] },
+  { id: 'https', word: 'HTTPS', what: [['tcp', '443']] },
+  { id: 'web', word: 'Web (HTTP and HTTPS)', what: [['tcp', '80,443']] },
+  { id: 'dns', word: 'DNS', what: [['udp', '53'], ['tcp', '53']] },
+  { id: 'postgresql', word: 'PostgreSQL', what: [['tcp', '5432']] },
+  { id: 'mysql', word: 'MySQL', what: [['tcp', '3306']] },
+  { id: 'rdp', word: 'Remote Desktop', what: [['tcp', '3389']] },
+  { id: 'ping', word: 'Ping', what: [['icmp', '']] },
+  { id: 'all', word: 'Everything', what: [['', '']] },
+]
+const NAMED = Object.fromEntries(SERVICES.flatMap(s => s.what.map(([protocol, ports], i) =>
+  [`${protocol} ${ports}`, s.what.length > 1 ? `${s.word} (${PROTOCOL_WORD[protocol]})` : s.word])))
+// What a rule lets through, as a name where it has one.
+export function serviceOf(r) {
+  const ports = r.protocol === 'tcp' || r.protocol === 'udp' ? (r.portsText || '') : ''
+  const named = NAMED[`${r.protocol || ''} ${ports}`]
+  if (named) return named
+  return `${PROTOCOL_WORD[r.protocol] || r.protocol} ${ports ? ports.replace(/,/g, ', ') : 'all ports'}`
+}
+// One end of a rule, as the node says it: "group web", a range, "anywhere".
+const End = ({ text }) => text.startsWith('group ') ? <b className="fw-end">{text.slice(6)}</b> : text === 'anywhere' ? <span className="fw-end any">Anywhere</span> : <code className="fw-end">{text}</code>
+
 // A group's rules can be thousands, made by a program: the page shows the first of them.
 export const SHOWN = 200
 export const countOf = (g) => g.ruleCount ?? (g.rules || []).length
@@ -61,63 +87,94 @@ function AddGroup({ taken, onDone, onClose }) {
   )
 }
 
-function AddRule({ into, out, groups, onDone, onClose }) {
-  const [kind, setKind] = useState('group')
-  const [from, setFrom] = useState(groups[0]?.name || '')
-  const [range, setRange] = useState('')
+// One rule, said as a sentence: from where, to where, what. Which group
+// keeps it is worked out here: the one it lets in to, or, when it goes
+// to a range or anywhere, the one whose machines open it.
+function Side({ label, side, set, groups, busy, focus }) {
+  const wrong = side.kind === 'range' && side.range.trim() && !RANGE.test(side.range.trim()) ? 'An address or a range, as 10.20.0.0/24.' : ''
+  return (
+    <div className="st-field"><span>{label}</span>
+      <div className="st-seg" role="radiogroup" aria-label={label}>
+        {[['group', 'A group'], ['range', 'A range of addresses'], ['any', 'Anywhere']].map(([value, word]) =>
+          <button type="button" key={value} role="radio" aria-checked={side.kind === value} className={side.kind === value ? 'on' : ''} disabled={busy} onClick={() => set({ ...side, kind: value })}>{word}</button>)}
+      </div>
+      {side.kind === 'group' && (
+        <select autoFocus={focus} value={side.group} onChange={e => set({ ...side, group: e.target.value })} aria-label={`${label}: group`}>
+          {groups.map(g => <option key={g.name} value={g.name}>{g.name}</option>)}
+        </select>
+      )}
+      {side.kind === 'range' && <>
+        <input value={side.range} onChange={e => set({ ...side, range: e.target.value })} placeholder="10.20.0.0/24" required autoComplete="off" spellCheck={false} aria-label={`${label}: range`} />
+        {wrong && <small role="status">{wrong}</small>}
+      </>}
+    </div>
+  )
+}
+const sideOk = (side) => side.kind === 'any' || (side.kind === 'group' ? !!side.group : RANGE.test(side.range.trim()))
+const sideSays = (side) => side.kind === 'any' ? 'any' : side.kind === 'group' ? side.group : side.range.trim()
+
+function AddRule({ start, groups, onDone, onClose }) {
+  const first = groups[0]?.name || ''
+  // The two ends start as two different groups; with one group only, the
+  // other end is a range still to be typed, never "anywhere" by default.
+  const second = groups.find(g => g.name !== (start || first))?.name
+  const [from, setFrom] = useState(second ? { kind: 'group', group: second, range: '' } : { kind: 'range', group: first, range: '' })
+  const [to, setTo] = useState({ kind: 'group', group: start || first, range: '' })
+  const [service, setService] = useState('ssh')
   const [protocol, setProtocol] = useState('tcp')
   const [ports, setPorts] = useState('')
+  const [both, setBoth] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const withPorts = protocol === 'tcp' || protocol === 'udp'
-  const wrongRange = kind === 'range' && range.trim() && !RANGE.test(range.trim()) ? 'An address or a range, as 10.20.0.0/24.' : ''
-  const wrongPorts = withPorts && ports.trim() && !PORTS.test(ports) ? 'Numbers from 1 to 65535, ranges as 8000-8100, lists as 80,443.' : ''
-  const ready = (kind === 'any' || (kind === 'group' ? from : range.trim() && !wrongRange)) && !wrongPorts
+  const out = to.kind !== 'group'
+  const keeper = groups.find(g => g.name === (out ? from.group : to.group))
+  const opener = !out && from.kind === 'group' ? groups.find(g => g.name === from.group) : null
+  const other = service === 'other'
+  const wrongPorts = other && ports.trim() && !PORTS.test(ports) ? 'Numbers from 1 to 65535, ranges as 8000-8100, lists as 80,443.' : ''
+  const noGroup = out && from.kind !== 'group'
+  const ready = sideOk(from) && sideOk(to) && !noGroup && !wrongPorts
+  const whats = other ? [[protocol, ports.replace(/\s+/g, '')]] : SERVICES.find(s => s.id === service).what
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
-    const body = { [out ? 'to' : 'from']: kind === 'any' ? 'any' : kind === 'group' ? from : range.trim() }
-    if (protocol) body.protocol = protocol
-    if (withPorts && ports.trim()) body.ports = ports.replace(/\s+/g, '')
-    try { await call('POST', `${group(into.name)}/rules`, body); onDone(`A rule is added to ${into.name}`) }
-    catch (err) { setError(err.message); setBusy(false) }
+    try {
+      for (const [p, ports] of whats) {
+        const what = { ...(p ? { protocol: p } : {}), ...(ports ? { ports } : {}) }
+        await call('POST', `${group(keeper.name)}/rules`, { [out ? 'to' : 'from']: sideSays(out ? to : from), ...what })
+        // A group that limits what its machines open needs its own leave too.
+        if (opener?.limitOut && both) await call('POST', `${group(opener.name)}/rules`, { to: to.group, ...what })
+      }
+      onDone(`The rule is added to ${keeper.name}`)
+    } catch (err) { setError(err.message); setBusy(false) }
   }
   return (
     <Veil busy={busy} onClose={onClose}>
-      <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="fw-rule">
-        <h2 id="fw-rule">{out ? `Let the machines of ${into.name} open something` : `Let something in to ${into.name}`}</h2>
-        {out && !into.limitOut && <p className="st-note">The machines of {into.name} open anything today. This rule counts once the group limits what goes out.</p>}
-        <div className="st-field"><span>{out ? 'To' : 'From'}</span>
-          <div className="st-seg" role="radiogroup" aria-label={out ? 'To' : 'From'}>
-            {[['group', 'A group'], ['range', 'A range of addresses'], ['any', 'Anywhere']].map(([value, word]) =>
-              <button type="button" key={value} role="radio" aria-checked={kind === value} className={kind === value ? 'on' : ''} disabled={busy} onClick={() => setKind(value)}>{word}</button>)}
+      <form className="st-dialog fw-rule" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="fw-rule">
+        <h2 id="fw-rule">Add a rule</h2>
+        <Side label="From" side={from} set={setFrom} groups={groups} busy={busy} focus />
+        <Side label="To" side={to} set={setTo} groups={groups} busy={busy} />
+        <label>Service
+          <select value={service} onChange={e => setService(e.target.value)} aria-label="Service">
+            {SERVICES.map(s => <option key={s.id} value={s.id}>{s.word}{s.what[0][1] ? ` (${s.what.map(([p, ports]) => `${PROTOCOL_WORD[p]} ${ports}`).filter((x, i, all) => all.indexOf(x) === i).join(', ')})` : ''}</option>)}
+            <option value="other">Other: a protocol and ports</option>
+          </select>
+        </label>
+        {other && <>
+          <div className="st-field"><span>Protocol</span>
+            <div className="st-seg" role="radiogroup" aria-label="Protocol">
+              {[['tcp', 'TCP'], ['udp', 'UDP']].map(([value, word]) => <button type="button" key={value} role="radio" aria-checked={protocol === value} className={protocol === value ? 'on' : ''} disabled={busy} onClick={() => setProtocol(value)}>{word}</button>)}
+            </div>
           </div>
-          {kind === 'any' && <small className="st-amber">{out ? 'Any machine, and anything outside the cluster.' : 'Any machine, and anything outside the cluster that reaches the network.'}</small>}
-        </div>
-        {kind === 'group' && (
-          <label>Group
-            <select value={from} onChange={e => setFrom(e.target.value)} aria-label="Group">
-              {groups.map(g => <option key={g.name} value={g.name}>{g.name}{g.name === into.name ? ' (its own machines)' : ''}</option>)}
-            </select>
-            <small>Its machines are known by their network card, so this holds only between machines on the same network. Across two networks, give a range.</small>
-          </label>
-        )}
-        {kind === 'range' && (
-          <label>Range
-            <input autoFocus value={range} onChange={e => setRange(e.target.value)} placeholder="10.20.0.0/24" required autoComplete="off" spellCheck={false} aria-label="Range" />
-            {wrongRange && <small role="status">{wrongRange}</small>}
-          </label>
-        )}
-        <div className="st-field"><span>What</span>
-          <div className="st-seg" role="radiogroup" aria-label="What">
-            {PROTOCOLS.map(([value, word]) => <button type="button" key={value} role="radio" aria-checked={protocol === value} className={protocol === value ? 'on' : ''} disabled={busy} onClick={() => setProtocol(value)}>{word}</button>)}
-          </div>
-        </div>
-        {withPorts && (
           <label>Ports<em>empty for all of them</em>
             <input value={ports} onChange={e => setPorts(e.target.value)} placeholder="5432 or 80,443 or 8000-8100" autoComplete="off" spellCheck={false} aria-label="Ports" />
             {wrongPorts && <small role="status">{wrongPorts}</small>}
           </label>
+        </>}
+        {noGroup && <p className="st-amber" role="status">One end has to be a group: a rule is about the machines of a group.</p>}
+        {!noGroup && !out && <p className="fw-says">The machines of <b>{to.group}</b> will take this from {from.kind === 'group' ? <>the machines of <b>{from.group}</b></> : from.kind === 'any' ? 'anywhere' : (from.range.trim() || 'that range')}.{from.kind === 'any' ? ' That is any machine, and anything outside the cluster that reaches the network.' : ''}{from.kind === 'group' ? ' Between two groups a rule holds on the same network; across two networks give a range.' : ''}</p>}
+        {!noGroup && out && <p className="fw-says">The machines of <b>{from.group}</b> may open this towards {to.kind === 'any' ? 'anywhere' : (to.range.trim() || 'that range')}.{keeper && !keeper.limitOut ? ` They open anything today: this rule counts once ${keeper.name} limits what goes out.` : ''}</p>}
+        {opener?.limitOut && (
+          <label className="fw-check"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} /> {opener.name} limits what its machines open: also let them open this towards {to.group}.</label>
         )}
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
@@ -220,6 +277,8 @@ export default function Firewall() {
   const [data, setData] = useState(null)
   const [failed, setFailed] = useState(null)
   const [asking, setAsking] = useState(null)
+  const [tab, setTab] = useState('rules')
+  const [find, setFind] = useState('')
 
   const load = () => call('GET', `/api/firewall?most=${SHOWN}`)
     .then(d => { setData(d); setFailed(null) })
@@ -237,15 +296,28 @@ export default function Firewall() {
   const cannot = nodes.filter(n => !n.ready)
   const behind = nodes.filter(n => n.ready && !n.current)
 
+  // Every rule of every group, each as from, to and what.
+  const rules = groups.flatMap(g => (g.rules || []).map(r => {
+    const out = r.direction === 'out'
+    const [from, to] = out ? [`group ${g.name}`, r.fromText] : [r.fromText, `group ${g.name}`]
+    return { g, r, out, from, to, service: serviceOf(r), key: `${g.name}/${r.id}` }
+  })).sort((a, b) => a.to.localeCompare(b.to) || a.from.localeCompare(b.from) || a.service.localeCompare(b.service))
+  const total = groups.reduce((n, g) => n + countOf(g), 0)
+  const cut = groups.filter(g => countOf(g) > (g.rules || []).length)
+  const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = rules.filter(x => words.every(w => `${x.from} ${x.to} ${x.service} ${x.out ? 'out' : 'in'}`.toLowerCase().includes(w)))
+
   return (
     <div className="st fw">
       <style>{STORAGE_CSS}{CSS}</style>
       <header className="st-head">
         <div>
           <h1>Firewall</h1>
-          {data && <p>{groups.length === 0 ? 'No group' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}, {filtered === 0 ? 'no machine filtered' : `${filtered} machine${filtered === 1 ? '' : 's'} filtered`}</p>}
+          {data && <p>{total === 0 ? 'No rule' : `${total.toLocaleString()} rule${total === 1 ? '' : 's'}`}, {groups.length === 0 ? 'no group' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}, {filtered === 0 ? 'no machine filtered' : `${filtered} machine${filtered === 1 ? '' : 's'} filtered`}</p>}
         </div>
-        {admin && data?.clustered && <button className="st-btn primary" onClick={() => setAsking({ what: 'add' })}>Add a group</button>}
+        {admin && data?.clustered && (tab === 'rules' && groups.length > 0
+          ? <button className="st-btn primary" onClick={() => setAsking({ what: 'rule-add' })}>Add a rule</button>
+          : <button className="st-btn primary" onClick={() => setAsking({ what: 'add' })}>Add a group</button>)}
       </header>
 
       {failed && (failed.status === 404
@@ -262,11 +334,51 @@ export default function Firewall() {
         <p className="st-note" role="status">{behind.map(n => n.name).join(', ')} {behind.length === 1 ? 'is' : 'are'} loading the last change. It takes up to five seconds.</p>
       )}
 
-      {data?.clustered && groups.length === 0 && !failed && (
-        <p className="st-empty">There is no group, so nothing filters what reaches a machine. {admin ? 'Make a group, give it rules, and put machines in it.' : 'An administrator makes groups, gives them rules and puts machines in them.'}</p>
+      {data?.clustered && (
+        <div className="st-tabs" role="tablist" aria-label="Firewall">
+          {[['rules', 'Rules'], ['groups', 'Groups']].map(([id, label]) =>
+            <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>)}
+        </div>
       )}
 
-      {groups.map(g => (
+      {data?.clustered && groups.length === 0 && !failed && (
+        <p className="st-empty">There is no group, so nothing filters what reaches a machine. {admin ? 'Make a group, put machines in it, and add the rules that say what may reach them.' : 'An administrator makes groups, puts machines in them and adds the rules.'}</p>
+      )}
+
+      {data?.clustered && tab === 'rules' && groups.length > 0 && <>
+        {total > 0 && (
+          <label className="fw-find">
+            <span className="st-sr">Find a rule</span>
+            <input type="search" value={find} onChange={e => setFind(e.target.value)} placeholder="Find a rule: a group, an address, a service" autoComplete="off" spellCheck={false} />
+            {words.length > 0 && <span role="status">{shown.length} of {rules.length}</span>}
+          </label>
+        )}
+        {total === 0
+          ? <p className="st-empty">No rule yet: the machines in a group take nothing but the answers to what they ask for.{admin ? ' Add a rule to let something reach them.' : ''}</p>
+          : shown.length === 0
+            ? <p className="st-empty">No rule matches “{find.trim()}”.</p>
+            : (
+              <div className="st-panel">
+                <table className="fw-rules">
+                  <thead><tr><th>From</th><th aria-hidden="true" /><th>To</th><th>Service</th><th><span className="st-sr">Actions</span></th></tr></thead>
+                  <tbody>
+                    {shown.map(({ g, r, out, from, to, service, key }) => (
+                      <tr key={key}>
+                        <th scope="row"><End text={from} /></th>
+                        <td className="fw-arrow" aria-hidden="true">→</td>
+                        <td><End text={to} />{out && <small>{g.limitOut ? `what ${g.name} may open` : `what ${g.name} may open; not counted, it opens anything`}</small>}</td>
+                        <td>{service}</td>
+                        <td className="st-acts">{admin && <button className="st-btn danger" aria-label={`Remove the rule from ${from} to ${to}, ${service}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r })}>Remove</button>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+        {cut.map(g => <p className="fw-more" key={g.name}>Of the {countOf(g).toLocaleString()} rules of {g.name}, the first {g.rules.length} are here. The rest are read with <code>caimanos firewall rules {g.name}</code>.</p>)}
+      </>}
+
+      {data?.clustered && tab === 'groups' && groups.map(g => (
         <section className="fw-group" key={g.name} aria-label={`Group ${g.name}`}>
           <div className="fw-top">
             <div>
@@ -274,8 +386,7 @@ export default function Firewall() {
               {g.description && <p>{g.description}</p>}
             </div>
             {admin && <>
-              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', of: g })}>Let something in</button>
-              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', of: g, out: true })}>Let something out</button>
+              <button className="st-btn" onClick={() => setAsking({ what: 'rule-add', start: g.name })}>Add a rule</button>
               <button className="st-btn" onClick={() => setAsking({ what: 'member', of: g })}>Put a machine in</button>
               <button className="st-btn danger" onClick={() => setAsking({ what: 'group', of: g })}>Remove</button>
             </>}
@@ -293,29 +404,10 @@ export default function Firewall() {
               ))}
           </div>
 
-          {countOf(g) === 0 && <p className="fw-none">No rule: its machines take nothing but the answers to what they ask for.</p>}
-          {[false, true].map(out => {
-            const rules = g.rules.filter(r => (r.direction === 'out') === out)
-            if (rules.length === 0) return null
-            return (
-              <div className="st-panel" key={out ? 'out' : 'in'}>
-                <table>
-                  <thead><tr><th>{out ? 'Lets out to' : 'Lets in from'}</th><th>What</th><th>Ports</th><th><span className="st-sr">Actions</span></th></tr></thead>
-                  <tbody>
-                    {rules.map(r => (
-                      <tr key={r.id}>
-                        <th scope="row">{r.fromText}</th>
-                        <td>{r.protocol ? PROTOCOL_WORD[r.protocol] || r.protocol : 'Everything'}</td>
-                        <td>{r.protocol === 'tcp' || r.protocol === 'udp' ? (r.portsText || 'All') : '—'}</td>
-                        <td className="st-acts">{admin && <button className="st-btn danger" aria-label={`Remove the rule ${out ? 'to' : 'from'} ${r.fromText}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r })}>Remove</button>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )
-          })}
-          {countOf(g) > g.rules.length && <p className="fw-more">These are the first {g.rules.length} of its {countOf(g).toLocaleString()} rules. The rest are read with <code>caimanos firewall rules {g.name}</code>.</p>}
+          <p className="fw-out">
+            <span>{countOf(g) === 0 ? 'No rule: its machines take nothing but the answers to what they ask for.' : `${countOf(g).toLocaleString()} rule${countOf(g) === 1 ? '' : 's'}.`}</span>
+            {countOf(g) > 0 && <button className="st-btn" onClick={() => { setFind(g.name); setTab('rules') }}>See them</button>}
+          </p>
           <p className="fw-out">
             <span>{g.limitOut ? 'Its machines open only what its rules let out.' : 'Its machines open anything.'}</span>
             {admin && <button className="st-btn" onClick={() => setAsking({ what: 'limit', of: g })}>{g.limitOut ? 'Let anything out' : 'Limit what goes out'}</button>}
@@ -345,14 +437,14 @@ export default function Firewall() {
 
       {data?.clustered && (
         <p className="st-foot">
-          A machine in no group is not filtered. One in a group takes only what the rules of its groups let in, plus the answers to what it asked for. What it opens is not restricted unless one of its groups limits what goes out: then it opens only what a rule lets out.
-          A change reaches every node within five seconds. A rule from a group holds between machines on the same network; across two networks a rule needs a range of addresses.
+          A machine in no group is not filtered. One in a group takes only what the rules to its groups let in, plus the answers to what it asked for. What it opens is not restricted unless one of its groups limits what goes out: then it opens only what a rule lets out.
+          Every rule lets something through; none refuses, so their order does not matter. A change reaches every node within five seconds. A rule between two groups holds on the same network; across two networks a rule needs a range of addresses.
           {!admin && ' Only an administrator changes groups, rules and the machines in them.'}
         </p>
       )}
 
       {asking?.what === 'add' && <AddGroup taken={groups.map(g => g.name)} onDone={done} onClose={() => setAsking(null)} />}
-      {asking?.what === 'rule-add' && <AddRule into={asking.of} out={!!asking.out} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
+      {asking?.what === 'rule-add' && <AddRule start={asking.start} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.what === 'member' && <Member data={data} into={asking.of} vms={vms} onDone={done} onClose={() => setAsking(null)} />}
       {['group', 'rule', 'machine', 'limit'].includes(asking?.what) && <Sure data={data} asking={asking} onDone={done} onClose={() => setAsking(null)} />}
     </div>
@@ -381,6 +473,21 @@ const CSS = `
 .fw-chip:not(:has(button)) { padding-right: 12px; }
 .fw-more { color: var(--dim); padding: 10px 14px; border-top: 1px solid var(--line); }
 .fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 12px; padding: 12px 16px; }
+.fw-find { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.fw-find input { font: inherit; flex: 1; max-width: 420px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); }
+.fw-find input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.fw-find span[role=status] { color: var(--dim); font-variant-numeric: tabular-nums; }
+.fw-rules th[scope=row] { font-weight: 400; }
+.fw-rules td small { display: block; color: var(--dim); font-size: 12px; }
+.fw-arrow { color: var(--faint); width: 1%; padding-left: 0 !important; padding-right: 0 !important; }
+.fw-end { font-weight: 600; }
+code.fw-end { font-weight: 400; font-size: 12.5px; }
+.fw-end.any { font-weight: 400; color: var(--amber, #b7791f); }
+.fw-says { color: var(--dim); }
+.fw-check { display: flex !important; flex-direction: row !important; align-items: baseline; gap: 8px; font-weight: 400 !important; }
+.fw-check input { width: auto !important; }
+.fw .st-field select, .fw .st-field input { margin-top: 8px; }
+.fw .st-dialog input:not([type=checkbox]) { min-width: 0; }
 .fw .st-note { color: var(--dim); margin-bottom: 14px !important; }
 .fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
 `

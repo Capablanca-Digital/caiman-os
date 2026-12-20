@@ -596,14 +596,17 @@ caimanos network delete manual-red       # se rechaza si tiene máquinas
 
 ## 7. Firewall: las reglas entre máquinas
 
-![Firewall con dos grupos](../img/07-firewall.jpg)
+![Firewall: todas las reglas en una tabla](../img/07-firewall.jpg)
 
-Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abrir ella. Se hace con **grupos**:
+Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abrir ella. Se hace con **grupos** y **reglas**:
 
-- Un grupo es un nombre para unas cuantas máquinas, más las **reglas** que dicen qué se deja entrar a esas máquinas y qué se les deja abrir.
+- Un grupo es un nombre para unas cuantas máquinas.
+- Una regla dice **de dónde** viene algo, **a dónde** va y **qué servicio** es. Solo deja pasar: no hay reglas de prohibir, así que su orden no importa.
 - Una máquina que no está en ningún grupo **no se filtra**: le llega todo, como siempre.
-- Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas de sus grupos, y las respuestas a lo que ella misma pidió.
+- Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas hacia sus grupos, y las respuestas a lo que ella misma pidió.
 - Lo que una máquina abre no se restringe, salvo que uno de sus grupos **limite la salida** (más abajo).
+
+La página tiene dos pestañas. **Rules** es la tabla de todas las reglas, cada una en una línea: From, To y Service. **Groups** es la lista de grupos con sus máquinas.
 
 Solo un administrador cambia grupos, reglas y máquinas. El operador y el usuario de solo lectura ven la página sin botones.
 
@@ -613,7 +616,7 @@ Sin ningún grupo la página lo dice, y enseña abajo lo que cuenta cada nodo:
 
 ### Añadir un grupo
 
-**Add a group** pide un nombre (letras minúsculas, cifras y guiones) y, si quieres, una descripción.
+**Add a group** (arriba a la derecha mientras no hay ninguno, y después en la pestaña Groups) pide un nombre (letras minúsculas, cifras y guiones) y, si quieres, una descripción.
 
 ![Añadir un grupo](../img/07-firewall-grupo-nuevo.jpg)
 
@@ -621,43 +624,66 @@ Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que 
 
 ### Añadir una regla
 
-**Let something in**, en la cabecera del grupo, deja entrar algo a sus máquinas. (En la captura, tomada antes, el botón del fondo se llamaba Add a rule.)
+**Add a rule**, arriba a la derecha en la pestaña Rules, es el único sitio donde se añade una regla, sea de entrada o de salida. El mismo botón está en cada grupo de la pestaña Groups, y abre el diálogo con ese grupo ya puesto.
 
 ![Añadir una regla](../img/07-firewall-regla.jpg)
 
 | Campo | Qué es |
 |---|---|
 | **From** | De dónde viene: **A group** (las máquinas de un grupo), **A range of addresses** (por ejemplo `10.20.0.0/24`) o **Anywhere** (cualquiera, también lo de fuera del cluster). |
-| **What** | **Everything**, **TCP**, **UDP** o **Ping (ICMP)**. |
-| **Ports** | Solo con TCP y UDP: `5432`, `80,443` o `8000-8100`. Vacío vale por todos. |
+| **To** | A dónde va: lo mismo, un grupo, un rango o cualquiera. |
+| **Service** | Un servicio con nombre: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 y 443), DNS (UDP 53 y TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping o Everything. **Other: a protocol and ports** pide TCP o UDP y los puertos: `5432`, `80,443` o `8000-8100`. |
 
-Las reglas solo dejan pasar: no hay reglas de prohibir. Lo que ninguna regla deja entrar, no entra.
+Uno de los dos extremos tiene que ser un grupo, y el diálogo dice debajo, con palabras, lo que va a hacer la regla:
 
-Un grupo admite hasta 10.000 reglas. La página enseña las primeras 200 de cada grupo; una lista larga se pone de una vez con `caimanos firewall rule set`.
+- Si **To es un grupo**, la regla deja **entrar** eso a las máquinas de ese grupo.
+- Si **To es un rango o Anywhere**, From tiene que ser un grupo, y la regla dice lo que las máquinas de ese grupo **pueden abrir** (regla de salida, más abajo).
 
-Una regla **desde un grupo** reconoce a sus máquinas por su tarjeta de red, así que vale entre máquinas de la misma red. Entre dos redes distintas, usa un rango de direcciones.
+Un servicio con dos protocolos, como DNS, pone dos reglas, una por protocolo.
 
-**Remove**, a la derecha de cada regla, la quita. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
+Un grupo admite hasta 10.000 reglas. La tabla enseña las primeras 200 de cada grupo y lo dice cuando hay más; una lista larga se pone de una vez con `caimanos firewall rule set`.
+
+Una regla **entre dos grupos** reconoce a las máquinas por su tarjeta de red, así que vale entre máquinas de la misma red. Entre dos redes distintas, usa un rango de direcciones.
+
+### Buscar y quitar reglas
+
+La casilla **Find a rule** filtra la tabla por grupo, dirección o servicio, y dice cuántas reglas quedan a la vista:
+
+![Buscar en la tabla de reglas](../img/07-firewall-buscar.jpg)
+
+**Remove**, a la derecha de cada regla, la quita después de decir qué deja de pasar. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
+
+![Quitar una regla](../img/07-firewall-quitar-regla.jpg)
 
 ### Limitar lo que las máquinas abren
 
-**Let something out** añade una regla de salida: a dónde pueden abrir conexiones las máquinas del grupo. Los campos son los mismos, con **To** (un grupo, un rango de direcciones o cualquiera) en lugar de From:
+Una regla cuyo To es un rango o Anywhere es una **regla de salida**: a dónde pueden abrir conexiones las máquinas del grupo de From. En la tabla lleva debajo **what G may open**.
 
 ![Añadir una regla de salida](../img/07-firewall-salida.jpg)
 
-Una regla de salida no hace nada por sí sola: cuenta cuando el grupo limita la salida, y el diálogo lo recuerda. Así puedes poner primero todas las reglas y cerrar después.
+Una regla de salida no hace nada por sí sola: cuenta cuando el grupo limita la salida. El diálogo lo recuerda, y la tabla lo dice en cada una (**not counted, it opens anything**). Así puedes poner primero todas las reglas y cerrar después.
 
-Bajo las reglas, cada grupo dice **Its machines open anything** con el botón **Limit what goes out**. Al pulsarlo la consola avisa de lo que cambia:
+En la pestaña Groups, cada grupo dice **Its machines open anything** con el botón **Limit what goes out**. Al pulsarlo la consola avisa de lo que cambia:
 
 ![Limitar lo que abren las máquinas de un grupo](../img/07-firewall-limitar.jpg)
 
-Desde ese momento las máquinas del grupo abren solo lo que deja salir una regla. Siguen contestando a lo que se les deja entrar, y siguen pasando lo que la red necesita para funcionar (ARP, descubrimiento de vecinos de IPv6 y pedir dirección por DHCP). **Buscar nombres no pasa solo**: hace falta una regla de salida a UDP 53. Las conexiones ya abiertas siguen.
+Desde ese momento las máquinas del grupo abren solo lo que deja salir una regla. Siguen contestando a lo que se les deja entrar, y siguen pasando lo que la red necesita para funcionar (ARP, descubrimiento de vecinos de IPv6 y pedir dirección por DHCP). **Buscar nombres no pasa solo**: hace falta una regla de salida con el servicio DNS. Las conexiones ya abiertas siguen.
 
 **Let anything out** vuelve a dejar salir todo; las reglas de salida se quedan guardadas.
 
 Una máquina que está en varios grupos tiene la salida limitada si la limita cualquiera de ellos, y abre lo que dejan salir las reglas de todos.
 
-### Meter y sacar máquinas
+**Entre dos grupos, cuando el de From limita la salida**, hacen falta dos reglas: la que deja entrar en el grupo de To y la que deja salir del grupo de From. El diálogo lo ve y trae marcada una casilla para poner las dos de una vez:
+
+![Una regla entre dos grupos cuando el primero limita la salida](../img/07-firewall-regla-dos-grupos.jpg)
+
+En la tabla quedan en dos líneas con los mismos extremos; la de salida es la que lleva debajo **what G may open**.
+
+### Los grupos, y meter y sacar máquinas
+
+La pestaña **Groups** enseña de cada grupo sus máquinas, cuántas reglas lo nombran (**See them** lleva a la tabla ya filtrada por ese grupo) y si limita la salida:
+
+![La pestaña Groups](../img/07-firewall-grupos.jpg)
 
 **Put a machine in** mete una máquina en el grupo. Si la máquina no estaba en ninguno, la consola avisa de que a partir de ese momento se cierra a todo lo que las reglas no dejen entrar:
 
@@ -671,7 +697,7 @@ La **×** junto al nombre de una máquina la saca del grupo. Si era su último g
 
 Una máquina puede estar en varios grupos: recibe lo que dejan entrar las reglas de todos.
 
-**Remove**, en la cabecera del grupo, borra el grupo con sus reglas. Tiene que estar vacío y no puede nombrarlo ninguna regla de otro grupo; si no, se rechaza diciendo por qué:
+**Remove**, a la derecha del grupo, borra el grupo con sus reglas. Tiene que estar vacío y no puede nombrarlo ninguna regla de otro grupo; si no, se rechaza diciendo por qué:
 
 ![Borrar un grupo con máquinas se rechaza](../img/07-firewall-borrar-rechazado.jpg)
 
@@ -706,10 +732,11 @@ caimanos firewall list                                  # grupos, máquinas y n�
 caimanos firewall rules                                 # todas las reglas
 caimanos firewall status                                # lo que dice cada nodo
 caimanos firewall group create databases
-caimanos firewall rule add databases --from web --proto tcp --ports 5432
-caimanos firewall rule add web --from any --proto tcp --ports 80,443
-caimanos firewall rule add web --to databases --proto tcp --ports 5432   # regla de salida
-caimanos firewall rule add web --to any --proto udp --ports 53
+caimanos firewall rule add databases --from web --service postgresql   # un servicio con nombre
+caimanos firewall rule add web --from any --service web                # TCP 80 y 443
+caimanos firewall rule add web --to databases --service postgresql     # regla de salida
+caimanos firewall rule add web --to any --service dns                  # UDP 53 y TCP 53: dos reglas
+caimanos firewall rule add web --from 10.20.0.0/24 --proto tcp --ports 8000-8100   # protocolo y puertos a mano
 caimanos firewall group limit-out web on                # limitar lo que abren; off para dejarlo
 caimanos firewall dropped manual-web                    # lo que se le ha tirado
 caimanos firewall rule set databases --file reglas.txt  # todas las reglas de un grupo de una vez
