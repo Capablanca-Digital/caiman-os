@@ -11,6 +11,15 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- What a machine in a group has open goes with it on a live move. Until
+  now a conversation it had opened and on which it only received stopped
+  at the other node, which had not seen it begin. Each machine's chain
+  now notes its open conversations, and the node it leaves gives the
+  other node those and what its kernel follows for the machine's
+  address; the other node lets them go on for as long as they do. TCP
+  and UDP over IPv4, up to 16,384 conversations a machine; it adds
+  nothing to the time the machine is stopped.
+
 - A change of rules, or of the machines in a group, no longer loads a
   node's whole table again: the node gives nftables only what differs,
   in one go. What a machine's node remembered of what it dropped, and

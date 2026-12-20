@@ -54,7 +54,7 @@ real state, and dates are directional, not commitments.
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
 | Distributed storage | scaffolding |
-| Micro-segmentation — groups of machines and allow rules between them, API, CLI and console | works in a lab with three nested nodes, for what comes in and what goes out, up to 10,000 rules a group; open connections are not carried on a live move |
+| Micro-segmentation — groups of machines and allow rules between them, API, CLI and console | works in a lab with three nested nodes, for what comes in and what goes out, up to 10,000 rules a group; what a machine has open goes with it on a live move |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
@@ -309,8 +309,9 @@ not on the critical path:
   cluster's record and applied on each node with nftables on the
   machine's own interface. In the API, the CLI and the console, on the internal
   network and the site's networks, for what comes in and for what a
-  machine opens, with a list of what was dropped. Still to do: carrying open
-  connections on a live move. IPv6 is not tested. There is no kernel
+  machine opens, with a list of what was dropped. What a machine has open goes with it on a live
+  move. Still to do: removing a deleted machine's conversations from a
+  node's kernel. IPv6 is not tested. There is no kernel
   module and no eBPF program: the skeletons of both (`caiman_net.ko`,
   `microseg/`) never worked and were removed.
 - **Network speed of a machine**. The virtio card handed over one
