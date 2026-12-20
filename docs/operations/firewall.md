@@ -171,6 +171,11 @@ not install `nft` by default: `apt-get install nftables`. The
 `nftables` service must stay disabled: started, it would empty the node's
 other rules.
 
+The `conntrack` package too (`apt-get install conntrack`, about 120 KB
+and two small libraries): with it a node's kernel forgets what a machine
+had open when the machine is deleted. A node without it works as before
+and says so in the API's log each time; see "Limits".
+
 A node without `nft` says so (`caimanos firewall status`), and a machine
 that is in a group does not start there: it is refused, with the reason,
 rather than started unfiltered.
@@ -276,12 +281,16 @@ chain keeps its own note, and why the list is read twice.
 - A node that loads its whole table again (see "How it is applied")
   forgets what its machines had brought along and what their chains had
   noted. What its kernel follows is not lost.
-- The kernel's list of conversations goes by address. A machine that is
-  given the address of one that was deleted is taken to have what that
-  one had open, for as long as the kernel keeps it (up to five days for
-  TCP), and on a live move that is let in at the other node for up to an
-  hour, from the same address and ports only. Nothing removes a deleted
-  machine's conversations from a node's kernel yet.
+- The kernel's list of conversations goes by address. When a machine is
+  deleted, every node has its kernel forget the conversations of that
+  address (`conntrack -D`), unless another machine has the same address
+  on another network. On a node without the `conntrack` package they
+  stay for as long as the kernel keeps them (up to five days for TCP): a
+  machine given that address later is taken to have them open, and on a
+  live move they are let in at the other node for up to an hour, from
+  the same address and ports only. A node that is down when the machine
+  is deleted does not hear of it; its kernel's list is empty when it
+  starts again.
 - Between two networks, traffic arrives with the hardware address of
   whatever routed it. There a rule's source can only be a range of
   addresses, not a group.

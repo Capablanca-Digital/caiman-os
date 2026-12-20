@@ -11,6 +11,12 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- When a machine is deleted, every node has its kernel forget the
+  conversations it followed for the machine's address. They used to stay
+  for up to five days, and a machine given that address later was taken
+  to have them open. Needs the `conntrack` package on the node; the ISO
+  installs it. A node without it works as before and says so in its log.
+
 - What a machine in a group has open goes with it on a live move. Until
   now a conversation it had opened and on which it only received stopped
   at the other node, which had not seen it begin. Each machine's chain
