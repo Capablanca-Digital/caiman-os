@@ -57,6 +57,12 @@ const MOST_RULES: usize = 10_000;
 /// way, and for how long after the last time it saw one.
 const SEEN: usize = 256;
 const SEEN_FOR: Duration = Duration::from_secs(3600);
+/// How many conversations of one machine a node keeps note of, for how
+/// long after the last frame of each, and for how long a node a machine
+/// moves to lets in one that was open and quiet when it moved.
+const OPEN: usize = 16_384;
+const OPEN_FOR: Duration = Duration::from_secs(120);
+const QUIET_FOR: Duration = Duration::from_secs(3600);
 
 fn state_key(node: u64) -> String {
     format!("node/{node}/firewall")
@@ -394,6 +400,16 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
             t += &format!("\tset {side}_{tap} {{\n\t\ttype ipv4_addr . inet_proto . inet_service\n\t\tsize {SEEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t\tcounter\n\t}}\n", SEEN_FOR.as_secs());
         }
     }
+    // The conversations each machine has open, noted by its own chain as
+    // their frames reach it, and those it had open on the node it moved
+    // here from, which this node did not see begin. In both: the other's
+    // address, the protocol, the other's port, the machine's port.
+    for m in &members {
+        let tap = in_table(&tap_of(&m.id));
+        for side in ["op", "mv"] {
+            t += &format!("\tset {side}_{tap} {{\n\t\ttype ipv4_addr . inet_proto . inet_service . inet_service\n\t\tsize {OPEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t}}\n", OPEN_FOR.as_secs());
+        }
+    }
     t += &chains;
 
     for m in &members {
@@ -411,6 +427,8 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
             // out. It still answers what it was let in, finds its
             // neighbours and renews its address.
             t += "\t\tct state established,related accept\n";
+            // What it goes on saying in a conversation it brought along.
+            t += &format!("\t\tip daddr . meta l4proto . th dport . th sport @mv_{tap} update @mv_{tap} {{ ip daddr . meta l4proto . th dport . th sport }} counter accept\n");
             t += "\t\tether type arp accept\n";
             t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept\n";
             t += "\t\tudp sport 68 udp dport 67 accept\n";
@@ -423,7 +441,11 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         t += "\t}\n";
         // What reaches it.
         t += &format!("\tchain to_{tap} {{\n");
+        t += &format!("\t\tmeta l4proto {{ tcp, udp }} ct state established update @op_{tap} {{ ip saddr . meta l4proto . th sport . th dport }}\n");
         t += "\t\tct state established,related accept\n";
+        // A conversation it brought along from another node goes on, and
+        // is kept for as long as it does.
+        t += &format!("\t\tip saddr . meta l4proto . th sport . th dport @mv_{tap} update @mv_{tap} {{ ip saddr . meta l4proto . th sport . th dport }} counter accept\n");
         t += "\t\tether type arp accept\n";
         t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n";
         // What the site's DHCP answers a machine of an external network:
@@ -1275,6 +1297,143 @@ fn seen_in(read: &Value) -> Vec<Value> {
     all
 }
 
+// ---- what a machine has open, when it moves -----------------------------------------------
+
+/// One conversation of a machine: the other's address, the protocol (6
+/// or 17), the other's port, the machine's port, and for how many
+/// seconds without a frame the node it moves to is to keep it.
+pub type Open = (Ipv4Addr, u8, u16, u16, u64);
+
+/// The conversations a set of this table holds, from what `nft -j list
+/// set` wrote.
+fn open_in(read: &Value) -> Vec<(Ipv4Addr, u8, u16, u16)> {
+    let mut all = Vec::new();
+    for part in read["nftables"].as_array().into_iter().flatten() {
+        for elem in part["set"]["elem"].as_array().into_iter().flatten() {
+            let val = if elem["elem"].is_object() { &elem["elem"]["val"] } else { elem };
+            let Some([address, protocol, theirs, ours]) = val["concat"].as_array().map(Vec::as_slice) else { continue };
+            let protocol = match protocol.as_str() {
+                Some("tcp") => 6,
+                Some("udp") => 17,
+                _ => continue,
+            };
+            let port = |v: &Value| v.as_u64().and_then(|p| u16::try_from(p).ok());
+            if let (Some(address), Some(theirs), Some(ours)) = (address.as_str().and_then(|a| a.parse().ok()), port(theirs), port(ours)) {
+                all.push((address, protocol, theirs, ours));
+            }
+        }
+    }
+    all
+}
+
+/// The conversations of the machine at `ip` among those the kernel of
+/// this node follows, from what `/proc/net/nf_conntrack` says: those of
+/// TCP that are established, and those of UDP.
+fn open_in_kernel(list: &str, ip: Ipv4Addr) -> Vec<(Ipv4Addr, u8, u16, u16)> {
+    let mut all = Vec::new();
+    for line in list.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let protocol = match (words.first(), words.get(2), words.get(5)) {
+            (Some(&"ipv4"), Some(&"tcp"), Some(&"ESTABLISHED")) => 6,
+            (Some(&"ipv4"), Some(&"udp"), _) => 17,
+            _ => continue,
+        };
+        // The first of each is the way the conversation began.
+        let first = |key: &str| words.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('='));
+        let (Some(src), Some(dst), Some(sport), Some(dport)) = (first("src"), first("dst"), first("sport"), first("dport")) else { continue };
+        let (Ok(src), Ok(dst), Ok(sport), Ok(dport)) = (src.parse::<Ipv4Addr>(), dst.parse::<Ipv4Addr>(), sport.parse::<u16>(), dport.parse::<u16>()) else { continue };
+        if src == ip {
+            all.push((dst, protocol, dport, sport));
+        } else if dst == ip {
+            all.push((src, protocol, sport, dport));
+        }
+    }
+    all
+}
+
+/// What a machine of this node has open: what its chain noted, what it
+/// brought along when it came, and what the kernel follows for its
+/// address. Nothing for a machine in no group.
+async fn open_of(id: &str, ip: Option<Ipv4Addr>) -> Vec<Open> {
+    let tap = in_table(&tap_of(id));
+    let mut live: BTreeSet<(Ipv4Addr, u8, u16, u16)> = BTreeSet::new();
+    for side in ["op", "mv"] {
+        let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, &format!("{side}_{tap}")]).output().await else { return Vec::new() };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        live.extend(serde_json::from_slice::<Value>(&out.stdout).map(|read| open_in(&read)).unwrap_or_default());
+    }
+    let mut all: Vec<Open> = live.iter().map(|&(a, p, theirs, ours)| (a, p, theirs, ours, OPEN_FOR.as_secs())).collect();
+    if let Some(ip) = ip {
+        // What is quiet for longer than the chain remembers is still
+        // open: the other end may be the next to speak.
+        let list = tokio::fs::read_to_string("/proc/net/nf_conntrack").await.unwrap_or_default();
+        for c in open_in_kernel(&list, ip) {
+            if !live.contains(&c) {
+                all.push((c.0, c.1, c.2, c.3, if c.1 == 6 { QUIET_FOR.as_secs() } else { OPEN_FOR.as_secs() }));
+            }
+        }
+    }
+    all.sort();
+    all.dedup_by_key(|c| (c.0, c.1, c.2, c.3));
+    all.truncate(OPEN);
+    all
+}
+
+/// What is given to `nft -f` for a node to let those go on to the
+/// machine. Nothing when there is nothing to let.
+fn carried_script(id: &str, open: &[Open]) -> Option<String> {
+    let tap = in_table(&tap_of(id));
+    let elements: Vec<String> = open
+        .iter()
+        .take(OPEN)
+        .filter_map(|&(address, protocol, theirs, ours, kept)| {
+            let protocol = match protocol {
+                6 => "tcp",
+                17 => "udp",
+                _ => return None,
+            };
+            Some(format!("{address} . {protocol} . {theirs} . {ours} timeout {}s", kept.clamp(1, QUIET_FOR.as_secs())))
+        })
+        .collect();
+    (!elements.is_empty()).then(|| format!("add element bridge {TABLE} mv_{tap} {{ {} }}\n", elements.join(", ")))
+}
+
+/// A machine of this node is moving to the node at `at`, and is stopped
+/// or about to be: that node is told what it has open, so that it goes
+/// on there. Nothing waits for this.
+pub fn carry(http: &reqwest::Client, at: &str, id: &str, ip: Option<&str>) {
+    let (http, at, id) = (http.clone(), at.to_string(), id.to_string());
+    let ip = ip.and_then(|ip| ip.parse().ok());
+    tokio::spawn(async move {
+        let open = open_of(&id, ip).await;
+        if open.is_empty() {
+            return;
+        }
+        let sent = http.post(format!("{at}/cluster/firewall/carried/{id}")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(5)).json(&open).send().await;
+        match sent {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => tracing::warn!("rules between machines: the node {id} moves to did not take what it has open ({}); what it only listens to may stop", r.status()),
+            Err(e) => tracing::warn!("rules between machines: the node {id} moves to was not told what it has open: {e}"),
+        }
+    });
+}
+
+/// `POST /cluster/firewall/carried/:id`, between nodes: a machine is
+/// coming here with these conversations open.
+pub async fn carried_for_peers(Path(id): Path<String>, Json(open): Json<Vec<Open>>) -> axum::response::Response {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return refuse(StatusCode::BAD_REQUEST, "that is not the id of a machine");
+    }
+    let Some(script) = carried_script(&id, &open) else { return StatusCode::NO_CONTENT.into_response() };
+    match load(&script).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        // A machine in no group has no set here, and needs none.
+        Err(e) => refuse(StatusCode::CONFLICT, e),
+    }
+}
+
 /// The frames a chain dropped at its end, all of them.
 async fn dropped_count(chain: &str) -> Option<u64> {
     let out = tokio::process::Command::new(nft()).args(["-j", "list", "chain", "bridge", TABLE, chain]).output().await.ok()?;
@@ -1431,7 +1590,11 @@ mod tests {
         // then nothing.
         let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap().split("\n\t}").next().unwrap();
         let lines: Vec<&str> = db.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines.first(), Some(&"ct state established,related accept"));
+        assert_eq!(lines[..3], [
+            "meta l4proto { tcp, udp } ct state established update @op_caimaaaa0002 { ip saddr . meta l4proto . th sport . th dport }",
+            "ct state established,related accept",
+            "ip saddr . meta l4proto . th sport . th dport @mv_caimaaaa0002 update @mv_caimaaaa0002 { ip saddr . meta l4proto . th sport . th dport } counter accept",
+        ]);
         assert_eq!(&lines[lines.len() - 3..], ["jump in_db", "meta l4proto { tcp, udp } update @di_caimaaaa0002 { ip saddr . meta l4proto . th dport }", "counter drop"], "{db}");
         let chain = |name: &str| t.split(&format!("chain {name} {{")).nth(1).unwrap().split("\n\t}").next().unwrap().to_string();
         assert_eq!(chain("in_db").trim(), "ether saddr @g_web tcp dport 5432 counter accept");
@@ -1507,8 +1670,58 @@ mod tests {
         assert!(t.contains("\t\tether saddr @g_web counter accept\n"), "{t}");
         // A web machine has no rule of its own: it takes answers only.
         let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
-        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 4, "{web}");
+        // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP.
+        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 5, "{web}");
         assert!(web.contains("iifname != \"caim*\" udp sport 67 udp dport 68 accept"), "{web}");
+    }
+
+    #[test]
+    fn what_a_machine_has_open_is_noted_and_goes_with_it() {
+        let (mut groups, members) = web_and_db();
+        let t = table(&groups, &members).unwrap();
+        // Two sets a machine, of the same shape: what its chain notes, and what it brought along.
+        for set in ["op_caimaaaa0001", "mv_caimaaaa0001", "op_caimaaaa0002", "mv_caimaaaa0002"] {
+            assert!(t.contains(&format!("\tset {set} {{\n\t\ttype ipv4_addr . inet_proto . inet_service . inet_service\n\t\tsize 16384\n\t\tflags dynamic,timeout\n\t\ttimeout 120s\n\t}}\n")), "{t}");
+        }
+        // What is noted lets nothing in by itself: only what was brought along is asked.
+        assert_eq!(t.matches("@op_caimaaaa0001").count(), 1, "{t}");
+        // A machine that may open anything needs no leave to go on speaking.
+        assert!(!t.split("chain from_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap().contains("mv_"), "{t}");
+        groups.iter_mut().find(|g| g.name == "web").unwrap().limit_out = true;
+        let t = table(&groups, &members).unwrap();
+        let from = t.split("chain from_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        assert!(from.contains("ip daddr . meta l4proto . th dport . th sport @mv_caimaaaa0001 update @mv_caimaaaa0001 { ip daddr . meta l4proto . th dport . th sport } counter accept"), "{from}");
+
+        // What nft says a set holds.
+        let read: Value = serde_json::from_str(r#"{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"set": {"family": "bridge", "name": "mv_x", "table": "t", "type": ["ipv4_addr", "inet_proto", "inet_service", "inet_service"], "elem": [{"elem": {"val": {"concat": ["10.101.0.1", "tcp", 22, 5]}, "timeout": 3600, "expires": 3599}}, {"elem": {"val": {"concat": ["10.101.0.11", "udp", 7101, 40000]}, "expires": 119}}, {"concat": ["10.101.0.12", "tcp", 80, 41000]}, {"elem": {"val": {"concat": ["10.101.0.11", "icmp", 1, 2]}}}]}}]}"#).unwrap();
+        let a = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        assert_eq!(open_in(&read), [(a("10.101.0.1"), 6, 22, 5), (a("10.101.0.11"), 17, 7101, 40000), (a("10.101.0.12"), 6, 80, 41000)]);
+        assert!(open_in(&json!({})).is_empty());
+
+        // What the kernel says it follows, as two nodes of the lab said it.
+        let list = "ipv4     2 tcp      6 118 TIME_WAIT src=10.101.0.1 dst=10.101.0.10 sport=44648 dport=22 src=10.101.0.10 dst=10.101.0.1 sport=22 dport=44648 [ASSURED] mark=0 zone=0 use=2\n\
+ipv4     2 tcp      6 431999 ESTABLISHED src=10.101.0.10 dst=10.101.0.11 sport=57360 dport=7001 src=10.101.0.11 dst=10.101.0.10 sport=7001 dport=57360 [ASSURED] mark=0 zone=0 use=2\n\
+ipv4     2 udp      17 119 src=10.101.0.10 dst=10.101.0.11 sport=49407 dport=7101 src=10.101.0.11 dst=10.101.0.10 sport=7101 dport=49407 [ASSURED] mark=0 zone=0 use=2\n\
+ipv4     2 tcp      6 100 SYN_SENT src=10.101.0.1 dst=10.101.0.10 sport=47020 dport=22 [UNREPLIED] src=10.101.0.10 dst=10.101.0.1 sport=22 dport=47020 mark=0 zone=0 use=2\n\
+ipv4     2 udp      17 29 src=10.101.0.11 dst=10.101.0.10 sport=7101 dport=49407 [UNREPLIED] src=10.101.0.10 dst=10.101.0.11 sport=49407 dport=7101 mark=0 zone=0 use=2\n\
+ipv4     2 tcp      6 431999 ESTABLISHED src=10.101.0.11 dst=10.101.0.10 sport=7001 dport=51742 src=10.101.0.10 dst=10.101.0.11 sport=51742 dport=7001 [ASSURED] mark=0 zone=0 use=2\n\
+ipv4     2 tcp      6 300 ESTABLISHED src=10.101.0.12 dst=10.101.0.13 sport=1 dport=2 src=10.101.0.13 dst=10.101.0.12 sport=2 dport=1 [ASSURED] mark=0 zone=0 use=2\n\
+ipv6     10 tcp      6 300 ESTABLISHED src=fe80::1 dst=fe80::2 sport=1 dport=2 src=fe80::2 dst=fe80::1 sport=2 dport=1 [ASSURED] mark=0 zone=0 use=2\n\
+nonsense\n";
+        assert_eq!(open_in_kernel(list, a("10.101.0.10")), [
+            (a("10.101.0.11"), 6, 7001, 57360),
+            (a("10.101.0.11"), 17, 7101, 49407),
+            (a("10.101.0.11"), 17, 7101, 49407),
+            (a("10.101.0.11"), 6, 7001, 51742),
+        ]);
+
+        // What the node it moves to is given.
+        let open = [(a("10.101.0.11"), 17, 7101, 49407, 120), (a("10.101.0.11"), 6, 7001, 51742, 3600), (a("10.101.0.11"), 1, 0, 0, 120), (a("10.101.0.9"), 6, 1, 2, 999_999)];
+        assert_eq!(carried_script("vm-aaaa0001", &open).unwrap(), "add element bridge caiman_microseg mv_caimaaaa0001 { 10.101.0.11 . udp . 7101 . 49407 timeout 120s, 10.101.0.11 . tcp . 7001 . 51742 timeout 3600s, 10.101.0.9 . tcp . 1 . 2 timeout 3600s }\n");
+        assert_eq!(carried_script("vm-aaaa0001", &[]), None);
+        assert_eq!(carried_script("vm-aaaa0001", &open[2..3]), None);
+        // As it goes between nodes.
+        assert_eq!(serde_json::to_string(&open[..1]).unwrap(), r#"[["10.101.0.11",17,7101,49407,120]]"#);
     }
 
     #[test]

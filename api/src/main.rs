@@ -1806,6 +1806,7 @@ async fn main() {
             .route("/cluster/storage", get(stores::for_peers))
             .route("/cluster/firewall/dropped/:id", get(firewall::dropped_for_peers))
             .route("/cluster/firewall/changed", post(firewall::changed_for_peers))
+            .route("/cluster/firewall/carried/:id", post(firewall::carried_for_peers))
             .layer(middleware::from_fn(events::asked_through_a_member));
 
         // The members' own port serves what members ask of each other and

@@ -3491,6 +3491,9 @@ async fn send_live(cluster: &Cluster, http: &reqwest::Client, at: &str, key: &st
         }
     };
     word.abort();
+    // What it has open goes on at the other node: said now that nothing
+    // of it can change, and without the stop waiting for it.
+    crate::firewall::carry(http, at, id, state.ip.as_deref());
 
     // The machine is stopped, whole on both sides, and runs on neither.
     // The record changes hands, and only then is the other told to run.
