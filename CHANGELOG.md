@@ -771,7 +771,8 @@ What follows is on `main` and in no ISO yet.
 - The site, the README and the roadmap say what is on `main` as of
   2026-12-15: volumes, several stores, the SAN, stores on a LUN, nodes
   and machines changed from the console, and the console's import page.
-  `docs/operations/storage.md` is new.
+  `docs/operations/storage.md` is new. After the Storage page of Havana
+  took stores and the SAN, they say that too.
 
 ---
 

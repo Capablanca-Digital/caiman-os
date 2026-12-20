@@ -41,7 +41,7 @@ real state, and dates are directional, not commitments.
 | caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, users with three roles | works |
 | Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
 | Stores on NFS — one or several, mounted by every node by itself; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
-| Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line and API; not in the console) |
+| Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line, API and console) |
 | SAN — iSCSI targets logged in to by every node with multipath; a LUN as a store (LVM), machines that start from it and move while they run; SCSI persistent reservations before a machine is taken from a lost node | works in a lab against one test iSCSI target; no real array, no Fibre Channel |
 | Live migration — a running VM of the shared store moves to another node, stopped for some tens of milliseconds | works in a lab with three nested nodes; not measured on physical servers |
 | caiman-ui — React dashboard, interactive console | works (no TLS) |
@@ -238,7 +238,8 @@ on live migration.
       removed. Tested in the lab with a power cut and a cut path.
 - [ ] The same against a real array, and over Fibre Channel. Growing and
       cloning a disk on a LUN.
-- [ ] Stores, the SAN and volumes in the console.
+- [x] Stores, the SAN and volumes in the console (Storage, in Havana). A
+      short pass in the lab; not every form and refusal tried there.
 - [ ] Caimanos Storage — distributed block storage (vSAN-style).
 - [x] Live migration end-to-end (pre-copy; dirty-page tracking). Measured in
       the nested lab: stopped for 6 to 20 ms; a 1 GiB machine moves in
