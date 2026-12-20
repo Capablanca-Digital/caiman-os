@@ -682,7 +682,7 @@ Each machine's detail, in Virtual machines, has a **Firewall** section with its 
 
 Below is **what was dropped**: under **On its way in**, what tried to reach the machine and no rule let in; under **On its way out**, if what it opens is limited, what the machine tried to open and no rule let out. Each says how many frames were dropped and the last attempts, with address, protocol and port. In the capture the machine asks a server outside for the time (UDP 123) and no rule lets that out: this is how you see which rule is missing.
 
-The list keeps up to 256 different TCP and UDP attempts each way for an hour. It is emptied every time a rule of the cluster changes and when the machine moves to another node.
+The list keeps up to 256 different TCP and UDP attempts each way for an hour. It stays when rules or other machines change. It starts again when the groups of this machine change, when one of its groups starts or stops limiting what goes out, and when the machine moves to another node.
 
 A clone is born in the same groups as the machine it was made from.
 
@@ -691,11 +691,11 @@ A clone is born in the same groups as the machine it was made from.
 The rules are applied by each node. The **On each node** table says of each one:
 
 - **Can filter**: whether it can load the rules. A node without the `nftables` package cannot, and says so. On a node that cannot, a machine that is in a group does not start, and is not moved or recovered there.
-- **Has these rules**: whether it has the last change already. A change reaches every node within five seconds; until then it reads **Not yet**.
+- **Has these rules**: whether it has the last change already. A change reaches every node at once, and within five seconds at most; until then it reads **Not yet**.
 
 ### What it does not do yet
 
-- The list of what was dropped is emptied by every change of rules, and does not record ping or IPv6.
+- The list of what was dropped does not record ping or IPv6, and does not follow the machine to another node.
 - After a live move, a connection the machine opened and on which it only receives stays stopped until the machine sends something on it or opens it again.
 
 ### Firewall with caimanos

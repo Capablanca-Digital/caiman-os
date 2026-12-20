@@ -683,7 +683,7 @@ El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall**
 
 Debajo está **lo que se ha tirado**: en **On its way in**, lo que quiso llegar a la máquina y ninguna regla dejó entrar; en **On its way out**, si su salida está limitada, lo que la máquina quiso abrir y ninguna regla dejó salir. De cada uno se lee cuántas tramas se han tirado y los últimos intentos, con dirección, protocolo y puerto. En la captura, la máquina pregunta la hora a un servidor de fuera (UDP 123) y no hay regla que lo deje salir: así se ve qué regla falta.
 
-La lista guarda hasta 256 intentos distintos de TCP y UDP por sentido durante una hora. Se vacía cada vez que cambia una regla del cluster y cuando la máquina se traslada a otro nodo.
+La lista guarda hasta 256 intentos distintos de TCP y UDP por sentido durante una hora. No se pierde cuando cambian las reglas o las demás máquinas. Empieza de cero cuando cambian los grupos de esta máquina, cuando uno de sus grupos empieza o deja de limitar la salida, y cuando la máquina se traslada a otro nodo.
 
 Un clon nace en los mismos grupos que la máquina de la que sale.
 
@@ -692,11 +692,11 @@ Un clon nace en los mismos grupos que la máquina de la que sale.
 Las reglas las aplica cada nodo. La tabla **On each node** dice de cada uno:
 
 - **Can filter**: si puede cargar las reglas. Un nodo sin el paquete `nftables` no puede, y lo dice. En un nodo que no puede, una máquina que está en un grupo no arranca, ni se traslada ni se recupera allí.
-- **Has these rules**: si ya tiene el último cambio. Un cambio llega a todos los nodos en cinco segundos como mucho; mientras tanto se lee **Not yet**.
+- **Has these rules**: si ya tiene el último cambio. Un cambio llega a todos los nodos al momento, y en cinco segundos como mucho; mientras tanto se lee **Not yet**.
 
 ### Lo que no hace todavía
 
-- La lista de lo que se ha tirado se vacía con cada cambio de reglas, y no recoge ping ni IPv6.
+- La lista de lo que se ha tirado no recoge ping ni IPv6, y no acompaña a la máquina a otro nodo.
 - Tras un traslado en vivo, una conexión que abrió la máquina y por la que solo recibe se queda parada hasta que la máquina envía algo por ella o la vuelve a abrir.
 
 ### Firewall con caimanos
