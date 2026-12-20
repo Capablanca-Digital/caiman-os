@@ -58,11 +58,30 @@ ports all the same; `dns` is two rules, one for UDP and one for TCP.
 caimanos firewall rule add db --from web --service postgresql
 ```
 
+A rule is changed where it is, by its id, saying only what changes; the
+rest stays. The nodes swap the old rule for the new one in one step, so
+there is no moment with neither. A rule can carry a note, a line of up
+to 200 characters to remember why it is there; the nodes' table does not
+carry it, so changing a note changes nothing in what they filter.
+
+```bash
+caimanos firewall rule add db --from web --service postgresql --note "the shop's database"
+caimanos firewall rule edit db r-6527dd77 --ports 5432-5440
+caimanos firewall rule edit db r-6527dd77 --from 10.20.0.0/24
+caimanos firewall rule edit db r-6527dd77 --note ""        # takes the note away
+```
+
+Over the API that is `PUT /api/firewall/groups/GROUP/rules/ID` with the
+whole rule, as `POST` takes it.
+
 In Havana, **Firewall** lists every rule of the cluster in one table, as
 where from, where to and which service, with a box to find one; **Add a
 rule** asks for those three and keeps the rule in the group it belongs
-to. The groups, their machines and whether a group limits what goes out
-are under **Groups**.
+to. **Change** on a rule opens the same dialog with the rule in it. A
+rule between two groups and the leave of the first to open it, when it
+has one, are one line of the table, changed and removed together. The
+groups, their machines and whether a group limits what goes out are
+under **Groups**.
 
 To log in to a machine in a group from its own node, as before, there has
 to be a rule for it. On the internal network the node is the gateway, the
@@ -131,6 +150,7 @@ its rules at once, in place of the ones it had, one rule a line:
     10.30.0.0/16 udp 53,123
     web          tcp 8000-8100
     any          icmp
+    web          tcp 5432    # the shop's database
 
 The same through the API: `PUT /api/firewall/groups/GROUP/rules` with
 `{"rules": [{"from": ..., "protocol": ..., "ports": ...}]}`.

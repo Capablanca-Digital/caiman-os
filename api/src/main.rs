@@ -1742,7 +1742,7 @@ async fn main() {
             .route("/api/firewall/groups",            post(firewall::create_group))
             .route("/api/firewall/groups/:name",      axum::routing::delete(firewall::delete_group).put(firewall::update_group))
             .route("/api/firewall/groups/:name/rules", post(firewall::add_rule).put(firewall::set_rules))
-            .route("/api/firewall/groups/:name/rules/:id", axum::routing::delete(firewall::remove_rule))
+            .route("/api/firewall/groups/:name/rules/:id", axum::routing::delete(firewall::remove_rule).put(firewall::change_rule))
             .route("/api/firewall/machines/:id",      axum::routing::put(firewall::set_machine))
             .route("/api/firewall/machines/:id/dropped", get(firewall::dropped))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))

@@ -120,6 +120,10 @@ pub struct Rule {
     /// Ports and ranges of ports, in order; empty for all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<(u16, u16)>,
+    /// What whoever wrote the rule wants remembered about it. The table
+    /// in the nodes does not carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What the table needs to know of one machine.
@@ -1059,6 +1063,24 @@ pub struct NewRule {
     protocol: Option<String>,
     /// `5432`, `8000-8100`, `80,443`.
     ports: Option<String>,
+    /// A line to remember why the rule is there.
+    note: Option<String>,
+}
+
+/// The longest note a rule keeps.
+const NOTE: usize = 200;
+
+fn checked_note(note: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = note.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > NOTE {
+        return Err(format!("a rule's note is one line of at most {NOTE} characters"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err("a rule's note is one line, with no line breaks or control characters".into());
+    }
+    Ok(Some(text.to_string()))
 }
 
 fn parse_ports(text: &str) -> Result<Vec<(u16, u16)>, String> {
@@ -1126,7 +1148,7 @@ fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String>
     if !ports.is_empty() && !matches!(protocol, Some(Protocol::Tcp) | Some(Protocol::Udp)) {
         return Err("ports go with tcp or udp; say which".into());
     }
-    Ok(Rule { id: String::new(), from, out, protocol, ports })
+    Ok(Rule { id: String::new(), from, out, protocol, ports, note: checked_note(new.note.as_deref())? })
 }
 
 /// `POST /api/firewall/groups/:name/rules`
@@ -1207,6 +1229,40 @@ pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> a
         Ok(_) => {
             note(Level::Info, None, format!("An administrator gave the group {name} a new list of rules: {count} in place of the ones it had."));
             Json(json!({ "group": name, "rules": count })).into_response()
+        }
+        Err(no) => no,
+    }
+}
+
+/// `PUT /api/firewall/groups/:name/rules/:id`: the rule said again, whole,
+/// in the place and under the id it had. One change of the record, so
+/// there is no moment with the old rule gone and the new one not there.
+pub async fn change_rule(Path((name, id)): Path<(String, String)>, Json(new): Json<NewRule>) -> axum::response::Response {
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
+    let mut rule = match checked_rule(&new, &known) {
+        Ok(rule) => rule,
+        Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+    };
+    rule.id = id.clone();
+    let changed = change_group(&cluster, &name, |group| {
+        if group.rules.iter().any(|r| r.id != id && r.from == rule.from && r.out == rule.out && r.protocol == rule.protocol && r.ports == rule.ports) {
+            return Err(format!("the group {} already has that rule", group.name));
+        }
+        match group.rules.iter_mut().find(|r| r.id == id) {
+            Some(old) => *old = rule.clone(),
+            None => return Err(format!("the group {} has no rule {id}", group.name)),
+        }
+        Ok(())
+    })
+    .await;
+    match changed {
+        Ok(_) => {
+            note(Level::Info, None, format!("An administrator changed the rule {id} of the group {name}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
+            Json(in_words(&rule)).into_response()
         }
         Err(no) => no,
     }
@@ -1612,7 +1668,7 @@ mod tests {
     }
 
     fn rule(from: From, protocol: Option<Protocol>, ports: &[(u16, u16)]) -> Rule {
-        Rule { id: "r-1".into(), from, out: false, protocol, ports: ports.to_vec() }
+        Rule { id: "r-1".into(), from, out: false, protocol, ports: ports.to_vec(), note: None }
     }
 
     fn member(id: &str, mac: &str, ip: Option<&str>, groups: &[&str]) -> Member {
@@ -1700,7 +1756,7 @@ mod tests {
         // With a group that limits what its machines open, of every shape.
         groups[1].limit_out = true;
         for (to, protocol, ports) in [(From::Any, Some(Protocol::Udp), vec![(53, 53)]), (From::Group("db".into()), Some(Protocol::Tcp), vec![(5432, 5432)]), (From::Cidr("10.9.0.0/24".into()), Some(Protocol::Tcp), vec![(443, 443), (8000, 8100)]), (From::Cidr("10.8.0.0/16".into()), None, vec![]), (From::Cidr("10.7.0.1/32".into()), Some(Protocol::Icmp), vec![])] {
-            groups[1].rules.push(Rule { id: "r-2".into(), from: to, out: true, protocol, ports });
+            groups[1].rules.push(Rule { id: "r-2".into(), from: to, out: true, protocol, ports, note: None });
         }
         if let Ok(path) = std::env::var("CAIMAN_TABLE_OUT") {
             std::fs::write(path, script(table(&groups, &members).as_deref())).unwrap();
@@ -1864,11 +1920,11 @@ nonsense\n";
     #[test]
     fn a_rule_says_from_or_to() {
         let known: BTreeSet<String> = ["web".to_string()].into();
-        let out = checked_rule(&NewRule { from: None, to: Some("10.0.0.0/8".into()), protocol: Some("tcp".into()), ports: Some("443".into()) }, &known).unwrap();
+        let out = checked_rule(&NewRule { from: None, to: Some("10.0.0.0/8".into()), protocol: Some("tcp".into()), ports: Some("443".into()), note: None }, &known).unwrap();
         assert!(out.out);
         assert_eq!(out.from, From::Cidr("10.0.0.0/8".into()));
         assert_eq!(rule_words(&out), "TCP 443 to 10.0.0.0/8");
-        assert!(checked_rule(&NewRule { from: Some("web".into()), to: Some("any".into()), protocol: None, ports: None }, &known).is_err());
+        assert!(checked_rule(&NewRule { from: Some("web".into()), to: Some("any".into()), protocol: None, ports: None, note: None }, &known).is_err());
         // A rule kept before there were rules to let out lets in.
         let old: Rule = serde_json::from_value(json!({ "id": "r-1", "from": "any" })).unwrap();
         assert!(!old.out);
@@ -1927,9 +1983,9 @@ nonsense\n";
     fn what_a_rule_may_say() {
         let known: BTreeSet<String> = ["web".to_string(), "db-1".to_string()].into();
         let ask = |from: Option<&str>, protocol: Option<&str>, ports: Option<&str>| {
-            checked_rule(&NewRule { from: from.map(String::from), to: None, protocol: protocol.map(String::from), ports: ports.map(String::from) }, &known)
+            checked_rule(&NewRule { from: from.map(String::from), to: None, protocol: protocol.map(String::from), ports: ports.map(String::from), note: None }, &known)
         };
-        assert_eq!(ask(Some("web"), Some("TCP"), Some("5432")).unwrap(), Rule { id: String::new(), from: From::Group("web".into()), out: false, protocol: Some(Protocol::Tcp), ports: vec![(5432, 5432)] });
+        assert_eq!(ask(Some("web"), Some("TCP"), Some("5432")).unwrap(), Rule { id: String::new(), from: From::Group("web".into()), out: false, protocol: Some(Protocol::Tcp), ports: vec![(5432, 5432)], note: None });
         assert_eq!(ask(None, None, None).unwrap().from, From::Any);
         assert_eq!(ask(Some("any"), Some("icmp"), None).unwrap().protocol, Some(Protocol::Icmp));
         assert_eq!(ask(Some("10.20.0.0/24"), Some("udp"), Some("53, 8000-8100,53")).unwrap().ports, vec![(53, 53), (8000, 8100)]);
@@ -2134,7 +2190,7 @@ nonsense\n";
                 };
                 let protocol = [None, Some(Protocol::Tcp), Some(Protocol::Tcp), Some(Protocol::Udp), Some(Protocol::Icmp)][r.gen_range(0..5)];
                 let ports = if matches!(protocol, Some(Protocol::Tcp | Protocol::Udp)) && r.gen_bool(0.8) { let a = r.gen_range(1..6) * 100; vec![(a, a + r.gen_range(0..150))] } else { vec![] };
-                g.rules.push(Rule { id: format!("r-{n}"), from, out: r.gen_bool(0.3), protocol, ports });
+                g.rules.push(Rule { id: format!("r-{n}"), from, out: r.gen_bool(0.3), protocol, ports, note: None });
             }
             groups.push(g);
         }
@@ -2154,6 +2210,30 @@ nonsense\n";
     /// With `CAIMAN_NFT_REAL=1`, as root, nft itself is asked as well:
     /// the table changed piece by piece is listed and compared with the
     /// same table loaded whole.
+    #[test]
+    fn a_rule_keeps_a_note_and_the_table_does_not_carry_it() {
+        let known: BTreeSet<String> = ["web".to_string()].into();
+        let ask = |note: Option<&str>| checked_rule(&NewRule { from: Some("web".into()), to: None, protocol: Some("tcp".into()), ports: Some("5432".into()), note: note.map(String::from) }, &known);
+        assert_eq!(ask(Some("  the shop's database  ")).unwrap().note.as_deref(), Some("the shop's database"));
+        assert_eq!(ask(Some("   ")).unwrap().note, None);
+        assert!(ask(Some(&"x".repeat(NOTE + 1))).is_err());
+        assert!(ask(Some("two\nlines")).is_err());
+        // A rule written before notes existed reads as one without.
+        let old: Rule = serde_json::from_value(json!({ "id": "r-1", "from": "any" })).unwrap();
+        assert_eq!(old.note, None);
+        assert!(json!(old).get("note").is_none());
+        // The note changes nothing in what the nodes load.
+        let member = Member { id: "vm-00000001".into(), mac: "02:00:00:00:00:01".into(), ip: Some(Ipv4Addr::new(10, 101, 0, 5)), groups: ["db".to_string()].into() };
+        let made = Utc::now();
+        let with = |note: Option<&str>| {
+            let mut rule = ask(note).unwrap();
+            rule.id = "r-1".into();
+            rule.from = From::Any;
+            table(&[Group { name: "db".into(), description: None, rules: vec![rule], limit_out: false, created_at: made }], &[member.clone()])
+        };
+        assert_eq!(with(None), with(Some("why it is there")));
+    }
+
     #[test]
     fn a_table_changed_piece_by_piece_is_the_table_loaded_whole() {
         let real = std::env::var("CAIMAN_NFT_REAL").is_ok();

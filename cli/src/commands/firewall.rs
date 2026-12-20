@@ -9,7 +9,7 @@ use crate::output::Column;
 use crate::Run;
 
 const GROUPS: &[Column] = &[("group", &["name"]), ("machines", &["machineNames"]), ("rules", &["ruleCount"]), ("limits what goes out", &["limitOut"]), ("description", &["description"])];
-const RULES: &[Column] = &[("group", &["group"]), ("rule", &["id"]), ("lets", &["direction"]), ("from or to", &["fromText"]), ("protocol", &["protocol"]), ("ports", &["portsText"])];
+const RULES: &[Column] = &[("group", &["group"]), ("rule", &["id"]), ("lets", &["direction"]), ("from or to", &["fromText"]), ("protocol", &["protocol"]), ("ports", &["portsText"]), ("note", &["note"])];
 /// Services with a name: what each speaks, as protocol and ports. The
 /// record keeps protocol and ports; the name is only a way to say them.
 const SERVICES: &[(&str, &[(&str, &str)])] = &[
@@ -27,6 +27,37 @@ const SERVICES: &[(&str, &[(&str, &str)])] = &[
 fn service_named(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
     let name = name.to_ascii_lowercase();
     SERVICES.iter().find(|s| s.0 == name).map(|s| s.1)
+}
+
+/// The most rules a group takes: to read all of them, ask for that many.
+const MOST: usize = 10_000;
+
+/// A rule as the API takes it, made of the one there is and what is to
+/// change in it.
+fn edited(old: &Value, from: Option<&str>, to: Option<&str>, proto: Option<&str>, ports: Option<&str>, note: Option<&str>) -> Value {
+    let mut body = Map::new();
+    let end = |v: &Value| match v {
+        Value::Object(o) => o.values().next().and_then(Value::as_str).unwrap_or("any").to_string(),
+        _ => "any".to_string(),
+    };
+    match (from, to) {
+        (_, Some(to)) => body.insert("to".into(), json!(to)),
+        (Some(from), None) => body.insert("from".into(), json!(from)),
+        (None, None) => body.insert(if old["out"].as_bool() == Some(true) { "to" } else { "from" }.into(), json!(end(&old["from"]))),
+    };
+    let protocol = proto.map(str::to_string).or_else(|| old["protocol"].as_str().map(str::to_string));
+    if let Some(protocol) = protocol.filter(|p| p != "any") {
+        body.insert("protocol".into(), json!(protocol));
+    }
+    let ports = ports.map(str::to_string).or_else(|| old["portsText"].as_str().map(str::to_string));
+    if let Some(ports) = ports.filter(|p| !p.is_empty()) {
+        body.insert("ports".into(), json!(ports));
+    }
+    let note = note.map(str::to_string).or_else(|| old["note"].as_str().map(str::to_string));
+    if let Some(note) = note.filter(|n| !n.trim().is_empty()) {
+        body.insert("note".into(), json!(note));
+    }
+    Value::Object(body)
 }
 
 const DROPPED: &[Column] = &[("way", &["way"]), ("address", &["address"]), ("protocol", &["protocol"]), ("port", &["port"]), ("frames", &["packets"]), ("seconds ago", &["secondsAgo"])];
@@ -110,12 +141,41 @@ pub enum Rule {
         /// In place of --proto and --ports, a service by its name: ssh, http, https, web (80 and 443), dns, postgresql, mysql, rdp, ping.
         #[arg(long, value_name = "SERVICE", conflicts_with_all = ["proto", "ports"])]
         service: Option<String>,
+        /// A line to remember why the rule is there.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+    },
+    /// Change a rule where it is, by the id `firewall rules` shows. What
+    /// is not said stays as it was. The nodes swap the old rule for the
+    /// new one in one step.
+    Edit {
+        group: String,
+        id: String,
+        /// Where from: a group, a range, an address, or any.
+        #[arg(long, value_name = "FROM", conflicts_with = "to")]
+        from: Option<String>,
+        /// Where to, which makes it a rule for what the group's machines open.
+        #[arg(long, value_name = "TO")]
+        to: Option<String>,
+        /// tcp, udp, icmp, or any for everything. Said without --ports, the rule is for all its ports.
+        #[arg(long, value_name = "PROTOCOL")]
+        proto: Option<String>,
+        /// 5432, 8000-8100, 80,443. With tcp or udp.
+        #[arg(long, value_name = "PORTS")]
+        ports: Option<String>,
+        /// A service of one protocol by its name, in place of --proto and --ports.
+        #[arg(long, value_name = "SERVICE", conflicts_with_all = ["proto", "ports"])]
+        service: Option<String>,
+        /// The rule's note; "" takes it away.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
     },
     /// Give a group all its rules at once, from a file, in place of the
     /// ones it has. One rule a line: FROM, then PROTOCOL, then PORTS, as
     /// in `10.20.0.0/24 tcp 5432` or `web udp 53,123` or `any icmp`.
     /// A line that begins with `out` lets out, to what follows:
     /// `out any udp 53`.
+    /// What follows a # after the rule is its note: `web tcp 5432 # the shop`.
     /// Empty lines and lines that begin with # are skipped.
     Set {
         group: String,
@@ -189,7 +249,7 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
             run.api.delete(&format!("/api/firewall/groups/{name}")).await?;
             run.out.say(format!("Group {name} is removed."));
         }
-        Firewall::Rule(Rule::Add { group, from, to, proto, ports, service }) => {
+        Firewall::Rule(Rule::Add { group, from, to, proto, ports, service, note }) => {
             // A service by its name is one rule, or one for each protocol it speaks.
             let whats: Vec<(Option<String>, Option<String>)> = match service {
                 Some(name) => service_named(&name)
@@ -205,7 +265,7 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
                     Some(to) => body.insert("to".into(), json!(to)),
                     None => body.insert("from".into(), json!(from.clone().unwrap_or_else(|| "any".into()))),
                 };
-                for (key, value) in [("protocol", proto), ("ports", ports)] {
+                for (key, value) in [("protocol", proto), ("ports", ports), ("note", note.clone())] {
                     if let Some(value) = value {
                         body.insert(key.into(), json!(value));
                     }
@@ -215,10 +275,34 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
                 run.out.one(&made, &RULES[1..]);
             }
         }
+        Firewall::Rule(Rule::Edit { group, id, from, to, proto, ports, service, note }) => {
+            let answer = run.api.get(&format!("/api/firewall?most={MOST}")).await?;
+            let rules = answer["groups"].as_array().into_iter().flatten().find(|g| g["name"].as_str() == Some(&group)).ok_or_else(|| Fail::new(crate::fail::NOT_FOUND, format!("there is no group named {group}")))?;
+            let old = rules["rules"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(&id)).ok_or_else(|| Fail::new(crate::fail::NOT_FOUND, format!("the group {group} has no rule {id}")))?;
+            let (proto, ports) = match service {
+                Some(name) => match service_named(&name) {
+                    Some([(protocol, ports)]) => (Some(protocol.to_string()), Some(ports.to_string())),
+                    Some(_) => return Err(Fail::usage(format!("{name} speaks more than one protocol, so it is more than one rule; change each with --proto and --ports"))),
+                    None => return Err(Fail::usage(format!("{name} is not a service this knows. It knows: {}.", SERVICES.iter().map(|s| s.0).collect::<Vec<_>>().join(", ")))),
+                },
+                // A new protocol starts with all its ports.
+                None if proto.is_some() => (proto, Some(ports.unwrap_or_default())),
+                None => (None, ports),
+            };
+            let body = edited(old, from.as_deref(), to.as_deref(), proto.as_deref(), ports.as_deref(), note.as_deref());
+            let now = run.api.put(&format!("/api/firewall/groups/{group}/rules/{id}"), Some(body)).await?;
+            run.out.say(format!("Rule {id} of the group {group} is changed: its machines {} {}.", if now["direction"].as_str() == Some("out") { "may open" } else { "take" }, now["says"].as_str().unwrap_or("it")));
+            run.out.one(&now, &RULES[1..]);
+        }
         Firewall::Rule(Rule::Set { group, file }) => {
             let text = if file == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(&file) }.map_err(|e| Fail::usage(format!("{file} cannot be read: {e}")))?;
             let mut rules = Vec::new();
             for (n, line) in text.lines().enumerate() {
+                // After the rule, a # and its note.
+                let (line, note) = match line.trim_start().split_once('#') {
+                    Some((rule, note)) if !rule.trim().is_empty() => (rule, Some(note.trim()).filter(|n| !n.is_empty())),
+                    _ => (line, None),
+                };
                 let words: Vec<&str> = line.split_whitespace().collect();
                 // `out` first: the rule lets out, to what follows.
                 let (end, words) = match words.as_slice() {
@@ -234,6 +318,9 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
                     [other, protocol, ports] => { rule.insert(end.into(), json!(other)); rule.insert("protocol".into(), json!(protocol)); rule.insert("ports".into(), json!(ports)); }
                     _ => return Err(Fail::usage(format!("line {} of {file} has more than FROM PROTOCOL PORTS: {line}", n + 1))),
                 };
+                if let Some(note) = note {
+                    rule.insert("note".into(), json!(note));
+                }
                 rules.push(Value::Object(rule));
             }
             let set = run.api.put(&format!("/api/firewall/groups/{group}/rules"), Some(json!({ "rules": rules }))).await?;
@@ -297,4 +384,24 @@ pub async fn run(run: &mut Run, command: Firewall) -> Done {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edited_rule_keeps_what_was_not_said() {
+        let old = json!({ "id": "r-1", "from": { "group": "web" }, "protocol": "tcp", "ports": [[5432, 5432]], "portsText": "5432", "note": "the shop" });
+        assert_eq!(edited(&old, None, None, None, None, None), json!({ "from": "web", "protocol": "tcp", "ports": "5432", "note": "the shop" }));
+        assert_eq!(edited(&old, None, None, None, Some("5432-5440"), Some("")), json!({ "from": "web", "protocol": "tcp", "ports": "5432-5440" }));
+        assert_eq!(edited(&old, Some("10.20.0.0/24"), None, Some("icmp"), Some(""), None), json!({ "from": "10.20.0.0/24", "protocol": "icmp", "note": "the shop" }));
+        assert_eq!(edited(&old, None, None, Some("any"), Some(""), None), json!({ "from": "web", "note": "the shop" }));
+        // A rule that lets out stays one, and can be turned round.
+        let out = json!({ "id": "r-2", "from": "any", "out": true, "protocol": "udp", "portsText": "53" });
+        assert_eq!(edited(&out, None, None, None, None, Some("names")), json!({ "to": "any", "protocol": "udp", "ports": "53", "note": "names" }));
+        assert_eq!(edited(&out, Some("web"), None, None, None, None), json!({ "from": "web", "protocol": "udp", "ports": "53" }));
+        let range = json!({ "id": "r-3", "from": { "cidr": "10.0.0.0/8" } });
+        assert_eq!(edited(&range, None, None, None, None, None), json!({ "from": "10.0.0.0/8" }));
+    }
 }
