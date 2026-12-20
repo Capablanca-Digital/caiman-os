@@ -254,6 +254,14 @@ machine moved and on which the other end spoke 60 s later. What was not
 open was still refused after each move. A machine whose group limits
 what it opens went on sending on a connection it had been let in.
 
+What the note costs, in the same laboratory, a machine in a group
+downloading 300 MB ten times with the line of its chain that notes and
+ten times with that line taken out by hand, in turns: from a machine
+of another node, median 49 MB/s with it and 49 without (45 to 57 and
+39 to 53); from a machine of the same node, 300 MB/s with it and 314
+without (255 to 332 and 279 to 358). New connections a second were the
+same with and without, about 1,040.
+
 The kernel's list is not read in one go, and was seen to leave out a
 conversation that was open, in the laboratory; that is why the
 chain keeps its own note, and why the list is read twice.
