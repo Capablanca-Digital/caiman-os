@@ -1307,6 +1307,11 @@ pub type Open = (Ipv4Addr, u8, u16, u16, u64);
 /// The conversations a set of this table holds, from what `nft -j list
 /// set` wrote.
 fn open_in(read: &Value) -> Vec<(Ipv4Addr, u8, u16, u16)> {
+    kept_in(read).into_iter().map(|(c, _)| c).collect()
+}
+
+/// The same, each with the seconds it is still kept for without a frame.
+fn kept_in(read: &Value) -> Vec<((Ipv4Addr, u8, u16, u16), u64)> {
     let mut all = Vec::new();
     for part in read["nftables"].as_array().into_iter().flatten() {
         for elem in part["set"]["elem"].as_array().into_iter().flatten() {
@@ -1319,7 +1324,7 @@ fn open_in(read: &Value) -> Vec<(Ipv4Addr, u8, u16, u16)> {
             };
             let port = |v: &Value| v.as_u64().and_then(|p| u16::try_from(p).ok());
             if let (Some(address), Some(theirs), Some(ours)) = (address.as_str().and_then(|a| a.parse().ok()), port(theirs), port(ours)) {
-                all.push((address, protocol, theirs, ours));
+                all.push(((address, protocol, theirs, ours), elem["elem"]["expires"].as_u64().unwrap_or(0)));
             }
         }
     }
@@ -1356,29 +1361,32 @@ fn open_in_kernel(list: &str, ip: Ipv4Addr) -> Vec<(Ipv4Addr, u8, u16, u16)> {
 /// address. Nothing for a machine in no group.
 async fn open_of(id: &str, ip: Option<Ipv4Addr>) -> Vec<Open> {
     let tap = in_table(&tap_of(id));
-    let mut live: BTreeSet<(Ipv4Addr, u8, u16, u16)> = BTreeSet::new();
+    // Each for the longest any of the three would keep it.
+    let mut all: BTreeMap<(Ipv4Addr, u8, u16, u16), u64> = BTreeMap::new();
     for side in ["op", "mv"] {
         let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, &format!("{side}_{tap}")]).output().await else { return Vec::new() };
         if !out.status.success() {
             return Vec::new();
         }
-        live.extend(serde_json::from_slice::<Value>(&out.stdout).map(|read| open_in(&read)).unwrap_or_default());
+        for (c, left) in serde_json::from_slice::<Value>(&out.stdout).map(|read| kept_in(&read)).unwrap_or_default() {
+            // What it brought along and has not spoken on since is kept
+            // for what was left of its time, and not cut short.
+            let kept = all.entry(c).or_insert(0);
+            *kept = (*kept).max(left).max(OPEN_FOR.as_secs());
+        }
     }
-    let mut all: Vec<Open> = live.iter().map(|&(a, p, theirs, ours)| (a, p, theirs, ours, OPEN_FOR.as_secs())).collect();
     if let Some(ip) = ip {
         // What is quiet for longer than the chain remembers is still
-        // open: the other end may be the next to speak.
-        let list = tokio::fs::read_to_string("/proc/net/nf_conntrack").await.unwrap_or_default();
-        for c in open_in_kernel(&list, ip) {
-            if !live.contains(&c) {
-                all.push((c.0, c.1, c.2, c.3, if c.1 == 6 { QUIET_FOR.as_secs() } else { OPEN_FOR.as_secs() }));
+        // open: the other end may be the next to speak. The kernel's
+        // list is not read in one go and can leave one out: read twice.
+        for _ in 0..2 {
+            let list = tokio::fs::read_to_string("/proc/net/nf_conntrack").await.unwrap_or_default();
+            for c in open_in_kernel(&list, ip) {
+                all.entry(c).or_insert(if c.1 == 6 { QUIET_FOR.as_secs() } else { OPEN_FOR.as_secs() });
             }
         }
     }
-    all.sort();
-    all.dedup_by_key(|c| (c.0, c.1, c.2, c.3));
-    all.truncate(OPEN);
-    all
+    all.into_iter().take(OPEN).map(|((a, p, theirs, ours), kept)| (a, p, theirs, ours, kept)).collect()
 }
 
 /// What is given to `nft -f` for a node to let those go on to the
@@ -1696,6 +1704,7 @@ mod tests {
         let read: Value = serde_json::from_str(r#"{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"set": {"family": "bridge", "name": "mv_x", "table": "t", "type": ["ipv4_addr", "inet_proto", "inet_service", "inet_service"], "elem": [{"elem": {"val": {"concat": ["10.101.0.1", "tcp", 22, 5]}, "timeout": 3600, "expires": 3599}}, {"elem": {"val": {"concat": ["10.101.0.11", "udp", 7101, 40000]}, "expires": 119}}, {"concat": ["10.101.0.12", "tcp", 80, 41000]}, {"elem": {"val": {"concat": ["10.101.0.11", "icmp", 1, 2]}}}]}}]}"#).unwrap();
         let a = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         assert_eq!(open_in(&read), [(a("10.101.0.1"), 6, 22, 5), (a("10.101.0.11"), 17, 7101, 40000), (a("10.101.0.12"), 6, 80, 41000)]);
+        assert_eq!(kept_in(&read).iter().map(|(_, left)| *left).collect::<Vec<_>>(), [3599, 119, 0]);
         assert!(open_in(&json!({})).is_empty());
 
         // What the kernel says it follows, as two nodes of the lab said it.

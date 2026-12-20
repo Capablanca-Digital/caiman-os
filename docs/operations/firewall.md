@@ -222,15 +222,58 @@ dropped.
   in when it comes from outside the node, not from another machine of the
   node.
 
+## What a machine has open, on a live move
+
+The node a machine moves to did not see its conversations begin, and
+would take a frame of one of them for a new one and ask the rules. So
+that they go on, each machine in a group has two more sets in the table:
+
+- `op_<tap>`: its own chain notes there every conversation already open
+  on which a frame reaches it (the other's address, the protocol, the
+  other's port, its own port). An entry lasts 120 seconds after the last
+  frame. This set lets nothing in.
+- `mv_<tap>`: what it had open on the node it came from. A frame of one
+  of those is let in, and out of a machine whose groups limit what it
+  opens, for as long as the conversation goes on.
+
+When a live move has the machine stopped and whole on both nodes, the
+node it leaves reads what its chain noted, what the machine had itself
+brought along, and what the kernel follows for its address
+(`/proc/net/nf_conntrack`: TCP that is established, and UDP), and gives
+all of it to the other node. Nothing waits for that: it adds nothing to
+the time the machine is stopped. A TCP conversation that only the kernel
+knew of, quiet for longer than the chain remembers, is kept for an hour
+without a frame; the rest for 120 seconds.
+
+Measured in a nested laboratory of three nodes (`lab-microseg6.sh`), a
+machine that takes only SSH, moved to another node and back with three
+conversations it had opened and on which it only receives: a TCP one
+and a UDP one with a line every 0.2 s went on both times (largest gap
+0.4 s), and so did a TCP one that had been quiet for 130 s when the
+machine moved and on which the other end spoke 60 s later. What was not
+open was still refused after each move. A machine whose group limits
+what it opens went on sending on a connection it had been let in.
+
+The kernel's list is not read in one go, and was seen to leave out a
+conversation that was open, in the laboratory; that is why the
+chain keeps its own note, and why the list is read twice.
+
 ## Limits
 
-- A live move does not carry the open connections to the destination's
-  connection tracking. Measured in a nested laboratory: a conversation
-  that comes in under a rule goes on (largest gap 0.3 s), and so does one
-  the machine opened as soon as the machine sends something on it. A
-  conversation the machine opened and on which it only receives stays
-  stopped after the move, until the machine sends on it or opens it
-  again.
+- A recovery after a node is lost carries nothing of what the machine had
+  open: it starts again on another node.
+- What a machine has open goes with it on a live move for IPv4, TCP and
+  UDP only, and up to 16,384 conversations a machine. Ping and IPv6 are
+  not carried.
+- A node that loads its whole table again (see "How it is applied")
+  forgets what its machines had brought along and what their chains had
+  noted. What its kernel follows is not lost.
+- The kernel's list of conversations goes by address. A machine that is
+  given the address of one that was deleted is taken to have what that
+  one had open, for as long as the kernel keeps it (up to five days for
+  TCP), and on a live move that is let in at the other node for up to an
+  hour, from the same address and ports only. Nothing removes a deleted
+  machine's conversations from a node's kernel yet.
 - Between two networks, traffic arrives with the hardware address of
   whatever routed it. There a rule's source can only be a range of
   addresses, not a group.
