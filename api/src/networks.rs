@@ -211,6 +211,35 @@ pub fn announce(mac: &str, vlan: Option<u16>) {
     }
 }
 
+/// What `bridge` is given for this node's own bridge to know that `mac`
+/// is behind `tap`: as if the bridge had learned it from a frame, so it
+/// is forgotten and moved like one it learned.
+fn here_now_args(mac: &str, tap: &str, vlan: Option<u16>) -> Vec<String> {
+    let mut args: Vec<String> = ["fdb", "replace", mac, "dev", tap, "master", "dynamic"].map(str::to_string).into();
+    if let Some(vid) = vlan {
+        args.extend(["vlan".to_string(), vid.to_string()]);
+    }
+    args
+}
+
+/// Tell this node's own bridge that a machine is behind its card now. A
+/// machine that came from another node was last seen by this bridge the
+/// way that node lies, and a bridge sends nothing back the way it came:
+/// until the machine itself spoke, whatever the other nodes sent to it
+/// was lost here. A quiet machine, or one whose frames the rules between
+/// machines drop before the bridge sees them, could stay so for minutes.
+pub fn here_now(mac: &str, tap: &str, vlan: Option<u16>) {
+    // A card that is on no bridge has no bridge to tell.
+    if !std::path::Path::new(&format!("{}/{tap}/master", sys())).exists() {
+        return;
+    }
+    match std::process::Command::new("bridge").args(here_now_args(mac, tap, vlan)).output() {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => warn!("networks: could not tell this node's bridge that {mac} is behind {tap}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Err(e) => warn!("networks: could not tell this node's bridge that {mac} is behind {tap}: {e}"),
+    }
+}
+
 /// The same, through one interface: `mac` is on this side of it.
 pub fn tell_where(mac: &str, interface: &str) -> std::io::Result<()> {
     let bytes: Vec<u8> = mac.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
@@ -503,6 +532,12 @@ mod tests {
         ] {
             assert!(bad.is_err());
         }
+    }
+
+    #[test]
+    fn the_bridge_is_told_as_if_it_had_learned_it() {
+        assert_eq!(here_now_args("02:ca:00:00:00:01", "caimaaaa0001", None).join(" "), "fdb replace 02:ca:00:00:00:01 dev caimaaaa0001 master dynamic");
+        assert_eq!(here_now_args("02:ca:00:00:00:01", "caimaaaa0001", Some(20)).join(" "), "fdb replace 02:ca:00:00:00:01 dev caimaaaa0001 master dynamic vlan 20");
     }
 
     #[test]
