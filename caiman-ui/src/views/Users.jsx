@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
-import { draw, ICON } from '../components/eds.jsx'
+import { draw, ICON, useSort } from '../components/eds.jsx'
 import Sources from './Sources.jsx'
 import Tokens from './Tokens.jsx'
 
@@ -214,6 +214,7 @@ function ChangeMine({ name, onDone, onClose }) {
 }
 
 export default function Users() {
+  const order = useSort('users', { name: u => u.name, role: u => u.role, source: u => u.source, state: u => (!u.active ? 2 : u.left ? 1 : 0), last: u => u.lastLogin, added: u => u.created }, 'name')
   const { showToast, isLive } = useApp()
   const cluster = getActiveCluster()
   const me = decodeTokenInfo(cluster?.token || '') || {}
@@ -284,9 +285,9 @@ export default function Users() {
       {admin && users && tab === 'users' && (
         <div className="st-panel">
           <table>
-            <thead><tr><th>Name</th><th>Role</th><th>Signs in through</th><th>State</th><th>Last signed in</th><th>Added</th><th><span className="st-sr">Actions</span></th></tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('role', 'Role')}{order.th('source', 'Signs in through')}{order.th('state', 'State')}{order.th('last', 'Last signed in')}{order.th('added', 'Added')}<th><span className="st-sr">Actions</span></th></tr></thead>
             <tbody>
-              {users.map(u => {
+              {order.rows(users).map(u => {
                 const mine = u.name === me.name
                 return (
                   <tr key={u.name} className={u.active ? '' : 'us-off'}>

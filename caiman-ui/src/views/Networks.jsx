@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
-import { draw, ICON, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Networks a virtual machine can be put on, besides its node's own behind
 // NAT: the site's networks, reached through a bridge on each node.
 
 export default function Networks() {
+  const order = useSort('networks', { name: n => n.name, vlan: n => n.vlan, range: n => n.cidr, machines: n => n.machines }, 'name')
   const { isLive, showToast } = useApp()
   const [got, setGot] = useState(null)
   const [inner, setInner] = useState(null)
@@ -126,9 +127,9 @@ export default function Networks() {
         <div className="nw-panel">
           <div className="eds-band"><h2>Site networks</h2><span>{networks.length}</span></div>
           <table>
-            <thead><tr><th>Name</th><th>VLAN</th><th>Range</th><th>Gateway</th><th>Machines</th><th>Nodes that carry it</th>{admin && <th><span className="nw-sr">Remove</span></th>}</tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('vlan', 'VLAN')}{order.th('range', 'Range')}<th>Gateway</th>{order.th('machines', 'Machines')}<th>Nodes that carry it</th>{admin && <th><span className="nw-sr">Remove</span></th>}</tr></thead>
             <tbody>
-              {networks.map(n => (
+              {order.rows(networks).map(n => (
                 <tr key={n.name}>
                   <th scope="row"><span className="eds-name">{draw(ICON.net)}<span>{n.name}</span></span></th>
                   <td>{n.vlan != null ? <span className="nw-vlan">{n.vlan}</span> : <span className="nw-none">none</span>}</td>

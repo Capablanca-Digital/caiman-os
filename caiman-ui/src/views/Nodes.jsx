@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
-import { draw, ICON, Trend, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Trend, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -392,6 +392,7 @@ function NodeDetail({ node, member, clustered, onClose }) {
 }
 
 export default function Nodes() {
+  const order = useSort('nodes', { name: r => bare(r.node.name), state: r => standing(r.node, r.member)[0], cpu: r => r.node.cpu, mem: r => r.node.mem, vms: r => r.node.vms }, 'name')
   const { nodes, membership, vms, history, lastUpdated, unreachable, isLive, showToast } = useApp()
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
@@ -509,10 +510,10 @@ export default function Nodes() {
       <div className="nd-scroll">
         <table className="nd-table">
           <thead>
-            <tr><th>Node</th><th>State</th>{hasStore && <th>Shared store</th>}<th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th>{admin && membership && <th><span className="nd-hide">Service</span></th>}</tr>
+            <tr>{order.th('name', 'Node')}{order.th('state', 'State')}{hasStore && <th>Shared store</th>}<th>Role</th>{order.th('cpu', 'CPU')}{order.th('mem', 'Memory')}{order.th('vms', 'VMs', 'num')}<th>Up for</th>{admin && membership && <th><span className="nd-hide">Service</span></th>}</tr>
           </thead>
           <tbody>
-            {rows.map(({ node, member }) => {
+            {order.rows(rows).map(({ node, member }) => {
               const [label, tone] = standing(node, member)
               const gone = tone === 'bad'
               // It gives no figures: lost, or away on purpose.

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { isAdministrator } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
-import { draw, ICON, Card } from '../components/eds.jsx'
+import { draw, ICON, Card, useSort } from '../components/eds.jsx'
 
 // Rules between machines. A group is a name for some machines and the
 // rules that say what may reach them. A machine in no group is not
@@ -311,6 +311,7 @@ function Sure({ data, asking, onDone, onClose }) {
 }
 
 export default function Firewall() {
+  const order = useSort('rules', { from: x => x.from, to: x => x.to, service: x => x.service }, 'to')
   const { showToast, vms } = useApp()
   const admin = isAdministrator()
   const [data, setData] = useState(null)
@@ -423,9 +424,9 @@ export default function Firewall() {
             : (
               <div className="st-panel">
                 <table className="fw-rules">
-                  <thead><tr><th>From</th><th aria-hidden="true" /><th>To</th><th>Service</th><th><span className="st-sr">Actions</span></th></tr></thead>
+                  <thead><tr>{order.th('from', 'From')}<th aria-hidden="true" />{order.th('to', 'To')}{order.th('service', 'Service')}<th><span className="st-sr">Actions</span></th></tr></thead>
                   <tbody>
-                    {shown.map((row) => { const { g, r, out, from, to, service, key, pair } = row; return (
+                    {order.rows(shown).map((row) => { const { g, r, out, from, to, service, key, pair } = row; return (
                       <tr key={key}>
                         <th scope="row"><End text={from} /></th>
                         <td className="fw-arrow" aria-hidden="true">→</td>
