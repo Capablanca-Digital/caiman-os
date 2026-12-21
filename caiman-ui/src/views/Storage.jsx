@@ -3,6 +3,7 @@ import { useApp, normalizeVm } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import Stores, { PROTOCOL } from './Stores.jsx'
 import San from './San.jsx'
+import { draw, ICON, Card, EDS_CSS } from '../components/eds.jsx'
 
 // Three things under one page: volumes, the cluster's stores, and the SAN
 // the nodes see. Volumes: disks that are objects of their own, made apart from a machine
@@ -49,22 +50,11 @@ function Place({ place, pct }) {
   const room = place.forDisksBytes || 0
   const part = room > 0 ? Math.min(100, (place.promisedBytes / room) * 100) : 0
   const over = place.leftBytes <= 0
+  const name = place.place === 'shared store' ? 'Store shared' : shared ? `Store ${place.place.slice(6)}` : place.place
   return (
-    <section className="st-kpi" style={{ '--tint': `var(--tint-${shared ? 'green' : 'blue'})`, '--ink': `var(--${shared ? 'green' : 'blue'})` }}>
-      <div>
-        <i aria-hidden="true"><svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.5">
-          {shared
-            ? <><ellipse cx="10" cy="6" rx="7" ry="2.5"/><path d="M3 6v8c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6"/><path d="M3 10c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5"/></>
-            : <><rect x="3" y="4" width="14" height="5" rx="1"/><rect x="3" y="11" width="14" height="5" rx="1"/><path d="M6 6.5h0M6 13.5h0"/></>}
-        </svg></i>
-        <b>{gib(Math.max(0, place.leftBytes))}<small> GiB left</small></b>
-      </div>
-      <h2>{place.place === 'shared store' ? 'Store shared' : shared ? `Store ${place.place.slice(6)}` : place.place}</h2>
-      <p>{gib(place.promisedBytes)} GiB promised of {gib(room)}{pct !== 100 ? ` (${pct} % of ${gib(place.totalBytes)})` : ''}</p>
-      <div className="st-bar" role="img" aria-label={`${Math.round(part)} % promised`}>
-        <span style={{ width: `${part}%`, background: over ? 'var(--red)' : part > 85 ? 'var(--amber)' : 'var(--ink)' }} />
-      </div>
-    </section>
+    <Card name={name} icon={shared ? ICON.store : ICON.disk} color={over ? 'var(--red)' : part > 85 ? 'var(--amber)' : shared ? 'var(--green)' : 'var(--blue)'}
+      value={gib(Math.max(0, place.leftBytes))} unit=" GiB left" pct={part}
+      note={`${gib(place.promisedBytes)} GiB promised of ${gib(room)}${pct !== 100 ? ` (${pct} % of ${gib(place.totalBytes)})` : ''}`} />
   )
 }
 
@@ -279,7 +269,7 @@ export default function Storage() {
 
       {places.length > 0 && !failed && (
         <>
-          <div className="st-kpis">{places.map(p => <Place key={p.place} place={p} pct={pct} />)}</div>
+          <div className="eds-metrics">{places.map(p => <Place key={p.place} place={p} pct={pct} />)}</div>
           <p className="st-note">
             Space is counted by what was promised to machines and volumes, not by what they have written so far. Up to {pct} % of each
             place may be promised; that limit is set in DRS.
@@ -297,7 +287,7 @@ export default function Storage() {
                 const held = whyNot(machine)
                 return (
                   <tr key={v.id}>
-                    <th scope="row">{v.name}<small><code>{v.id}</code></small></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.disk)}<span>{v.name}<small><code>{v.id}</code></small></span></span></th>
                     <td>{v.storeName ? `Store ${v.storeName}` : BACKEND[v.backend] || v.backend}{v.backend === 'device' && <small><code>{v.path}</code></small>}{v.backend === 'lun' && <small>A logical volume on its LUN</small>}</td>
                     <td>{gib(v.bytes)} GiB</td>
                     <td>{v.nodeName || (v.backend === 'shared' || v.backend === 'lun' ? 'any' : '—')}</td>
@@ -338,7 +328,7 @@ export default function Storage() {
   )
 }
 
-const CSS = `
+const CSS = `${EDS_CSS}
 .st { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: var(--bg); color: var(--text);
   font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .st h1, .st h2, .st p { margin: 0; }
@@ -347,23 +337,16 @@ const CSS = `
 .st-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .st-head p { color: var(--dim); font-variant-numeric: tabular-nums; }
 .st code { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
-.st-warn { border-radius: 4px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
+.st-warn { border-radius: 8px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
   border: 1px solid color-mix(in srgb, var(--amber) 60%, transparent); background: color-mix(in srgb, var(--amber) 10%, transparent); }
-.st-kpis { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
-.st-kpi { flex: 1 1 190px; max-width: 420px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px 16px; }
-.st-kpi > div:first-child { display: flex; align-items: center; gap: 10px; }
-.st-kpi i { width: 32px; height: 32px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; flex: none; color: var(--ink); }
-.st-kpi b { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
-.st-kpi b small { font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--faint); }
-.st-kpi h2 { font-size: 13px; font-weight: 600; margin: 10px 0 2px; }
-.st-kpi p { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.st-bar { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-.st-bar span { display: block; height: 6px; border-radius: 3px; }
+.st .eds-metrics { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin-bottom: 10px; }
 .st-note { color: var(--dim); font-size: 12.5px; max-width: 96ch; margin-bottom: 16px !important; }
-.st-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow-x: auto; }
+.st-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+.st-panel thead th:first-child { border-top-left-radius: 9px; } .st-panel thead th:last-child { border-top-right-radius: 9px; }
+.st tbody tr:hover > th, .st tbody tr:hover > td { background: color-mix(in srgb, var(--panel2) 55%, transparent); }
 .st table { width: 100%; border-collapse: collapse; }
-.st thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;
-  padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.st thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); background: var(--panel2); text-align: left;
+  padding: 9px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .st tbody th, .st tbody td { padding: 10px 14px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; }
 .st tbody tr:first-child th, .st tbody tr:first-child td { border-top: 0; }
 .st tbody th { font-weight: 700; }
@@ -373,7 +356,7 @@ const CSS = `
 .st-acts .st-btn { height: 28px; padding: 0 10px; margin-left: 6px; }
 .st-acts small { white-space: normal; text-align: right; margin-top: 4px; }
 .st-btn { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2);
-  border-radius: 4px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; }
+  border-radius: 6px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; }
 .st-btn:hover:not(:disabled) { background: var(--panel2); }
 .st-btn:disabled { opacity: .55; cursor: default; }
 .st-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); }
@@ -386,16 +369,16 @@ const CSS = `
 .st-error { color: var(--red); font-weight: 500; }
 .st-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .st-veil { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px; overflow-y: auto; }
-.st-dialog { width: 100%; max-width: 500px; background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; }
+.st-dialog { width: 100%; max-width: 500px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; }
 .st-dialog h2 { font-size: 18px; font-weight: 700; }
 .st-dialog p { color: var(--dim); }
 .st-dialog label, .st-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
 .st-dialog small { font-size: 12.5px; font-weight: 400; color: var(--dim); }
-.st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
-.st-seg { display: flex; border: 1px solid var(--line2); border-radius: 4px; overflow: hidden; }
+.st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+.st-seg { display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; }
 .st-seg button { flex: 1; font: inherit; font-size: 13px; font-weight: 500; height: 34px; background: var(--bg); color: var(--dim); border: 0; border-left: 1px solid var(--line2); cursor: pointer; }
 .st-seg button:first-child { border-left: 0; }
-.st-seg button.on { background: var(--green); color: var(--on-green); font-weight: 600; }
+.st-seg button.on { background: var(--nav-on); color: var(--nav-on-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--green); }
 .st-seg button:disabled { opacity: .5; cursor: default; }
 .st-ends { display: flex; justify-content: flex-end; gap: 8px; }
 .st-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
@@ -403,7 +386,7 @@ const CSS = `
 .st-tabs button.on { color: var(--text); border-bottom-color: var(--green); }
 .st-sub { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; min-height: 34px; }
 .st-sub p { margin-right: auto; color: var(--dim); max-width: 86ch; }
-.st-h { font-size: 14px; font-weight: 700; margin: 22px 0 10px !important; }
+.st-h { font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); margin: 22px 0 8px !important; }
 .st-h:first-of-type { margin-top: 4px !important; }
 .st-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--faint); }
 .st-dot.ok { background: var(--green); } .st-dot.some { background: var(--amber); } .st-dot.none { background: var(--red); }
@@ -418,7 +401,7 @@ const CSS = `
 .st-dialog em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 6px; }
 .st-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .st-picks { display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
-.st-pick { display: flex !important; grid-template-columns: none; align-items: flex-start; gap: 10px !important; border: 1px solid var(--line2); border-radius: 4px; padding: 9px 11px; cursor: pointer; }
+.st-pick { display: flex !important; grid-template-columns: none; align-items: flex-start; gap: 10px !important; border: 1px solid var(--line2); border-radius: 8px; padding: 9px 11px; cursor: pointer; }
 .st-pick.on { border-color: var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
 .st-pick.off { opacity: .6; cursor: default; }
 .st-pick input, .st-check input { width: auto !important; margin-top: 3px; }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { isAdministrator } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
+import { draw, ICON, Card } from '../components/eds.jsx'
 
 // Rules between machines. A group is a name for some machines and the
 // rules that say what may reach them. A machine in no group is not
@@ -362,7 +363,6 @@ export default function Firewall() {
       <header className="st-head">
         <div>
           <h1>Firewall</h1>
-          {data && <p>{total === 0 ? 'No rule' : `${total.toLocaleString()} rule${total === 1 ? '' : 's'}`}, {groups.length === 0 ? 'no group' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}, {filtered === 0 ? 'no machine filtered' : `${filtered} machine${filtered === 1 ? '' : 's'} filtered`}</p>}
         </div>
         {admin && data?.clustered && (tab === 'rules' && groups.length > 0
           ? <button className="st-btn primary" onClick={() => setAsking({ what: 'rule-add' })}>Add a rule</button>
@@ -381,6 +381,20 @@ export default function Firewall() {
       )}
       {cannot.length === 0 && behind.length > 0 && data?.filtering && (
         <p className="st-note" role="status">{behind.map(n => n.name).join(', ')} {behind.length === 1 ? 'is' : 'are'} loading the last change. It takes up to five seconds.</p>
+      )}
+
+      {data?.clustered && (
+        <div className="eds-metrics">
+          <Card name="Rules" icon={ICON.shield} color="var(--green)" value={total.toLocaleString()}
+            note={total === 0 ? 'nothing is let through yet' : cut.length ? 'in ' + groups.length + ' groups' : `${every.filter(x => !x.out).length} let in, ${every.filter(x => x.out).length} let out`} />
+          <Card name="Groups" icon={ICON.group} color="var(--purple)" value={groups.length}
+            note={groups.length === 0 ? 'none made' : `${groups.filter(g => g.limitOut).length} limit what goes out`} />
+          <Card name="Machines filtered" icon={ICON.vm} color="var(--blue)" value={filtered} unit={vms?.length ? ` of ${vms.length}` : undefined}
+            pct={vms?.length ? (filtered / vms.length) * 100 : undefined} note={filtered === 0 ? 'no machine is in a group' : 'the rest take anything'} />
+          <Card name="Nodes filtering" icon={ICON.nodes} color={cannot.length ? 'var(--red)' : 'var(--teal)'} value={nodes.length - cannot.length} unit={` of ${nodes.length}`}
+            pct={nodes.length ? ((nodes.length - cannot.length) / nodes.length) * 100 : 0}
+            note={cannot.length ? `${cannot.map(n => n.name).join(', ')} cannot` : behind.length ? `${behind.length} loading the last change` : 'all have these rules'} />
+        </div>
       )}
 
       {data?.clustered && (
@@ -434,7 +448,7 @@ export default function Firewall() {
         <section className="fw-group" key={g.name} aria-label={`Group ${g.name}`}>
           <div className="fw-top">
             <div>
-              <h2>{g.name}</h2>
+              <h2>{draw(ICON.group)}{g.name}</h2>
               {g.description && <p>{g.description}</p>}
             </div>
             {admin && <>
@@ -476,9 +490,9 @@ export default function Firewall() {
               <tbody>
                 {nodes.map(n => (
                   <tr key={n.name}>
-                    <th scope="row">{n.name}</th>
-                    <td><span className={'st-dot ' + (n.ready ? 'ok' : 'none')} aria-hidden="true" />{n.ready ? 'Yes' : n.reported ? `No${n.why ? `: ${n.why}` : ''}` : 'It has not said yet'}</td>
-                    <td>{!n.ready ? '—' : n.current ? 'Yes' : 'Not yet'}</td>
+                    <th scope="row"><span className="eds-name">{draw(ICON.nodes)}<span>{n.name}</span></span></th>
+                    <td><span className="eds-state" style={{ '--s': n.ready ? 'var(--green)' : n.reported ? 'var(--red)' : 'var(--dim)' }}>{n.ready ? 'Yes' : n.reported ? 'No' : 'It has not said yet'}</span>{!n.ready && n.reported && n.why ? <small>{n.why}</small> : null}</td>
+                    <td>{!n.ready ? '—' : <span className="eds-state" style={{ '--s': n.current ? 'var(--green)' : 'var(--amber)' }}>{n.current ? 'Yes' : 'Not yet'}</span>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -505,29 +519,37 @@ export default function Firewall() {
 }
 
 const CSS = `
-.fw-group { margin-bottom: 22px; }
+.fw-group { margin-bottom: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.fw .eds-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 900px) { .fw .eds-metrics { grid-template-columns: 1fr 1fr; } }
 .fw-group .st-panel + .st-panel { margin-top: 10px; }
 .fw-out { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; font-size: 13px; color: var(--text-dim, inherit); }
 .fw-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .fw-top > div { margin-right: auto; min-width: 0; }
-.fw-top h2, .fw-nodes h2 { font-size: 15px; font-weight: 700; }
+.fw-top h2 { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.fw-top h2 svg { color: var(--purple); }
+.fw-nodes h2 { font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); }
 .fw-top p { color: var(--dim); }
-.fw-nodes h2 { margin-bottom: 10px; }
+.fw-nodes h2 { margin-bottom: 8px; }
 .fw-nodes { margin-top: 28px; }
 .fw-machines { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .fw-machines > span:first-child { color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 4px; }
 .fw-machines em { color: var(--dim); font-style: normal; }
-.fw-chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line2); background: var(--panel); border-radius: 999px; padding: 2px 6px 2px 12px; min-height: 28px; }
+.fw-chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line2); background: var(--panel2); border-radius: 6px; padding: 2px 6px 2px 12px; min-height: 28px; }
 .fw-chip b { font-weight: 600; }
 .fw-chip i { font-style: normal; color: var(--dim); font-variant-numeric: tabular-nums; }
 .fw-chip button { font: inherit; font-size: 15px; line-height: 1; width: 22px; height: 22px; border-radius: 50%; border: 0; background: transparent; color: var(--dim); cursor: pointer; }
 .fw-chip button:hover { background: var(--panel2); color: var(--red); }
 .fw-chip button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .fw-chip:not(:has(button)) { padding-right: 12px; }
+.fw-chip i { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
+.fw-out { border-top: 1px solid var(--line); padding-top: 10px; }
+.fw-out span { margin-right: auto; }
+.fw-out .st-btn { height: 28px; padding: 0 10px; }
 .fw-more { color: var(--dim); padding: 10px 14px; border-top: 1px solid var(--line); }
-.fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 4px; padding: 12px 16px; }
+.fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 6px; padding: 12px 16px; }
 .fw-find { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.fw-find input { font: inherit; flex: 1; max-width: 420px; padding: 8px 12px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); }
+.fw-find input { font: inherit; flex: 1; max-width: 420px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); }
 .fw-find input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .fw-find span[role=status] { color: var(--dim); font-variant-numeric: tabular-nums; }
 .fw-rules th[scope=row] { font-weight: 400; }
@@ -536,6 +558,8 @@ const CSS = `
 .fw-rules .st-acts .st-btn + .st-btn { margin-left: 6px; }
 .fw-arrow { color: var(--faint); width: 1%; padding-left: 0 !important; padding-right: 0 !important; }
 .fw-end { font-weight: 600; }
+b.fw-end { display: inline-block; padding: 1px 8px; border-radius: 5px; color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
+span.fw-end.any { display: inline-block; padding: 1px 8px; border-radius: 5px; background: color-mix(in srgb, var(--amber) 14%, transparent); }
 code.fw-end { font-weight: 400; font-size: 12.5px; }
 .fw-end.any { font-weight: 400; color: var(--amber, #b7791f); }
 .fw-says { color: var(--dim); }
@@ -544,5 +568,5 @@ code.fw-end { font-weight: 400; font-size: 12.5px; }
 .fw .st-field select, .fw .st-field input { margin-top: 8px; }
 .fw .st-dialog input:not([type=checkbox]) { min-width: 0; }
 .fw .st-note { color: var(--dim); margin-bottom: 14px !important; }
-.fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+.fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
 `

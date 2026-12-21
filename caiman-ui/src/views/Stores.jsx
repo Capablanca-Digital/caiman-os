@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { storageCall, gib } from './Storage.jsx'
+import { draw, ICON } from '../components/eds.jsx'
 
 // The cluster's stores: where disks are kept that any node can reach.
 // Each is entered once and every node mounts it, or activates it, by
@@ -219,7 +220,7 @@ export default function Stores({ admin, showToast }) {
                 const shown = open[s.id] ?? !all
                 return [
                   <tr key={s.id}>
-                    <th scope="row">{s.name}<small><code>{s.id}</code></small></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.store)}<span>{s.name}<small><code>{s.id}</code></small></span></span></th>
                     <td>{PROTOCOL[s.protocol] || s.protocol}{s.mountedBy === 'administrator' && <small>Mounted by the administrator</small>}</td>
                     <td><code>{s.protocol === 'lun' ? s.wwid : s.server ? `${s.server}:${s.export}` : s.path}</code>
                       {s.protocol === 'nfs' && s.options && <small><code>{s.options}</code></small>}
