@@ -42,6 +42,8 @@ const End = ({ text }) => text.startsWith('group ') ? <b className="fw-end">{tex
 
 // A group's rules can be thousands, made by a program: the page shows the first of them.
 export const SHOWN = 200
+// Where another page leaves what the table of rules is to find when it opens.
+export const FIND = 'caiman_firewall_find'
 export const countOf = (g) => g.ruleCount ?? (g.rules || []).length
 const group = (name) => `/api/firewall/groups/${encodeURIComponent(name)}`
 
@@ -313,7 +315,8 @@ export default function Firewall() {
   const [failed, setFailed] = useState(null)
   const [asking, setAsking] = useState(null)
   const [tab, setTab] = useState('rules')
-  const [find, setFind] = useState('')
+  // The detail of a machine sends here to see one rule: it leaves what to find.
+  const [find, setFind] = useState(() => { const asked = sessionStorage.getItem(FIND) || ''; sessionStorage.removeItem(FIND); return asked })
 
   const load = () => call('GET', `/api/firewall?most=${SHOWN}`)
     .then(d => { setData(d); setFailed(null) })
