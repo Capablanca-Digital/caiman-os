@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { storageCall, gib } from './Storage.jsx'
+import { fmtDate } from '../components/eds.jsx'
 
 // A machine's snapshots in its detail: the machine as it was at a moment,
 // every disk of it and, of a running one, its memory too if asked. The
@@ -12,7 +13,7 @@ const MOST = 32
 const isOn = (vm) => vm.status === 'RUNNING' || vm.status === 'BOOTING'
 const isPaused = (vm) => isOn(vm) && vm.powerState === 'Paused'
 const isSuspended = (vm) => vm.status === 'STOPPED' && vm.powerState === 'Suspended'
-const when = (d) => d ? new Date(d).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'at a time unknown'
+const when = (d) => fmtDate(d, 'at a time unknown')
 const size = (bytes) => bytes == null ? 'size unknown' : bytes < 2 ** 30 ? `${Math.max(1, Math.round(bytes / 2 ** 20))} MiB` : `${gib(bytes)} GiB`
 const holds = (s) => `${s.memory ? 'Disks and memory' : 'Disks'}${s.running ? ', taken while running' : ''}`
 

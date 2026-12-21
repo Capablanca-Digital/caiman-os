@@ -356,7 +356,7 @@ export default function Sources({ onChanged }) {
                 return (
                   <tr key={s.name} className={s.active ? '' : 'us-off'}>
                     <th scope="row">{s.name}<small>Asked {s.order === 1 ? 'first' : `in place ${s.order}`}</small></th>
-                    <td>{KIND[s.kind] || s.kind}{s.domain && <small>{s.domain}</small>}</td>
+                    <td className="so-nw">{KIND[s.kind] || s.kind}{s.domain && <small>{s.domain}</small>}</td>
                     <td>
                       {pam ? <span>Each node, through PAM</span> : s.servers.map(u => <div key={u}><code>{u}</code></div>)}
                       {!pam && (s.passwordsInTheClear
@@ -364,11 +364,11 @@ export default function Sources({ onChanged }) {
                         : <small>{s.startTls ? 'Encrypted (StartTLS)' : 'Encrypted'}{s.ca ? ', its own authority' : ''}</small>)}
                     </td>
                     <td>
-                      {s.roles.length === 0 ? <span className="st-amber">No group has a role</span>
+                      {s.roles.length === 0 ? <span className="st-amber so-nw">No group has a role</span>
                         : s.roles.map(r => <div key={r.group} className="so-role" title={r.group}><span>{short(r.group)}</span><span className={'us-role ' + r.role}>{ROLE_WORD[r.role] || r.role}</span></div>)}
                     </td>
                     <td>{s.users}</td>
-                    <td><span className={'st-dot ' + (s.active ? 'ok' : 'none')} aria-hidden="true" />{s.active ? 'Active' : 'Disabled'}</td>
+                    <td className="so-nw"><span className={'st-dot ' + (s.active ? 'ok' : 'none')} aria-hidden="true" />{s.active ? 'Active' : 'Disabled'}</td>
                     <td className="st-acts">
                       <button className="st-btn" onClick={() => setAsking({ what: 'roles', source: s })}>Roles</button>
                       <button className="st-btn" onClick={() => setAsking({ what: 'test', source: s })}>Test</button>
@@ -405,6 +405,10 @@ export default function Sources({ onChanged }) {
 const CSS = `
 .so .st-sub { align-items: flex-start; }
 .so td small, .so th small { display: block; }
+/* Six actions do not fit beside the rest at every width: they fold onto a second line instead of leaving the table. */
+.so .st-acts { white-space: normal; min-width: 180px; }
+.so .st-acts .st-btn { margin-bottom: 4px; }
+.so-nw { white-space: nowrap; }
 .so-role { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
 .so-role > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; }
 .so-rows { display: grid; gap: 8px; }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call } from './Storage.jsx'
+import { fmtDate } from '../components/eds.jsx'
 
 // Tokens for programs: a long-lived credential with a name and a role,
 // sent as "Authorization: Bearer". The cluster keeps only a digest of
@@ -13,7 +14,7 @@ const NAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
 const LASTS = [['30d', '30 days'], ['90d', '90 days'], ['365d', 'A year'], ['never', 'No end'], ['other', 'Other']]
 const HOW_LONG = /^[1-9][0-9]{0,5}[dhm]$/
 const at = (token) => `/api/auth/tokens/${encodeURIComponent(token.id)}`
-const when = (at) => at ? new Date(at).toLocaleString() : 'Never'
+const when = (at) => fmtDate(at, 'Never')
 
 function Veil({ busy, onClose, children }) {
   return <div className="st-veil" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>{children}</div>

@@ -369,7 +369,8 @@ const CSS = `${EDS_CSS}
 .st button:focus-visible, .st input:focus-visible, .st select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .st-empty, .st-foot { color: var(--dim); max-width: 86ch; }
 .st-foot { margin-top: 18px !important; font-size: 12.5px; color: var(--faint); }
-.st-error { color: var(--red); font-weight: 500; }
+.st-error, .st-dialog p.st-error { color: var(--red); font-weight: 500; }
+.st-dialog p.st-error { border: 1px solid color-mix(in srgb, var(--red) 45%, transparent); background: color-mix(in srgb, var(--red) 8%, transparent); border-radius: 6px; padding: 8px 12px; }
 .st-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .st-veil { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px; overflow-y: auto; }
 .st-dialog { width: 100%; max-width: 500px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; }

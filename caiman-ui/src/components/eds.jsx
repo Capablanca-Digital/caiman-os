@@ -31,6 +31,36 @@ export const ICON = {
   more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
 }
 
+// One way of writing a date and an hour, whatever language the browser is in.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const two = (n) => String(n).padStart(2, '0')
+const dateOf = (d) => {
+  const t = d instanceof Date ? d : d ? new Date(d) : null
+  return !t || Number.isNaN(t.getTime()) ? null : t
+}
+// 21 Dec 2026, 21:26
+export const fmtDate = (d, none = '—') => {
+  const t = dateOf(d)
+  return t ? `${t.getDate()} ${MONTHS[t.getMonth()]} ${t.getFullYear()}, ${two(t.getHours())}:${two(t.getMinutes())}` : none
+}
+// 21 Dec 2026
+export const fmtDay = (d, none = '—') => {
+  const t = dateOf(d)
+  return t ? `${t.getDate()} ${MONTHS[t.getMonth()]} ${t.getFullYear()}` : none
+}
+// Monday 21 December
+export const fmtDayLong = (d, none = '—') => {
+  const t = dateOf(d)
+  return t ? `${WEEKDAYS[t.getDay()]} ${t.getDate()} ${MONTHS_LONG[t.getMonth()]}` : none
+}
+// 21:26:05
+export const fmtTime = (d, none = '—') => {
+  const t = dateOf(d)
+  return t ? `${two(t.getHours())}:${two(t.getMinutes())}:${two(t.getSeconds())}` : none
+}
+
 // A table that can be put in order by a column. `by` says, for each column
 // that can, what of a row is compared. The choice is kept in this browser
 // under `key`. `th` draws a heading; `rows` gives a list in the order chosen.

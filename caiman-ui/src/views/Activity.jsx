@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { draw, ICON, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Card, EDS_CSS, fmtDay, fmtDayLong, fmtTime } from '../components/eds.jsx'
 
 // What the cluster did, and why, as the nodes wrote it down. Every node
 // answers with the same list, so it can be read from any of them.
@@ -15,7 +15,7 @@ function dayOf(date) {
   const yesterday = new Date(today.getTime() - 86400000)
   if (sameDay(date, today)) return 'Today'
   if (sameDay(date, yesterday)) return 'Yesterday'
-  return date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
+  return fmtDayLong(date)
 }
 
 // Events of one machine, or of the whole cluster. Asked again every few
@@ -51,7 +51,7 @@ export function EventList({ events, withMachine, onMachine }) {
           <li key={`${e.at}-${e.node}-${i}`} className={head ? 'first' : ''}>
             {head && <h2>{day}</h2>}
             <div className="ev-row">
-              <time dateTime={e.at}>{at.toLocaleTimeString()}</time>
+              <time dateTime={e.at}>{fmtTime(at)}</time>
               <span className={`ev-pill ${TONE[e.level] || 'wait'}`}>{WORD[e.level] || e.level}</span>
               <p>
                 {withMachine && e.vm && (
@@ -109,7 +109,7 @@ export default function Activity() {
         const machines = new Set(events.filter(e => e.vm).map(e => e.vm)).size
         return (
           <div className="eds-metrics">
-            <Card name="Events" icon={ICON.pulse} color="var(--blue)" value={events.length} note={`since ${new Date(events[events.length - 1].at).toLocaleDateString()}`} />
+            <Card name="Events" icon={ICON.pulse} color="var(--blue)" value={events.length} note={`since ${fmtDay(events[events.length - 1].at)}`} />
             <Card name="Done" icon={ICON.done} color="var(--green)" value={count('info')} pct={(count('info') / events.length) * 100} note="went as asked" />
             <Card name="Handled" icon={ICON.restart} color="var(--amber)" value={count('warn')} pct={(count('warn') / events.length) * 100} note="the cluster dealt with it" />
             <Card name="Needs you" icon={ICON.alert} color={errors ? 'var(--red)' : 'var(--dim)'} value={errors} pct={(errors / events.length) * 100} note={errors ? 'a person has to look' : `${machines} ${machines === 1 ? 'machine' : 'machines'} named`} />

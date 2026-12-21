@@ -9,6 +9,23 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Small repairs in Havana
+
+- A refusal inside a dialog (removing a group that still has machines,
+  for one) is now shown as an error, in red and in a box. It came out
+  as ordinary grey text.
+- Dates are written one way everywhere, as `21 Dec 2026, 21:26`,
+  whatever language the browser is in: snapshots, users, tokens, the
+  end of the session, Activity and All clusters followed the browser.
+- The actions of a sign-in source fold onto a second line instead of
+  pushing Disable and Remove out of sight.
+- A node being emptied says `Emptying` and, below, how many machines
+  have moved; the long state pushed `Stop emptying` out of the table.
+- In the detail of a suspended machine the menu stays on the line of
+  the buttons; the size of a disk is not split in two lines; Firewall
+  opens with a line that says what it is for; and the note to a
+  read-only account names the operator too.
+
 ### A machine that has just moved is reached at once
 
 - A node now tells its own bridge that a machine is behind its card as
