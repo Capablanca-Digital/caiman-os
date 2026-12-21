@@ -281,7 +281,7 @@ export default function Storage() {
       {volumes && volumes.length > 0 && (
         <div className="st-panel">
           <table>
-            <thead><tr>{order.th('name', 'Name')}{order.th('kept', 'Kept on')}{order.th('size', 'Size')}{order.th('node', 'Node')}{order.th('to', 'Attached to')}<th>When its machine is deleted</th>{operate && <th><span className="st-sr">Actions</span></th>}</tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('kept', 'Kept on')}{order.th('size', 'Size')}{order.th('node', 'Node')}{order.th('to', 'Attached to')}<th className="st-wrap">When its machine is deleted</th>{operate && <th><span className="st-sr">Actions</span></th>}</tr></thead>
             <tbody>
               {order.rows(volumes).map(v => {
                 const machine = vms.find(m => m.id === v.attachedTo)
@@ -290,8 +290,8 @@ export default function Storage() {
                   <tr key={v.id}>
                     <th scope="row"><span className="eds-name">{draw(ICON.disk)}<span>{v.name}<small><code>{v.id}</code></small></span></span></th>
                     <td>{v.storeName ? `Store ${v.storeName}` : BACKEND[v.backend] || v.backend}{v.backend === 'device' && <small><code>{v.path}</code></small>}{v.backend === 'lun' && <small>A logical volume on its LUN</small>}</td>
-                    <td>{gib(v.bytes)} GiB</td>
-                    <td>{v.nodeName || (v.backend === 'shared' || v.backend === 'lun' ? 'any' : '—')}</td>
+                    <td className="st-line">{gib(v.bytes)} GiB</td>
+                    <td className="st-line">{v.nodeName || (v.backend === 'shared' || v.backend === 'lun' ? 'any' : '—')}</td>
                     <td>{v.attachedTo ? (v.attachedName || v.attachedTo) : <span className="st-dim">none</span>}</td>
                     <td>{v.withMachine ? 'Deleted with it' : 'Kept'}</td>
                     {operate && (
@@ -340,7 +340,7 @@ const CSS = `${EDS_CSS}
 .st code { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
 .st-warn { border-radius: 8px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
   border: 1px solid color-mix(in srgb, var(--amber) 60%, transparent); background: color-mix(in srgb, var(--amber) 10%, transparent); }
-.st .eds-metrics { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin-bottom: 10px; }
+.st .eds-metrics { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 10px; }
 .st-note { color: var(--dim); font-size: 12.5px; max-width: 96ch; margin-bottom: 16px !important; }
 .st-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
 .st-panel thead th:first-child { border-top-left-radius: 9px; } .st-panel thead th:last-child { border-top-right-radius: 9px; }
@@ -355,6 +355,8 @@ const CSS = `${EDS_CSS}
 .st-dim { color: var(--faint); }
 .st-acts { white-space: nowrap; text-align: right !important; }
 .st-acts .st-btn { height: 28px; padding: 0 10px; margin-left: 6px; }
+.st tbody th .eds-name { white-space: nowrap; }
+.st thead th.st-wrap { white-space: normal; min-width: 110px; line-height: 1.3; }
 .st-acts small { white-space: normal; text-align: right; margin-top: 4px; }
 .st-btn { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2);
   border-radius: 6px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; }
