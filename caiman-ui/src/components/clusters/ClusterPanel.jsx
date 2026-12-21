@@ -131,10 +131,10 @@ function Connect({ again, onClose, onDone }) {
 
 const CSS = `
 .cp { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
-.cp-row { display: flex; align-items: center; width: 100%; border: 1px solid transparent; border-radius: 4px; background: none; color: var(--dim); font: inherit; font-size: 14.5px; text-align: left; padding: 0; }
+.cp-row { display: flex; align-items: center; width: 100%; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--dim); font: inherit; font-size: 14.5px; text-align: left; padding: 0; }
 button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-row.on { background: var(--green-soft, color-mix(in srgb, var(--green) 12%, transparent)); border-color: var(--green); color: var(--text); font-weight: 700; }
-.cp-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px 6px 10px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+.cp-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 6px 4px 6px 10px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
 .cp-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cp-row em { font-style: normal; font-weight: 500; font-size: 12.5px; color: var(--dim); white-space: nowrap; }
 .cp-row i { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--faint); }
@@ -144,23 +144,23 @@ button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-row i.all { border-radius: 2px; background: none; box-shadow: inset 0 0 0 2px currentColor; }
 .cp-forget { background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; padding: 4px 8px; cursor: pointer; border-radius: 6px; }
 .cp-forget:hover { color: var(--red); }
-.cp-add { margin-top: 2px; background: none; border: 0; color: var(--dim); font: inherit; font-size: 14px; text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 4px; }
+.cp-add { margin-top: 2px; background: none; border: 0; color: var(--dim); font: inherit; font-size: 14px; text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
 .cp-add::before { content: '+'; display: inline-block; width: 18px; }
 .cp-add:hover, .cp-pick:hover, button.cp-row:hover { color: var(--text); }
 .cp button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .cp-veil { position: fixed; inset: 0; z-index: 1000; background: rgba(10, 20, 14, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
-.cp-dialog { width: 480px; max-width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line2, var(--line)); border-radius: 4px; padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.45; box-shadow: 0 18px 50px rgba(0,0,0,0.25); }
+.cp-dialog { width: 480px; max-width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line2, var(--line)); border-radius: 12px; padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 1.45; box-shadow: 0 18px 50px rgba(0,0,0,0.25); }
 .cp-dialog h2 { margin: 0; font-size: 17px; font-weight: 700; }
 .cp-dialog p { margin: 0; color: var(--dim); }
 .cp-dialog label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 500; color: var(--dim); }
-.cp-dialog input { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line2, var(--line)); border-radius: 4px; padding: 8px 10px; }
+.cp-dialog input { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 8px 10px; }
 .cp-dialog input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .cp-dialog input:disabled { color: var(--dim); }
 .cp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cp-error { color: var(--red) !important; }
 .cp-do { display: flex; gap: 8px; margin-top: 2px; }
-.cp-go { font: inherit; font-weight: 600; color: var(--on-green); background: var(--green); border: 1px solid var(--green); border-radius: 4px; padding: 7px 18px; cursor: pointer; }
-.cp-no { font: inherit; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 4px; padding: 7px 14px; cursor: pointer; }
+.cp-go { font: inherit; font-weight: 600; color: var(--on-green); background: var(--green); border: 1px solid var(--green); border-radius: 6px; padding: 7px 18px; cursor: pointer; }
+.cp-no { font: inherit; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
 .cp-go:disabled, .cp-no:disabled { opacity: 0.6; cursor: default; }
 .cp-dialog small { color: var(--dim); font-size: 12px; }
 @media (max-width: 520px) { .cp-two { grid-template-columns: 1fr; } }

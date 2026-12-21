@@ -24,6 +24,9 @@ export const ICON = {
   scale: <><path d="M10 3v14M5 17h10M3.5 6h13"/><path d="M5 6 2.8 11a2.4 2.4 0 0 0 4.4 0zM15 6l-2.2 5a2.4 2.4 0 0 0 4.4 0z"/></>,
   swap: <><path d="M3 7h13M12.5 3.5 16 7l-3.5 3.5"/><path d="M17 13H4M7.5 9.5 4 13l3.5 3.5"/></>,
   link: <><path d="M8.5 11.5a3.2 3.2 0 0 0 4.5 0l3-3a3.2 3.2 0 0 0-4.5-4.500l-1 1"/><path d="M11.5 8.500a3.2 3.2 0 0 0-4.5 0l-3 3a3.2 3.2 0 0 0 4.5 4.500l1-1"/></>,
+  pulse: <path d="M2 10h3.500l2-5 3.5 10 2.5-5H18"/>,
+  alert: <><path d="M10 3 2.5 16h15z"/><path d="M10 8v4M10 14h.01"/></>,
+  user: <><circle cx="10" cy="7" r="3"/><path d="M4 17c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.5"/></>,
   more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
 }
 

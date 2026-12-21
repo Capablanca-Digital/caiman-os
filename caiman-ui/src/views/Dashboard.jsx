@@ -277,7 +277,7 @@ ${EDS_CSS}
 .hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
 
 .hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
-.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 4px; padding: 14px 16px 16px; overflow: hidden; min-height: 116px; }
+.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 10px; padding: 14px 16px 16px; overflow: hidden; min-height: 116px; }
 .hv-tile h3 { font-size: 13px; font-weight: 600; color: ${T.text}; }
 .hv-figure { font-family: Inter, system-ui, sans-serif; font-size: 28px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .hv-figure span { font-size: 14px; font-weight: 500; color: ${T.dim}; }

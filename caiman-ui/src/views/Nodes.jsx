@@ -646,7 +646,7 @@ ${EDS_CSS}
 .nd-head p { color: var(--dim); font-size: 13px; }
 .nd-when { font-variant-numeric: tabular-nums; white-space: nowrap; padding-top: 12px; }
 
-.nd-alert, .nd-warn { border-radius: 4px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; max-width: 76ch; }
+.nd-alert, .nd-warn { border-radius: 8px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; max-width: 76ch; }
 .nd-alert { border: 1px solid var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); font-weight: 500; }
 .nd-warn { border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
 
@@ -715,7 +715,7 @@ ${EDS_CSS}
 .nd-form label { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 .nd-form .nd-small { flex-basis: 100%; }
 .nd-form .nd-move { margin-left: 0; }
-.nd input { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; padding: 6px 10px; min-width: 220px; }
+.nd input { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; padding: 6px 10px; min-width: 220px; }
 .nd .nd-tick input { margin-top: 4px; flex: none; min-width: 0; padding: 0; }
 .nd-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .nd-row .nd-move { margin-left: 0; }
@@ -735,7 +735,7 @@ ${EDS_CSS}
 .nd-note { margin-top: 10px; font-size: 13px; }
 .nd-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 .nd-profiles button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line);
-  border-radius: 4px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+  border-radius: 8px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .nd-profiles button:disabled { cursor: default; }
 .nd-profiles button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
 .nd-profiles button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
@@ -750,7 +750,7 @@ ${EDS_CSS}
 .nd-how { margin-top: 24px; max-width: 68ch; }
 .nd-how h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
 .nd-how p { color: var(--dim); }
-.nd-how pre { margin: 10px 0; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+.nd-how pre { margin: 10px 0; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   font-family: 'IBM Plex Mono', monospace; font-size: 13px; overflow-x: auto; }
 
 @media (max-width: 720px) {
