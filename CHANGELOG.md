@@ -11,6 +11,15 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- A rule is changed where it is: `caimanos firewall rule edit GROUP ID`
+  says only what changes, `PUT /api/firewall/groups/GROUP/rules/ID` takes
+  the whole rule, and Havana's table has **Change** on each rule. The
+  nodes swap the old rule for the new one in one step.
+- A rule can carry a note of up to 200 characters (`--note`, a `#` after
+  the rule in a file for `rule set`, a field in Havana). The table shows
+  it and finds by it; the nodes do not carry it.
+- In Havana's table, a rule between two groups and the first group's
+  leave to open it are one line, changed and removed together.
 - Havana's Firewall page opens on one table with every rule of the
   cluster, as where from, where to and which service, with a box to find
   one. One button adds a rule from those three and keeps it in the group

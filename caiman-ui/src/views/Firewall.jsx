@@ -113,17 +113,28 @@ function Side({ label, side, set, groups, busy, focus }) {
 const sideOk = (side) => side.kind === 'any' || (side.kind === 'group' ? !!side.group : RANGE.test(side.range.trim()))
 const sideSays = (side) => side.kind === 'any' ? 'any' : side.kind === 'group' ? side.group : side.range.trim()
 
-function AddRule({ start, groups, onDone, onClose }) {
+// An end of a rule there is, as the dialog holds one.
+const sideOf = (text, first) => text.startsWith('group ') ? { kind: 'group', group: text.slice(6), range: '' } : text === 'anywhere' ? { kind: 'any', group: first, range: '' } : { kind: 'range', group: first, range: text }
+// The service a rule is, among the ones a single rule can be; or its protocol and ports.
+const serviceIdOf = (r) => {
+  const ports = r.protocol === 'tcp' || r.protocol === 'udp' ? (r.portsText || '') : ''
+  return SERVICES.find(s => s.what.length === 1 && s.what[0][0] === (r.protocol || '') && s.what[0][1] === ports)?.id || 'other'
+}
+
+// The same dialog adds a rule and changes one: `editing` is the row of
+// the table to change, with the rule that goes with it if it has one.
+function AddRule({ start, editing, groups, onDone, onClose }) {
   const first = groups[0]?.name || ''
   // The two ends start as two different groups; with one group only, the
   // other end is a range still to be typed, never "anywhere" by default.
   const second = groups.find(g => g.name !== (start || first))?.name
-  const [from, setFrom] = useState(second ? { kind: 'group', group: second, range: '' } : { kind: 'range', group: first, range: '' })
-  const [to, setTo] = useState({ kind: 'group', group: start || first, range: '' })
-  const [service, setService] = useState('ssh')
-  const [protocol, setProtocol] = useState('tcp')
-  const [ports, setPorts] = useState('')
-  const [both, setBoth] = useState(true)
+  const [from, setFrom] = useState(editing ? sideOf(editing.from, first) : second ? { kind: 'group', group: second, range: '' } : { kind: 'range', group: first, range: '' })
+  const [to, setTo] = useState(editing ? sideOf(editing.to, first) : { kind: 'group', group: start || first, range: '' })
+  const [service, setService] = useState(editing ? serviceIdOf(editing.r) : 'ssh')
+  const [protocol, setProtocol] = useState(editing?.r.protocol === 'udp' ? 'udp' : 'tcp')
+  const [ports, setPorts] = useState(editing ? (editing.r.portsText || '') : '')
+  const [note, setNote] = useState(editing?.r.note || '')
+  const [both, setBoth] = useState(editing ? !!editing.pair : true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const out = to.kind !== 'group'
@@ -134,28 +145,45 @@ function AddRule({ start, groups, onDone, onClose }) {
   const noGroup = out && from.kind !== 'group'
   const ready = sideOk(from) && sideOk(to) && !noGroup && !wrongPorts
   const whats = other ? [[protocol, ports.replace(/\s+/g, '')]] : SERVICES.find(s => s.id === service).what
+  // The leave to open it, for a group that limits what its machines
+  // open, or for a rule that came with one.
+  const asksBoth = !!opener && (opener.limitOut || !!editing?.pair)
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
     try {
+      const said = note.trim() ? { note: note.trim() } : {}
       for (const [p, ports] of whats) {
-        const what = { ...(p ? { protocol: p } : {}), ...(ports ? { ports } : {}) }
-        await call('POST', `${group(keeper.name)}/rules`, { [out ? 'to' : 'from']: sideSays(out ? to : from), ...what })
-        // A group that limits what its machines open needs its own leave too.
-        if (opener?.limitOut && both) await call('POST', `${group(opener.name)}/rules`, { to: to.group, ...what })
+        const what = { ...(p ? { protocol: p } : {}), ...(ports ? { ports } : {}), ...said }
+        const rule = { [out ? 'to' : 'from']: sideSays(out ? to : from), ...what }
+        if (!editing) await call('POST', `${group(keeper.name)}/rules`, rule)
+        // In the same group the rule is changed where it is; in another,
+        // the new one is there before the old one goes.
+        else if (keeper.name === editing.g.name) await call('PUT', `${group(keeper.name)}/rules/${encodeURIComponent(editing.r.id)}`, rule)
+        else {
+          await call('POST', `${group(keeper.name)}/rules`, rule)
+          await call('DELETE', `${group(editing.g.name)}/rules/${encodeURIComponent(editing.r.id)}`)
+        }
+        const leave = asksBoth && both ? { to: to.group, ...what } : null
+        const had = editing?.pair
+        if (had && leave && had.g.name === opener.name) await call('PUT', `${group(opener.name)}/rules/${encodeURIComponent(had.r.id)}`, leave)
+        else {
+          if (leave) await call('POST', `${group(opener.name)}/rules`, leave)
+          if (had) await call('DELETE', `${group(had.g.name)}/rules/${encodeURIComponent(had.r.id)}`)
+        }
       }
-      onDone(`The rule is added to ${keeper.name}`)
+      onDone(editing ? 'The rule is changed' : `The rule is added to ${keeper.name}`)
     } catch (err) { setError(err.message); setBusy(false) }
   }
   return (
     <Veil busy={busy} onClose={onClose}>
       <form className="st-dialog fw-rule" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="fw-rule">
-        <h2 id="fw-rule">Add a rule</h2>
+        <h2 id="fw-rule">{editing ? 'Change a rule' : 'Add a rule'}</h2>
         <Side label="From" side={from} set={setFrom} groups={groups} busy={busy} focus />
         <Side label="To" side={to} set={setTo} groups={groups} busy={busy} />
         <label>Service
           <select value={service} onChange={e => setService(e.target.value)} aria-label="Service">
-            {SERVICES.map(s => <option key={s.id} value={s.id}>{s.word}{s.what[0][1] ? ` (${s.what.map(([p, ports]) => `${PROTOCOL_WORD[p]} ${ports}`).filter((x, i, all) => all.indexOf(x) === i).join(', ')})` : ''}</option>)}
+            {SERVICES.filter(s => !editing || s.what.length === 1).map(s => <option key={s.id} value={s.id}>{s.word}{s.what[0][1] ? ` (${s.what.map(([p, ports]) => `${PROTOCOL_WORD[p]} ${ports}`).filter((x, i, all) => all.indexOf(x) === i).join(', ')})` : ''}</option>)}
             <option value="other">Other: a protocol and ports</option>
           </select>
         </label>
@@ -170,16 +198,19 @@ function AddRule({ start, groups, onDone, onClose }) {
             {wrongPorts && <small role="status">{wrongPorts}</small>}
           </label>
         </>}
+        <label>Note<em>optional</em>
+          <input value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder="Why this rule is there" autoComplete="off" aria-label="Note" />
+        </label>
         {noGroup && <p className="st-amber" role="status">One end has to be a group: a rule is about the machines of a group.</p>}
         {!noGroup && !out && <p className="fw-says">The machines of <b>{to.group}</b> will take this from {from.kind === 'group' ? <>the machines of <b>{from.group}</b></> : from.kind === 'any' ? 'anywhere' : (from.range.trim() || 'that range')}.{from.kind === 'any' ? ' That is any machine, and anything outside the cluster that reaches the network.' : ''}{from.kind === 'group' ? ' Between two groups a rule holds on the same network; across two networks give a range.' : ''}</p>}
         {!noGroup && out && <p className="fw-says">The machines of <b>{from.group}</b> may open this towards {to.kind === 'any' ? 'anywhere' : (to.range.trim() || 'that range')}.{keeper && !keeper.limitOut ? ` They open anything today: this rule counts once ${keeper.name} limits what goes out.` : ''}</p>}
-        {opener?.limitOut && (
-          <label className="fw-check"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} /> {opener.name} limits what its machines open: also let them open this towards {to.group}.</label>
+        {asksBoth && (
+          <label className="fw-check"><input type="checkbox" checked={both} onChange={e => setBoth(e.target.checked)} /> {opener.limitOut ? `${opener.name} limits what its machines open: also let them open this towards ${to.group}.` : `Also keep the leave of ${opener.name} to open this towards ${to.group}, for when it limits what goes out.`}</label>
         )}
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
           <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="submit" className="st-btn primary" disabled={busy || !ready}>{busy ? 'Adding it' : 'Add the rule'}</button>
+          <button type="submit" className="st-btn primary" disabled={busy || !ready}>{busy ? (editing ? 'Changing it' : 'Adding it') : editing ? 'Change the rule' : 'Add the rule'}</button>
         </div>
       </form>
     </Veil>
@@ -229,7 +260,7 @@ function Member({ data, into, vms, onDone, onClose }) {
 function Sure({ data, asking, onDone, onClose }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const { what, of, rule, machine } = asking
+  const { what, of, rule, machine, pair } = asking
   const left = machine ? groupsOf(data, machine.id).filter(g => g !== of.name) : []
   const letsOut = (of.rules || []).filter(r => r.direction === 'out').length
   const title = what === 'limit' ? (of.limitOut ? `Let the machines of ${of.name} open anything?` : `Limit what the machines of ${of.name} open?`)
@@ -243,7 +274,7 @@ function Sure({ data, asking, onDone, onClose }) {
     : what === 'rule'
       ? (rule.direction === 'out'
         ? `The machines of ${of.name} stop opening ${rule.says || 'what it lets out'}, if the group limits what goes out. Connections open under it go on until they close.`
-        : `${rule.says || 'What it lets in'} stops coming in to the machines of ${of.name}. Connections open under it go on until they close.`)
+        : `${rule.says || 'What it lets in'} stops coming in to the machines of ${of.name}.${pair ? ` The leave of ${pair.g.name} to open it goes too.` : ''} Connections open under it go on until they close.`)
       : left.length === 0
         ? `${machine.name} will be in no group: nothing filters what reaches it from then on.`
         : `${machine.name} stays in ${left.join(', ')} and takes only what those rules let in.`
@@ -252,7 +283,11 @@ function Sure({ data, asking, onDone, onClose }) {
     try {
       if (what === 'limit') { await call('PUT', group(of.name), { limitOut: !of.limitOut }); onDone(of.limitOut ? `The machines of ${of.name} open anything` : `The machines of ${of.name} open only what its rules let out`) }
       else if (what === 'group') { await call('DELETE', group(of.name)); onDone(`Removed the group ${of.name}`) }
-      else if (what === 'rule') { await call('DELETE', `${group(of.name)}/rules/${encodeURIComponent(rule.id)}`); onDone(`Removed a rule of ${of.name}`) }
+      else if (what === 'rule') {
+        await call('DELETE', `${group(of.name)}/rules/${encodeURIComponent(rule.id)}`)
+        if (pair) await call('DELETE', `${group(pair.g.name)}/rules/${encodeURIComponent(pair.r.id)}`)
+        onDone(`Removed a rule of ${of.name}`)
+      }
       else { await setGroups(machine.id, left); onDone(`${machine.name} is out of ${of.name}`) }
     } catch (err) { setError(err.message); setBusy(false) }
   }
@@ -297,15 +332,25 @@ export default function Firewall() {
   const behind = nodes.filter(n => n.ready && !n.current)
 
   // Every rule of every group, each as from, to and what.
-  const rules = groups.flatMap(g => (g.rules || []).map(r => {
+  const every = groups.flatMap(g => (g.rules || []).map(r => {
     const out = r.direction === 'out'
     const [from, to] = out ? [`group ${g.name}`, r.fromText] : [r.fromText, `group ${g.name}`]
     return { g, r, out, from, to, service: serviceOf(r), key: `${g.name}/${r.id}` }
-  })).sort((a, b) => a.to.localeCompare(b.to) || a.from.localeCompare(b.from) || a.service.localeCompare(b.service))
+  }))
+  // Between two groups, what one lets in and the other's leave to open
+  // it are one thing to whoever reads: one line.
+  const same = (x) => `${x.from}>${x.to}>${x.r.protocol || ''}>${x.r.portsText || ''}`
+  const leaves = new Map(every.filter(x => x.out && x.to.startsWith('group ')).map(x => [same(x), x]))
+  const paired = new Set()
+  const rules = every.map(x => {
+    const pair = !x.out && x.from.startsWith('group ') ? leaves.get(same(x)) : null
+    if (pair) paired.add(pair.key)
+    return pair ? { ...x, pair } : x
+  }).filter(x => !paired.has(x.key)).sort((a, b) => a.to.localeCompare(b.to) || a.from.localeCompare(b.from) || a.service.localeCompare(b.service))
   const total = groups.reduce((n, g) => n + countOf(g), 0)
   const cut = groups.filter(g => countOf(g) > (g.rules || []).length)
   const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const shown = rules.filter(x => words.every(w => `${x.from} ${x.to} ${x.service} ${x.out ? 'out' : 'in'}`.toLowerCase().includes(w)))
+  const shown = rules.filter(x => words.every(w => `${x.from} ${x.to} ${x.service} ${x.out ? 'out' : 'in'} ${x.r.note || ''}`.toLowerCase().includes(w)))
 
   return (
     <div className="st fw">
@@ -362,15 +407,18 @@ export default function Firewall() {
                 <table className="fw-rules">
                   <thead><tr><th>From</th><th aria-hidden="true" /><th>To</th><th>Service</th><th><span className="st-sr">Actions</span></th></tr></thead>
                   <tbody>
-                    {shown.map(({ g, r, out, from, to, service, key }) => (
+                    {shown.map((row) => { const { g, r, out, from, to, service, key, pair } = row; return (
                       <tr key={key}>
                         <th scope="row"><End text={from} /></th>
                         <td className="fw-arrow" aria-hidden="true">→</td>
-                        <td><End text={to} />{out && <small>{g.limitOut ? `what ${g.name} may open` : `what ${g.name} may open; not counted, it opens anything`}</small>}</td>
-                        <td>{service}</td>
-                        <td className="st-acts">{admin && <button className="st-btn danger" aria-label={`Remove the rule from ${from} to ${to}, ${service}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r })}>Remove</button>}</td>
+                        <td><End text={to} />{out && <small>{g.limitOut ? `what ${g.name} may open` : `what ${g.name} may open; not counted, it opens anything`}</small>}{pair && <small>{pair.g.name} has leave to open it</small>}</td>
+                        <td>{service}{r.note && <small className="fw-note">{r.note}</small>}</td>
+                        <td className="st-acts">{admin && <>
+                          <button className="st-btn" aria-label={`Change the rule from ${from} to ${to}, ${service}`} onClick={() => setAsking({ what: 'rule-edit', row })}>Change</button>
+                          <button className="st-btn danger" aria-label={`Remove the rule from ${from} to ${to}, ${service}`} onClick={() => setAsking({ what: 'rule', of: g, rule: r, pair })}>Remove</button>
+                        </>}</td>
                       </tr>
-                    ))}
+                    ) })}
                   </tbody>
                 </table>
               </div>
@@ -445,6 +493,7 @@ export default function Firewall() {
 
       {asking?.what === 'add' && <AddGroup taken={groups.map(g => g.name)} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.what === 'rule-add' && <AddRule start={asking.start} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
+      {asking?.what === 'rule-edit' && <AddRule editing={asking.row} groups={groups} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.what === 'member' && <Member data={data} into={asking.of} vms={vms} onDone={done} onClose={() => setAsking(null)} />}
       {['group', 'rule', 'machine', 'limit'].includes(asking?.what) && <Sure data={data} asking={asking} onDone={done} onClose={() => setAsking(null)} />}
     </div>
@@ -479,6 +528,8 @@ const CSS = `
 .fw-find span[role=status] { color: var(--dim); font-variant-numeric: tabular-nums; }
 .fw-rules th[scope=row] { font-weight: 400; }
 .fw-rules td small { display: block; color: var(--dim); font-size: 12px; }
+.fw-rules .st-acts { white-space: nowrap; }
+.fw-rules .st-acts .st-btn + .st-btn { margin-left: 6px; }
 .fw-arrow { color: var(--faint); width: 1%; padding-left: 0 !important; padding-right: 0 !important; }
 .fw-end { font-weight: 600; }
 code.fw-end { font-weight: 400; font-size: 12.5px; }

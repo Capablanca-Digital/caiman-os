@@ -605,7 +605,7 @@ This is where you decide what may reach each machine and, if you want, what it m
 - A machine in a group takes only what the rules to its groups let in, and the answers to what it asked for itself.
 - What a machine opens is not restricted, unless one of its groups **limits what goes out** (below).
 
-The page has two tabs. **Rules** is the table of every rule, one line each: From, To and Service. **Groups** is the list of groups with their machines.
+The page has two tabs. **Rules** is the table of every rule, one line each: From, To and Service, with its note under the service if it has one. **Groups** is the list of groups with their machines.
 
 Only an administrator changes groups, rules and machines. An operator and a read-only user see the page with no buttons.
 
@@ -632,6 +632,7 @@ A group just made has no rules and no machines, and changes nothing until you gi
 | **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`) or **Anywhere** (anyone, also what is outside the cluster). |
 | **To** | Where it goes: the same, a group, a range or anywhere. |
 | **Service** | A service by its name: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 and 443), DNS (UDP 53 and TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping or Everything. **Other: a protocol and ports** asks for TCP or UDP and the ports: `5432`, `80,443` or `8000-8100`. |
+| **Note** | Optional: a line of up to 200 characters to remember why the rule is there. It shows in the table, under the service. |
 
 One of the two ends has to be a group, and the dialog says underneath, in words, what the rule will do:
 
@@ -644,13 +645,17 @@ A group takes up to 10,000 rules. The table shows the first 200 of each group an
 
 A rule **between two groups** knows the machines by their network card, so it holds between machines on the same network. Across two networks, use a range of addresses.
 
-### Finding and removing rules
+### Finding, changing and removing rules
 
-The **Find a rule** box filters the table by group, address or service, and says how many rules are left in view:
+The **Find a rule** box filters the table by group, address, service or what the note says, and says how many rules are left in view:
 
 ![Finding rules in the table](../img/07-firewall-buscar.jpg)
 
-**Remove**, to the right of each rule, removes it after saying what stops getting through. Connections already open go on until they close.
+**Change**, to the right of each rule, opens the same dialog with the rule in it: you change where from, where to, the service or the note and press **Change the rule**. The nodes swap the old rule for the new one in one step: there is no moment with neither. Changing only the note does not touch what the nodes filter.
+
+![Changing a rule](../img/07-firewall-cambiar-regla.jpg)
+
+**Remove** removes it after saying what stops getting through. Connections already open go on until they close.
 
 ![Removing a rule](../img/07-firewall-quitar-regla.jpg)
 
@@ -676,7 +681,7 @@ A machine in several groups has what it opens limited if any of them limits it, 
 
 ![A rule between two groups when the first limits what goes out](../img/07-firewall-regla-dos-grupos.jpg)
 
-In the table they are two lines with the same ends; the one for what goes out carries **what G may open** underneath.
+In the table the two are one line, which says **G has leave to open it** underneath. **Change** and **Remove** act on both at once.
 
 ### The groups, and putting machines in and taking them out
 
@@ -741,6 +746,9 @@ caimanos firewall dropped manual-web                    # what was dropped for i
 caimanos firewall rule set databases --file rules.txt   # all the rules of a group at once
 caimanos firewall vm manual-db --group databases        # put the machine in the group
 caimanos firewall vm manual-db --none                   # take it out of all of them
+caimanos firewall rule add databases --from web --service mysql --note "the shop"   # with a note
+caimanos firewall rule edit databases r-6527dd77 --ports 5432-5440     # change a rule: only what changes
+caimanos firewall rule edit databases r-6527dd77 --note ""             # take its note away
 caimanos firewall rule delete databases r-6527dd77
 caimanos firewall group delete databases
 ```
