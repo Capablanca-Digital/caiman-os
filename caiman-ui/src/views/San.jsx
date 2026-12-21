@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { storageCall, gib } from './Storage.jsx'
+import { draw, ICON, Card } from '../components/eds.jsx'
 
 // The SAN as the nodes see it: the iSCSI targets the cluster logs in to,
 // each node's own names on the SAN, and every LUN with who sees it and by
@@ -126,6 +127,14 @@ export default function San({ admin, showToast }) {
   const tlist = targets?.targets || []
   const llist = luns?.luns || []
   const storeOf = (wwid) => stores.find(s => s.wwid === wwid)?.name
+  // What the cards say: sessions against the ones there should be, and
+  // paths alive against all of them.
+  const wanted = tlist.reduce((n, t) => n + (t.portals || []).length * (t.onNodes || []).length, 0)
+  const logged = tlist.reduce((n, t) => n + (t.onNodes || []).reduce((m, o) => m + (o.loggedIn || 0), 0), 0)
+  const alive = llist.reduce((n, l) => n + (l.onNodes || []).reduce((m, o) => m + (o.pathsAlive || 0), 0), 0)
+  const down = llist.reduce((n, l) => n + (l.onNodes || []).reduce((m, o) => m + (o.pathsDown || 0), 0), 0)
+  const free = llist.filter(l => !storeOf(l.wwid) && !(l.onNodes || []).some(n => n.inUse === true)).length
+  const speaking = all.filter(n => !n.silent).length
 
   return (
     <>
@@ -133,6 +142,20 @@ export default function San({ admin, showToast }) {
         <p>{`${tlist.length} iSCSI ${tlist.length === 1 ? 'target' : 'targets'}, ${llist.length} ${llist.length === 1 ? 'LUN' : 'LUNs'} seen. What other nodes see is what each last said, up to half a minute ago.`}</p>
         {admin && <button className="st-btn" onClick={rescan} disabled={looking}>{looking ? 'Looking' : 'Look again'}</button>}
         {admin && clustered && <button className="st-btn primary" onClick={() => setAsking('add')}>Add an iSCSI target</button>}
+      </div>
+
+      <div className="eds-metrics">
+        <Card name="iSCSI targets" icon={ICON.link} color={wanted && logged < wanted ? 'var(--amber)' : 'var(--green)'} value={tlist.length}
+          pct={wanted ? logged / wanted * 100 : undefined}
+          note={tlist.length === 0 ? 'none entered' : `${logged} of ${wanted} sessions logged in`} />
+        <Card name="LUNs" icon={ICON.disk} color="var(--blue)" value={llist.length}
+          note={llist.length === 0 ? 'none seen' : `${free} free, ${llist.length - free} in use`} />
+        <Card name="Paths" icon={ICON.swap} color={down ? 'var(--red)' : 'var(--teal)'} value={alive} unit={alive + down ? ` of ${alive + down}` : undefined}
+          pct={alive + down ? alive / (alive + down) * 100 : undefined}
+          note={alive + down === 0 ? 'no LUN, no path' : down ? `${down} down` : 'all alive'} />
+        <Card name="Nodes on the SAN" icon={ICON.nodes} color="var(--purple)" value={speaking} unit={` of ${all.length}`}
+          pct={all.length ? speaking / all.length * 100 : undefined}
+          note={speaking === all.length ? 'all have said what they see' : 'some have not answered yet'} />
       </div>
 
       <h2 className="st-h">iSCSI targets</h2>
@@ -145,9 +168,9 @@ export default function San({ admin, showToast }) {
               <tbody>
                 {tlist.map(t => (
                   <tr key={t.id}>
-                    <th scope="row">{t.name}<small><code>{t.id}</code></small></th>
-                    <td><code>{t.iqn}</code></td>
-                    <td>{(t.portals || []).map(p => <div key={p}><code>{p}</code></div>)}</td>
+                    <th scope="row"><span className="eds-name">{draw(ICON.link)}<span>{t.name}<small><code>{t.id}</code></small></span></span></th>
+                    <td className="st-line"><code>{t.iqn}</code></td>
+                    <td>{(t.portals || []).map(p => <div key={p} className="st-line"><code>{p}</code></div>)}</td>
                     <td>{t.chap ? <>Yes{t.chapUser && <small>as {t.chapUser}; the secret is not shown</small>}</> : 'No'}</td>
                     <td>
                       {(t.onNodes || []).map(n => {
@@ -176,14 +199,14 @@ export default function San({ admin, showToast }) {
           <tbody>
             {all.map(n => (
               <tr key={n.nodeId || n.node}>
-                <th scope="row">{n.node}</th>
+                <th scope="row"><span className="eds-name">{draw(ICON.nodes)}<span>{n.node}</span></span></th>
                 {n.silent ? <td colSpan={4}><span className="st-dim">It has not said what it sees yet.</span></td> : (
                   <>
-                    <td>{n.initiator ? <code>{n.initiator}</code> : <span className="st-dim">none</span>}
+                    <td className="st-line">{n.initiator ? <code>{n.initiator}</code> : <span className="st-dim">none</span>}
                       {n.iscsiInstalled === false && <small className="st-amber">open-iscsi is not installed</small>}</td>
                     <td>{(n.fcPorts || []).length === 0 ? <span className="st-dim">none</span>
                       : n.fcPorts.map(p => <div key={p.host}><code>{p.wwpn}</code><small>{[p.host, p.state, p.speed].filter(Boolean).join(', ')}</small></div>)}</td>
-                    <td>{!n.multipath?.installed ? <span className="st-amber">Not installed</span> : n.multipath.running ? 'Running' : <span className="st-amber">Not running</span>}
+                    <td>{!n.multipath?.installed ? <span className="eds-state" style={{ '--s': 'var(--amber)' }}>Not installed</span> : n.multipath.running ? <span className="eds-state" style={{ '--s': 'var(--green)' }}>Running</span> : <span className="eds-state" style={{ '--s': 'var(--amber)' }}>Not running</span>}
                       {n.multipath?.installed && <small>{n.multipath.config === 'caimanos' ? 'Configuration written by Caimanos' : n.multipath.config === 'administrator' ? 'The administrator’s configuration' : 'No configuration'}</small>}
                       {n.multipath?.note && n.multipath.config !== 'administrator' && <small className="st-amber">{n.multipath.note}</small>}</td>
                     <td>{(n.luns || []).length}</td>
@@ -197,26 +220,26 @@ export default function San({ admin, showToast }) {
 
       <h2 className="st-h">LUNs</h2>
       {llist.length === 0 ? <p className="st-empty">No node sees a LUN by iSCSI or Fibre Channel. A node’s own disks are not listed here.</p> : (
-        <div className="st-panel">
+        <div className="st-panel st-tight">
           <table>
-            <thead><tr><th>WWID</th><th>Size</th><th>From</th><th>Seen by</th><th>Paths on each node</th><th>Used</th></tr></thead>
+            <thead><tr><th>LUN</th><th>Size</th><th>From</th><th>Seen by</th><th>Paths on each node</th><th>Used</th></tr></thead>
             <tbody>
               {llist.map(l => {
                 const store = storeOf(l.wwid)
                 const using = (l.onNodes || []).filter(n => n.inUse === true).map(n => n.node)
                 return (
                   <tr key={l.wwid}>
-                    <th scope="row"><code>{l.wwid}</code><small>{[l.vendor, l.model].filter(Boolean).join(' ')}</small></th>
-                    <td>{gib(l.sizeBytes)} GiB</td>
-                    <td>{TRANSPORT[l.transport] || l.transport || '—'}{(l.targets || []).map(t => <small key={t}><code>{t}</code></small>)}</td>
-                    <td><span className={'st-dot ' + (l.everywhere ? 'ok' : 'some')} aria-hidden="true" />{l.seenBy} of {l.nodes}</td>
+                    <th scope="row"><span className="eds-name">{draw(ICON.disk)}<span>{[l.vendor, l.model].filter(Boolean).join(' ') || 'LUN'}<small><code>{l.wwid}</code></small></span></span></th>
+                    <td className="st-line">{gib(l.sizeBytes)} GiB</td>
+                    <td>{TRANSPORT[l.transport] || l.transport || '—'}{(l.targets || []).map(t => <small key={t} className="st-line"><code>{t}</code></small>)}</td>
+                    <td><span className="eds-state" style={{ '--s': l.everywhere ? 'var(--green)' : 'var(--amber)' }}>{l.seenBy} of {l.nodes}</span></td>
                     <td>{(l.onNodes || []).map(n => (
                       <div key={n.nodeId || n.node} className="st-line">
                         {n.node}: {n.pathsAlive} alive{n.pathsDown ? <span className="st-red">, {n.pathsDown} down</span> : ''}
                         {!n.multipath && <small className="st-amber">no multipath map</small>}
                       </div>
                     ))}</td>
-                    <td>{store ? <>Store {store}</> : using.length ? <>In use on {using.join(', ')}</> : <span className="st-dim">Free</span>}</td>
+                    <td>{store ? <span className="eds-state" style={{ '--s': 'var(--blue)' }}>Store {store}</span> : using.length ? <>In use on {using.join(', ')}</> : <span className="eds-state">Free</span>}</td>
                   </tr>
                 )
               })}
