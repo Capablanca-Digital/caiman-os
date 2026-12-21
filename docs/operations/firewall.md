@@ -28,7 +28,7 @@ What follows from that:
   what its node's DHCP answers, and on a site's network what that
   network's router announces of IPv6. A router's announcement is taken
   only from outside the cluster's machines: another machine cannot pass
-  for the router. A rule with no protocol lets in every kind of frame;
+  for the router, whatever the rules let in from it. A rule with no protocol lets in every kind of frame;
   without one, anything that is not IP is dropped like the rest.
 - **IPv6 is filtered as IPv4 is.** A rule from a group, or from anywhere,
   holds for both. A rule from a range holds for the addresses it names,

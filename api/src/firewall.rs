@@ -477,6 +477,9 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         // And what the site's router says of IPv6 there: from outside the
         // node as well, so that no machine passes for the router.
         t += "\t\tiifname != \"caim*\" icmpv6 type nd-router-advert accept\n";
+        // From a machine, of this node or of another, never: not even a
+        // rule that lets in ping, or everything, makes a machine a router.
+        t += "\t\ticmpv6 type nd-router-advert counter drop\n";
         for g in m.groups.iter().filter(|g| known.contains_key(g.as_str())) {
             t += &format!("\t\tjump in_{}\n", in_table(g));
         }
@@ -1823,7 +1826,10 @@ mod tests {
         let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
         // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP and the site's router.
         assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 6, "{web}");
-        assert!(web.contains("iifname != \"caim*\" icmpv6 type nd-router-advert accept"), "{web}");
+        assert!(web.contains("iifname != \"caim*\" icmpv6 type nd-router-advert accept\n\t\ticmpv6 type nd-router-advert counter drop\n"), "{web}");
+        // And that is before any rule of its groups is looked at.
+        let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap();
+        assert!(db.find("nd-router-advert counter drop").unwrap() < db.find("jump in_db").unwrap(), "{db}");
         assert!(web.contains("iifname != \"caim*\" udp sport 67 udp dport 68 accept"), "{web}");
     }
 
