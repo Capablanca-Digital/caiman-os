@@ -23,7 +23,7 @@ const CHOSEN = 'color-mix(in srgb, var(--green) 7%, var(--panel))'
 // The source's initials on a quiet tile, where a picture of its logo would go.
 function Mark({ children, size = 36 }) {
   return (
-    <span aria-hidden="true" style={{ width:size, height:size, flex:'none', borderRadius:8, display:'grid', placeItems:'center',
+    <span aria-hidden="true" style={{ width:size, height:size, flex:'none', borderRadius: 4, display:'grid', placeItems:'center',
       background:'var(--panel2)', border:`1px solid ${C.brd}`, color:C.dim, fontSize:size > 30 ? 12 : 11, fontWeight:700, letterSpacing:'0.02em' }}>{children}</span>
   )
 }
@@ -42,7 +42,7 @@ function StepSource({ onNext }) {
               background: selected === s.id ? CHOSEN : C.bg2,
               border: `1px solid ${selected === s.id ? 'var(--green)' : C.brd}`,
               boxShadow: selected === s.id ? 'inset 0 0 0 1px var(--green)' : 'none',
-              borderRadius:10, cursor:'pointer', textAlign:'left' }}>
+              borderRadius: 4, cursor:'pointer', textAlign:'left' }}>
             <Mark>{s.icon}</Mark>
             <div style={{ flex:1 }}>
               <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{s.label}</div>
@@ -65,7 +65,7 @@ function StepCredentials({ source, onNext, onBack }) {
 
   const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--panel)',
     border:`1px solid ${C.brd2}`, color:C.txt, height:36, padding:'0 12px',
-    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius:8 }
+    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius: 4 }
   const labelStyle = { fontSize:13, fontWeight:500, color:C.txt, marginBottom:6, display:'block' }
 
   const renderFields = () => {
@@ -196,7 +196,7 @@ const size = bytes => {
 function Problem({ children }) {
   return (
     <div role="alert" style={{ color:C.red, background:alpha(C.red, 8), border:`1px solid ${alpha(C.red, 30)}`,
-      borderRadius:8, padding:'10px 12px', fontSize:13, marginBottom:16, overflowWrap:'anywhere' }}>{children}</div>
+      borderRadius: 4, padding:'10px 12px', fontSize:13, marginBottom:16, overflowWrap:'anywhere' }}>{children}</div>
   )
 }
 
@@ -248,7 +248,7 @@ function StepDiscover({ source, creds, onBack, onImage }) {
             <div style={{ display:'flex', flexDirection:'column', gap:6, marginBottom:16, maxHeight:320, overflowY:'auto' }}>
               {vms.map(vm => (
                 <div key={vm.id} style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px',
-                  background:C.bg2, border:`1px solid ${C.brd}`, borderRadius:10 }}>
+                  background:C.bg2, border:`1px solid ${C.brd}`, borderRadius: 4 }}>
                   <div style={{ flex:1, minWidth:0 }}>
                     <div style={{ fontSize:13, color:C.txt, fontWeight:600 }}>{vm.name}</div>
                     <div style={{ fontSize:12, color:C.muted, marginTop:2, fontVariantNumeric:'tabular-nums' }}>
@@ -262,7 +262,7 @@ function StepDiscover({ source, creds, onBack, onImage }) {
               ))}
             </div>
           )}
-          <div style={{ background:'var(--tint-amber)', border:`1px solid ${alpha(C.amb, 30)}`, borderRadius:8,
+          <div style={{ background:'var(--tint-amber)', border:`1px solid ${alpha(C.amb, 30)}`, borderRadius: 4,
             padding:'12px 14px', fontSize:13, marginBottom:20 }}>
             <b>Caimanos cannot yet move a machine straight from {source.label}.</b>
             <div style={{ color:C.dim, marginTop:4 }}>
@@ -330,7 +330,7 @@ function StepImage({ onNext, onBack }) {
 
   const inputStyle = { width:'100%', boxSizing:'border-box', background:'var(--panel)',
     border:`1px solid ${C.brd2}`, color:C.txt, height:36, padding:'0 12px',
-    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius:8 }
+    fontSize:13, fontFamily:'Inter, system-ui, sans-serif', borderRadius: 4 }
   const labelStyle = { fontSize:13, fontWeight:500, color:C.txt, marginBottom:6, display:'block' }
 
   return (
@@ -345,7 +345,7 @@ function StepImage({ onNext, onBack }) {
       {status === 'loading' && <div style={{ padding:'32px 0', textAlign:'center', color:C.dim }}>Looking…</div>}
       {status === 'error' && <Problem>{error}</Problem>}
       {status === 'done' && files.length === 0 && (
-        <div style={{ border:`1px dashed ${C.brd2}`, borderRadius:10, padding:'24px', textAlign:'center', color:C.dim, marginBottom:16, background:'var(--panel2)' }}>
+        <div style={{ border:`1px dashed ${C.brd2}`, borderRadius: 4, padding:'24px', textAlign:'center', color:C.dim, marginBottom:16, background:'var(--panel2)' }}>
           No image there yet. Copy a qcow2 or raw disk to <code>{dir}</code> on the node, then refresh.
         </div>
       )}
@@ -359,7 +359,7 @@ function StepImage({ onNext, onBack }) {
                 style={{ display:'flex', alignItems:'center', gap:12, padding:'10px 14px', font:'inherit', textAlign:'left',
                   background: on ? CHOSEN : C.bg2, border:`1px solid ${on ? 'var(--green)' : C.brd}`,
                   boxShadow: on ? 'inset 0 0 0 1px var(--green)' : 'none',
-                  borderRadius:10, cursor: usable ? 'pointer' : 'not-allowed', opacity: usable ? 1 : 0.7 }}>
+                  borderRadius: 4, cursor: usable ? 'pointer' : 'not-allowed', opacity: usable ? 1 : 0.7 }}>
                 <div style={{ flex:1, minWidth:0 }}>
                   <div style={{ fontSize:13, color:C.txt, fontWeight:600, overflowWrap:'anywhere' }}>{f.name}</div>
                   <div style={{ fontSize:12, color: usable ? C.muted : C.red, marginTop:2, fontVariantNumeric:'tabular-nums' }}>

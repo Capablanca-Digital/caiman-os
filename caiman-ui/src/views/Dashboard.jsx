@@ -290,7 +290,7 @@ const CSS = `
 .hv-state.bad { color: ${T.red}; } .hv-state.bad i { background: ${T.red}; }
 
 .hv-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
-.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 12px; padding: 14px 16px 16px; overflow: hidden; min-height: 116px; }
+.hv-tile { position: relative; background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 4px; padding: 14px 16px 16px; overflow: hidden; min-height: 116px; }
 .hv-tile h3 { font-size: 13px; font-weight: 600; color: ${T.text}; }
 .hv-figure { font-family: Inter, system-ui, sans-serif; font-size: 28px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .hv-figure span { font-size: 14px; font-weight: 500; color: ${T.dim}; }
@@ -301,7 +301,7 @@ const CSS = `
 .hv-row-a { grid-template-columns: minmax(280px, 1fr) minmax(0, 1.6fr) minmax(260px, 1fr); }
 .hv-row-b { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); align-items: start; }
 .hv-stack { display: grid; gap: 12px; }
-.hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 12px; padding: 16px; min-width: 0; }
+.hv-panel { background: ${T.panel}; border: 1px solid ${T.line}; border-radius: 4px; padding: 16px; min-width: 0; }
 .hv-panel h2 { font-family: Inter, system-ui, sans-serif; font-size: 15px; font-weight: 700; margin-bottom: 14px; display: flex; align-items: baseline; gap: 8px; }
 .hv-panel h2 small { font-family: Inter, system-ui, sans-serif; font-size: 12.5px; font-weight: 400; color: ${T.dim}; }
 .hv-empty { color: ${T.dim}; font-size: 13px; max-width: 46ch; }
@@ -333,7 +333,7 @@ const CSS = `
 .hv-facts dt { color: ${T.dim}; font-size: 12.5px; } .hv-facts dd { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 14px; }
 
 .hv-btn { margin-left: auto; font: inherit; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-weight: 600; color: var(--on-green);
-  background: ${T.green}; border: 1px solid ${T.green}; border-radius: 8px; height: 32px; padding: 0 14px; cursor: pointer; }
+  background: ${T.green}; border: 1px solid ${T.green}; border-radius: 4px; height: 32px; padding: 0 14px; cursor: pointer; }
 .hv-btn:hover { filter: brightness(1.1); }
 .hv-btn:focus-visible, .hv-table tr:focus-visible { outline: 2px solid ${T.green}; outline-offset: 2px; }
 .hv-scroll { overflow-x: auto; margin: 0 -16px -6px; padding: 0 16px; }
@@ -345,10 +345,10 @@ const CSS = `
 .hv-table .m { font-family: 'IBM Plex Mono', monospace; font-size: 12.5px; color: ${T.dim}; }
 .hv-table tbody tr { cursor: pointer; } .hv-table tbody tr:hover td { background: ${T.panel2}; }
 .hv-table th { background: none !important; padding-left: 0; }
-.hv-tile:nth-child(1) { background: linear-gradient(180deg, var(--tint-blue) 0%, var(--panel) 85%); }
-.hv-tile:nth-child(2) { background: linear-gradient(180deg, var(--tint-purple) 0%, var(--panel) 85%); }
-.hv-tile:nth-child(3) { background: linear-gradient(180deg, var(--tint-green) 0%, var(--panel) 85%); }
-.hv-tile:nth-child(4) { background: linear-gradient(180deg, var(--tint-amber) 0%, var(--panel) 85%); }
+.hv-tile:nth-child(1) { background: var(--panel); }
+.hv-tile:nth-child(2) { background: var(--panel); }
+.hv-tile:nth-child(3) { background: var(--panel); }
+.hv-tile:nth-child(4) { background: var(--panel); }
 .hv-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; border: 0; background: color-mix(in srgb, currentColor 13%, transparent); }
 .hv-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 

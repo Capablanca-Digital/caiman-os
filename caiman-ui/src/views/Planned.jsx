@@ -69,7 +69,7 @@ const CSS = `
 .pl dt { font-weight: 700; }
 .pl dd { color: var(--dim); }
 .pl-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
-.pl-links button { font: inherit; font-size: 13px; font-weight: 700; color: var(--on-green); background: var(--green); border: 0; border-radius: 8px; padding: 8px 16px; cursor: pointer; }
+.pl-links button { font: inherit; font-size: 13px; font-weight: 700; color: var(--on-green); background: var(--green); border: 0; border-radius: 4px; padding: 8px 16px; cursor: pointer; }
 .pl-links a { color: var(--green); font-weight: 500; text-underline-offset: 3px; }
 .pl-links button:focus-visible, .pl-links a:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
 @media (max-width: 600px) { .pl { padding: 28px 16px; } .pl dl > div { grid-template-columns: 1fr; gap: 4px; } .pl h1 { font-size: 28px; } }
