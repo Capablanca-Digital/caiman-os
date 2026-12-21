@@ -81,7 +81,9 @@ to. **Change** on a rule opens the same dialog with the rule in it. A
 rule between two groups and the leave of the first to open it, when it
 has one, are one line of the table, changed and removed together. The
 groups, their machines and whether a group limits what goes out are
-under **Groups**.
+under **Groups**. The detail of a machine, in Virtual machines, has the
+rules worked out for that one machine: what reaches it, what it may
+open, and where it is let in for being in its groups.
 
 To log in to a machine in a group from its own node, as before, there has
 to be a rule for it. On the internal network the node is the gateway, the

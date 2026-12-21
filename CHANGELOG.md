@@ -11,6 +11,10 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- In Havana, a machine's detail says, under its groups, what reaches it,
+  what it may open and where its groups get it in: each rule as a
+  sentence, with the machines a group stands for today and a button that
+  opens Firewall on that rule.
 - A rule is changed where it is: `caimanos firewall rule edit GROUP ID`
   says only what changes, `PUT /api/firewall/groups/GROUP/rules/ID` takes
   the whole rule, and Havana's table has **Change** on each rule. The

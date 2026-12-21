@@ -707,11 +707,23 @@ A machine can be in several groups: it takes what the rules of all of them let i
 
 ### The groups in a machine's detail
 
-Each machine's detail, in Virtual machines, has a **Firewall** section with its groups, what they let in (**From**) and what they let out (**To**). **Change its groups** changes them right there, by ticking and unticking.
+Each machine's detail, in Virtual machines, has a **Firewall** section with its groups. **Change its groups** changes them right there, by ticking and unticking.
 
-![The Firewall section in a machine's detail](../img/07-firewall-detalle-maquina.jpg)
+Under the groups, Havana puts the rules of all of them together and says them already worked out for that machine, in sentences:
 
-Below is **what was dropped**: under **On its way in**, what tried to reach the machine and no rule let in; under **On its way out**, if what it opens is limited, what the machine tried to open and no rule let out. Each says how many frames were dropped and the last attempts, with address, protocol and port. In the capture the machine asks a server outside for the time (UDP 123) and no rule lets that out: this is how you see which rule is missing.
+- **What reaches it**: each line says from where (**From the machines of web**, **From 10.101.0.1/32**, **From anywhere**) and which service. When the source is a group, the machines that are in it today are listed below, with their addresses.
+- **What it may open**: shown when one of its groups limits what goes out. When none does, it reads that the machine may open anything.
+- **Where it is let in**: where other machines take something from it for being in its group. These are rules of other groups, not of its own. If what it opens is limited, it also needs a rule above that lets it open that.
+
+![The Firewall section in a machine's detail: its groups and what reaches it](../img/07-firewall-detalle-maquina.jpg)
+
+Each line carries the rule's note, the group that keeps it (**A rule of db**) and a **See the rule** button, which opens the Firewall page with the search already set to that rule, to change or remove it there.
+
+![What the machine may open, where it is let in, and what was dropped](../img/07-firewall-detalle-maquina-abre.jpg)
+
+![The Firewall page after See the rule, with the rule already searched](../img/07-firewall-ver-la-regla.jpg)
+
+At the end is **what was dropped**: under **On its way in**, what tried to reach the machine and no rule let in; under **On its way out**, if what it opens is limited, what the machine tried to open and no rule let out. Each says how many frames were dropped and the last attempts, with address, protocol and port. In the capture the machine looks up names on its local network (UDP 5355) and no rule lets that out: this is how you see which rule is missing.
 
 The list keeps up to 256 different TCP and UDP attempts each way for an hour. It stays when rules or other machines change. It starts again when the groups of this machine change, when one of its groups starts or stops limiting what goes out, and when the machine moves to another node.
 

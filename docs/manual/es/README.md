@@ -708,11 +708,23 @@ Una máquina puede estar en varios grupos: recibe lo que dejan entrar las reglas
 
 ### Los grupos en el detalle de una máquina
 
-El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall** con sus grupos, lo que dejan entrar (**From**) y lo que dejan salir (**To**). **Change its groups** los cambia ahí mismo, marcando y desmarcando.
+El detalle de cada máquina, en Virtual machines, tiene un apartado **Firewall** con sus grupos. **Change its groups** los cambia ahí mismo, marcando y desmarcando.
 
-![El apartado Firewall en el detalle de una máquina](../img/07-firewall-detalle-maquina.jpg)
+Debajo de los grupos, Havana junta las reglas de todos ellos y las dice ya resueltas para esa máquina, en frases:
 
-Debajo está **lo que se ha tirado**: en **On its way in**, lo que quiso llegar a la máquina y ninguna regla dejó entrar; en **On its way out**, si su salida está limitada, lo que la máquina quiso abrir y ninguna regla dejó salir. De cada uno se lee cuántas tramas se han tirado y los últimos intentos, con dirección, protocolo y puerto. En la captura, la máquina pregunta la hora a un servidor de fuera (UDP 123) y no hay regla que lo deje salir: así se ve qué regla falta.
+- **What reaches it**: lo que le llega. Cada línea dice de dónde (**From the machines of web**, **From 10.101.0.1/32**, **From anywhere**) y qué servicio. Si el origen es un grupo, debajo salen las máquinas que hoy están en él, con su dirección.
+- **What it may open**: lo que puede abrir, si alguno de sus grupos limita la salida. Si ninguno la limita, se lee que puede abrir lo que quiera.
+- **Where it is let in**: dónde la dejan entrar otras máquinas por estar ella en su grupo. Son reglas de otros grupos, no de los suyos. Si su salida está limitada, además necesita arriba una regla que la deje abrirlo.
+
+![El apartado Firewall en el detalle de una máquina: sus grupos y lo que le llega](../img/07-firewall-detalle-maquina.jpg)
+
+Cada línea lleva la nota de la regla, el grupo que la guarda (**A rule of db**) y el botón **See the rule**, que abre la página Firewall con la búsqueda ya puesta en esa regla, para cambiarla o quitarla allí.
+
+![Lo que la máquina puede abrir, dónde la dejan entrar y lo que se ha tirado](../img/07-firewall-detalle-maquina-abre.jpg)
+
+![La página Firewall tras pulsar See the rule, con la regla ya buscada](../img/07-firewall-ver-la-regla.jpg)
+
+Al final está **lo que se ha tirado**: en **On its way in**, lo que quiso llegar a la máquina y ninguna regla dejó entrar; en **On its way out**, si su salida está limitada, lo que la máquina quiso abrir y ninguna regla dejó salir. De cada uno se lee cuántas tramas se han tirado y los últimos intentos, con dirección, protocolo y puerto. En la captura, la máquina busca nombres en su red local (UDP 5355) y no hay regla que lo deje salir: así se ve qué regla falta.
 
 La lista guarda hasta 256 intentos distintos de TCP y UDP por sentido durante una hora. No se pierde cuando cambian las reglas o las demás máquinas. Empieza de cero cuando cambian los grupos de esta máquina, cuando uno de sus grupos empieza o deja de limitar la salida, y cuando la máquina se traslada a otro nodo.
 
