@@ -347,12 +347,12 @@ const CSS = `
 .st-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .st-head p { color: var(--dim); font-variant-numeric: tabular-nums; }
 .st code { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
-.st-warn { border-radius: 12px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
+.st-warn { border-radius: 4px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 80ch;
   border: 1px solid color-mix(in srgb, var(--amber) 60%, transparent); background: color-mix(in srgb, var(--amber) 10%, transparent); }
 .st-kpis { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
-.st-kpi { flex: 1 1 190px; max-width: 420px; min-width: 0; background: linear-gradient(180deg, var(--tint) 0%, var(--panel) 85%); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.st-kpi { flex: 1 1 190px; max-width: 420px; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px 16px; }
 .st-kpi > div:first-child { display: flex; align-items: center; gap: 10px; }
-.st-kpi i { width: 32px; height: 32px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; flex: none; color: var(--ink); }
+.st-kpi i { width: 32px; height: 32px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); display: grid; place-items: center; flex: none; color: var(--ink); }
 .st-kpi b { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
 .st-kpi b small { font-size: 14px; font-weight: 600; letter-spacing: 0; color: var(--faint); }
 .st-kpi h2 { font-size: 13px; font-weight: 600; margin: 10px 0 2px; }
@@ -360,7 +360,7 @@ const CSS = `
 .st-bar { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .st-bar span { display: block; height: 6px; border-radius: 3px; }
 .st-note { color: var(--dim); font-size: 12.5px; max-width: 96ch; margin-bottom: 16px !important; }
-.st-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+.st-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow-x: auto; }
 .st table { width: 100%; border-collapse: collapse; }
 .st thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;
   padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -373,7 +373,7 @@ const CSS = `
 .st-acts .st-btn { height: 28px; padding: 0 10px; margin-left: 6px; }
 .st-acts small { white-space: normal; text-align: right; margin-top: 4px; }
 .st-btn { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2);
-  border-radius: 8px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; }
+  border-radius: 4px; padding: 0 14px; height: 34px; cursor: pointer; white-space: nowrap; }
 .st-btn:hover:not(:disabled) { background: var(--panel2); }
 .st-btn:disabled { opacity: .55; cursor: default; }
 .st-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); }
@@ -386,13 +386,13 @@ const CSS = `
 .st-error { color: var(--red); font-weight: 500; }
 .st-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .st-veil { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.6); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px; overflow-y: auto; }
-.st-dialog { width: 100%; max-width: 500px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; }
+.st-dialog { width: 100%; max-width: 500px; background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; padding: 24px; box-shadow: var(--shadow); display: grid; gap: 16px; }
 .st-dialog h2 { font-size: 18px; font-weight: 700; }
 .st-dialog p { color: var(--dim); }
 .st-dialog label, .st-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
 .st-dialog small { font-size: 12.5px; font-weight: 400; color: var(--dim); }
-.st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
-.st-seg { display: flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
+.st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+.st-seg { display: flex; border: 1px solid var(--line2); border-radius: 4px; overflow: hidden; }
 .st-seg button { flex: 1; font: inherit; font-size: 13px; font-weight: 500; height: 34px; background: var(--bg); color: var(--dim); border: 0; border-left: 1px solid var(--line2); cursor: pointer; }
 .st-seg button:first-child { border-left: 0; }
 .st-seg button.on { background: var(--green); color: var(--on-green); font-weight: 600; }
@@ -418,7 +418,7 @@ const CSS = `
 .st-dialog em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 6px; }
 .st-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .st-picks { display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
-.st-pick { display: flex !important; grid-template-columns: none; align-items: flex-start; gap: 10px !important; border: 1px solid var(--line2); border-radius: 8px; padding: 9px 11px; cursor: pointer; }
+.st-pick { display: flex !important; grid-template-columns: none; align-items: flex-start; gap: 10px !important; border: 1px solid var(--line2); border-radius: 4px; padding: 9px 11px; cursor: pointer; }
 .st-pick.on { border-color: var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
 .st-pick.off { opacity: .6; cursor: default; }
 .st-pick input, .st-check input { width: auto !important; margin-top: 3px; }

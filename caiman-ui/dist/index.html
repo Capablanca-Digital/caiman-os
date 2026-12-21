@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Havana, Caimanos</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312804a'/%3E%3Cg transform='translate(0 4)' fill='%23fff'%3E%3Cpath d='M3 17.5c2.300 0 3.500-2.600 5.400-4.900 1.800-2.200 5.300-2.600 7.500-.7 1.300 1.100 2.100 2.100 4.100 2.300l4 .2c1 0 1.400-1.300 2.700-1.300 1.400 0 2.100 1 2.600 2 .5 1 .7 2.400.7 2.400z'/%3E%3Ccircle cx='12.4' cy='14' r='2.1' fill='%2312804a'/%3E%3Cellipse cx='12.4' cy='14' rx='.7' ry='1.65'/%3E%3Cpath d='M8 21.5h16' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' opacity='.6' fill='none'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2320b978'/%3E%3Cg transform='translate(0 4)' fill='%23fff'%3E%3Cpath d='M3 17.5c2.300 0 3.500-2.600 5.400-4.900 1.800-2.200 5.300-2.600 7.500-.7 1.300 1.100 2.100 2.100 4.100 2.300l4 .2c1 0 1.400-1.300 2.700-1.300 1.400 0 2.100 1 2.600 2 .5 1 .7 2.400.7 2.400z'/%3E%3Ccircle cx='12.4' cy='14' r='2.1' fill='%2320b978'/%3E%3Cellipse cx='12.4' cy='14' rx='.7' ry='1.65'/%3E%3Cpath d='M8 21.5h16' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' opacity='.6' fill='none'/%3E%3C/g%3E%3C/svg%3E">
   <script>
     // Before anything paints: the saved theme, or the system's preference.
     (function () {
@@ -18,42 +18,48 @@
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html, body, #root { height: 100%; width: 100%; overflow: hidden; }
 
-    /* Night. Also what a terminal uses in either theme. */
+    /* Havana Dark: Obsidian behind, Graphite panels, Platinum text.
+       Also what a terminal uses in either theme. */
     :root, :root[data-theme="night"], .term {
       color-scheme: dark;
-      --bg: #0b0f0d; --side: #121815; --panel: #121815; --panel2: #19211d;
-      --line: #25302a; --line2: #3a4941;
-      --text: #eef2f0; --dim: #aab6b0; --faint: #87948d;
-      --green: #3ccb7f; --green2: #1fa35b; --on-green: #04130a;
-      --red: #ff8a8e; --amber: #f2b046; --blue: #7fb0ff; --purple: #b9a2ff;
-      --nav: #070b09; --nav-text: #d5ded9; --nav-dim: #9db0a6; --nav-line: rgba(255,255,255,.10); --nav-on: #1fa35b; --nav-on-text: #04130a;
-      --tint-green: #12261b; --tint-blue: #131d30; --tint-purple: #1c1830; --tint-amber: #2a2010;
+      --bg: #0b1017; --side: #151e29; --panel: #151e29; --panel2: #1b2634;
+      --line: #243142; --line2: #33445a;
+      --text: #f1f4f7; --dim: #9fb0c3; --faint: #8697ab;
+      --green: #20b978; --green2: #17a068; --on-green: #04130c;
+      --red: #f4727c; --amber: #e8a83a; --blue: #38bdf8; --purple: #a48cf2; --teal: #2dd4bf;
+      --nav: #0b1017; --nav-text: #cfd8e3; --nav-dim: #8697ab; --nav-strong: #f1f4f7; --nav-line: #243142;
+      --nav-hover: rgba(241,244,247,.06); --nav-on: rgba(32,185,120,.14); --nav-on-line: rgba(32,185,120,.55); --nav-on-text: #3fd39a;
+      --mark: #20b978; --on-mark: #04130c;
+      --tint-green: #10291f; --tint-blue: #10283a; --tint-purple: #1f1c3a; --tint-amber: #2c2210;
       --shadow: 0 24px 80px rgba(0,0,0,.6);
     }
-    /* Light. The green is an accent: what is chosen, the main button, what runs. */
+    /* Havana Light: Platinum behind, white panels, a deeper Caimán green
+       so that it reads on white. */
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f3f4f8; --side: #ffffff; --panel: #ffffff; --panel2: #f7f8fa;
-      --line: #e3e6ec; --line2: #cdd2db;
-      --text: #14161a; --dim: #4a505c; --faint: #5b6270;
-      --green: #12804a; --green2: #12804a; --on-green: #ffffff;
-      --red: #b3261e; --amber: #8a5200; --blue: #2456c9; --purple: #5b3bb0;
-      --nav: #0c1f17; --nav-text: #d5ded9; --nav-dim: #9db0a6; --nav-line: rgba(255,255,255,.12); --nav-on: #12804a; --nav-on-text: #ffffff;
-      --tint-green: #e3f3ea; --tint-blue: #eaf0fc; --tint-purple: #f1ecfb; --tint-amber: #fbf0dc;
-      --shadow: 0 12px 32px rgba(20,22,26,.14);
+      --bg: #f0f3f6; --side: #ffffff; --panel: #ffffff; --panel2: #f6f8fa;
+      --line: #d8dee6; --line2: #c3ccd7;
+      --text: #0c1118; --dim: #4a5868; --faint: #5a6878;
+      --green: #0e7c57; --green2: #0e7c57; --on-green: #ffffff;
+      --red: #b3261e; --amber: #8a5200; --blue: #0b6a9e; --purple: #5b3bb0; --teal: #0b7a70;
+      --nav: #ffffff; --nav-text: #26313d; --nav-dim: #5a6878; --nav-strong: #0c1118; --nav-line: #d8dee6;
+      --nav-hover: rgba(12,17,24,.05); --nav-on: #e2f3ea; --nav-on-line: #9fd3bb; --nav-on-text: #0b5c40;
+      --mark: #0e7c57; --on-mark: #ffffff;
+      --tint-green: #e2f3ea; --tint-blue: #e4f1f9; --tint-purple: #f1ecfb; --tint-amber: #fbf0dc;
+      --shadow: 0 8px 24px rgba(12,17,24,.12);
     }
     body {
       background: var(--bg);
       color: var(--text);
       font-family: Inter, system-ui, sans-serif;
-      font-size: 14px;
+      font-size: 13px;
     }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--line2); }
   </style>
-  <script type="module" crossorigin src="/assets/index-BhlA74sq.js"></script>
+  <script type="module" crossorigin src="/assets/index-Bnr28rTy.js"></script>
   <link rel="stylesheet" crossorigin href="/assets/index-DUFosgKR.css">
 </head>
 <body>

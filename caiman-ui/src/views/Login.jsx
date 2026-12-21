@@ -40,16 +40,16 @@ export default function Login({ onLogin, notice = '' }) {
     }
   }
 
-  const field = { width: '100%', height: 40, background: 'var(--panel)', border: '1px solid var(--line2)', borderRadius: 8,
+  const field = { width: '100%', height: 40, background: 'var(--panel)', border: '1px solid var(--line2)', borderRadius: 4,
     padding: '0 12px', color: 'var(--text)', font: 'inherit', fontSize: 14, boxSizing: 'border-box' }
   const label = { color: 'var(--dim)', fontSize: 13, fontWeight: 500, display: 'block', marginBottom: 6 }
   return (
     <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
       background: 'var(--bg)', color: 'var(--text)', fontFamily: 'Inter, system-ui, sans-serif' }}>
-      <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 14, padding: '32px 32px 24px',
+      <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 6, padding: '32px 32px 24px',
         width: 380, maxWidth: '100%', boxShadow: 'var(--shadow)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 28 }}>
-          <span aria-hidden="true" style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--nav-on)', color: '#fff', display: 'grid', placeItems: 'center', flex: 'none' }}>
+          <span aria-hidden="true" style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--mark)', color: 'var(--on-mark)', display: 'grid', placeItems: 'center', flex: 'none' }}>
             <svg viewBox="0 0 32 24" width="28" height="21"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.4 5.9-2.9 8.3-.8 1.4 1.2 2.3 2.3 4.6 2.5l5 .3c1.1 0 1.6-1.4 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="currentColor"/></svg>
           </span>
           <div>
@@ -67,15 +67,15 @@ export default function Login({ onLogin, notice = '' }) {
             <input id="login-pass" type="password" value={password} onChange={e => setPassword(e.target.value)} style={field} autoComplete="current-password" />
           </div>
           {notice && !error && (
-            <div role="status" style={{ border: '1px solid var(--line2)', borderRadius: 8, padding: '10px 12px', color: 'var(--text)',
+            <div role="status" style={{ border: '1px solid var(--line2)', borderRadius: 4, padding: '10px 12px', color: 'var(--text)',
               fontSize: 13, marginBottom: 16 }}>{notice}</div>
           )}
           {error && (
             <div role="alert" style={{ background: 'color-mix(in srgb, var(--red) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--red) 45%, transparent)',
-              borderRadius: 8, padding: '10px 12px', color: 'var(--red)', fontSize: 13, marginBottom: 16 }}>{error}</div>
+              borderRadius: 4, padding: '10px 12px', color: 'var(--red)', fontSize: 13, marginBottom: 16 }}>{error}</div>
           )}
           <button type="submit" disabled={loading}
-            style={{ width: '100%', height: 40, background: 'var(--green2)', color: 'var(--on-green)', border: 'none', borderRadius: 8,
+            style={{ width: '100%', height: 40, background: 'var(--green2)', color: 'var(--on-green)', border: 'none', borderRadius: 4,
               font: 'inherit', fontSize: 14, fontWeight: 600, cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
             {loading ? 'Authenticating...' : 'Sign In'}
           </button>

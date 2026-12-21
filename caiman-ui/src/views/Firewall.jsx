@@ -525,9 +525,9 @@ const CSS = `
 .fw-chip button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .fw-chip:not(:has(button)) { padding-right: 12px; }
 .fw-more { color: var(--dim); padding: 10px 14px; border-top: 1px solid var(--line); }
-.fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 12px; padding: 12px 16px; }
+.fw-none { color: var(--dim); border: 1px dashed var(--line2); border-radius: 4px; padding: 12px 16px; }
 .fw-find { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.fw-find input { font: inherit; flex: 1; max-width: 420px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); }
+.fw-find input { font: inherit; flex: 1; max-width: 420px; padding: 8px 12px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); }
 .fw-find input:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .fw-find span[role=status] { color: var(--dim); font-variant-numeric: tabular-nums; }
 .fw-rules th[scope=row] { font-weight: 400; }
@@ -544,5 +544,5 @@ code.fw-end { font-weight: 400; font-size: 12.5px; }
 .fw .st-field select, .fw .st-field input { margin-top: 8px; }
 .fw .st-dialog input:not([type=checkbox]) { min-width: 0; }
 .fw .st-note { color: var(--dim); margin-bottom: 14px !important; }
-.fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+.fw .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
 `

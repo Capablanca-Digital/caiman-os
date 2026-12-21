@@ -346,7 +346,7 @@ export default function Users() {
 }
 
 const CSS = `
-.us-me { display: flex; align-items: center; gap: 16px; background: linear-gradient(180deg, var(--tint) 0%, var(--panel) 85%); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 16px; }
+.us-me { display: flex; align-items: center; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; margin-bottom: 16px; }
 .us-me > div { margin-right: auto; display: grid; gap: 4px; min-width: 0; }
 .us-me h2 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
 .us-me p { color: var(--dim); max-width: 86ch; }
