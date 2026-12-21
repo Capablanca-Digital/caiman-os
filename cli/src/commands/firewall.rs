@@ -126,7 +126,7 @@ pub enum Rule {
     Add {
         /// The group whose machines take it, or open it.
         group: String,
-        /// Where from: a group, a range such as 10.20.0.0/24, an address, or any. That is any without --from or --to.
+        /// Where from: a group, a range such as 10.20.0.0/24 or 2001:db8::/64, an address, or any. That is any without --from or --to.
         #[arg(long, value_name = "FROM", conflicts_with = "to")]
         from: Option<String>,
         /// Where to, for a rule that lets the group's machines open: a group, a range, an address, or any.

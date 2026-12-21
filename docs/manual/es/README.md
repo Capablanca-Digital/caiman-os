@@ -630,7 +630,7 @@ Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que 
 
 | Campo | Qué es |
 |---|---|
-| **From** | De dónde viene: **A group** (las máquinas de un grupo), **A range of addresses** (por ejemplo `10.20.0.0/24`) o **Anywhere** (cualquiera, también lo de fuera del cluster). |
+| **From** | De dónde viene: **A group** (las máquinas de un grupo), **A range of addresses** (por ejemplo `10.20.0.0/24`, o de IPv6 como `2001:db8::/64`) o **Anywhere** (cualquiera, también lo de fuera del cluster). |
 | **To** | A dónde va: lo mismo, un grupo, un rango o cualquiera. |
 | **Service** | Un servicio con nombre: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 y 443), DNS (UDP 53 y TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping o Everything. **Other: a protocol and ports** pide TCP o UDP y los puertos: `5432`, `80,443` o `8000-8100`. |
 | **Note** | Opcional: una línea de hasta 200 caracteres para recordar por qué está la regla. Se ve en la tabla, bajo el servicio. |
@@ -739,7 +739,7 @@ Las reglas las aplica cada nodo. La tabla **On each node** dice de cada uno:
 
 ### Lo que no hace todavía
 
-- La lista de lo que se ha tirado no recoge ping ni IPv6, y no acompaña a la máquina a otro nodo.
+- La lista de lo que se ha tirado no recoge ping, y no acompaña a la máquina a otro nodo.
 - En un traslado en vivo, lo que la máquina tiene abierto va con ella y sigue en el otro nodo: conexiones TCP y UDP de IPv4, hasta 16.384 por máquina. No van el ping ni IPv6.
 
 ### Firewall con caimanos

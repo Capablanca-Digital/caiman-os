@@ -28,7 +28,7 @@
 //! or is recovered, its rules are there before its tap is.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use axum::extract::Path;
@@ -246,26 +246,37 @@ impl Lets {
     }
 }
 
-/// The first and last address of a range written as `10.20.0.0/24`.
-fn span(cidr: &str) -> Option<(u32, u32)> {
+/// A run of addresses, first and last. IPv4 and IPv6 are kept apart and
+/// never mixed in one set, so the same numbers serve both.
+type Span = (u128, u128);
+
+/// The first and last address of a range written as `10.20.0.0/24` or
+/// as `2001:db8::/64`, and whether it is of IPv6.
+fn span(cidr: &str) -> Option<(bool, Span)> {
     let (addr, len) = cidr.split_once('/')?;
-    let len: u32 = len.parse().ok().filter(|len| *len <= 32)?;
-    let first = u32::from(addr.parse::<Ipv4Addr>().ok()?);
-    let rest = if len == 0 { u32::MAX } else { !(u32::MAX << (32 - len)) };
-    Some((first, first | rest))
+    let len: u32 = len.parse().ok()?;
+    if let Ok(addr) = addr.parse::<Ipv4Addr>() {
+        let first = u32::from(addr);
+        let rest = match len { 0 => u32::MAX, 1..=32 => !(u32::MAX << (32 - len)), _ => return None };
+        return Some((false, (u128::from(first), u128::from(first | rest))));
+    }
+    let first = u128::from(addr.parse::<Ipv6Addr>().ok()?);
+    let rest = match len { 0 => u128::MAX, 1..=128 => !(u128::MAX.checked_shl(128 - len).unwrap_or(0)), _ => return None };
+    Some((true, (first, first | rest)))
 }
 
-fn span_text((a, b): (u32, u32)) -> String {
-    if a == b { Ipv4Addr::from(a).to_string() } else { format!("{}-{}", Ipv4Addr::from(a), Ipv4Addr::from(b)) }
+fn span_text(six: bool, (a, b): Span) -> String {
+    let one = |n: u128| if six { Ipv6Addr::from(n).to_string() } else { Ipv4Addr::from(n as u32).to_string() };
+    if a == b { one(a) } else { format!("{}-{}", one(a), one(b)) }
 }
 
 /// Ranges of addresses in order, with none over another.
-fn merged_spans(mut spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+fn merged_spans(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort();
-    let mut out: Vec<(u32, u32)> = Vec::new();
+    let mut out: Vec<Span> = Vec::new();
     for (a, b) in spans {
         match out.last_mut() {
-            Some(last) if u64::from(a) <= u64::from(last.1) + 1 => last.1 = last.1.max(b),
+            Some(last) if last.1 == u128::MAX || a <= last.1 + 1 => last.1 = last.1.max(b),
             _ => out.push((a, b)),
         }
     }
@@ -273,7 +284,7 @@ fn merged_spans(mut spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
 }
 
 /// One pair a set of (addresses, ports) holds.
-type Pair = ((u32, u32), (u16, u16));
+type Pair = (Span, (u16, u16));
 
 /// Pairs shared out so that, in each lot, no pair lies over another: a
 /// set of nftables takes ranges only if they do not cross. Rules that do
@@ -302,7 +313,8 @@ fn group_rules(group: &Group, with_members: &BTreeSet<String>, out: bool) -> (St
     let (end, sets_named) = if out { ("daddr", ["oa", "oi", "ot", "ou"]) } else { ("saddr", ["ca", "ci", "ct", "cu"]) };
     let mut anywhere = Lets::default();
     let mut from_groups: BTreeMap<&str, Lets> = BTreeMap::new();
-    let mut from_spans: BTreeMap<(u32, u32), Lets> = BTreeMap::new();
+    // Ranges of IPv4 and ranges of IPv6, each with sets of their own.
+    let mut from_spans: [BTreeMap<Span, Lets>; 2] = [BTreeMap::new(), BTreeMap::new()];
     for rule in group.rules.iter().filter(|r| r.out == out) {
         match &rule.from {
             From::Any => anywhere.add(rule),
@@ -310,8 +322,8 @@ fn group_rules(group: &Group, with_members: &BTreeSet<String>, out: bool) -> (St
             From::Group(other) if !with_members.contains(other) => {}
             From::Group(other) => from_groups.entry(other.as_str()).or_default().add(rule),
             From::Cidr(cidr) => {
-                if let Some(span) = span(cidr) {
-                    from_spans.entry(span).or_default().add(rule);
+                if let Some((six, span)) = span(cidr) {
+                    from_spans[usize::from(six)].entry(span).or_default().add(rule);
                 }
             }
         }
@@ -323,24 +335,28 @@ fn group_rules(group: &Group, with_members: &BTreeSet<String>, out: bool) -> (St
         lets.lines(&format!("ether {end} @g_{} ", in_table(other)), &mut lines);
     }
     // Ranges of addresses: one set for everything, one for ping, and
-    // sets of (addresses, ports) for TCP and for UDP.
-    let whole = |pick: &dyn Fn(&Lets) -> bool| merged_spans(from_spans.iter().filter(|(_, lets)| pick(lets)).map(|(span, _)| *span).collect());
-    for (set, spans, what) in [(sets_named[0], whole(&|l| l.everything), ""), (sets_named[1], whole(&|l| l.icmp && !l.everything), "meta l4proto icmp ")] {
-        if !spans.is_empty() {
-            sets += &format!("\tset {set}_{name} {{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", spans.iter().map(|s| span_text(*s)).collect::<Vec<_>>().join(", "));
-            lines.push(format!("ip {end} @{set}_{name} {what}counter accept"));
+    // sets of (addresses, ports) for TCP and for UDP. Those of IPv6 are
+    // named with a 6 and made only when a rule names such a range.
+    for (six, from_spans) in from_spans.iter().enumerate().map(|(n, spans)| (n == 1, spans)) {
+        let (six_word, family, kind, ping) = if six { ("6", "ip6", "ipv6_addr", "ipv6-icmp") } else { ("", "ip", "ipv4_addr", "icmp") };
+        let whole = |pick: &dyn Fn(&Lets) -> bool| merged_spans(from_spans.iter().filter(|(_, lets)| pick(lets)).map(|(span, _)| *span).collect());
+        for (set, spans, what) in [(sets_named[0], whole(&|l| l.everything), String::new()), (sets_named[1], whole(&|l| l.icmp && !l.everything), format!("meta l4proto {ping} "))] {
+            if !spans.is_empty() {
+                sets += &format!("\tset {set}{six_word}_{name} {{\n\t\ttype {kind}\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", spans.iter().map(|s| span_text(six, *s)).collect::<Vec<_>>().join(", "));
+                lines.push(format!("{family} {end} @{set}{six_word}_{name} {what}counter accept"));
+            }
         }
-    }
-    for (set, word) in [(sets_named[2], "tcp"), (sets_named[3], "udp")] {
-        let pairs: Vec<Pair> = from_spans
-            .iter()
-            .filter(|(_, lets)| !lets.everything)
-            .flat_map(|(span, lets)| merged(if word == "tcp" { lets.tcp.clone() } else { lets.udp.clone() }).into_iter().map(move |ports| (*span, ports)))
-            .collect();
-        for (n, lot) in lots(pairs).into_iter().enumerate() {
-            let elements: Vec<String> = lot.iter().map(|(span, (a, b))| format!("{} . {}", span_text(*span), if a == b { a.to_string() } else { format!("{a}-{b}") })).collect();
-            sets += &format!("\tset {set}_{name}_{n} {{\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", elements.join(", "));
-            lines.push(format!("ip {end} . {word} dport @{set}_{name}_{n} counter accept"));
+        for (set, word) in [(sets_named[2], "tcp"), (sets_named[3], "udp")] {
+            let pairs: Vec<Pair> = from_spans
+                .iter()
+                .filter(|(_, lets)| !lets.everything)
+                .flat_map(|(span, lets)| merged(if word == "tcp" { lets.tcp.clone() } else { lets.udp.clone() }).into_iter().map(move |ports| (*span, ports)))
+                .collect();
+            for (n, lot) in lots(pairs).into_iter().enumerate() {
+                let elements: Vec<String> = lot.iter().map(|(span, (a, b))| format!("{} . {}", span_text(six, *span), if a == b { a.to_string() } else { format!("{a}-{b}") })).collect();
+                sets += &format!("\tset {set}{six_word}_{name}_{n} {{\n\t\ttype {kind} . inet_service\n\t\tflags interval\n\t\telements = {{ {} }}\n\t}}\n", elements.join(", "));
+                lines.push(format!("{family} {end} . {word} dport @{set}{six_word}_{name}_{n} counter accept"));
+            }
         }
     }
     (sets, lines)
@@ -401,7 +417,9 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
     for m in &members {
         let tap = in_table(&tap_of(&m.id));
         for side in if limited(m) { &["di", "do"][..] } else { &["di"][..] } {
-            t += &format!("\tset {side}_{tap} {{\n\t\ttype ipv4_addr . inet_proto . inet_service\n\t\tsize {SEEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t\tcounter\n\t}}\n", SEEN_FOR.as_secs());
+            for (six, kind) in [("", "ipv4_addr"), ("6", "ipv6_addr")] {
+                t += &format!("\tset {side}{six}_{tap} {{\n\t\ttype {kind} . inet_proto . inet_service\n\t\tsize {SEEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t\tcounter\n\t}}\n", SEEN_FOR.as_secs());
+            }
         }
     }
     // The conversations each machine has open, noted by its own chain as
@@ -440,6 +458,7 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
                 t += &format!("\t\tjump out_{}\n", in_table(g));
             }
             t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @do_{tap} {{ ip daddr . meta l4proto . th dport }}\n");
+            t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @do6_{tap} {{ ip6 daddr . meta l4proto . th dport }}\n");
             t += "\t\tcounter drop\n";
         }
         t += "\t}\n";
@@ -455,10 +474,17 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         // What the site's DHCP answers a machine of an external network:
         // it comes in from outside the node, never from another tap.
         t += "\t\tiifname != \"caim*\" udp sport 67 udp dport 68 accept\n";
+        // And what the site's router says of IPv6 there: from outside the
+        // node as well, so that no machine passes for the router.
+        t += "\t\tiifname != \"caim*\" icmpv6 type nd-router-advert accept\n";
+        // From a machine, of this node or of another, never: not even a
+        // rule that lets in ping, or everything, makes a machine a router.
+        t += "\t\ticmpv6 type nd-router-advert counter drop\n";
         for g in m.groups.iter().filter(|g| known.contains_key(g.as_str())) {
             t += &format!("\t\tjump in_{}\n", in_table(g));
         }
         t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @di_{tap} {{ ip saddr . meta l4proto . th dport }}\n");
+        t += &format!("\t\tmeta l4proto {{ tcp, udp }} update @di6_{tap} {{ ip6 saddr . meta l4proto . th dport }}\n");
         t += "\t\tcounter drop\n\t}\n";
     }
 
@@ -1107,17 +1133,18 @@ fn parse_ports(text: &str) -> Result<Vec<(u16, u16)>, String> {
     Ok(ports)
 }
 
-/// A range as nftables is to read it: an IPv4 network's own address and
-/// its length, and nothing else.
+/// A range as nftables is to read it: a network's own address, of IPv4
+/// or of IPv6, and its length, and nothing else.
 fn parse_cidr(text: &str) -> Option<String> {
     let (addr, len) = text.trim().split_once('/')?;
     let len: u32 = len.parse().ok()?;
-    let addr: Ipv4Addr = addr.parse().ok()?;
-    if len > 32 {
-        return None;
+    if let Ok(addr) = addr.parse::<Ipv4Addr>() {
+        let mask = match len { 0 => 0, 1..=32 => u32::MAX << (32 - len), _ => return None };
+        return (u32::from(addr) & !mask == 0).then(|| format!("{addr}/{len}"));
     }
-    let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
-    (u32::from(addr) & !mask == 0).then(|| format!("{addr}/{len}"))
+    let addr: Ipv6Addr = addr.parse().ok()?;
+    let mask = match len { 0 => 0, 1..=128 => u128::MAX << (128 - len), _ => return None };
+    (u128::from(addr) & !mask == 0).then(|| format!("{addr}/{len}"))
 }
 
 /// The rule asked for, without an id yet, or what is wrong with it.
@@ -1129,8 +1156,9 @@ fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String>
     }
     let from = match to.or(new.from.as_deref().map(str::trim).filter(|f| !f.is_empty())) {
         None | Some("any") => From::Any,
-        Some(text) if text.contains('/') => From::Cidr(parse_cidr(text).ok_or_else(|| format!("{text} is not a range of addresses such as 10.20.0.0/24"))?),
+        Some(text) if text.contains('/') => From::Cidr(parse_cidr(text).ok_or_else(|| format!("{text} is not a range of addresses such as 10.20.0.0/24 or 2001:db8::/64"))?),
         Some(text) if text.parse::<Ipv4Addr>().is_ok() => From::Cidr(format!("{text}/32")),
+        Some(text) if text.parse::<Ipv6Addr>().is_ok() => From::Cidr(format!("{}/128", text.parse::<Ipv6Addr>().map(|a| a.to_string()).unwrap_or_default())),
         Some(text) if known.contains(text) => From::Group(text.to_string()),
         Some(text) => return Err(format!("there is no group named {text}; a rule names a group, a range such as 10.20.0.0/24, or any")),
     };
@@ -1330,6 +1358,14 @@ pub async fn update_group(Path(name): Path<String>, Json(asked): Json<GroupChang
 async fn seen(set: &str) -> Vec<Value> {
     let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, set]).output().await else { return Vec::new() };
     serde_json::from_slice::<Value>(&out.stdout).map(|read| seen_in(&read)).unwrap_or_default()
+}
+
+/// What is remembered of IPv4 and of IPv6, the latest first.
+async fn seen_both(four: &str, six: &str) -> Vec<Value> {
+    let mut all = seen(four).await;
+    all.extend(seen(six).await);
+    all.sort_by_key(|a| a["secondsAgo"].as_u64());
+    all
 }
 
 /// The same, from what `nft -j list set` wrote.
@@ -1564,8 +1600,8 @@ async fn dropped_count(chain: &str) -> Option<u64> {
 pub async fn dropped_here(id: &str) -> Value {
     let tap = in_table(&tap_of(id));
     json!({
-        "in": { "dropped": dropped_count(&format!("to_{tap}")).await, "last": seen(&format!("di_{tap}")).await },
-        "out": { "dropped": dropped_count(&format!("from_{tap}")).await, "last": seen(&format!("do_{tap}")).await },
+        "in": { "dropped": dropped_count(&format!("to_{tap}")).await, "last": seen_both(&format!("di_{tap}"), &format!("di6_{tap}")).await },
+        "out": { "dropped": dropped_count(&format!("from_{tap}")).await, "last": seen_both(&format!("do_{tap}"), &format!("do6_{tap}")).await },
         "most": SEEN,
         "keptSeconds": SEEN_FOR.as_secs(),
     })
@@ -1713,7 +1749,7 @@ mod tests {
             "ct state established,related accept",
             "ip saddr . meta l4proto . th sport . th dport @mv_caimaaaa0002 update @mv_caimaaaa0002 { ip saddr . meta l4proto . th sport . th dport } counter accept",
         ]);
-        assert_eq!(&lines[lines.len() - 3..], ["jump in_db", "meta l4proto { tcp, udp } update @di_caimaaaa0002 { ip saddr . meta l4proto . th dport }", "counter drop"], "{db}");
+        assert_eq!(&lines[lines.len() - 4..], ["jump in_db", "meta l4proto { tcp, udp } update @di_caimaaaa0002 { ip saddr . meta l4proto . th dport }", "meta l4proto { tcp, udp } update @di6_caimaaaa0002 { ip6 saddr . meta l4proto . th dport }", "counter drop"], "{db}");
         let chain = |name: &str| t.split(&format!("chain {name} {{")).nth(1).unwrap().split("\n\t}").next().unwrap().to_string();
         assert_eq!(chain("in_db").trim(), "ether saddr @g_web tcp dport 5432 counter accept");
         // A web machine: two ports from anywhere, and ssh from one address.
@@ -1788,8 +1824,12 @@ mod tests {
         assert!(t.contains("\t\tether saddr @g_web counter accept\n"), "{t}");
         // A web machine has no rule of its own: it takes answers only.
         let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
-        // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP.
-        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 5, "{web}");
+        // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP and the site's router.
+        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 6, "{web}");
+        assert!(web.contains("iifname != \"caim*\" icmpv6 type nd-router-advert accept\n\t\ticmpv6 type nd-router-advert counter drop\n"), "{web}");
+        // And that is before any rule of its groups is looked at.
+        let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap();
+        assert!(db.find("nd-router-advert counter drop").unwrap() < db.find("jump in_db").unwrap(), "{db}");
         assert!(web.contains("iifname != \"caim*\" udp sport 67 udp dport 68 accept"), "{web}");
     }
 
@@ -1915,6 +1955,54 @@ nonsense\n";
         assert_eq!(seen[0], json!({ "address": "10.0.0.9", "protocol": "udp", "port": 53, "packets": 1, "secondsAgo": 1 }));
         assert_eq!(seen[1]["secondsAgo"], 600);
         assert!(seen_in(&json!({"nftables": [{"set": {"name": "di_x"}}]})).is_empty());
+    }
+
+    #[test]
+    fn a_rule_names_a_range_of_ipv6_and_it_has_sets_of_its_own() {
+        let known: BTreeSet<String> = ["web".to_string()].into();
+        let ask = |from: &str, protocol: Option<&str>, ports: Option<&str>| checked_rule(&NewRule { from: Some(from.into()), to: None, protocol: protocol.map(Into::into), ports: ports.map(Into::into), note: None }, &known);
+        assert_eq!(ask("2001:db8::/32", None, None).unwrap().from, From::Cidr("2001:db8::/32".into()));
+        // One address is a range of one, written the short way.
+        assert_eq!(ask("2001:0db8:0::5", None, None).unwrap().from, From::Cidr("2001:db8::5/128".into()));
+        assert_eq!(ask("::/0", None, None).unwrap().from, From::Cidr("::/0".into()));
+        // Not a network's own address, and lengths there are none of.
+        assert!(ask("2001:db8::1/64", None, None).is_err());
+        assert!(ask("2001:db8::/129", None, None).is_err());
+        assert!(ask("10.0.0.0/33", None, None).is_err());
+        assert_eq!(span("fd00:6::/64"), Some((true, (0xfd00_0006u128 << 96, (0xfd00_0006u128 << 96) | u128::from(u64::MAX)))));
+        assert_eq!(span("::/0"), Some((true, (0, u128::MAX))));
+        assert_eq!(span("10.0.0.0/8"), Some((false, (0x0a00_0000, 0x0aff_ffff))));
+        assert_eq!(merged_spans(vec![(0, u128::MAX), (5, 9)]), [(0, u128::MAX)]);
+
+        let mut web = group("web", vec![]);
+        for (n, (from, protocol, ports)) in [("fd00:6::/64", Some("tcp"), Some("443")), ("10.0.0.0/8", Some("tcp"), Some("443")), ("fd00:7::/64", None, None), ("2001:db8::/32", Some("icmp"), None), ("fd00:6::5", Some("udp"), Some("53"))].into_iter().enumerate() {
+            let mut rule = ask(from, protocol, ports).unwrap();
+            rule.id = format!("r-{n}");
+            web.rules.push(rule);
+        }
+        let mut out = checked_rule(&NewRule { from: None, to: Some("fd00:9::/64".into()), protocol: Some("tcp".into()), ports: Some("5432".into()), note: None }, &known).unwrap();
+        out.id = "r-out".into();
+        web.rules.push(out);
+        let t = table(&[web], &[member("vm-aaaa0001", "02:ca:00:00:00:01", None, &["web"])]).unwrap();
+        for wanted in [
+            "set ca6_web {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { fd00:7::-fd00:7::ffff:ffff:ffff:ffff }",
+            "set ci6_web {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff }",
+            "set ct6_web_0 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { fd00:6::-fd00:6::ffff:ffff:ffff:ffff . 443 }",
+            "set cu6_web_0 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { fd00:6::5 . 53 }",
+            "set ot6_web_0 {\n\t\ttype ipv6_addr . inet_service\n\t\tflags interval\n\t\telements = { fd00:9::-fd00:9::ffff:ffff:ffff:ffff . 5432 }",
+            "set ct_web_0 {\n\t\ttype ipv4_addr . inet_service\n\t\tflags interval\n\t\telements = { 10.0.0.0-10.255.255.255 . 443 }",
+            "\t\tip6 saddr @ca6_web counter accept\n",
+            "\t\tip6 saddr @ci6_web meta l4proto ipv6-icmp counter accept\n",
+            "\t\tip6 saddr . tcp dport @ct6_web_0 counter accept\n",
+            "\t\tip6 saddr . udp dport @cu6_web_0 counter accept\n",
+            "\t\tip6 daddr . tcp dport @ot6_web_0 counter accept\n",
+            "\t\tip saddr . tcp dport @ct_web_0 counter accept\n",
+            "set di6_caimaaaa0001 {\n\t\ttype ipv6_addr . inet_proto . inet_service\n",
+        ] {
+            assert!(t.contains(wanted), "{wanted}\n{t}");
+        }
+        // A table with them is still read back piece by piece.
+        assert!(pieces(&t).is_some());
     }
 
     #[test]

@@ -10,7 +10,8 @@ import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
 // changes any of it; everyone else reads.
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/
-const RANGE = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/
+// An address or a range of IPv4 or of IPv6; the node says whether it is a good one.
+const RANGE = /^((\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?|(?=.*:)[0-9a-fA-F:]{2,39}(\/\d{1,3})?)$/
 const PORTS = /^\s*\d{1,5}(\s*-\s*\d{1,5})?(\s*,\s*\d{1,5}(\s*-\s*\d{1,5})?)*\s*$/
 const PROTOCOL_WORD = { tcp: 'TCP', udp: 'UDP', icmp: 'ICMP' }
 // Services with a name. The record keeps protocol and ports; the name is
@@ -93,7 +94,7 @@ function AddGroup({ taken, onDone, onClose }) {
 // keeps it is worked out here: the one it lets in to, or, when it goes
 // to a range or anywhere, the one whose machines open it.
 function Side({ label, side, set, groups, busy, focus }) {
-  const wrong = side.kind === 'range' && side.range.trim() && !RANGE.test(side.range.trim()) ? 'An address or a range, as 10.20.0.0/24.' : ''
+  const wrong = side.kind === 'range' && side.range.trim() && !RANGE.test(side.range.trim()) ? 'An address or a range, as 10.20.0.0/24 or 2001:db8::/64.' : ''
   return (
     <div className="st-field"><span>{label}</span>
       <div className="st-seg" role="radiogroup" aria-label={label}>
