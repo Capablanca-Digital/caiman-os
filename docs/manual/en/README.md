@@ -2,7 +2,7 @@
 
 This manual teaches how to use Havana, the Caimanos web console, one screen at a time. It is written for someone who administers or operates a cluster and has not seen the console before.
 
-- Console version: 1.3.0 (shown at the foot of the sidebar).
+- Console version: 1.3.0 (shown in the menu of your account, at the foot of the sidebar).
 - The screenshots were taken on a three-node lab cluster (`nodo-1`, `nodo-2`, `nodo-3`). The names, addresses and figures in them belong to that lab.
 - The manual names each button and label as it appears on screen, in **bold**.
 - Dates are shown in the language and format of the browser of whoever is looking. In these screenshots that is Italian.
@@ -49,11 +49,11 @@ Five wrong passwords in a row make that name wait half a minute.
 
 A session lasts one day. When it expires, the console returns to the sign-in screen with the notice "Your session ended. Sign in again."
 
-To leave, press **Sign out** at the top right.
+To leave, press your name, at the foot of the sidebar, and **Sign out**.
 
 ### Light theme and night theme
 
-The **Night** button (or **Light**, depending on the active theme) in the top bar switches between the two themes. The choice is remembered in that browser. Every screenshot in this manual uses the light theme; this is the night theme:
+The moon button (or the sun, depending on the active theme), on the right of the top bar, switches between the two themes, **Havana Light** and **Havana Dark**. The entry in the menu of your account does the same. The choice is remembered in that browser. Every screenshot in this manual uses the light theme; this is the night theme:
 
 ![Overview in the night theme](../img/01-tema-nocturno.jpg)
 
@@ -67,14 +67,16 @@ Every screen shares the same frame.
 
 **Sidebar (left).** From top to bottom:
 
+- **The mark**, Caimanos Havana, and beside it the button that folds the sidebar down to a strip of icons. The browser remembers how you left it.
+- **The cluster**: the name of the cluster you are in, with a green dot if it answers and its number of nodes. Pressing it opens the list of clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). If the cluster stops answering it says **Reconnecting**.
 - **Overview**, the summary of the cluster.
-- **Clusters**, the clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). The green dot means the cluster answers.
-- **Compute**: Virtual machines, Nodes, Networks, Firewall, Storage, DRS, Activity, Topology and Import.
+- **Compute**: Virtual machines and Nodes, each with its count beside it, Networks, Firewall and Storage.
+- **Operations**: DRS, Activity, Topology and Import.
 - **Access**: Users and roles.
 - **Planned**: pages for what is not built yet (see [chapter 15](#15-what-does-not-exist-yet)).
-- **Foot**: the cluster's name and number of nodes, how many machines are running and the console version. If the cluster stops answering, the foot turns red and says **Reconnecting**.
+- **Your account**, at the foot: your name and your role. Pressing it opens a menu with **Users and roles**, the change of theme, **Sign out** and the console version.
 
-**Top bar.** On the left, the cluster and section you are in and the page title. On the right, the theme button, your name with your role (pressing it takes you to **Users and roles**) and **Sign out**.
+**Top bar.** On the left, the cluster and group you are in and, below, the page title. On the right, the search box (**Search machines, nodes, networks**; the `/` key takes you to it from any page, and choosing a machine opens its panel), the time of the last reading (**Live**, or **Reconnecting** in red if the cluster does not answer) and the theme button.
 
 **Notices.** The result of each action appears for a few seconds in a box at the bottom right.
 
@@ -93,14 +95,16 @@ caimanos auth whoami     # which account you are using
 
 ## 3. Overview
 
-This is the first screen after signing in. It refreshes by itself; the time of the last reading is at the top (**Updated**).
+This is the first screen after signing in. It refreshes by itself; the time of the last reading is at the top (**Live**).
 
 ![Overview](../img/03-overview.jpg)
 
-- **Four cards**: CPU use and number of threads in the cluster, memory used out of the total, virtual machines (running, vCPUs and memory assigned) and nodes reporting.
+- **Four cards**: CPU use with the threads and nodes of the cluster, memory used out of the total, virtual machines (running, and memory assigned) and nodes reporting. The CPU and memory cards draw how the figure has gone since you opened the page.
 - **Health**: a ring with the machines running out of the total, and four lines: whether the node's API answers, how many nodes report, how many machines are running and your level of access.
 - **Resource usage**: a chart of CPU and memory. It starts when you open the page, because the node does not keep history yet.
 - **Node card**: CPU, memory and disk of the node the console is connected to, how long it has been up, the machines it runs and network traffic.
+
+The usage figures are what each node measures: the CPU its processes spend and the memory it has handed out. A machine's memory is what the node has given it so far, not what its own system says it uses inside.
 - **Virtual machines**: the list of machines with their state, vCPUs, memory, address and node. **New VM** goes to create one.
 - **Recent activity**: the latest events. **See all** opens [Activity](#10-activity-what-has-happened).
 
@@ -123,11 +127,15 @@ caimanos volume space
 
 ![List of machines](../img/04-maquinas-lista.jpg)
 
-At the top, four cards: number of machines (running and stopped), vCPUs assigned, memory assigned, and nodes in use with how many machines each runs.
+At the top, four cards: number of machines (running and stopped), CPU in use with the vCPUs assigned and the threads there are, memory in use out of the cluster's and the memory assigned, and how many machines each node runs.
 
-Below, a search box (**Search by name**), three filters (**All**, **Running**, **Stopped**) and the **New VM** button.
+Below, a filter by name or address, three state filters (**All**, **Running**, **Stopped**), a list to see only the machines of one node, the **Columns** button and the **New VM** button.
 
-The table gives, for each machine: name, state, node, vCPUs, memory, address, how it boots and how long it has been up.
+The table gives, for each machine: name, state, node, vCPUs, the CPU it is spending now, the memory it has been handed out of what is assigned, and address. **Columns** shows or hides columns; how it boots and how long it has been up are hidden to begin with. Pressing a header sorts by that column, and again, the other way round. The browser remembers the columns and the order.
+
+On the right of each row there are two buttons: the power one (it shuts the machine down in an orderly way if it is running, or starts it if it is stopped) and the console one, which opens the panel on the Console tab.
+
+The boxes on the left pick several machines at once; with any ticked, a bar appears with **Start**, **Shut down** and **Restart** for all those picked.
 
 **States a machine can show:** Running, Starting, Stopped, Paused, Suspended (saved to disk), Recovering (the cluster is recovering it), Error and Unknown (the cluster knows nothing of it right now).
 
@@ -149,17 +157,11 @@ Press **New VM**.
 | **Disk** | virtio (the fastest) or NVMe. |
 | **Network card** | virtio (the fastest) or e1000. |
 
-NVMe and e1000 are for guests without virtio drivers, such as machines imported from another hypervisor.
-
-The form continues further down:
-
-![Lower part of the New virtual machine form](../img/04-maquina-nueva-abajo.jpg)
-
-| Field | What it is |
-|---|---|
+| **Network mode** | **NAT**, **Bridge** or **None**. |
 | **SSH public key for root** | Optional. A public key to log in as `root` over SSH. |
 | **Root password** | Optional. The password of `root` inside the machine. |
-| **Network** (below) | **NAT**, **Bridge** or **None**. |
+
+The form is in two columns: on the left who the machine is and how much it has, on the right what it boots from and how to get into it. NVMe and e1000 are for guests without virtio drivers, such as machines imported from another hypervisor.
 
 The public key and the `root` password are handed to the guest by cloud-init, together with its name and its address.
 
@@ -171,22 +173,28 @@ If the machine cannot boot with what was chosen (for example, the image is missi
 
 ### The detail of a machine
 
-Pressing a row opens a panel on the right.
+Pressing a row opens a panel on the right. The left edge of the panel can be dragged to make it wider or narrower, and the browser remembers it.
 
 ![Detail of a machine](../img/04-maquina-detalle.jpg)
 
-At the top, the name, the state, the button for the most usual action (**Shut down** if it is running) and the **Actions** menu. Below, two tabs:
+At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, six tabs:
 
-- **Details**: vCPUs, memory and CPU right now; address, MAC, node, where the disk lives, boot, kind of disk and of network card, network, dates of creation and of start, and identifier. At the end, **Disks**: the boot disk and the attached volumes, with **Add a disk**.
+- **Summary**: CPU and memory right now, with their drawing, and the facts of the machine in four sections: **Info** (state, vCPUs, memory, how long it has been up), **Network** (address, MAC, network and card; the button beside copies the address or the MAC), **Placement** (node and where the disk lives) and **System** (boot, kind of disk, dates of creation and of start, identifier).
 - **Console**: the machine's serial console.
+- **Disks**: the boot disk and the attached volumes, with **Add a disk**.
+- **Snapshots**: its snapshots (see [The snapshots of a machine](#the-snapshots-of-a-machine)).
+- **Firewall**: its groups and what the rules allow it (see [chapter 7](#7-firewall-the-rules-between-machines)).
+- **History**: what has happened to it.
 
 ![Serial console](../img/04-maquina-consola.jpg)
 
 **Console** shows what the machine writes to its serial port. To send it a line, type it below and press **Send** or Enter. Someone with the read-only role does not see consoles.
 
-### The Actions menu
+### The actions menu
 
-![Actions menu](../img/04-maquina-acciones.jpg)
+It opens with the **⋯** button of the panel.
+
+![The actions menu](../img/04-maquina-acciones.jpg)
 
 An action that cannot be done now stays in the list, greyed out, and says why (for example, "It is already on" or "Stop it first").
 
@@ -225,11 +233,11 @@ An action that cannot be done now stays in the list, greyed out, and says why (f
 
 With the machine stopped the menu changes: what needs it running is greyed out ("Only while it is running") and **Clone** and **Edit** become available.
 
-![Actions menu of a stopped machine](../img/04-maquina-acciones-apagada.jpg)
+![The actions menu of a stopped machine](../img/04-maquina-acciones-apagada.jpg)
 
 ### Moving a machine to another node
 
-**Actions**, **Move to another node**. Choose the destination node and press **Move**; **Leave it here** closes without moving.
+The **Move** button of the panel, or **⋯**, **Move to another node**. Choose the destination node and press **Move**; **Leave it here** closes without moving.
 
 ![Moving a machine](../img/04-maquina-mover.jpg)
 
@@ -239,12 +247,12 @@ In the lab, moving a freshly started 1 GiB machine took 2.4 seconds and kept it 
 
 ### The disks and history of a machine
 
-At the end of **Details** are the disks and what has happened to the machine.
+The disks are on the **Disks** tab, and what has happened to the machine on **History**.
 
-![Disks and history of a machine](../img/04-maquina-discos-historia.jpg)
+![The Disks tab of a machine](../img/04-maquina-discos-historia.jpg)
 
 - **Disks**: the boot disk (deleted with the machine) and the attached volumes. **Add a disk** attaches another and **Detach** detaches it; both need the machine stopped. A volume created on its own is kept when the machine is deleted.
-- **What happened to it**: the events of that machine, the same as in [Activity](#10-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
+- **History**: the events of that machine, the same as in [Activity](#10-activity-what-has-happened): when it was created and on which node, moves, shutdowns, volumes attached.
 
 #### Adding a disk
 
@@ -261,15 +269,15 @@ Press **Add**. The disk appears in the list with two buttons: **Detach and keep*
 
 ### Snapshots of a machine
 
-A snapshot keeps the machine as it is at a moment: every disk of it, its processors and its memory size. It is for going back to that moment, before an upgrade for example. They are in **Details**, in the **Snapshots** section, between the disks and the history. A machine can have up to 32.
+A snapshot keeps the machine as it is at a moment: every disk of it, its processors and its memory size. It is for going back to that moment, before an upgrade for example. They are on the **Snapshots** tab of the panel. A machine can have up to 32.
 
-![The Snapshots section with no snapshot](../img/04-instantaneas-vacia.jpg)
+![The Snapshots tab with no snapshot](../img/04-instantaneas-vacia.jpg)
 
 #### Taking a snapshot
 
-Press **Take a snapshot** in the section, or **Actions**, **Take a snapshot**: both open the same form.
+Press **Take a snapshot** on the tab, or **⋯**, **Take a snapshot**: both open the same form.
 
-![Take a snapshot in the Actions menu](../img/04-instantaneas-menu.jpg)
+![Take a snapshot in the actions menu](../img/04-instantaneas-menu.jpg)
 
 - **Name**: the name you will know it by. It cannot be repeated on the same machine.
 - **Description, if any**: a free line.
@@ -322,7 +330,7 @@ Going back also restores the processors and memory size the machine had then. A 
 
 #### Cloning from a snapshot
 
-**Clone**, in the snapshot's row, or **Actions**, **Clone** and choosing it in **From**. The new machine is made of the disks the snapshot holds, with the processors and memory size of then. The original machine is not touched and may go on running: that is how to get a copy of a machine without stopping it.
+**Clone**, in the snapshot's row, or **⋯**, **Clone** and choosing it in **From**. The new machine is made of the disks the snapshot holds, with the processors and memory size of then. The original machine is not touched and may go on running: that is how to get a copy of a machine without stopping it.
 
 ![Cloning from a snapshot with the machine running](../img/04-instantanea-clonar.jpg)
 
@@ -340,7 +348,7 @@ In the lab, cloning from a snapshot a machine with three disks (6, 1 and 1 GiB) 
 
 ### Editing a machine
 
-With the machine stopped, **Actions**, **Edit**.
+With the machine stopped, **⋯**, **Edit**.
 
 ![Editing a machine](../img/04-maquina-editar.jpg)
 
@@ -348,7 +356,7 @@ You can change the name, the vCPUs, the memory, the network card, the kind of di
 
 ### Where a machine may be
 
-**Actions**, **Change where it may be**.
+**⋯**, **Change where it may be**.
 
 ![Placement rules](../img/04-maquina-colocacion.jpg)
 
@@ -359,7 +367,7 @@ Saving moves nothing: the rules count the next time the machine is placed or mov
 
 ### Cloning a machine
 
-With the machine stopped, **Actions**, **Clone**. Give the copy a name and press **Clone**. If the machine has snapshots, the form also shows **From**, to clone from one of them: see [Cloning from a snapshot](#cloning-from-a-snapshot).
+With the machine stopped, **⋯**, **Clone**. Give the copy a name and press **Clone**. If the machine has snapshots, the form also shows **From**, to clone from one of them: see [Cloning from a snapshot](#cloning-from-a-snapshot).
 
 ![Cloning a machine](../img/04-maquina-clonar.jpg)
 
@@ -373,7 +381,7 @@ The clone's other disks are its own and are deleted with it, even where the orig
 
 ### Deleting a machine
 
-**Actions**, **Delete**.
+**⋯**, **Delete**.
 
 ![Confirmation of deleting a machine](../img/04-maquina-borrar.jpg)
 
@@ -443,9 +451,9 @@ The machine's interactive console exists only in Havana. `vm log` shows what the
 
 ![Nodes](../img/05-nodos.jpg)
 
-The top says how many members the cluster has and which one leads it (**led by**), the cluster address and which node holds it now, and how the members talk to each other.
+The top says how many members the cluster has and which one leads it (**led by**). Four cards give the nodes reporting, the CPU and the memory in use across the cluster and the machines there are. Below, the cluster address and which node holds it now, and how the members talk to each other.
 
-The table gives, for each node: name and address, state, its relation to the shared store (**Writing** when it is using it normally), role (**Leader** or **Member**), CPU, memory, the machines it runs, how long it has been up and the **Empty** button.
+The table gives, for each node: name and address, state, its relation to the shared store (**Writing** when it is using it normally), role (**Leader** or **Member**), CPU and memory in use with their bar, the machines it runs, how long it has been up and the **Empty** button. Pressing a header with arrows sorts the table by that column; the same holds in the tables of Networks, Firewall, Storage, DRS and Users.
 
 ### The detail of a node
 
@@ -561,6 +569,8 @@ caimanos auth passwd
 
 ![Networks](../img/06-redes.jpg)
 
+The cards at the top give how many site networks there are and how many are on a VLAN, how many machines are on them, on how many nodes the internal network is, and whether the site bridge is ready on the node the console is connected to.
+
 There are two kinds of network:
 
 - **The internal network** (`default`). It is the same on every node. Each machine reaches the outside through the node it is on, behind NAT. Between nodes it travels through a VXLAN tunnel, unencrypted.
@@ -597,7 +607,7 @@ caimanos network delete manual-red       # refused while machines are on it
 
 ![Firewall: every rule in one table](../img/07-firewall.jpg)
 
-This is where you decide what may reach each machine and, if you want, what it may open. It is done with **groups** and **rules**:
+This is where you decide what may reach each machine and, if you want, what it may open. The cards at the top give how many rules there are (in and out), how many groups and how many limit what goes out, how many machines are filtered and how many nodes have the rules loaded. It is done with **groups** and **rules**:
 
 - A group is a name for some machines.
 - A rule says **where** something comes from, **where** it goes and **which service** it is. It only lets something through: there are no rules that refuse, so their order does not matter.
@@ -871,6 +881,8 @@ For a store on a LUN, the volume group is taken off, the nodes' keys and the res
 - **Nodes on the SAN**: for each node, its iSCSI initiator (the name to authorize on the array), its Fibre Channel ports, the state of multipath and how many LUNs it sees.
 - **LUNs**: the LUNs the nodes see. A node's own disks do not appear here.
 
+Above, four cards sum up the same: targets and sessions open out of those expected, LUNs free and in use, paths alive out of the total, and nodes on the SAN.
+
 **Look again** looks again now. What the other nodes see is what each last said, up to half a minute old.
 
 #### Adding an iSCSI target
@@ -894,7 +906,7 @@ With the target added, the tab looks like this:
 
 - Under **iSCSI targets**, the target with its name, its portals, whether it uses CHAP and each node's sessions ("2 of 2" means the node has logged in through both portals).
 - Under **Nodes on the SAN**, how many LUNs each node sees.
-- Under **LUNs**, each LUN with its WWID, size, source, how many nodes see it, by how many paths each sees it and whether it is free (**Free**) or used by a store.
+- Under **LUNs**, each LUN with its vendor and model, its WWID below, size, source, how many nodes see it, by how many paths each sees it and whether it is free (**Free**) or used by a store.
 
 #### Removing a target
 
@@ -997,7 +1009,7 @@ caimanos drs apply --all                 # goes on until the nodes are close eno
 
 ![Activity](../img/09-actividad.jpg)
 
-It lists the last 500 events of the cluster, grouped by day. Each has the time, a label, the text, who asked for it (**Asked by**) and which node told it (**Said by**).
+At the top, four cards count the events in view and how many are of each kind (**Done**, **Handled**, **Needs you**). Below are the last 500 events of the cluster, grouped by day. Each has the time, a label, the text, who asked for it (**Asked by**) and which node told it (**Said by**).
 
 Labels:
 
@@ -1283,7 +1295,7 @@ caimanos auth token remove copias
 
 ## 14. Several clusters in one console
 
-The same console can show more than one cluster. In **Clusters**, in the sidebar, press **Connect a cluster**.
+The same console can show more than one cluster. Press the name of the cluster, at the top of the sidebar, and then **Connect a cluster**.
 
 ![The Connect a cluster form](../img/13-conectar-cluster.jpg)
 
@@ -1327,7 +1339,7 @@ The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each
 
 The console shows each person only what their role lets them do.
 
-Your role is always shown at the top right, beside your name, and in **Your access** inside Overview.
+Your role is always shown at the foot of the sidebar, under your name, and in **Your access** inside Overview.
 
 ### Administrator
 
@@ -1345,7 +1357,7 @@ Looks. The sidebar does not show **Import** and Overview does not offer **New VM
 
 ![Overview as seen by a read-only user](../img/15-lector-overview.jpg)
 
-In the detail of a machine there is no power button and no **Actions** menu, nor the **Console** tab; in their place it says that access is read-only. The list of snapshots is shown, without **Take a snapshot**, **Revert** or **Delete**.
+In the detail of a machine there is no power button and no **⋯** menu, nor the **Console** tab; in their place it says that access is read-only. The list of snapshots is shown, without **Take a snapshot**, **Revert** or **Delete**.
 
 ![Detail of a machine as seen with read-only access](../img/15-lector-maquina.jpg)
 
