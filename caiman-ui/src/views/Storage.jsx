@@ -3,7 +3,7 @@ import { useApp, normalizeVm } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 import Stores, { PROTOCOL } from './Stores.jsx'
 import San from './San.jsx'
-import { draw, ICON, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Three things under one page: volumes, the cluster's stores, and the SAN
 // the nodes see. Volumes: disks that are objects of their own, made apart from a machine
@@ -196,6 +196,7 @@ function Ask({ what, volume, vms, onDone, onClose }) {
 }
 
 export default function Storage() {
+  const order = useSort('volumes', { name: v => v.name, kept: v => v.storeName || v.backend, size: v => v.bytes, node: v => v.nodeName, to: v => v.attachedName || v.attachedTo }, 'name')
   const { showToast } = useApp()
   const [space, setSpace] = useState(null)
   const [volumes, setVolumes] = useState(null)   // null until the node answers
@@ -280,9 +281,9 @@ export default function Storage() {
       {volumes && volumes.length > 0 && (
         <div className="st-panel">
           <table>
-            <thead><tr><th>Name</th><th>Kept on</th><th>Size</th><th>Node</th><th>Attached to</th><th>When its machine is deleted</th>{operate && <th><span className="st-sr">Actions</span></th>}</tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('kept', 'Kept on')}{order.th('size', 'Size')}{order.th('node', 'Node')}{order.th('to', 'Attached to')}<th>When its machine is deleted</th>{operate && <th><span className="st-sr">Actions</span></th>}</tr></thead>
             <tbody>
-              {volumes.map(v => {
+              {order.rows(volumes).map(v => {
                 const machine = vms.find(m => m.id === v.attachedTo)
                 const held = whyNot(machine)
                 return (

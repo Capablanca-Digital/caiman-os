@@ -1,4 +1,5 @@
 // Havana, Enterprise Design System: the pieces every page shares.
+import { useState } from 'react'
 import { AreaChart, Area, YAxis, ResponsiveContainer } from 'recharts'
 
 // The small drawings the pages use, one line weight for all.
@@ -28,6 +29,39 @@ export const ICON = {
   alert: <><path d="M10 3 2.5 16h15z"/><path d="M10 8v4M10 14h.01"/></>,
   user: <><circle cx="10" cy="7" r="3"/><path d="M4 17c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.5"/></>,
   more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
+}
+
+// A table that can be put in order by a column. `by` says, for each column
+// that can, what of a row is compared. The choice is kept in this browser
+// under `key`. `th` draws a heading; `rows` gives a list in the order chosen.
+export function useSort(key, by, first) {
+  const name = `caiman_sort_${key}`
+  const [sort, setSort] = useState(() => {
+    try { const s = JSON.parse(localStorage.getItem(name)); if (s && by[s.by]) return s } catch { /* nothing kept */ }
+    return { by: first, down: false }
+  })
+  const pick = (id) => setSort(s => {
+    const next = { by: id, down: s.by === id ? !s.down : false }
+    try { localStorage.setItem(name, JSON.stringify(next)) } catch { /* not kept */ }
+    return next
+  })
+  const of = by[sort.by] || by[first]
+  const rows = (list) => [...list].sort((a, b) => {
+    const x = of(a), y = of(b)
+    const none = (v) => v === null || v === undefined || v === ''
+    if (none(x) || none(y)) return none(x) === none(y) ? 0 : none(x) ? 1 : -1
+    const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })
+    return sort.down ? -d : d
+  })
+  const th = (id, label, cls) => (
+    <th key={id} className={`eds-sort${cls ? ` ${cls}` : ''}`} aria-sort={sort.by === id ? (sort.down ? 'descending' : 'ascending') : 'none'}>
+      <button type="button" onClick={() => pick(id)} title={`Sort by ${String(label).toLowerCase()}`}>
+        {label}
+        <svg viewBox="0 0 10 12" width="8" height="10" aria-hidden="true" className={sort.by === id ? (sort.down ? 'down' : 'up') : ''}><path d="M5 1 8.5 5h-7z" className="a"/><path d="M5 11 1.5 7h7z" className="b"/></svg>
+      </button>
+    </th>
+  )
+  return { rows, th, sort }
 }
 
 // A trend as a filled line: what was read since this page was opened.
@@ -95,6 +129,11 @@ export const EDS_CSS = `
 .eds-bar > i { width: 40px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
 .eds-bar > i b { display: block; height: 100%; border-radius: 2px; }
 .eds-bar > span { min-width: 30px; color: var(--text); }
+th.eds-sort > button { display: inline-flex; align-items: center; gap: 5px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; border-radius: 3px; padding: 0; margin: 0; height: auto; cursor: pointer; white-space: nowrap; }
+th.eds-sort > button:hover, th.eds-sort[aria-sort="ascending"] > button, th.eds-sort[aria-sort="descending"] > button { color: var(--text); }
+th.eds-sort > button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+th.eds-sort svg path { fill: var(--line2); }
+th.eds-sort svg.up .a, th.eds-sort svg.down .b { fill: var(--text); }
 .eds-name { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
 .eds-name > svg { color: var(--teal); flex: none; margin-top: 1px; }
 .eds-name > span { min-width: 0; }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
-import { draw, ICON, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Evening the nodes out: how full each node is by what its machines were
 // given, and the moves that would bring the fullest and the emptiest
@@ -41,6 +41,7 @@ function Limits({ got, busy, save }) {
 }
 
 export default function Balance() {
+  const order = useSort('drs', { name: n => n.name, full: n => n.fullPct, machines: n => n.machines, mem: n => n.memGivenMib, cpus: n => n.vcpusGiven }, 'name')
   const { isLive, showToast } = useApp()
   const [got, setGot] = useState(null)
   const [busy, setBusy] = useState('')
@@ -114,9 +115,9 @@ export default function Balance() {
       <div className="bl-panel">
         <div className="eds-band"><h2>How full each node is</h2><span>by what its machines were given</span></div>
         <table>
-          <thead><tr><th>Node</th><th>Given to its machines</th><th className="num">Machines</th><th className="num">Memory</th><th className="num">Processors</th></tr></thead>
+          <thead><tr>{order.th('name', 'Node')}{order.th('full', 'Given to its machines')}{order.th('machines', 'Machines', 'num')}{order.th('mem', 'Memory', 'num')}{order.th('cpus', 'Processors', 'num')}</tr></thead>
           <tbody>
-            {got.nodes.map(n => (
+            {order.rows(got.nodes).map(n => (
               <tr key={n.id}>
                 <td><span className="eds-name">{draw(ICON.nodes)}<span><strong>{n.name}</strong>{!n.takesMachines && <span>takes no machines now</span>}</span></span></td>
                 <td>{n.fullPct == null ? <i>has not said what it has</i> : (

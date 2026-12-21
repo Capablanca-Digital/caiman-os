@@ -203,8 +203,11 @@ function NewVm({ onClose, onCreated, members }) {
 
   return (
     <div className="vm-veil" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
-      <form className="vm-dialog" role="dialog" aria-modal="true" aria-labelledby="vm-new-title" onSubmit={create}>
+      <form className="vm-dialog wide" role="dialog" aria-modal="true" aria-labelledby="vm-new-title" onSubmit={create}>
         <h2 id="vm-new-title">New virtual machine</h2>
+        <div className="vm-cols">
+        <section>
+        <h3>Machine and network</h3>
 
         <label>Name
           <input autoFocus value={form.name} onChange={set('name')} placeholder="web-01" />
@@ -238,6 +241,12 @@ function NewVm({ onClose, onCreated, members }) {
         )}
 
         <div className="vm-field">
+          <span>Network mode</span>
+          <Choice field="net_mode" options={[['nat', 'NAT'], ['bridge', 'Bridge'], ['none', 'None']]} />
+        </div>
+
+        <h3>Resources</h3>
+        <div className="vm-field">
           <span>Size</span>
           <div className="vm-seg">
             {SIZES.map(([label, cpus, mem]) => (
@@ -255,6 +264,9 @@ function NewVm({ onClose, onCreated, members }) {
           </label>
         </div>
 
+        </section>
+        <section>
+        <h3>System and disk</h3>
         <div className="vm-field">
           <span>Boot from</span>
           <Choice field="boot" options={[['firmware', 'Its own disk (UEFI)'], ['kernel', 'Caimanos kernel']]} />
@@ -298,9 +310,7 @@ function NewVm({ onClose, onCreated, members }) {
           </label>
         )}
 
-        <div className="vm-field">
-          <span>Network</span>
-          <Choice field="net_mode" options={[['nat', 'NAT'], ['bridge', 'Bridge'], ['none', 'None']]} />
+        </section>
         </div>
 
         {error && <p className="vm-error" role="alert">{error}</p>}
@@ -1399,6 +1409,13 @@ ${EDS_CSS}
 .vm-dialog input:not([type="checkbox"]), .vm-dialog select { background: var(--bg); width: 100%; padding: 6px 9px; }
 .vm-dialog .vm-seg { display: flex; } .vm-dialog .vm-seg button { flex: 1; height: 28px; border-radius: 6px; }
 .vm-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.vm-dialog.wide { max-width: 880px; }
+.vm-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; align-items: start; }
+.vm-cols > section { display: grid; gap: 14px; min-width: 0; }
+.vm-cols > section + section { border-left: 1px solid var(--line); padding-left: 28px; }
+.vm-cols h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); }
+.vm-cols h3 + h3, .vm-cols section > * + h3 { margin-top: 6px; }
+@media (max-width: 820px) { .vm-cols { grid-template-columns: 1fr; gap: 14px; } .vm-cols > section + section { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 14px; } }
 .vm-actions { display: flex; justify-content: flex-end; gap: 6px; padding-top: 4px; }
 .vm-actions .vm-btn { height: 30px; padding: 0 14px; }
 

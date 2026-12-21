@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { storageCall, gib } from './Storage.jsx'
-import { draw, ICON } from '../components/eds.jsx'
+import { draw, ICON, useSort } from '../components/eds.jsx'
 
 // The cluster's stores: where disks are kept that any node can reach.
 // Each is entered once and every node mounts it, or activates it, by
@@ -174,6 +174,7 @@ function RemoveStore({ store, onDone, onClose }) {
 }
 
 export default function Stores({ admin, showToast }) {
+  const order = useSort('stores', { name: s => s.name, kind: s => s.protocol, ready: s => s.readyOn, size: s => s.totalBytes, free: s => s.freeBytes }, 'name')
   const [got, setGot] = useState(null)       // null until the node answers
   const [failed, setFailed] = useState(null)
   const [asking, setAsking] = useState(null) // 'add' or { remove: store }
@@ -212,9 +213,9 @@ export default function Stores({ admin, showToast }) {
       {stores.length > 0 && (
         <div className="st-panel">
           <table>
-            <thead><tr><th>Name</th><th>Kind</th><th>Source</th><th>Ready on</th><th>Size</th><th>Free</th>{admin && <th><span className="st-sr">Actions</span></th>}</tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('kind', 'Kind')}<th>Source</th>{order.th('ready', 'Ready on')}{order.th('size', 'Size')}{order.th('free', 'Free')}{admin && <th><span className="st-sr">Actions</span></th>}</tr></thead>
             <tbody>
-              {stores.map(s => {
+              {order.rows(stores).map(s => {
                 const all = s.readyOn === s.nodes
                 const res = reservationOf(s)
                 const shown = open[s.id] ?? !all
