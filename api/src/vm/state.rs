@@ -270,6 +270,8 @@ impl VmState {
             self.terminated_at = Some(Utc::now());
             let _ = self.update();
         }
+        // What it uses now is never kept on disk: it is read each time.
+        crate::usage::fill(self);
     }
 
     /// Grow a disk image to `gib` GiB. Never shrinks: an image already that
