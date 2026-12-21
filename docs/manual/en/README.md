@@ -629,7 +629,7 @@ A group just made has no rules and no machines, and changes nothing until you gi
 
 | Field | What it is |
 |---|---|
-| **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`) or **Anywhere** (anyone, also what is outside the cluster). |
+| **From** | Where it comes from: **A group** (the machines of a group), **A range of addresses** (for example `10.20.0.0/24`, or of IPv6 such as `2001:db8::/64`) or **Anywhere** (anyone, also what is outside the cluster). |
 | **To** | Where it goes: the same, a group, a range or anywhere. |
 | **Service** | A service by its name: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 and 443), DNS (UDP 53 and TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping or Everything. **Other: a protocol and ports** asks for TCP or UDP and the ports: `5432`, `80,443` or `8000-8100`. |
 | **Note** | Optional: a line of up to 200 characters to remember why the rule is there. It shows in the table, under the service. |
@@ -738,7 +738,7 @@ The rules are applied by each node. The **On each node** table says of each one:
 
 ### What it does not do yet
 
-- The list of what was dropped does not record ping or IPv6, and does not follow the machine to another node.
+- The list of what was dropped does not record ping, and does not follow the machine to another node.
 - On a live move, what the machine has open goes with it and carries on at the other node: TCP and UDP connections over IPv4, up to 16,384 a machine. Ping and IPv6 do not.
 
 ### Firewall with caimanos

@@ -13,7 +13,7 @@ It is in the API, in `caimanos firewall` and in Havana: the Firewall page has th
   and go where it goes: a move, a recovery on another node.
 - A **rule** belongs to a group and lets traffic into the machines of that
   group. It says where from (another group, a range of addresses such as
-  `10.20.0.0/24`, or anywhere), and optionally a protocol (`tcp`, `udp`,
+  `10.20.0.0/24` or `2001:db8::/64`, or anywhere), and optionally a protocol (`tcp`, `udp`,
   `icmp`) and ports. A rule only allows; there is no rule that denies and
   no order among rules.
 
@@ -25,9 +25,19 @@ What follows from that:
   allows**, and the answers to what it started itself. What it opens is
   not restricted, unless one of its groups limits what goes out (below).
 - Always let in to a machine in a group: ARP, IPv6 neighbour discovery,
-  and what its node's DHCP answers. A rule with no protocol lets in every
-  kind of frame, IPv6 included; without one, IPv6 and anything that is not
-  IP is dropped like the rest.
+  what its node's DHCP answers, and on a site's network what that
+  network's router announces of IPv6. A router's announcement is taken
+  only from outside the cluster's machines: another machine cannot pass
+  for the router. A rule with no protocol lets in every kind of frame;
+  without one, anything that is not IP is dropped like the rest.
+- **IPv6 is filtered as IPv4 is.** A rule from a group, or from anywhere,
+  holds for both. A rule from a range holds for the addresses it names,
+  of one or of the other. A rule for `icmp` lets ping through in both.
+  What differs: Caimanos gives a machine its IPv4 address and holds it
+  to it, while a machine takes its IPv6 addresses itself, so a machine
+  in a group can send with any IPv6 address as its source. It still
+  cannot pass for another machine of the cluster, since rules between
+  groups go by the card, not the address.
 - **A group with no rules isolates its machines**: they take answers only.
 
 ## An example
@@ -134,7 +144,8 @@ Anyone who can see the machine can read it.
 - A node remembers 256 attempts for each machine each way, each for an
   hour after it was last seen. When that is full, a new attempt is counted
   in the total and not listed.
-- Other protocols (ping, IPv6) are counted in the total and not listed.
+- Ping, and anything that is neither TCP nor UDP, is counted in the
+  total and not listed.
 - The list and the counts of a machine stay through changes that are not
   its own: a rule more or less in any group, another machine in or out of
   a group. They start again when the groups of that machine change, when

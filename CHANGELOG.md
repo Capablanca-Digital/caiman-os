@@ -11,6 +11,11 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- A rule can name a range of IPv6 addresses, such as `2001:db8::/64`,
+  or one address, where it could only name IPv4. A machine in a group on
+  a site's network takes that network's router announcements, and only
+  from outside the cluster's machines. What was dropped is listed for
+  IPv6 as well.
 - In Havana, a machine's detail says, under its groups, what reaches it,
   what it may open and where its groups get it in: each rule as a
   sentence, with the machines a group stands for today and a button that
