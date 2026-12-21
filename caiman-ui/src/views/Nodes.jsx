@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
+import { draw, ICON, Trend, Card, EDS_CSS } from '../components/eds.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -391,7 +392,7 @@ function NodeDetail({ node, member, clustered, onClose }) {
 }
 
 export default function Nodes() {
-  const { nodes, membership, vms, lastUpdated, unreachable, isLive, showToast } = useApp()
+  const { nodes, membership, vms, history, lastUpdated, unreachable, isLive, showToast } = useApp()
   const cluster = getActiveCluster()
   const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
   // The node somebody is about to empty, until they say yes or no.
@@ -457,8 +458,37 @@ export default function Nodes() {
           <h1>Nodes</h1>
           <p>{summary}</p>
         </div>
-        {lastUpdated && <p className="nd-when">{unreachable ? 'Not reachable. Last seen ' : 'Updated '}{lastUpdated.toLocaleTimeString()}</p>}
+        {lastUpdated && unreachable && <p className="nd-when">Not reachable. Last seen {lastUpdated.toLocaleTimeString()}</p>}
       </header>
+
+      {(() => {
+        // What the nodes that answer add up to.
+        const up = nodes.filter(n => n.status !== 'UNREACHABLE')
+        const cores = up.reduce((a, n) => a + (n.cores || 0), 0)
+        const ram = up.reduce((a, n) => a + (n.ram || 0), 0)
+        const used = up.reduce((a, n) => a + (n.memUsedGib || 0), 0)
+        const measured = up.some(n => n.cpu > 0)
+        const cpu = up.length ? up.reduce((a, n) => a + (n.cpu || 0), 0) / up.length : 0
+        const held = up.reduce((a, n) => a + (n.vms || 0), 0)
+        const healthy = nodes.filter(n => n.status === 'HEALTHY').length
+        return (
+          <div className="eds-metrics">
+            <Card name="Nodes" icon={ICON.nodes} color="var(--teal)" value={nodes.length} pct={nodes.length ? (healthy / nodes.length) * 100 : 0}
+              note={nodes.length ? `${healthy} reporting healthy` : 'none reporting'} />
+            {measured ? (
+              <Card name="CPU in use" icon={ICON.cpu} color="var(--blue)" value={Math.round(cpu)} unit="%" pct={cpu} note={`${cores} threads`}>
+                <Trend data={history} dataKey="cpu" color="var(--blue)" />
+              </Card>
+            ) : (
+              <Card name="Processors" icon={ICON.cpu} color="var(--blue)" value={cores} unit=" threads" note={`on ${up.length} ${up.length === 1 ? 'node' : 'nodes'}`} />
+            )}
+            <Card name="Memory in use" icon={ICON.mem} color="var(--purple)" value={used.toFixed(used < 10 ? 1 : 0)} unit=" GiB" pct={ram ? (used / ram) * 100 : 0} note={`of ${ram} GiB`}>
+              <Trend data={history} dataKey="mem" color="var(--purple)" />
+            </Card>
+            <Card name="Virtual machines" icon={ICON.vm} color="var(--green)" value={held} note={`on ${up.length} ${up.length === 1 ? 'node' : 'nodes'}`} />
+          </div>
+        )
+      })()}
 
       {membership && <ClusterAddress admin={admin} />}
       {membership && <Security />}
@@ -491,14 +521,14 @@ export default function Nodes() {
                 <tr key={node.clusterId || node.id} className={`${gone ? 'gone' : ''}${looking === keyOf(node) ? ' on' : ''}`}>
                   <td>
                     <button type="button" className="nd-name" aria-expanded={looking === keyOf(node)}
-                      onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{bare(node.name)}</button>
+                      onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{draw(ICON.nodes, 15)}{bare(node.name)}</button>
                     {node.addr && bare(node.addr) !== bare(node.name) && <span>{bare(node.addr)}</span>}
                   </td>
                   <td><span className={`nd-pill ${tone}`}>{label}</span></td>
                   {hasStore && <td>{onStore(member)}</td>}
                   <td>{!membership ? 'Single node' : member?.leader ? 'Leader' : 'Member'}</td>
-                  <td>{silent ? <i>no data</i> : <Meter pct={node.cpu} note={`${node.cores} threads`} />}</td>
-                  <td>{silent ? <i>no data</i> : <Meter pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
+                  <td>{silent ? <i>no data</i> : nodes.some(n => n.cpu > 0) ? <Meter pct={node.cpu} note={`${node.cores} threads`} /> : <i>{node.cores} threads</i>}</td>
+                  <td>{silent ? <i>no data</i> : <Meter tone="var(--purple)" pct={node.mem} note={`${node.memUsedGib.toFixed(1)} of ${node.ram} GiB`} />}</td>
                   <td className="num">{silent ? '' : node.vms}</td>
                   <td>{silent ? '' : node.uptime}</td>
                   {admin && membership && (
@@ -592,11 +622,11 @@ export default function Nodes() {
   )
 }
 
-function Meter({ pct, note }) {
+function Meter({ pct, note, tone = 'var(--blue)' }) {
   const value = Math.max(0, Math.min(100, pct || 0))
   return (
     <div className="nd-meter">
-      <div className="nd-track"><div style={{ width: `${value}%` }} className={value > 85 ? 'hot' : ''} /></div>
+      <div className="nd-track"><div style={{ width: `${value}%`, background: value > 85 ? 'var(--red)' : value > 65 ? 'var(--amber)' : tone }} /></div>
       <b>{Math.round(value)}%</b>
       <span>{note}</span>
     </div>
@@ -604,11 +634,15 @@ function Meter({ pct, note }) {
 }
 
 const CSS = `
-.nd { height: 100%; overflow-y: auto; padding: 22px 28px 32px; background: var(--bg); color: var(--text);
+${EDS_CSS}
+.nd { height: 100%; overflow-y: auto; padding: 16px 20px 24px; background: var(--bg); color: var(--text);
   font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .nd h1, .nd h2, .nd p, .nd pre { margin: 0; }
 .nd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .nd-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.nd-head { margin-bottom: 12px; }
+.nd .eds-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 900px) { .nd .eds-metrics { grid-template-columns: 1fr 1fr; } }
 .nd-head p { color: var(--dim); font-size: 13px; }
 .nd-when { font-variant-numeric: tabular-nums; white-space: nowrap; padding-top: 12px; }
 
@@ -616,10 +650,10 @@ const CSS = `
 .nd-alert { border: 1px solid var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); font-weight: 500; }
 .nd-warn { border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
 
-.nd-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
+.nd-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .nd-table { width: 100%; border-collapse: collapse; }
-.nd-table th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 12px 16px; white-space: nowrap; }
-.nd-table td { padding: 12px 16px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+.nd-table th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left; padding: 9px 16px; white-space: nowrap; color: var(--dim); border-bottom: 1px solid var(--line); }
+.nd-table td { padding: 9px 16px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
 .nd-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .nd-table td strong { display: block; font-weight: 700; }
 .nd-table td span { color: var(--dim); font-size: 12.5px; font-family: 'IBM Plex Mono', monospace; }
@@ -627,22 +661,22 @@ const CSS = `
 .nd-table tr.gone td strong { color: var(--dim); }
 .nd-empty { color: var(--dim); text-align: center; padding: 28px 16px; }
 
-.nd-pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; font-size: 12px; font-weight: 600; padding: 0 9px; border-radius: 11px; border: 0; background: color-mix(in srgb, currentColor 13%, transparent); font-family: inherit !important; }
+.nd-pill { display: inline-flex; align-items: center; gap: 6px; height: 20px; font-size: 12px; font-weight: 600; padding: 0 8px 0 7px; border-radius: 5px; border: 0; background: color-mix(in srgb, currentColor 15%, transparent); font-family: inherit !important; }
 .nd-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .nd-pill.good { color: var(--green) !important; }
 .nd-pill.bad { color: var(--red) !important; }
 .nd-pill.wait { color: var(--dim) !important; }
 
 .nd-meter { display: grid; grid-template-columns: 96px auto; column-gap: 10px; align-items: center; }
-.nd-track { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-.nd-track div { height: 100%; background: var(--green); border-radius: 3px; }
+.nd-track { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.nd-track div { height: 100%; border-radius: 2px; }
 .nd-track div.hot { background: var(--red); }
 .nd-meter b { font-weight: 500; font-variant-numeric: tabular-nums; }
 .nd-meter span { grid-column: 1 / -1; font-family: inherit !important; }
 
 .nd-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .nd-table td .nd-move { margin-left: 0; }
-.nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; max-width: 76ch; }
+.nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; max-width: 76ch; }
 .nd-ask { border-color: var(--green); }
 .nd-ask.nd-care { border-color: var(--red); }
 .nd-ask p + p { margin-top: 8px; }
@@ -653,18 +687,20 @@ const CSS = `
 .nd-ask h2, .nd-stays h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
 .nd-ask p { color: var(--dim); }
 .nd-ask div { display: flex; gap: 8px; margin-top: 12px; }
-.nd-go { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 4px; height: 32px; padding: 0 14px; cursor: pointer; }
+.nd-go { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 6px; height: 28px; padding: 0 14px; cursor: pointer; }
 .nd-go:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-ask .nd-move { margin-left: 0; }
 .nd-stays ul { margin: 0; padding-left: 18px; color: var(--dim); }
 .nd-stays li { margin-top: 4px; white-space: normal; }
 .nd-stays li strong { color: var(--text); }
 .nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
-.nd-name { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; display: block; text-align: left; }
+.nd-name { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; display: flex; align-items: center; gap: 8px; text-align: left; }
+.nd-name svg { color: var(--teal); flex: none; }
+.nd-table tr.gone .nd-name svg { color: var(--faint); }
 .nd-name:hover { text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 3px; }
 .nd-name:focus-visible, .nd input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-table tr.on td { background: color-mix(in srgb, var(--green) 10%, transparent); }
-.nd-detail { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; }
+.nd-detail { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
 .nd-detail header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .nd-detail h2 { font-size: 15px; font-weight: 700; }
 .nd-detail h3 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; }
@@ -686,7 +722,7 @@ const CSS = `
 .nd-go:disabled, .nd-move:disabled { opacity: .6; cursor: default; }
 .nd-how pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .nd-plain { color: var(--text); }
-.nd-move { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; height: 32px; padding: 0 12px; margin-left: 6px; cursor: pointer; }
+.nd-move { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; height: 28px; padding: 0 12px; margin-left: 6px; cursor: pointer; }
 .nd-move:hover:not(:disabled) { background: var(--panel2); }
 .nd-move:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-addr strong { color: var(--text); font-variant-numeric: tabular-nums; }

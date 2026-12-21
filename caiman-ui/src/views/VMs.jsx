@@ -6,48 +6,7 @@ import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clu
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
-import { AreaChart, Area, YAxis, ResponsiveContainer } from 'recharts'
-
-// The small drawings this page uses, one line weight for all.
-const draw = (d, size = 16) => <svg viewBox="0 0 20 20" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
-const ICON = {
-  vm: <><rect x="2" y="3.5" width="16" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/></>,
-  cpu: <><rect x="5" y="5" width="10" height="10" rx="1.5"/><path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3"/></>,
-  mem: <><rect x="2" y="6" width="16" height="8" rx="1.5"/><path d="M6 9v2M10 9v2M14 9v2"/></>,
-  nodes: <><rect x="3" y="3" width="14" height="6" rx="1.5"/><rect x="3" y="11" width="14" height="6" rx="1.5"/><path d="M6 6h.01M6 14h.01"/></>,
-  power: <><path d="M10 3v7"/><path d="M5.8 6a6 6 0 1 0 8.4 0"/></>,
-  restart: <><path d="M16 10a6 6 0 1 1-2-4.5"/><path d="M16.5 3v3.5H13"/></>,
-  play: <path d="M7 4.5v11l9-5.500z"/>,
-  move: <><path d="M3 10h13"/><path d="M12 6l4 4-4 4"/></>,
-  term: <><rect x="2" y="4" width="16" height="12" rx="1.5"/><path d="M6 8.5 8.5 10.5 6 12.500M11 12.500h3"/></>,
-  open: <><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M12 4v12"/></>,
-  copy: <><rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M4 13V5.500A1.5 1.5 0 0 1 5.5 4H13"/></>,
-  done: <path d="M4.5 10.5 8.5 14.5 15.5 6"/>,
-  more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
-}
-
-// A trend as a filled line: what was read since this page was opened.
-// Nothing is drawn until there are two readings.
-function Trend({ data, dataKey, color }) {
-  const points = (data || []).filter(p => p[dataKey] !== null && p[dataKey] !== undefined)
-  if (points.length < 2) return <div className="vm-trend" />
-  return (
-    <div className="vm-trend" aria-hidden="true">
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={points} margin={{ top: 2, right: 0, bottom: 0, left: 0 }}>
-          <YAxis hide domain={[0, 100]} />
-          <Area type="monotone" dataKey={dataKey} stroke={color} strokeWidth={1.5} fill={color} fillOpacity={0.14} dot={false} isAnimationActive={false} />
-        </AreaChart>
-      </ResponsiveContainer>
-    </div>
-  )
-}
-
-// A share of a whole as a thin bar and its figure.
-function Bar({ pct, color, text }) {
-  const p = Math.max(0, Math.min(100, Number(pct) || 0))
-  return <span className="vm-bar"><i><b style={{ width: `${Math.max(p, 2)}%`, background: p >= 85 ? 'var(--red)' : p >= 60 ? 'var(--amber)' : color }} /></i><span>{text ?? `${Math.round(p)}%`}</span></span>
-}
+import { draw, ICON, Trend, Bar, Card, EDS_CSS } from '../components/eds.jsx'
 
 function copyText(text) {
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).catch(() => {})
@@ -873,19 +832,6 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
 // ── What the list adds up to ──────────────────────────────────────────────
 // Only what the machines themselves say: how many, what they were given
 // and where they are. What a node has left is on the Nodes page.
-function Card({ name, icon, color, value, unit, note, pct, children }) {
-  return (
-    <section className="vm-metric" style={{ '--c': color }}>
-      <h2>{name}<i aria-hidden="true">{draw(icon, 18)}</i></h2>
-      <div className="vm-metric-row">
-        <p><b>{value}</b>{unit && <small>{unit}</small>}</p>
-        {children}
-      </div>
-      {pct !== undefined && <div className="vm-metric-bar"><i style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} /></div>}
-      <p className="vm-metric-note">{note}</p>
-    </section>
-  )
-}
 function Summary({ list, running, stopped, recovering, unknown, clustered, nodes, history }) {
   if (list === null) return <p className="vm-note" style={{ marginBottom: 12 }}>Asking the node</p>
   const cpus = list.reduce((a, v) => a + (Number(v.cpus) || 0), 0)
@@ -902,11 +848,11 @@ function Summary({ list, running, stopped, recovering, unknown, clustered, nodes
   const gib = (x) => x.toFixed(x < 10 ? 1 : 0)
   const others = list.length - running - stopped
   return (
-    <div className="vm-metrics">
+    <div className="eds-metrics">
       <Card name="Virtual machines" icon={ICON.vm} color="var(--green)" value={list.length}
         note={`${running} running · ${stopped} stopped${recovering ? ` · ${recovering} recovering` : ''}${unknown ? ` · ${unknown} unknown` : ''}`}>
         {list.length > 0 && (
-          <div className="vm-split-bar" role="img" aria-label={`${running} running, ${stopped} stopped${others ? `, ${others} other` : ''}`}>
+          <div className="eds-split-bar" role="img" aria-label={`${running} running, ${stopped} stopped${others ? `, ${others} other` : ''}`}>
             {running > 0 && <i style={{ flex: running, background: 'var(--green)' }} />}
             {others > 0 && <i style={{ flex: others, background: 'var(--amber)' }} />}
             {stopped > 0 && <i style={{ flex: stopped, background: 'var(--line2)' }} />}
@@ -930,14 +876,14 @@ function Summary({ list, running, stopped, recovering, unknown, clustered, nodes
         <Card name="Memory assigned" icon={ICON.mem} color="var(--purple)" value={mem ? fmtMem(mem).split(' ')[0] : '0'} unit={` ${mem ? fmtMem(mem).split(' ')[1] : 'MiB'}`} note={`across ${list.length === 1 ? '1 machine' : `${list.length} machines`}`} />
       )}
       {clustered && where.length > 0 && (
-        <section className="vm-metric" style={{ '--c': 'var(--teal)' }}>
+        <section className="eds-metric" style={{ '--c': 'var(--teal)' }}>
           <h2>Machines per node<i aria-hidden="true">{draw(ICON.nodes, 18)}</i></h2>
-          <dl className="vm-per">
+          <dl className="eds-per">
             {where.slice(0, 4).map(([n, c]) => (
               <div key={n}><dt>{n}</dt><dd><i><b style={{ width: `${(c / most) * 100}%` }} /></i><span>{c}</span></dd></div>
             ))}
           </dl>
-          {where.length > 4 && <p className="vm-metric-note">and {where.length - 4} more, on the Nodes page</p>}
+          {where.length > 4 && <p className="eds-metric-note">and {where.length - 4} more, on the Nodes page</p>}
         </section>
       )}
     </div>
@@ -1257,6 +1203,7 @@ export default function VMs() {
 }
 
 const CSS = `
+${EDS_CSS}
 .vm { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); background: var(--bg); color: var(--text);
   font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.45; }
 .vm-split { grid-template-columns: minmax(0, 1fr) clamp(340px, var(--panel-w, 420px), 62%); }
@@ -1268,27 +1215,6 @@ const CSS = `
 
 /* What the list adds up to: a card for each figure, with its drawing,
    its trend where the nodes say what they use, and a line under it. */
-.vm-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; margin-bottom: 12px; }
-.vm-metric { min-width: 0; background: var(--panel); border: 1px solid color-mix(in srgb, var(--c) 30%, var(--line)); border-radius: 10px; padding: 13px 15px 12px; display: flex; flex-direction: column; }
-.vm-metric h2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
-.vm-metric h2 i { color: var(--c); display: grid; flex: none; }
-.vm-metric-row { display: flex; align-items: flex-end; gap: 12px; margin-top: 6px; min-height: 36px; }
-.vm-metric-row p { white-space: nowrap; line-height: 1; }
-.vm-metric-row b { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.vm-metric-row small { font-size: 14px; font-weight: 600; color: var(--c); }
-.vm-trend { flex: 1; min-width: 40px; height: 32px; }
-.vm-metric-bar { height: 3px; border-radius: 2px; background: var(--line); margin-top: 10px; overflow: hidden; }
-.vm-metric-bar i { display: block; height: 100%; border-radius: 2px; background: var(--c); }
-.vm-split-bar { flex: 1; display: flex; gap: 3px; height: 4px; margin-bottom: 6px; }
-.vm-split-bar i { height: 4px; border-radius: 2px; min-width: 6px; }
-.vm-metric-note { margin-top: auto; padding-top: 9px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 1.4; color: var(--dim); }
-.vm-per { margin-top: 10px; display: grid; gap: 7px; }
-.vm-per > div { display: grid; grid-template-columns: minmax(52px, auto) minmax(0, 1fr); align-items: center; gap: 10px; }
-.vm-per dt { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
-.vm-per dd { display: flex; align-items: center; gap: 9px; }
-.vm-per dd i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.vm-per dd b { display: block; height: 100%; border-radius: 2px; background: var(--c); }
-.vm-per dd span { min-width: 14px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .vm-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font: inherit; font-size: 13px; font-weight: 500; color: var(--text); background: var(--panel); border: 1px solid var(--line2);
   border-radius: 6px; padding: 0 11px; height: 28px; cursor: pointer; white-space: nowrap; }
@@ -1357,10 +1283,6 @@ const CSS = `
 .vm-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .vm-name svg { color: var(--faint); flex: none; }
 .vm-name.on svg { color: var(--green); }
-.vm-bar { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.vm-bar > i { width: 40px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
-.vm-bar > i b { display: block; height: 100%; border-radius: 2px; }
-.vm-bar > span { min-width: 30px; color: var(--text); }
 .vm-none, .vm-mem { color: var(--dim); font-variant-numeric: tabular-nums; }
 .vm-table .n { text-align: right; font-variant-numeric: tabular-nums; }
 .vm-table .n2 { font-variant-numeric: tabular-nums; color: var(--dim); }
@@ -1442,7 +1364,7 @@ const CSS = `
 .vm-boxes h3, .vm-kv h3 { font-family: 'IBM Plex Mono', monospace; font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); padding: 6px 11px; background: var(--panel2); border-bottom: 1px solid var(--line); }
 .vm-boxes p { padding: 9px 11px 0; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vm-boxes p b { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); font-variant-numeric: tabular-nums; }
-.vm-boxes .vm-trend { height: 30px; margin-top: 4px; }
+.vm-boxes .eds-trend { height: 30px; margin-top: 4px; }
 .vm-kv { margin-bottom: 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .vm-kv h3 { display: flex; align-items: baseline; justify-content: space-between; }
 .vm-kv h3 button { font: 500 12px Inter, system-ui, sans-serif; letter-spacing: 0; text-transform: none; color: var(--green); background: none; border: 0; padding: 0; cursor: pointer; }
