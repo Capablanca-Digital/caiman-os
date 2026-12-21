@@ -16,6 +16,17 @@ export const ICON = {
   open: <><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="M12 4v12"/></>,
   copy: <><rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M4 13V5.500A1.5 1.5 0 0 1 5.5 4H13"/></>,
   done: <path d="M4.5 10.5 8.5 14.5 15.5 6"/>,
+  disk: <><rect x="3" y="4" width="14" height="5" rx="1.5"/><rect x="3" y="11" width="14" height="5" rx="1.5"/><path d="M6 6.5h.01M6 13.5h.01"/></>,
+  store: <><ellipse cx="10" cy="5.5" rx="6.5" ry="2.5"/><path d="M3.5 5.5v9c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5v-9"/><path d="M3.5 10c0 1.4 2.9 2.5 6.5 2.5s6.5-1.1 6.5-2.5"/></>,
+  net: <><circle cx="10" cy="4.5" r="2"/><circle cx="4.5" cy="15" r="2"/><circle cx="15.5" cy="15" r="2"/><path d="M10 6.5v4M10 10.5l-5 2.7M10 10.5l5 2.7"/></>,
+  shield: <><path d="M10 2.5 16 5v4.5c0 3.7-2.4 6.6-6 8-3.6-1.4-6-4.3-6-8V5z"/><path d="M7.5 10 9.4 12 12.8 8"/></>,
+  group: <><rect x="2.5" y="2.5" width="9" height="9" rx="1.5"/><rect x="8.5" y="8.5" width="9" height="9" rx="1.5"/></>,
+  scale: <><path d="M10 3v14M5 17h10M3.5 6h13"/><path d="M5 6 2.8 11a2.4 2.4 0 0 0 4.4 0zM15 6l-2.2 5a2.4 2.4 0 0 0 4.4 0z"/></>,
+  swap: <><path d="M3 7h13M12.5 3.5 16 7l-3.5 3.5"/><path d="M17 13H4M7.5 9.5 4 13l3.5 3.5"/></>,
+  link: <><path d="M8.5 11.5a3.2 3.2 0 0 0 4.5 0l3-3a3.2 3.2 0 0 0-4.5-4.500l-1 1"/><path d="M11.5 8.500a3.2 3.2 0 0 0-4.5 0l-3 3a3.2 3.2 0 0 0 4.5 4.500l1-1"/></>,
+  pulse: <path d="M2 10h3.500l2-5 3.5 10 2.5-5H18"/>,
+  alert: <><path d="M10 3 2.5 16h15z"/><path d="M10 8v4M10 14h.01"/></>,
+  user: <><circle cx="10" cy="7" r="3"/><path d="M4 17c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.5"/></>,
   more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
 }
 
@@ -49,7 +60,7 @@ export function Card({ name, icon, color, value, unit, note, pct, children }) {
     <section className="eds-metric" style={{ '--c': color }}>
       <h2>{name}<i aria-hidden="true">{draw(icon, 18)}</i></h2>
       <div className="eds-metric-row">
-        <p><b>{value}</b>{unit && <small>{unit}</small>}</p>
+        <p><b className={typeof value === 'string' && Number.isNaN(Number(value)) ? 'word' : undefined}>{value}</b>{unit && <small>{unit}</small>}</p>
         {children}
       </div>
       {pct !== undefined && <div className="eds-metric-bar"><i style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} /></div>}
@@ -84,4 +95,13 @@ export const EDS_CSS = `
 .eds-bar > i { width: 40px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; flex: none; }
 .eds-bar > i b { display: block; height: 100%; border-radius: 2px; }
 .eds-bar > span { min-width: 30px; color: var(--text); }
+.eds-name { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.eds-name > svg { color: var(--teal); flex: none; margin-top: 1px; }
+.eds-name > span { min-width: 0; }
+.eds-band { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--panel2); border-radius: 10px 10px 0 0; }
+.eds-band h2 { font-size: 11px !important; font-weight: 600 !important; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); margin: 0 auto 0 0 !important; white-space: nowrap; }
+.eds-band span { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.eds-state { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--s, var(--dim)); background: color-mix(in srgb, var(--s, var(--dim)) 14%, transparent); }
+.eds-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.eds-metric-row b.word { font-size: 24px; letter-spacing: -0.01em; }
 `

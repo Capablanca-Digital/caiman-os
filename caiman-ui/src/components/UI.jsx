@@ -12,7 +12,7 @@ export const C = {
 export const alpha = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`
 
 export function Card({ children, style = {} }) {
-  return <div style={{ background: C.bg2, border: `1px solid ${C.brd}`, borderRadius: 4, padding: '14px', ...style }}>{children}</div>
+  return <div style={{ background: C.bg2, border: `1px solid ${C.brd}`, borderRadius: 10, padding: '14px', ...style }}>{children}</div>
 }
 
 export function Badge({ children, color = C.g, style = {} }) {
@@ -46,7 +46,7 @@ export function Btn({ children, onClick, primary, danger, small, disabled, style
   const border = primary ? C.g2 : danger ? alpha(C.red, 45) : C.brd2
   return (
     <button onClick={onClick} disabled={disabled} style={{
-      background: bg, color, border: `1px solid ${border}`, borderRadius: 4,
+      background: bg, color, border: `1px solid ${border}`, borderRadius: 6,
       height: small ? 28 : 34, padding: small ? '0 10px' : '0 14px',
       fontFamily: 'Inter, system-ui, sans-serif', fontSize: small ? 12 : 13, fontWeight: 600,
       cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1, whiteSpace: 'nowrap',

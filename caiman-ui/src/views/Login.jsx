@@ -40,7 +40,7 @@ export default function Login({ onLogin, notice = '' }) {
     }
   }
 
-  const field = { width: '100%', height: 40, background: 'var(--panel)', border: '1px solid var(--line2)', borderRadius: 4,
+  const field = { width: '100%', height: 40, background: 'var(--panel)', border: '1px solid var(--line2)', borderRadius: 6,
     padding: '0 12px', color: 'var(--text)', font: 'inherit', fontSize: 14, boxSizing: 'border-box' }
   const label = { color: 'var(--dim)', fontSize: 13, fontWeight: 500, display: 'block', marginBottom: 6 }
   return (
@@ -54,7 +54,7 @@ export default function Login({ onLogin, notice = '' }) {
           </span>
           <div>
             <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1.2 }}>Caimanos</div>
-            <div style={{ color: 'var(--faint)', fontSize: 13 }}>Hypervisor Management Platform</div>
+            <div style={{ color: 'var(--dim)', fontSize: 11, fontWeight: 600, letterSpacing: '0.16em' }}>HAVANA</div>
           </div>
         </div>
         <form onSubmit={handleLogin}>
@@ -67,15 +67,15 @@ export default function Login({ onLogin, notice = '' }) {
             <input id="login-pass" type="password" value={password} onChange={e => setPassword(e.target.value)} style={field} autoComplete="current-password" />
           </div>
           {notice && !error && (
-            <div role="status" style={{ border: '1px solid var(--line2)', borderRadius: 4, padding: '10px 12px', color: 'var(--text)',
+            <div role="status" style={{ border: '1px solid var(--line2)', borderRadius: 6, padding: '10px 12px', color: 'var(--text)',
               fontSize: 13, marginBottom: 16 }}>{notice}</div>
           )}
           {error && (
             <div role="alert" style={{ background: 'color-mix(in srgb, var(--red) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--red) 45%, transparent)',
-              borderRadius: 4, padding: '10px 12px', color: 'var(--red)', fontSize: 13, marginBottom: 16 }}>{error}</div>
+              borderRadius: 6, padding: '10px 12px', color: 'var(--red)', fontSize: 13, marginBottom: 16 }}>{error}</div>
           )}
           <button type="submit" disabled={loading}
-            style={{ width: '100%', height: 40, background: 'var(--green2)', color: 'var(--on-green)', border: 'none', borderRadius: 4,
+            style={{ width: '100%', height: 40, background: 'var(--green2)', color: 'var(--on-green)', border: 'none', borderRadius: 6,
               font: 'inherit', fontSize: 14, fontWeight: 600, cursor: loading ? 'wait' : 'pointer', opacity: loading ? 0.7 : 1 }}>
             {loading ? 'Authenticating...' : 'Sign In'}
           </button>

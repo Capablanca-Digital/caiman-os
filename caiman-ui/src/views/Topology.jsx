@@ -74,12 +74,12 @@ export default function Topology() {
 const CSS = `
 .tp { height: 100%; overflow-y: auto; box-sizing: border-box; padding: 22px 28px 32px; font-size: 13px; line-height: 1.45; color: var(--text); }
 .tp-sub { margin: 0 0 16px; color: var(--dim); }
-.tp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; box-shadow: var(--shadow); padding: 28px 22px; overflow-x: auto; }
+.tp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 28px 22px; overflow-x: auto; }
 .tp-empty { color: var(--dim); text-align: center; padding: 40px 0; }
 .tp-tree { display: flex; flex-direction: column; align-items: center; min-width: min-content; }
 .tp-label { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
 .tp-dim { color: var(--dim); font-size: 12px; }
-.tp-hub { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 26px; border-radius: 4px;
+.tp-hub { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 12px 26px; border-radius: 8px;
   background: var(--tint-green); border: 1px solid color-mix(in srgb, var(--green) 35%, transparent); }
 .tp-hub b { font-size: 16px; font-weight: 700; }
 .tp-hub .tp-label { color: var(--green); }
@@ -92,7 +92,7 @@ const CSS = `
 .tp-col:last-child::before { right: 50%; }
 .tp-col:only-child::before { display: none; }
 .tp-col::after { content: ''; position: absolute; top: 0; left: calc(50% - 1px); width: 2px; height: 22px; background: var(--line2); }
-.tp-node { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; }
+.tp-node { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
 .tp-node-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tp-node-top b { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
@@ -102,7 +102,7 @@ const CSS = `
 .tp-bar i { display: block; height: 100%; border-radius: 2px; }
 .tp-vms { list-style: none; margin: 0 0 0 20px; padding: 0; border-left: 2px solid var(--line2); }
 .tp-vms li { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  margin: 10px 0 0 14px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); }
+  margin: 10px 0 0 14px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .tp-vms li::before { content: ''; position: absolute; left: -15px; top: 50%; width: 14px; height: 2px; background: var(--line2); }
 .tp-vm-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-vm-num { flex: none; font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; color: var(--dim); }

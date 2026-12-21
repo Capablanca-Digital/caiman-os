@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
+import { draw, ICON } from '../components/eds.jsx'
 import Sources from './Sources.jsx'
 import Tokens from './Tokens.jsx'
 
@@ -289,7 +290,7 @@ export default function Users() {
                 const mine = u.name === me.name
                 return (
                   <tr key={u.name} className={u.active ? '' : 'us-off'}>
-                    <th scope="row">{u.name}{mine && <small>You</small>}{u.builtIn && <small>The administrator the cluster was set up with</small>}</th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.user)}<span>{u.name}{mine && <small>You</small>}{u.builtIn && <small>The administrator the cluster was set up with</small>}</span></span></th>
                     <td><span className={'us-role ' + u.role}>{ROLE_WORD[u.role] || u.role}</span></td>
                     <td>{u.source ? u.source : <span className="st-dim">Kept here</span>}</td>
                     <td><span className={'st-dot ' + (!u.active ? 'none' : u.left ? 'some' : 'ok')} aria-hidden="true" />{!u.active ? 'Disabled' : u.left ? 'No longer let in' : 'Active'}
@@ -346,11 +347,12 @@ export default function Users() {
 }
 
 const CSS = `
-.us-me { display: flex; align-items: center; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; margin-bottom: 16px; }
+.us tbody th[scope=row] { min-width: 230px; }
+.us-me { display: flex; align-items: center; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
 .us-me > div { margin-right: auto; display: grid; gap: 4px; min-width: 0; }
 .us-me h2 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
 .us-me p { color: var(--dim); max-width: 86ch; }
-.us-role { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: 11px; font-size: 12px; font-weight: 600; white-space: nowrap;
+.us-role { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 12px; font-weight: 600; white-space: nowrap;
   color: var(--dim); background: color-mix(in srgb, currentColor 13%, transparent); }
 .us-role.admin { color: var(--green); }
 .us-role.operator { color: var(--amber); }

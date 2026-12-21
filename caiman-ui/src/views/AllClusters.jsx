@@ -251,12 +251,12 @@ const CSS = `
 .ac-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .ac-head p { color: var(--dim); font-size: 13px; }
 .ac-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-.ac-tiles > div { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 14px 16px; display: flex; flex-direction: column; }
+.ac-tiles > div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; }
 .ac-tiles span { font-weight: 700; font-size: 13px; }
 .ac-tiles strong { font-size: 28px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .ac-tiles strong em { font-style: normal; font-size: 14px; font-weight: 500; }
 .ac-tiles small { color: var(--dim); font-size: 13px; }
-.ac-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow-x: auto; }
+.ac-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
 .ac table { width: 100%; border-collapse: collapse; }
 .ac th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 12px 16px; white-space: nowrap; }
 .ac td { padding: 12px 16px; border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
@@ -269,23 +269,23 @@ const CSS = `
 .ac-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .ac-pill.good { color: var(--green); } .ac-pill.bad { color: var(--red); } .ac-pill.wait { color: var(--amber, #c58a00); } .ac-pill.off { color: var(--dim); }
 .ac-meter { display: grid; grid-template-columns: minmax(70px, 130px) auto; gap: 10px; align-items: center; }
-.ac-meter > div { height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
-.ac-meter i { display: block; height: 100%; background: var(--green); border-radius: 4px; }
+.ac-meter > div { height: 7px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.ac-meter i { display: block; height: 100%; background: var(--green); border-radius: 6px; }
 .ac-meter em { font-style: normal; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .ac-last { white-space: normal !important; max-width: 46ch; }
 .ac-last span { display: block; font-size: 13px; color: var(--text) !important; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .ac-last span.warn, .ac-what.warn { color: var(--amber, #c58a00) !important; }
 .ac-last time { color: var(--dim); font-size: 12px; }
 .ac-what { white-space: normal !important; min-width: 36ch; }
-.ac-btn { font: inherit; font-size: 13px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 4px; padding: 3px 12px; cursor: pointer; }
+.ac-btn { font: inherit; font-size: 13px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 3px 12px; cursor: pointer; }
 .ac-btn:hover:not(:disabled) { border-color: var(--green); }
 .ac-btn:disabled { opacity: 0.6; cursor: default; }
 .ac-link { font: inherit; font-weight: 700; color: var(--green); background: none; border: 0; padding: 0; cursor: pointer; }
 .ac-link:hover { text-decoration: underline; }
 .ac button:focus-visible, .ac input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .ac-acts { text-align: right; } .ac-acts .ac-btn { margin-left: 6px; }
-.ac-find { font: inherit; width: 100%; max-width: 420px; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; }
-.ac-warn { border-radius: 4px; padding: 10px 14px; margin-bottom: 12px !important; max-width: 86ch; border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
+.ac-find { font: inherit; width: 100%; max-width: 420px; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+.ac-warn { border-radius: 8px; padding: 10px 14px; margin-bottom: 12px !important; max-width: 86ch; border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
 .ac-note { color: var(--dim); font-size: 13px; margin-top: 10px !important; max-width: 86ch; }
 .ac-empty, .ac-quiet { color: var(--dim); }
 .ac-empty { text-align: center; padding: 26px !important; }
@@ -295,7 +295,7 @@ const CSS = `
 .ac-tabs button { font: inherit; font-size: 13px; font-weight: 700; color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px; cursor: pointer; }
 .ac-tabs button.on { color: var(--text); border-color: var(--green); background: var(--panel); }
 .ac-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; max-width: 900px; }
-.ac-pick button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
+.ac-pick button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
 .ac-pick button:hover { border-color: var(--green); }
 .ac-pick strong { font-size: 15px; } .ac-pick span { color: var(--dim); font-size: 13px; }
 @media (max-width: 900px) { .ac { padding: 16px; } .ac-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

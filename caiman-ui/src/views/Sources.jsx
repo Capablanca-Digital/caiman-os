@@ -409,8 +409,8 @@ const CSS = `
 .so-role > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; }
 .so-rows { display: grid; gap: 8px; }
 .so-row { display: grid; grid-template-columns: 1fr 9.5em auto; gap: 8px; align-items: center; }
-.so-said { display: grid; gap: 6px; border: 1px solid var(--line2); border-radius: 4px; padding: 12px 14px; background: var(--bg); }
+.so-said { display: grid; gap: 6px; border: 1px solid var(--line2); border-radius: 8px; padding: 12px 14px; background: var(--bg); }
 .so-said p { color: var(--text); } .so-said code { word-break: break-all; }
-.st-dialog textarea { font: inherit; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; resize: vertical; }
+.st-dialog textarea { font: inherit; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; resize: vertical; }
 @media (max-width: 760px) { .so-row { grid-template-columns: 1fr; } }
 `
