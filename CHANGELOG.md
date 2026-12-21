@@ -22,6 +22,12 @@ What follows is on `main` and in no ISO yet.
   rules drop the bridge never sees. Found with a capture on the three
   nodes of a nested laboratory: frames came in by the tunnel and none
   went out to the machine.
+- A node also puts right where it holds a machine's address to be. An
+  address is given again once the machine that had it is deleted, and
+  a node that had spoken to that one went on sending to its card: the
+  first thing it sent to the new machine waited some nine seconds, until
+  the node asked again. Measured in the same laboratory as 9.7 s to
+  enter by SSH from the node a machine had just moved to.
 
 ### Rules between machines (micro-segmentation)
 

@@ -861,6 +861,9 @@ async fn spawn_reserved(
             .and_then(|s| s.splitn(2, ':').next())
             .map(|s| s.to_string());
     }
+    if let Some(ip) = &state.ip {
+        crate::networks::known_here(ip, &mac);
+    }
     state.save()?;
 
     crate::monitor::starting(id.as_ref());
@@ -899,6 +902,9 @@ pub fn announce(state: &VmState) {
     let tap = state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id));
     let vlan = if state.network.is_some() { state.vlan } else { None };
     crate::networks::here_now(&state.mac, &tap, vlan);
+    if let Some(ip) = &state.ip {
+        crate::networks::known_here(ip, &state.mac);
+    }
     // And once more in a moment: a frame it sent from where it was, still
     // on its way here, would take the bridge back to that side.
     let mac = state.mac.clone();
