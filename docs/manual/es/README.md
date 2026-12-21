@@ -606,7 +606,7 @@ Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abri
 - Una máquina que está en un grupo recibe solo lo que dejan entrar las reglas hacia sus grupos, y las respuestas a lo que ella misma pidió.
 - Lo que una máquina abre no se restringe, salvo que uno de sus grupos **limite la salida** (más abajo).
 
-La página tiene dos pestañas. **Rules** es la tabla de todas las reglas, cada una en una línea: From, To y Service. **Groups** es la lista de grupos con sus máquinas.
+La página tiene dos pestañas. **Rules** es la tabla de todas las reglas, cada una en una línea: From, To y Service, con su nota debajo del servicio si la tiene. **Groups** es la lista de grupos con sus máquinas.
 
 Solo un administrador cambia grupos, reglas y máquinas. El operador y el usuario de solo lectura ven la página sin botones.
 
@@ -633,6 +633,7 @@ Un grupo recién hecho no tiene reglas ni máquinas, y no cambia nada hasta que 
 | **From** | De dónde viene: **A group** (las máquinas de un grupo), **A range of addresses** (por ejemplo `10.20.0.0/24`) o **Anywhere** (cualquiera, también lo de fuera del cluster). |
 | **To** | A dónde va: lo mismo, un grupo, un rango o cualquiera. |
 | **Service** | Un servicio con nombre: SSH (TCP 22), HTTP (TCP 80), HTTPS (TCP 443), Web (TCP 80 y 443), DNS (UDP 53 y TCP 53), PostgreSQL (TCP 5432), MySQL (TCP 3306), Remote Desktop (TCP 3389), Ping o Everything. **Other: a protocol and ports** pide TCP o UDP y los puertos: `5432`, `80,443` o `8000-8100`. |
+| **Note** | Opcional: una línea de hasta 200 caracteres para recordar por qué está la regla. Se ve en la tabla, bajo el servicio. |
 
 Uno de los dos extremos tiene que ser un grupo, y el diálogo dice debajo, con palabras, lo que va a hacer la regla:
 
@@ -645,13 +646,17 @@ Un grupo admite hasta 10.000 reglas. La tabla enseña las primeras 200 de cada g
 
 Una regla **entre dos grupos** reconoce a las máquinas por su tarjeta de red, así que vale entre máquinas de la misma red. Entre dos redes distintas, usa un rango de direcciones.
 
-### Buscar y quitar reglas
+### Buscar, cambiar y quitar reglas
 
-La casilla **Find a rule** filtra la tabla por grupo, dirección o servicio, y dice cuántas reglas quedan a la vista:
+La casilla **Find a rule** filtra la tabla por grupo, dirección, servicio o por lo que diga la nota, y dice cuántas reglas quedan a la vista:
 
 ![Buscar en la tabla de reglas](../img/07-firewall-buscar.jpg)
 
-**Remove**, a la derecha de cada regla, la quita después de decir qué deja de pasar. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
+**Change**, a la derecha de cada regla, abre el mismo diálogo con la regla puesta: cambias el origen, el destino, el servicio o la nota y pulsas **Change the rule**. Los nodos cambian la regla vieja por la nueva de una vez: no hay un momento en que no esté ninguna de las dos. Cambiar solo la nota no toca lo que filtran los nodos.
+
+![Cambiar una regla](../img/07-firewall-cambiar-regla.jpg)
+
+**Remove** la quita después de decir qué deja de pasar. Las conexiones que ya estaban abiertas siguen hasta que se cierran.
 
 ![Quitar una regla](../img/07-firewall-quitar-regla.jpg)
 
@@ -677,7 +682,7 @@ Una máquina que está en varios grupos tiene la salida limitada si la limita cu
 
 ![Una regla entre dos grupos cuando el primero limita la salida](../img/07-firewall-regla-dos-grupos.jpg)
 
-En la tabla quedan en dos líneas con los mismos extremos; la de salida es la que lleva debajo **what G may open**.
+En la tabla las dos son una sola línea, que dice debajo **G has leave to open it**. **Change** y **Remove** actúan sobre las dos a la vez.
 
 ### Los grupos, y meter y sacar máquinas
 
@@ -742,6 +747,9 @@ caimanos firewall dropped manual-web                    # lo que se le ha tirado
 caimanos firewall rule set databases --file reglas.txt  # todas las reglas de un grupo de una vez
 caimanos firewall vm manual-db --group databases        # meter la máquina en el grupo
 caimanos firewall vm manual-db --none                   # sacarla de todos
+caimanos firewall rule add databases --from web --service mysql --note "la tienda"   # con nota
+caimanos firewall rule edit databases r-6527dd77 --ports 5432-5440     # cambiar una regla: solo lo que cambia
+caimanos firewall rule edit databases r-6527dd77 --note ""             # quitarle la nota
 caimanos firewall rule delete databases r-6527dd77
 caimanos firewall group delete databases
 ```
