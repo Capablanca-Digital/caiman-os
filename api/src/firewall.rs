@@ -1496,7 +1496,10 @@ fn open_in_kernel(list: &str, ips: &[IpAddr]) -> Vec<(IpAddr, u8, u16, u16)> {
         let (Ok(src), Ok(dst), Ok(sport), Ok(dport)) = (src.parse::<IpAddr>(), dst.parse::<IpAddr>(), sport.parse::<u16>(), dport.parse::<u16>()) else { continue };
         if ips.contains(&src) {
             all.push((dst, protocol, dport, sport));
-        } else if ips.contains(&dst) {
+        } else if ips.contains(&dst) && !words.contains(&"[UNREPLIED]") {
+            // What another began and the machine never answered is not
+            // something the machine has open: it may be what is left of
+            // one that had this address before, still being sent to.
             all.push((src, protocol, sport, dport));
         }
     }
@@ -1964,9 +1967,13 @@ nonsense\n";
         assert_eq!(open_in_kernel(list, &[a("10.101.0.10")]), [
             (a("10.101.0.11"), 6, 7001, 57360),
             (a("10.101.0.11"), 17, 7101, 49407),
-            (a("10.101.0.11"), 17, 7101, 49407),
             (a("10.101.0.11"), 6, 7001, 51742),
         ]);
+        // What the other end goes on sending to one that had the address
+        // before, as a node of the lab said it, is not the machine's.
+        let left = "ipv6     10 tcp      6 86 ESTABLISHED src=fd00:0006:0000:0000:0000:0000:0000:000e dst=fd00:0006:0000:0000:0000:0000:0000:0005 sport=7000 dport=51362 [UNREPLIED] src=fd00:0006:0000:0000:0000:0000:0000:0005 dst=fd00:0006:0000:0000:0000:0000:0000:000e sport=51362 dport=7000 mark=0 zone=0 use=2\n\
+ipv4     2 udp      17 29 src=10.101.0.10 dst=10.101.0.11 sport=49407 dport=7101 [UNREPLIED] src=10.101.0.11 dst=10.101.0.10 sport=7101 dport=49407 mark=0 zone=0 use=2\n";
+        assert_eq!(open_in_kernel(left, &[a("10.101.0.10"), a("fd00:6::5")]), [(a("10.101.0.11"), 17, 7101, 49407)]);
         // With the IPv6 addresses it was seen to send from, those too:
         // the kernel writes them out in full.
         let six = "ipv6     10 tcp      6 431999 ESTABLISHED src=fd00:0006:0000:0000:0000:0000:0000:0005 dst=fd00:0006:0000:0000:0000:0000:0000:000e sport=40000 dport=7000 src=fd00:0006:0000:0000:0000:0000:0000:000e dst=fd00:0006:0000:0000:0000:0000:0000:0005 sport=7000 dport=40000 [ASSURED] mark=0 zone=0 use=2\n\
