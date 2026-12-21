@@ -323,9 +323,16 @@ chain keeps its own note, and why the list is read twice.
 
 - A recovery after a node is lost carries nothing of what the machine had
   open: it starts again on another node.
-- What a machine has open goes with it on a live move for IPv4, TCP and
-  UDP only, and up to 16,384 conversations a machine. Ping and IPv6 are
-  not carried.
+- What a machine has open goes with it on a live move for TCP and UDP,
+  over IPv4 and IPv6, up to 16,384 conversations a machine of each. Ping
+  is not carried.
+- A machine takes its IPv6 addresses itself, so a node learns them from
+  what the machine sends: up to 16, each for an hour after it last sent
+  from it. An IPv6 conversation the machine has kept quiet for more than
+  two minutes goes with it only if the machine sent from that address in
+  the last hour. The same addresses are what every node's kernel is told
+  to forget when the machine is deleted; for IPv6 that is done even if
+  another machine has the same address on another network.
 - A node that loads its whole table again (see "How it is applied")
   forgets what its machines had brought along and what their chains had
   noted. What its kernel follows is not lost.

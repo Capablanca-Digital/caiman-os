@@ -9,8 +9,26 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A machine that has just moved is reached at once
+
+- A node now tells its own bridge that a machine is behind its card as
+  soon as the machine starts on it or arrives by a live move. Until now
+  only the other nodes were told. The bridge of the node that received
+  the machine could still think it lay the way of the node it came
+  from, and a bridge sends nothing back the way it came: what other
+  nodes sent to the machine was lost there until the machine itself
+  sent a frame. A quiet machine could stay unreached for many seconds,
+  and one whose group limits what goes out for longer, since what the
+  rules drop the bridge never sees. Found with a capture on the three
+  nodes of a nested laboratory: frames came in by the tunnel and none
+  went out to the machine.
+
 ### Rules between machines (micro-segmentation)
 
+- What a machine has open over IPv6 goes with it on a live move, as
+  what it has open over IPv4 does, and every node's kernel forgets it
+  when the machine is deleted. A node learns a machine's IPv6 addresses
+  from what it sends.
 - A rule can name a range of IPv6 addresses, such as `2001:db8::/64`,
   or one address, where it could only name IPv4. A machine in a group on
   a site's network takes that network's router announcements, and only

@@ -843,6 +843,7 @@ async fn spawn_reserved(
         });
     }
     info!("VM {} started: pid={} name={} tap={} net={}", id, pid, req.name, tap_name, net_mode);
+    crate::networks::here_now(&mac, &tap_name, external.as_ref().and_then(|(_, attach)| attach.vlan));
     match &external {
         Some((_, attach)) => crate::networks::announce(&mac, attach.vlan),
         None => crate::overlay::announce(&mac),
@@ -893,6 +894,18 @@ async fn spawn_reserved(
 /// Tell the network where a machine is now: the site's switches for one
 /// of an external network, the other nodes for one of the internal one.
 pub fn announce(state: &VmState) {
+    // This node's own bridge first: it may still think the machine lies
+    // the way of the node it came from.
+    let tap = state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id));
+    let vlan = if state.network.is_some() { state.vlan } else { None };
+    crate::networks::here_now(&state.mac, &tap, vlan);
+    // And once more in a moment: a frame it sent from where it was, still
+    // on its way here, would take the bridge back to that side.
+    let mac = state.mac.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        crate::networks::here_now(&mac, &tap, vlan);
+    });
     if state.network.is_some() {
         crate::networks::announce(&state.mac, state.vlan);
     } else {

@@ -358,11 +358,17 @@ pub async fn want(cluster: &Cluster, id: &str, desired: Desired) -> Result<bool>
 
 /// Take a machine out of the record and free its address.
 pub async fn forget(cluster: &Cluster, id: &str) -> Result<()> {
+    // The IPv6 addresses it took itself: only the node that runs it
+    // knows them, and only while the machine is in the record.
+    let own = crate::firewall::own_of(cluster, id).await;
     let reply = cluster.write(Command::Delete { key: format!("{VM}{id}") }).await?;
-    if let Some(ip) = reply.previous.and_then(parse).and_then(|r| r.ip) {
-        release_ip(cluster, id, &ip).await?;
-        // And no node goes on following what it had open.
-        crate::firewall::forget_everywhere(cluster, &ip).await;
+    let ip = reply.previous.and_then(parse).and_then(|r| r.ip);
+    if let Some(ip) = &ip {
+        release_ip(cluster, id, ip).await?;
+    }
+    // And no node goes on following what it had open.
+    if ip.is_some() || !own.is_empty() {
+        crate::firewall::forget_everywhere(cluster, ip.as_deref().unwrap_or(""), own).await;
     }
     Ok(())
 }
