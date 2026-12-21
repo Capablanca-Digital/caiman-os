@@ -20,7 +20,7 @@ const NAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
 const whyNotName = (name) =>
   !name ? '' : ['admin', 'root', 'guest'].includes(name) ? 'That name is the system’s.'
     : !NAME.test(name) ? '2 to 32 lower-case letters, digits, dots, hyphens and underscores, starting with a letter or a digit.' : ''
-const when = (at) => at ? new Date(at).toLocaleString() : 'Never'
+const when = (at) => at ? new Date(at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : 'Never'
 
 function Veil({ busy, onClose, children }) {
   return <div className="st-veil" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>{children}</div>
@@ -348,7 +348,19 @@ export default function Users() {
 }
 
 const CSS = `
-.us tbody th[scope=row] { min-width: 230px; }
+.us tbody th[scope=row] { min-width: 104px; }
+.us tbody th[scope=row] .eds-name > span { white-space: nowrap; }
+.us tbody th[scope=row] small { white-space: normal; min-width: 104px; max-width: 230px; }
+@media (max-width: 1320px) {
+  .us thead th, .us tbody th, .us tbody td { padding-left: 8px; padding-right: 8px; }
+  .us thead th:first-child, .us tbody th:first-child { padding-left: 14px; }
+  .us tbody td:nth-child(4) { min-width: 118px; }
+  .us thead th { white-space: normal; line-height: 1.3; vertical-align: bottom; }
+  .us th.eds-sort > button { white-space: normal; text-align: left; line-height: 1.3; }
+  .us .st-acts { white-space: normal; min-width: 168px; }
+  .us .st-acts .st-btn { margin: 0 0 4px 4px; }
+  .us .st-acts small { margin-top: 0; }
+}
 .us-me { display: flex; align-items: center; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
 .us-me > div { margin-right: auto; display: grid; gap: 4px; min-width: 0; }
 .us-me h2 { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 10px; }

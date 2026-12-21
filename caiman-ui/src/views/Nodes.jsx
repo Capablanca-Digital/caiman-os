@@ -669,6 +669,7 @@ ${EDS_CSS}
 .nd-pill.wait { color: var(--dim) !important; }
 
 .nd-meter { display: grid; grid-template-columns: 96px auto; column-gap: 10px; align-items: center; }
+@media (max-width: 1320px) { .nd-table th, .nd-table td { padding-left: 8px; padding-right: 8px; } .nd-table th:first-child, .nd-table td:first-child { padding-left: 14px; } .nd-meter { grid-template-columns: 48px auto; column-gap: 8px; } }
 .nd-track { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .nd-track div { height: 100%; border-radius: 2px; }
 .nd-track div.hot { background: var(--red); }

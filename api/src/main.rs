@@ -52,6 +52,7 @@ mod placement;
 mod registry;
 mod shared;
 mod timing;
+mod usage;
 mod vmnet;
 mod ui;
 
@@ -1656,6 +1657,7 @@ async fn main() {
         tokio::spawn(events::run());
         // The cluster's times, before the guard acts on them.
         tokio::spawn(timing::run());
+        tokio::spawn(usage::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
         tokio::spawn(auth::sources::run());

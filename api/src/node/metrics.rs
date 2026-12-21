@@ -30,10 +30,9 @@ impl NodeMetrics {
             .unwrap_or_else(|| "unknown".into());
 
         let cpu_cores = sys.cpus().len();
-        let cpu_usage = if cpu_cores == 0 { 0.0 } else {
-            sys.cpus().iter().map(|c| c.cpu_usage() as f64).sum::<f64>()
-                / cpu_cores as f64
-        };
+        // One look cannot say how busy the processors are: that comes
+        // from the readings taken every few seconds, once there are two.
+        let cpu_usage = crate::usage::node_pct().map(|p| (p * 10.0).round() / 10.0).unwrap_or(0.0);
 
         let mem_total = sys.total_memory() / (1024 * 1024);
         let mem_used  = sys.used_memory()  / (1024 * 1024);
