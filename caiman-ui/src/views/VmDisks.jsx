@@ -137,7 +137,7 @@ const CSS = `
 .vd { margin: 4px 0 18px; }
 .vd-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .vd h3 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-.vd ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; }
+.vd ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 4px; }
 .vd li + li { border-top: 1px solid var(--line); }
 .vd-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; }
 .vd-row > div:first-child { flex: 1; min-width: 0; }
@@ -145,7 +145,7 @@ const CSS = `
 .vd-row span { color: var(--dim); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .vd-row small { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; }
 .vd-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; max-width: 50%; }
-.vd-btn { font: inherit; font-size: 12.5px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; padding: 0 10px; height: 28px; cursor: pointer; white-space: nowrap; }
+.vd-btn { font: inherit; font-size: 12.5px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; padding: 0 10px; height: 28px; cursor: pointer; white-space: nowrap; }
 .vd-btn:hover:not(:disabled) { background: var(--panel2); }
 .vd-btn:disabled { opacity: .55; cursor: default; }
 .vd-btn.primary { background: var(--green); border-color: var(--green); color: var(--on-green); }
@@ -156,13 +156,13 @@ const CSS = `
 .vd-note { color: var(--dim); font-size: 12.5px; margin: 8px 0 0; }
 .vd-error { color: var(--red); font-weight: 500; }
 .vd-ask { display: grid; gap: 10px; padding: 12px; background: var(--panel2); border-top: 1px solid var(--line); }
-form.vd-ask { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; }
+form.vd-ask { margin-top: 8px; border: 1px solid var(--line); border-radius: 4px; }
 .vd-ask p { margin: 0; }
 .vd-ask > div:last-child { display: flex; gap: 8px; }
 .vd-ask label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; }
 .vd-ask small { font-size: 12px; font-weight: 400; color: var(--dim); }
-.vd-ask input, .vd-ask select { font: inherit; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
-.vd-seg { display: flex; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
+.vd-ask input, .vd-ask select { font: inherit; padding: 7px 10px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
+.vd-seg { display: flex; border: 1px solid var(--line2); border-radius: 4px; overflow: hidden; }
 .vd-seg button { flex: 1; font: inherit; font-size: 12.5px; font-weight: 500; height: 30px; background: var(--bg); color: var(--dim); border: 0; cursor: pointer; }
 .vd-seg button + button { border-left: 1px solid var(--line2); }
 .vd-seg button.on { background: var(--green); color: var(--on-green); font-weight: 600; }

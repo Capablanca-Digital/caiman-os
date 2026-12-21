@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react'
-import { AppProvider, useApp } from './store.jsx'
+import { useState, useEffect, useRef } from 'react'
+import { AppProvider, useApp, clusterFetch } from './store.jsx'
+import { jumpTo } from './components/jump.js'
 import Dashboard from './views/Dashboard.jsx'
 import VMs from './views/VMs.jsx'
 import Topology from './views/Topology.jsx'
@@ -19,26 +20,27 @@ import pkg from '../package.json'
 import Login from './views/Login.jsx'
 
 const NAV = [
-  { id: 'dashboard', label: 'Overview', group: 'overview',  icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="2" y="2" width="7" height="7" rx="1"/><rect x="11" y="2" width="7" height="7" rx="1"/><rect x="2" y="11" width="7" height="7" rx="1"/><rect x="11" y="11" width="7" height="7" rx="1"/></svg> },
-  { id: 'vms',       label: 'Virtual machines', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 5V4M15 5V4"/><path d="M5 10h2M9 10h2"/></svg> },
-  { id: 'nodes',     label: 'Nodes', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="3" y="2.5" width="14" height="4.5" rx="1"/><rect x="3" y="8" width="14" height="4.5" rx="1"/><rect x="3" y="13.5" width="14" height="4.5" rx="1"/><path d="M6 4.75h.01M6 10.25h.01M6 15.75h.01"/></svg> },
-  { id: 'networks',  label: 'Networks', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="7.5" y="2" width="5" height="4" rx="1"/><rect x="2" y="14" width="5" height="4" rx="1"/><rect x="13" y="14" width="5" height="4" rx="1"/><path d="M10 6v4M4.5 14v-4h11v4"/></svg> },
-  { id: 'firewall',  label: 'Firewall', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2l6.5 2.5v5c0 4-2.7 7-6.5 8.5-3.8-1.500-6.5-4.5-6.5-8.5v-5L10 2z"/><path d="M7.200 10l2 2 3.600-4"/></svg> },
-  { id: 'storage',   label: 'Storage', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><ellipse cx="10" cy="6" rx="7" ry="2.5"/><path d="M3 6v8c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6"/><path d="M3 10c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5"/></svg> },
-  { id: 'drs',       label: 'DRS', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 1.5"/><path d="M7 3.5L10 6M13 3.5L10 6"/></svg> },
-  { id: 'activity',  label: 'Activity', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M4 5h12M4 10h12M4 15h8"/><circle cx="2" cy="5" r=".6"/><circle cx="2" cy="10" r=".6"/><circle cx="2" cy="15" r=".6"/></svg> },
-  { id: 'topo',      label: 'Topology', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
-  { id: 'import',    label: 'Import', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
-  { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
-  { id: 'gpu', planned: true,       label: 'GPU passthrough', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 9h2v2H5zM9 9h2v2H9zM13 9h2v2h-2z"/></svg> },
-  { id: 'alerts', planned: true,    label: 'Alerts', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
-  { id: 'backup', planned: true,    label: 'Backup', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2z"/><path d="M10 6v4l-3 3"/><path d="M6 2.5A8 8 0 012.5 6"/></svg> },
-  { id: 'logs', planned: true,      label: 'Logs and audit', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
+  { id: 'dashboard', label: 'Overview', group: 'overview',  icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="2" y="2" width="7" height="7" rx="1"/><rect x="11" y="2" width="7" height="7" rx="1"/><rect x="2" y="11" width="7" height="7" rx="1"/><rect x="11" y="11" width="7" height="7" rx="1"/></svg> },
+  { id: 'vms',       label: 'Virtual machines', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="2" y="3.5" width="16" height="10.5" rx="1.5"/><path d="M7 17h6M10 14v3"/></svg> },
+  { id: 'nodes',     label: 'Nodes', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="3" y="2.5" width="14" height="4.5" rx="1"/><rect x="3" y="8" width="14" height="4.5" rx="1"/><rect x="3" y="13.5" width="14" height="4.5" rx="1"/><path d="M6 4.75h.01M6 10.25h.01M6 15.75h.01"/></svg> },
+  { id: 'networks',  label: 'Networks', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="7.5" y="2" width="5" height="4" rx="1"/><rect x="2" y="14" width="5" height="4" rx="1"/><rect x="13" y="14" width="5" height="4" rx="1"/><path d="M10 6v4M4.5 14v-4h11v4"/></svg> },
+  { id: 'firewall',  label: 'Firewall', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2l6.5 2.5v5c0 4-2.7 7-6.5 8.5-3.8-1.500-6.5-4.5-6.5-8.5v-5L10 2z"/><path d="M7.200 10l2 2 3.600-4"/></svg> },
+  { id: 'storage',   label: 'Storage', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><ellipse cx="10" cy="6" rx="7" ry="2.5"/><path d="M3 6v8c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6"/><path d="M3 10c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5"/></svg> },
+  { id: 'drs',       label: 'DRS', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M3 7h13M13 4l3 3-3 3"/><path d="M17 13H4M7 10l-3 3 3 3"/></svg> },
+  { id: 'activity',  label: 'Activity', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M2 10h3.5l2-5 3.5 10 2.5-7 1.5 2H18"/></svg> },
+  { id: 'topo',      label: 'Topology', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
+  { id: 'import',    label: 'Import', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
+  { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
+  { id: 'gpu', planned: true,       label: 'GPU passthrough', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 9h2v2H5zM9 9h2v2H9zM13 9h2v2h-2z"/></svg> },
+  { id: 'alerts', planned: true,    label: 'Alerts', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
+  { id: 'backup', planned: true,    label: 'Backup', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2z"/><path d="M10 6v4l-3 3"/><path d="M6 2.5A8 8 0 012.5 6"/></svg> },
+  { id: 'logs', planned: true,      label: 'Logs and audit', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
 ]
 
 const GROUPS = {
   overview: null,
   compute:  'Compute',
+  ops:      'Operations',
   access:   'Access',
   planned:  'Planned',
 }
@@ -55,9 +57,78 @@ function currentTheme() { return document.documentElement.getAttribute('data-the
 const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
 const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall }
 
+// The search in the top bar: machines, nodes, networks and sections by
+// name. Choosing one goes to it.
+function Search({ wide, go }) {
+  const { vms, nodes } = useApp()
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const [at, setAt] = useState(0)
+  const [nets, setNets] = useState([])
+  const box = useRef(null)
+  const field = useRef(null)
+
+  useEffect(() => {
+    const keys = (e) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return
+      const el = document.activeElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return
+      e.preventDefault(); field.current?.focus()
+    }
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    document.addEventListener('keydown', keys)
+    document.addEventListener('mousedown', away)
+    return () => { document.removeEventListener('keydown', keys); document.removeEventListener('mousedown', away) }
+  }, [])
+  const asked = () => { setOpen(true); if (!wide) clusterFetch('/api/networks').then(d => setNets(d?.networks || [])).catch(() => {}) }
+
+  const word = q.trim().toLowerCase()
+  const has = (...texts) => texts.some(t => String(t || '').toLowerCase().includes(word))
+  const found = !word ? [] : [
+    ...(wide ? [] : vms.filter(v => has(v.name, v.id, v.ip)).slice(0, 8).map(v => ({ kind: 'Machine', name: v.name, note: [v.ip && v.ip !== '—' ? v.ip : '', v.node && v.node !== '—' ? v.node : ''].filter(Boolean).join(' · '), run: () => { go('vms'); jumpTo('vm', v.id) } }))),
+    ...(wide ? [] : nodes.filter(n => has(n.name, n.addr, n.ip)).slice(0, 5).map(n => ({ kind: 'Node', name: n.name, note: '', run: () => go('nodes') }))),
+    ...(wide ? [] : nets.filter(n => has(n.name, n.cidr)).slice(0, 5).map(n => ({ kind: 'Network', name: n.name, note: [n.vlan ? `VLAN ${n.vlan}` : '', n.cidr || ''].filter(Boolean).join(' · '), run: () => go('networks') }))),
+    ...NAV.filter(n => !n.planned && has(n.label)).map(n => ({ kind: 'Section', name: n.label, note: '', run: () => go(n.id) })),
+  ]
+  const choose = (item) => { item.run(); setQ(''); setOpen(false); field.current?.blur() }
+  const onKey = (e) => {
+    if (e.key === 'Escape') { setQ(''); setOpen(false); field.current?.blur() }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setAt(i => Math.min(found.length - 1, i + 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt(i => Math.max(0, i - 1)) }
+    else if (e.key === 'Enter' && found[at]) { e.preventDefault(); choose(found[at]) }
+  }
+
+  return (
+    <div className="sh-search" ref={box}>
+      <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2 17 17"/></svg>
+      <input ref={field} value={q} onChange={e => { setQ(e.target.value); setAt(0); setOpen(true) }} onFocus={asked} onKeyDown={onKey}
+        placeholder={wide ? 'Search sections' : 'Search machines, nodes, networks'} aria-label="Search" role="combobox" aria-expanded={open && !!word} aria-controls="sh-found" autoComplete="off" spellCheck={false} />
+      {!q && <kbd aria-hidden="true">/</kbd>}
+      {open && word && (
+        <div className="sh-found" id="sh-found" role="listbox">
+          {found.length === 0 ? <p>Nothing is called that.</p> : found.map((item, i) => (
+            <button key={item.kind + item.name + i} type="button" role="option" aria-selected={i === at} className={i === at ? 'at' : ''}
+              onMouseEnter={() => setAt(i)} onClick={() => choose(item)}>
+              <em>{item.kind}</em><b>{item.name}</b><span>{item.note}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function fmtClock(d) {
+  const two = (n) => String(n).padStart(2, '0')
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
 function Layout() {
-  const { view, setView, toast, vms, nodes, alerts, isLive, unreachable, scope, everywhere } = useApp()
+  const { view, setView, toast, vms, nodes, lastUpdated, unreachable, scope, everywhere } = useApp()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [clustersOpen, setClustersOpen] = useState(false)
+  const [userOpen, setUserOpen] = useState(false)
+  const userBox = useRef(null)
   const [theme, setTheme] = useState(currentTheme)
   const switchTheme = () => {
     const next = theme === 'night' ? 'light' : 'night'
@@ -65,87 +136,115 @@ function Layout() {
     try { localStorage.setItem('caiman_theme', next) } catch {}
     setTheme(next)
   }
+  useEffect(() => {
+    if (!userOpen) return
+    const away = (e) => { if (!userBox.current?.contains(e.target)) setUserOpen(false) }
+    const keys = (e) => { if (e.key === 'Escape') setUserOpen(false) }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', keys)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', keys) }
+  }, [userOpen])
   const current = NAV.find(n => n.id === view)
   const wide = scope === 'all'
   const ActiveView = wide
     ? (EVERYWHERE[view] || (PLANNED[view] ? () => <Planned id={view} /> : () => <PickOne title={current?.label || 'Overview'} view={view} />))
     : (VIEWS[view] || (PLANNED[view] ? () => <Planned id={view} /> : Dashboard))
-  const running = vms.filter(v => v.status === 'RUNNING').length
   const cluster = getActiveCluster()
   const who = decodeTokenInfo(cluster?.token || '') || {}
+  const name = who.name || 'signed in'
+  const seen = lastUpdated ? new Date(lastUpdated) : null
 
   const groups = {}
   // What waits to be imported is not shown to someone who only looks.
   NAV.filter(item => item.id !== 'import' || mayOperate(cluster)).forEach(item => { (groups[item.group] ||= []).push(item) })
   const go = (id) => { setView(id); setMenuOpen(false) }
 
+  // The side can be folded to its icons, to leave the room to the page.
+  const [folded, setFolded] = useState(() => { try { return localStorage.getItem('caiman_nav') === 'folded' } catch { return false } })
+  const fold = (to) => { setFolded(to); setClustersOpen(false); setUserOpen(false); try { localStorage.setItem('caiman_nav', to ? 'folded' : 'open') } catch {} }
+  const role = ROLE_WORD[who.role] || ROLE_WORD.viewer
+  const count = { vms: wide ? null : vms.length, nodes: wide ? null : nodes.length }
+
   return (
-    <div className={menuOpen ? 'sh sh-open' : 'sh'}>
+    <div className={'sh' + (menuOpen ? ' sh-open' : '') + (folded ? ' sh-folded' : '')}>
       <style>{SHELL_CSS}</style>
 
       <aside className="sh-side">
         <div className="sh-brand">
-          <i aria-hidden="true"><svg viewBox="0 0 32 24" width="22" height="16"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.400 5.900-2.900 8.300-.8 1.400 1.200 2.300 2.300 4.600 2.500l5 .3c1.100 0 1.600-1.400 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="currentColor"/></svg></i>
-          <strong>Caimanos</strong>
-          <span>Havana</span>
+          <i aria-hidden="true"><svg viewBox="0 0 32 24" width="20" height="15"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.4 5.9-2.9 8.3-.8 1.4 1.2 2.3 2.3 4.6 2.5l5 .3c1.1 0 1.6-1.4 3-1.4 1.5 0 2.3 1.1 2.9 2.2.6 1.1 1.2 2.6 1.2 2.6z" fill="currentColor"/></svg></i>
+          <p><strong>Caimanos</strong><span>Havana</span></p>
+          <button type="button" className="sh-fold" onClick={() => fold(!folded)} aria-pressed={folded} title={folded ? 'Show the names of the sections' : 'Fold the menu to its icons'} aria-label={folded ? 'Show the names of the sections' : 'Fold the menu to its icons'}>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12"/><path d={folded ? 'M11.5 8.5 13 10l-1.5 1.5' : 'M13 8.5 11.5 10l1.5 1.5'}/></svg>
+          </button>
+        </div>
+
+        <div className="sh-clusters">
+          <button type="button" className="sh-cl" onClick={() => { if (folded) { fold(false); setClustersOpen(true) } else setClustersOpen(o => !o) }} aria-expanded={clustersOpen} aria-controls="sh-cl-list"
+            title={folded ? `${wide ? 'All clusters' : cluster?.name || 'Cluster'}: clusters this browser is signed in to` : 'Clusters this browser is signed in to'}>
+            <i className={unreachable && !wide ? 'bad' : ''} />
+            <b>{wide ? 'All clusters' : cluster?.name || 'Cluster'}</b>
+            <span>{wide ? `${everywhere.length}` : unreachable ? 'Reconnecting' : nodes.length ? `${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}` : 'Connecting'}</span>
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={clustersOpen ? 'M2.5 7.5 6 4l3.5 3.5' : 'M2.5 4.5 6 8l3.5-3.5'}/></svg>
+          </button>
+          <div id="sh-cl-list" className="sh-cl-list" hidden={!clustersOpen || folded}>
+            <ClusterPanel onChoose={() => { setMenuOpen(false); setClustersOpen(false) }} />
+          </div>
         </div>
 
         <nav className="sh-nav" aria-label="Sections">
           {Object.entries(groups).map(([group, items]) => (
             <div key={group}>
-              {group === 'compute' && (
-                <div className="sh-clusters">
-                  <h4>Clusters</h4>
-                  <ClusterPanel onChoose={() => setMenuOpen(false)} />
-                </div>
-              )}
-              {GROUPS[group] && <h4>{GROUPS[group]}</h4>}
+              {GROUPS[group] && <h4><span>{GROUPS[group]}</span></h4>}
               {items.map(item => (
-                <button key={item.id} onClick={() => go(item.id)}
+                <button key={item.id} onClick={() => go(item.id)} title={folded ? item.label : undefined}
                   className={'sh-item' + (view === item.id ? ' on' : '') + (item.planned ? ' sample' : '')}
                   aria-current={view === item.id ? 'page' : undefined}>
                   {item.icon}
                   <span>{item.label}</span>
-                  
+                  {count[item.id] > 0 && <em>{count[item.id]}</em>}
                 </button>
               ))}
             </div>
           ))}
         </nav>
 
-        <div className="sh-foot">
-          <p className={unreachable ? 'bad' : ''}>
-            <i />{wide ? `${everywhere.length} clusters` : unreachable ? 'Reconnecting' : nodes.length ? `${cluster?.name || nodes[0].name}, ${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}` : 'Connecting'}
-          </p>
-          <small>{wide ? `${everywhere.reduce((a, e) => a + e.vms.filter(v => v.status === 'RUNNING').length, 0)} of ${everywhere.reduce((a, e) => a + e.vms.length, 0)} VMs running` : `${running} of ${vms.length} VMs running`}</small>
-          <small>Console {pkg.version}</small>
+        <div className="sh-who" ref={userBox}>
+          {userOpen && (
+            <div className="sh-user-menu" role="menu">
+              <p><b>{name}</b><span>{role}{cluster?.name ? ` on ${cluster.name}` : ''}</span></p>
+              <button role="menuitem" onClick={() => { setUserOpen(false); go('users') }}>Users and roles</button>
+              <button role="menuitem" onClick={() => { setUserOpen(false); switchTheme() }}>{theme === 'night' ? 'Havana Light' : 'Havana Dark'}</button>
+              <button role="menuitem" onClick={() => signOut()}>Sign out</button>
+              <small>Console {pkg.version}</small>
+            </div>
+          )}
+          <button className="sh-user" onClick={() => setUserOpen(o => !o)} aria-haspopup="menu" aria-expanded={userOpen} title={folded ? `${name}, ${role}` : 'Your account'}>
+            <i aria-hidden="true">{name.slice(0, 1).toUpperCase()}</i>
+            <span><b>{name}</b><small>{role}</small></span>
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5"/></svg>
+          </button>
         </div>
       </aside>
 
       <main className="sh-main">
         <div className="sh-top">
           <button className="sh-menu" onClick={() => setMenuOpen(o => !o)} aria-label="Sections" aria-expanded={menuOpen}>
-            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
           </button>
           <div className="sh-title">
-            <span>{wide ? 'All clusters' : cluster?.name}{GROUPS[current?.group] ? ` / ${GROUPS[current.group]}` : ''}</span>
+            <p><span>{wide ? 'All clusters' : cluster?.name}</span>{GROUPS[current?.group] && <span>{GROUPS[current.group]}</span>}</p>
             <strong>{current?.label || 'Overview'}</strong>
           </div>
-          <button className="sh-theme" onClick={switchTheme} aria-label={theme === 'night' ? 'Switch to the light theme' : 'Switch to the night theme'}>
+          <Search wide={wide} go={go} />
+          <p className={'sh-live' + (unreachable && !wide ? ' bad' : '')} role="status">
+            <i />{unreachable && !wide ? 'Reconnecting' : seen ? `Live · ${fmtClock(seen)}` : 'Connecting'}
+          </p>
+          <button className="sh-icon" onClick={switchTheme} title={theme === 'night' ? 'Havana Light' : 'Havana Dark'} aria-label={theme === 'night' ? 'Switch to Havana Light' : 'Switch to Havana Dark'}>
             {theme === 'night' ? (
-              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>
             ) : (
-              <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7z"/></svg>
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M16.5 12.2A7 7 0 0 1 7.8 3.5a7 7 0 1 0 8.7 8.7z"/></svg>
             )}
-            <span>{theme === 'night' ? 'Light' : 'Night'}</span>
-          </button>
-          <button className="sh-user" onClick={() => go('users')} title="Your account">
-            <b>{who.name || 'signed in'}</b>
-            <span>{ROLE_WORD[who.role] || ROLE_WORD.viewer}</span>
-          </button>
-          <button className="sh-theme sh-out" onClick={() => signOut()} aria-label="Sign out">
-            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3M12.5 6.5L16 10l-3.5 3.5M16 10H8"/></svg>
-            <span>Sign out</span>
           </button>
         </div>
 
@@ -162,76 +261,134 @@ function Layout() {
 const SHELL_CSS = `
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.2} }
 @keyframes fadeIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:translateY(0)} }
-.sh { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: 100vh; background: ${K.bg}; color: ${K.text};
-  font-family: Inter, system-ui, sans-serif; }
+.sh { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100vh; background: ${K.bg}; color: ${K.text};
+  font-family: Inter, system-ui, sans-serif; font-size: 13px; }
+.sh.sh-folded { grid-template-columns: 60px minmax(0, 1fr); }
 
-/* The side is dark in both themes; the colour is kept for what is chosen. */
-.sh-side { background: var(--nav); color: var(--nav-text); border-right: 1px solid var(--nav-line); display: flex; flex-direction: column; overflow: hidden; }
-.sh-brand { display: flex; align-items: center; gap: 10px; height: 60px; flex: none; padding: 0 20px; }
-.sh-brand i { width: 30px; height: 30px; border-radius: 8px; background: var(--nav-on); color: #fff; display: grid; place-items: center; flex: none; }
-.sh-brand strong { font-weight: 700; font-size: 16px; letter-spacing: -0.01em; color: #fff; }
-.sh-brand span { font-weight: 600; font-size: 11px; color: var(--nav-dim); letter-spacing: 0.16em; text-transform: uppercase; }
-.sh-nav { flex: 1; overflow-y: auto; padding: 4px 10px 16px; scrollbar-color: rgba(255,255,255,.18) transparent; }
+/* The side: the mark, the cluster, the sections and who is signed in. */
+.sh-side { background: var(--nav); color: var(--nav-text); border-right: 1px solid var(--nav-line); display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; z-index: 40; }
+.sh-brand { display: flex; align-items: center; gap: 10px; height: 56px; flex: none; padding: 0 10px 0 12px; border-bottom: 1px solid var(--nav-line); }
+.sh-brand i { width: 34px; height: 34px; border-radius: 9px; background: var(--mark); color: var(--on-mark); display: grid; place-items: center; flex: none; }
+.sh-brand p { margin: 0; flex: 1; min-width: 0; display: grid; line-height: 1.15; }
+.sh-brand strong { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; color: var(--nav-strong); }
+.sh-brand span { font-weight: 600; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--nav-dim); }
+.sh-fold { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--nav-dim); background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.sh-fold:hover { color: var(--nav-strong); background: var(--nav-hover); }
+.sh-clusters { flex: none; padding: 10px 8px 4px; }
+.sh-cl { width: 100%; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; font: inherit; font-size: 13px; color: var(--nav-strong); background: var(--panel);
+  border: 1px solid var(--nav-line); border-radius: 8px; cursor: pointer; text-align: left; }
+.sh-cl:hover { border-color: var(--line2); }
+.sh-cl i { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.sh-cl i.bad { background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 22%, transparent); }
+.sh-cl b { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-cl span { color: var(--nav-dim); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sh-cl svg { color: var(--nav-dim); flex: none; }
+.sh-cl-list { padding-top: 6px; }
+.sh-side button:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.sh-nav { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 2px 8px 12px; scrollbar-width: thin; scrollbar-color: var(--nav-line) transparent; }
 .sh-nav::-webkit-scrollbar-track { background: transparent; }
-.sh-nav::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); }
-.sh-nav h4 { font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--nav-dim); margin: 0; padding: 18px 12px 6px; }
-.sh-nav .sh-item { width: 100%; display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 12px; margin: 2px 0; background: transparent; border: 0;
-  border-radius: 8px; color: var(--nav-text); font: inherit; font-size: 14px; font-weight: 500; text-align: left; cursor: pointer; }
+.sh-nav::-webkit-scrollbar-thumb { background: var(--nav-line); }
+.sh-nav h4 { font-size: 10.5px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--nav-dim); margin: 0; padding: 16px 10px 6px; white-space: nowrap; }
+.sh-nav > div:first-child { padding-top: 6px; }
+.sh-nav .sh-item { width: 100%; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 9px; margin: 2px 0; background: transparent; border: 1px solid transparent;
+  border-radius: 8px; color: var(--nav-text); font: inherit; font-size: 13px; font-weight: 500; text-align: left; cursor: pointer; }
 .sh-nav .sh-item svg { flex: none; width: 17px; height: 17px; color: var(--nav-dim); }
 .sh-nav .sh-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sh-nav .sh-item:hover { color: #fff; background: rgba(255,255,255,.07); }
-.sh-nav .sh-item.on { color: var(--nav-on-text); font-weight: 600; background: var(--nav-on); }
-.sh-nav .sh-item.on svg { color: var(--nav-on-text); }
-.sh-nav .sh-item:focus-visible, .sh-menu:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-nav .sh-item:focus-visible { outline-color: #fff; }
-.sh-nav .sh-item.sample { height: 30px; font-size: 13px; font-weight: 400; color: var(--nav-dim); }
-.sh-nav .sh-item.sample svg { display: none; }
-.sh-nav .sh-item.sample.on { color: #fff; background: rgba(255,255,255,.10); }
-.sh-clusters { margin: 0; padding: 0; }
-.sh-side .cp-row { color: var(--nav-text); font-size: 14px; }
-.sh-side .cp-row.on { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); color: #fff; font-weight: 600; }
+.sh-nav .sh-item em { font-style: normal; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--nav-dim); background: var(--nav-hover); border-radius: 9px; padding: 0 7px; line-height: 18px; }
+.sh-nav .sh-item:hover { color: var(--nav-strong); background: var(--nav-hover); }
+.sh-nav .sh-item:hover svg { color: var(--nav-text); }
+.sh-nav .sh-item.on { color: var(--nav-on-text); font-weight: 600; background: var(--nav-on); border-color: var(--nav-on-line); }
+.sh-nav .sh-item.on svg, .sh-nav .sh-item.on em { color: var(--nav-on-text); }
+.sh-nav .sh-item.on em { background: color-mix(in srgb, var(--green) 18%, transparent); }
+.sh-menu:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
+.sh-nav .sh-item.sample { height: 28px; font-size: 12.5px; font-weight: 400; color: var(--nav-dim); }
+.sh-nav .sh-item.sample svg { width: 15px; height: 15px; opacity: .8; }
+.sh-nav .sh-item.sample.on { color: var(--nav-strong); background: var(--nav-hover); border-color: transparent; }
+.sh-side .cp-row { color: var(--nav-text); font-size: 13px; }
+.sh-side .cp-row.on { background: var(--nav-hover); border-color: var(--nav-line); color: var(--nav-strong); font-weight: 600; }
 .sh-side .cp-row em { color: var(--nav-dim); font-weight: 400; font-size: 12px; }
 .sh-side .cp-row i { background: var(--nav-dim); }
-.sh-side .cp-row i.good { background: #3ccb7f; } .sh-side .cp-row i.bad { background: #ff8a8e; } .sh-side .cp-row i.wait { background: #f2b046; }
-.sh-side .cp-forget { color: var(--nav-dim); } .sh-side .cp-forget:hover { color: #ff8a8e; }
-.sh-side .cp-add { color: var(--nav-dim); font-size: 13px; }
-.sh-side .cp-add:hover, .sh-side .cp-pick:hover, .sh-side button.cp-row:hover { color: #fff; }
-.sh-side .cp button:focus-visible { outline-color: #fff; }
-.sh-foot { padding: 12px 22px 14px; border-top: 1px solid var(--nav-line); }
-.sh-foot p { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: #fff; display: flex; align-items: center; gap: 8px; }
-.sh-foot p i { width: 8px; height: 8px; border-radius: 50%; background: #3ccb7f; flex: none; }
-.sh-foot p.bad { color: #ff8a8e; } .sh-foot p.bad i { background: #ff8a8e; }
-.sh-foot small { display: block; font-size: 12px; line-height: 1.6; color: var(--nav-dim); font-variant-numeric: tabular-nums; }
+.sh-side .cp-row i.good { background: var(--green); } .sh-side .cp-row i.bad { background: var(--red); } .sh-side .cp-row i.wait { background: var(--amber); }
+.sh-side .cp-forget { color: var(--nav-dim); } .sh-side .cp-forget:hover { color: var(--red); }
+.sh-side .cp-add { color: var(--nav-dim); font-size: 12.5px; }
+.sh-side .cp-add:hover, .sh-side .cp-pick:hover, .sh-side button.cp-row:hover { color: var(--nav-strong); }
+
+/* Who is signed in, at the foot of the side. */
+.sh-who { position: relative; flex: none; padding: 8px; border-top: 1px solid var(--nav-line); }
+.sh-user { width: 100%; font: inherit; color: var(--nav-text); background: var(--panel); cursor: pointer; display: flex; align-items: center; gap: 9px; height: 46px; padding: 0 10px 0 7px;
+  border: 1px solid var(--nav-line); border-radius: 8px; text-align: left; }
+.sh-user:hover { border-color: var(--line2); }
+.sh-user i { width: 30px; height: 30px; border-radius: 50%; flex: none; background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--nav-on-text); box-shadow: inset 0 0 0 1px var(--nav-on-line);
+  font-style: normal; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+.sh-user > span { flex: 1; min-width: 0; display: grid; line-height: 1.25; }
+.sh-user b { font-weight: 600; color: var(--nav-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-user small { font-size: 11.5px; color: var(--nav-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-user svg { color: var(--nav-dim); flex: none; }
+.sh-user-menu { position: absolute; z-index: 60; bottom: calc(100% - 2px); left: 8px; width: 208px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
+.sh-user-menu p { margin: 0 0 4px; padding: 8px 10px; border-bottom: 1px solid ${K.line}; display: grid; gap: 1px; }
+.sh-user-menu p b { font-weight: 600; color: ${K.text}; } .sh-user-menu p span { color: ${K.dim}; font-size: 12px; }
+.sh-user-menu button { width: 100%; font: inherit; font-size: 13px; color: ${K.text}; background: transparent; border: 0; border-radius: 5px; padding: 7px 10px; text-align: left; cursor: pointer; }
+.sh-user-menu button:hover, .sh-user-menu button:focus-visible { background: color-mix(in srgb, var(--green) 12%, transparent); outline: none; }
+.sh-user-menu small { display: block; margin-top: 4px; padding: 7px 10px 5px; border-top: 1px solid ${K.line}; font-size: 11.5px; color: ${K.faint}; font-variant-numeric: tabular-nums; }
+
+/* Folded: the icons only. */
+.sh-folded .sh-brand { justify-content: center; flex-direction: column; height: auto; gap: 6px; padding: 11px 0 8px; }
+.sh-folded .sh-brand p, .sh-folded .sh-cl b, .sh-folded .sh-cl span, .sh-folded .sh-cl svg, .sh-folded .sh-nav .sh-item span, .sh-folded .sh-nav .sh-item em,
+.sh-folded .sh-user > span, .sh-folded .sh-user svg, .sh-folded .sh-nav .sh-item.sample { display: none; }
+.sh-folded .sh-cl, .sh-folded .sh-nav .sh-item, .sh-folded .sh-user { justify-content: center; padding: 0; }
+.sh-folded .sh-user { background: transparent; border-color: transparent; }
+.sh-folded .sh-nav h4 { padding: 9px 0 8px; }
+.sh-folded .sh-nav h4 span { display: none; }
+.sh-folded .sh-nav h4::after { content: ''; display: block; border-top: 1px solid var(--nav-line); margin: 0 8px; }
+.sh-folded .sh-nav > div:has(.sample) { display: none; }
 
 .sh-main { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
-.sh-top { height: 60px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 28px; border-bottom: 1px solid ${K.line}; background: ${K.panel}; }
-.sh-menu { display: none; background: transparent; border: 1px solid ${K.line2}; border-radius: 8px; color: ${K.text}; padding: 6px; cursor: pointer; }
-.sh-title { margin-right: auto; min-width: 0; line-height: 1.25; }
-.sh-title span { display: block; font-size: 12px; color: ${K.faint}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sh-title strong { display: block; font-weight: 700; font-size: 19px; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sh-theme { display: inline-flex; align-items: center; gap: 7px; height: 34px; font: inherit; font-size: 13px; font-weight: 500; color: ${K.text}; background: ${K.panel};
-  border: 1px solid ${K.line2}; border-radius: 8px; padding: 0 12px; cursor: pointer; white-space: nowrap; flex: none; }
-.sh-theme svg { width: 16px; height: 16px; color: ${K.dim}; }
-.sh-theme:hover { background: var(--panel2); }
-.sh-theme:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-user { font: inherit; color: inherit; background: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border: 1px solid ${K.line}; border-radius: 17px; font-size: 13px; min-width: 0; white-space: nowrap; }
-.sh-user b { font-weight: 600; }
-.sh-user span { color: ${K.faint}; overflow: hidden; text-overflow: ellipsis; }
-.sh-user span::before { content: '· '; }
+.sh-top { height: 56px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid ${K.line}; background: ${K.panel}; }
+.sh-menu { display: none; background: transparent; border: 1px solid ${K.line2}; border-radius: 6px; color: ${K.text}; padding: 5px; cursor: pointer; }
+.sh-title { margin-right: auto; min-width: 0; display: grid; line-height: 1.25; white-space: nowrap; overflow: hidden; }
+.sh-title p { margin: 0; font-size: 11.5px; color: ${K.faint}; overflow: hidden; text-overflow: ellipsis; }
+.sh-title p span + span::before { content: '/'; margin: 0 6px; color: ${K.line2}; }
+.sh-title strong { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; }
+.sh-search { position: relative; flex: 0 1 300px; min-width: 150px; height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 9px; background: ${K.bg};
+  border: 1px solid ${K.line2}; border-radius: 8px; color: ${K.faint}; }
+.sh-search:focus-within { border-color: ${K.green}; box-shadow: 0 0 0 1px ${K.green}; }
+.sh-search svg { flex: none; }
+.sh-search input { flex: 1; min-width: 0; height: 100%; font: inherit; font-size: 13px; color: ${K.text}; background: transparent; border: 0; outline: 0; padding: 0; }
+.sh-search input::placeholder { color: ${K.faint}; }
+.sh-search kbd { font: 500 11px 'IBM Plex Mono', monospace; color: ${K.faint}; border: 1px solid ${K.line2}; border-radius: 4px; padding: 0 5px; line-height: 16px; background: ${K.panel}; }
+.sh-found { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; right: 0; min-width: 320px; max-height: 60vh; overflow-y: auto; background: ${K.panel};
+  border: 1px solid ${K.line2}; border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
+.sh-found p { margin: 0; padding: 8px 10px; color: ${K.dim}; }
+.sh-found button { width: 100%; display: grid; grid-template-columns: 62px minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 8px; font: inherit; font-size: 13px; color: ${K.text};
+  background: transparent; border: 0; border-radius: 5px; padding: 6px 8px; text-align: left; cursor: pointer; }
+.sh-found button.at { background: color-mix(in srgb, var(--green) 12%, transparent); }
+.sh-found em { font-style: normal; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: ${K.faint}; }
+.sh-found b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-found span { color: ${K.dim}; font-size: 12px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sh-live { margin: 0; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border: 1px solid ${K.line}; border-radius: 8px; font-size: 12px; color: ${K.dim}; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sh-live i { width: 7px; height: 7px; border-radius: 50%; background: ${K.green}; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.sh-live.bad { color: ${K.red}; } .sh-live.bad i { background: ${K.red}; box-shadow: none; }
+.sh-icon { width: 32px; height: 32px; display: grid; place-items: center; flex: none; color: ${K.dim}; background: transparent; border: 1px solid ${K.line2}; border-radius: 8px; cursor: pointer; }
+.sh-icon:hover { background: var(--panel2); color: ${K.text}; }
+.sh-icon:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
 .sh-view { flex: 1; overflow: hidden; }
-/* The bar above names the page, so the page's own title is kept for screen readers only. */
-.sh-view h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.sh-toast { position: fixed; bottom: 20px; right: 20px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 10px; padding: 10px 16px; font-size: 13.5px; color: ${K.text}; box-shadow: var(--shadow); z-index: 1000; animation: fadeIn 0.2s ease; }
+/* The bar above names the page: a page's own title is kept for screen
+   readers, unless the page shows it on purpose. */
+.sh-view h1:not(.shown) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sh-toast { position: fixed; bottom: 20px; right: 20px; background: ${K.panel}; border: 1px solid ${K.line2}; border-radius: 8px; padding: 9px 14px; font-size: 13px; color: ${K.text}; box-shadow: var(--shadow); z-index: 1000; animation: fadeIn 0.2s ease; }
 
+@media (max-width: 1100px) { .sh-live { display: none; } }
 @media (max-width: 900px) {
-  .sh { grid-template-columns: 1fr; }
-  .sh-side { position: fixed; inset: 0 auto 0 0; width: 260px; z-index: 50; transform: translateX(-100%); transition: transform .18s ease; }
+  .sh, .sh.sh-folded { grid-template-columns: 1fr; }
+  .sh-side { position: fixed; inset: 0 auto 0 0; width: 250px; z-index: 50; transform: translateX(-100%); transition: transform .18s ease; }
+  .sh-folded .sh-side { width: 60px; }
   .sh-open .sh-side { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.6); }
   .sh-menu { display: inline-flex; }
-  .sh-top { padding: 0 16px; gap: 10px; }
-  .sh-title span, .sh-theme span, .sh-user span { display: none; }
-  .sh-theme { padding: 0 9px; }
-  }
+  .sh-top { padding: 0 12px; gap: 8px; }
+  .sh-title p, .sh-search kbd { display: none; }
+  .sh-search { flex: 1 1 120px; min-width: 90px; }
+  .sh-found { min-width: 0; left: auto; width: min(320px, 90vw); }
+}
 @media (prefers-reduced-motion: reduce) { .sh-side, .sh-toast { transition: none; animation: none; } }
 `
 

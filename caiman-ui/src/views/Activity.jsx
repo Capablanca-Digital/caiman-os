@@ -147,13 +147,13 @@ const CSS = `
 .ev-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .ev-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
 .ev-head p { color: var(--dim); font-size: 13px; }
-.ev-filter { display: flex; gap: 2px; padding: 3px; background: color-mix(in srgb, var(--line) 75%, var(--bg)); border-radius: 9px; }
-.ev-filter button { font: inherit; font-size: 13px; height: 30px; padding: 0 12px; border-radius: 7px; background: none; border: 0; color: var(--dim); cursor: pointer; }
+.ev-filter { display: flex; gap: 2px; padding: 3px; background: color-mix(in srgb, var(--line) 75%, var(--bg)); border-radius: 4px; }
+.ev-filter button { font: inherit; font-size: 13px; height: 30px; padding: 0 12px; border-radius: 4px; background: none; border: 0; color: var(--dim); cursor: pointer; }
 .ev-filter button[aria-pressed="true"] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(20,22,26,.08); }
 .ev-filter button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
-.ev-warn { border-radius: 12px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;
+.ev-warn { border-radius: 4px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;
   border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
-.ev-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding-bottom: 8px; }
+.ev-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding-bottom: 8px; }
 .ev-empty { color: var(--dim); max-width: 60ch; margin: 0; }
 @media (max-width: 720px) { .ev { padding: 16px; } .ev-head { flex-direction: column; gap: 8px; } }
 ${EVENT_CSS}

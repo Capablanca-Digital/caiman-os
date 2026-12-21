@@ -612,11 +612,11 @@ const CSS = `
 .nd-head p { color: var(--dim); font-size: 13px; }
 .nd-when { font-variant-numeric: tabular-nums; white-space: nowrap; padding-top: 12px; }
 
-.nd-alert, .nd-warn { border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; max-width: 76ch; }
+.nd-alert, .nd-warn { border-radius: 4px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; max-width: 76ch; }
 .nd-alert { border: 1px solid var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); font-weight: 500; }
 .nd-warn { border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
 
-.nd-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.nd-scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; }
 .nd-table { width: 100%; border-collapse: collapse; }
 .nd-table th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); background: var(--panel2); text-align: left;    padding: 12px 16px; white-space: nowrap; }
 .nd-table td { padding: 12px 16px; border-top: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
@@ -642,7 +642,7 @@ const CSS = `
 
 .nd-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .nd-table td .nd-move { margin-left: 0; }
-.nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; max-width: 76ch; }
+.nd-ask, .nd-stays { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; max-width: 76ch; }
 .nd-ask { border-color: var(--green); }
 .nd-ask.nd-care { border-color: var(--red); }
 .nd-ask p + p { margin-top: 8px; }
@@ -653,7 +653,7 @@ const CSS = `
 .nd-ask h2, .nd-stays h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
 .nd-ask p { color: var(--dim); }
 .nd-ask div { display: flex; gap: 8px; margin-top: 12px; }
-.nd-go { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 8px; height: 32px; padding: 0 14px; cursor: pointer; }
+.nd-go { font: inherit; font-size: 13px; font-weight: 600; color: #fff; background: var(--green); border: 1px solid var(--green); border-radius: 4px; height: 32px; padding: 0 14px; cursor: pointer; }
 .nd-go:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-ask .nd-move { margin-left: 0; }
 .nd-stays ul { margin: 0; padding-left: 18px; color: var(--dim); }
@@ -664,7 +664,7 @@ const CSS = `
 .nd-name:hover { text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 3px; }
 .nd-name:focus-visible, .nd input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-table tr.on td { background: color-mix(in srgb, var(--green) 10%, transparent); }
-.nd-detail { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+.nd-detail { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 16px 18px; }
 .nd-detail header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .nd-detail h2 { font-size: 15px; font-weight: 700; }
 .nd-detail h3 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; }
@@ -679,14 +679,14 @@ const CSS = `
 .nd-form label { display: grid; gap: 4px; font-size: 13px; color: var(--dim); }
 .nd-form .nd-small { flex-basis: 100%; }
 .nd-form .nd-move { margin-left: 0; }
-.nd input { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 6px 10px; min-width: 220px; }
+.nd input { font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; padding: 6px 10px; min-width: 220px; }
 .nd .nd-tick input { margin-top: 4px; flex: none; min-width: 0; padding: 0; }
 .nd-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .nd-row .nd-move { margin-left: 0; }
 .nd-go:disabled, .nd-move:disabled { opacity: .6; cursor: default; }
 .nd-how pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .nd-plain { color: var(--text); }
-.nd-move { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; height: 32px; padding: 0 12px; margin-left: 6px; cursor: pointer; }
+.nd-move { font: inherit; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 4px; height: 32px; padding: 0 12px; margin-left: 6px; cursor: pointer; }
 .nd-move:hover:not(:disabled) { background: var(--panel2); }
 .nd-move:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .nd-addr strong { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -699,7 +699,7 @@ const CSS = `
 .nd-note { margin-top: 10px; font-size: 13px; }
 .nd-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 .nd-profiles button { font: inherit; text-align: left; color: var(--text); background: var(--panel); border: 1px solid var(--line);
-  border-radius: 12px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
+  border-radius: 4px; padding: 14px 16px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .nd-profiles button:disabled { cursor: default; }
 .nd-profiles button.on { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
 .nd-profiles button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
@@ -714,7 +714,7 @@ const CSS = `
 .nd-how { margin-top: 24px; max-width: 68ch; }
 .nd-how h2 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
 .nd-how p { color: var(--dim); }
-.nd-how pre { margin: 10px 0; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+.nd-how pre { margin: 10px 0; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
   font-family: 'IBM Plex Mono', monospace; font-size: 13px; overflow-x: auto; }
 
 @media (max-width: 720px) {

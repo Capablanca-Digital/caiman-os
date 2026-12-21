@@ -212,7 +212,7 @@ export default function Tokens() {
 const CSS = `
 .tk .st-sub { align-items: flex-start; }
 .tk td small, .tk th small { display: block; }
-.tk-secret { font: inherit; font-family: var(--mono, ui-monospace, monospace); font-size: 13px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; resize: none; word-break: break-all; }
+.tk-secret { font: inherit; font-family: var(--mono, ui-monospace, monospace); font-size: 13px; padding: 10px 12px; border-radius: 4px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; resize: none; word-break: break-all; }
 .tk-copy { display: flex; align-items: center; gap: 10px; min-height: 34px; }
 .tk-copy span { color: var(--dim); }
 `
