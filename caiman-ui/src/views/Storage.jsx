@@ -376,6 +376,8 @@ const CSS = `${EDS_CSS}
 .st-dialog h2 { font-size: 18px; font-weight: 700; }
 .st-dialog p { color: var(--dim); }
 .st-dialog label, .st-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+.st-dialog label { grid-template-columns: auto 1fr; align-items: baseline; }
+.st-dialog label > :not(em) { grid-column: 1 / -1; }
 .st-dialog small { font-size: 12.5px; font-weight: 400; color: var(--dim); }
 .st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
 .st-seg { display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; }
@@ -396,6 +398,9 @@ const CSS = `${EDS_CSS}
 .st-amber { color: var(--amber) !important; } .st-red { color: var(--red) !important; }
 .st-link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; white-space: nowrap; }
 .st-line { white-space: nowrap; } .st-line small { white-space: normal; }
+.st .st-tight thead th, .st .st-tight tbody th, .st .st-tight tbody td { padding-left: 10px; padding-right: 10px; }
+.st .st-tight tr > :first-child { padding-left: 14px; }
+@media (max-width: 1180px) { .st td.st-line:has(code), .st small.st-line { white-space: normal; overflow-wrap: anywhere; } }
 .st tr.st-inner td { background: var(--panel2); padding: 8px 14px 10px 28px; }
 .st-nodes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .st-nodes li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
