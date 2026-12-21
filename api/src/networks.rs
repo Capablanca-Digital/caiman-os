@@ -240,6 +240,42 @@ pub fn here_now(mac: &str, tap: &str, vlan: Option<u16>) {
     }
 }
 
+/// The interfaces on which this node holds `ip` as being at another
+/// hardware address than `mac`, from `ip -j neigh show to IP`.
+fn held_wrong(shown: &Value, mac: &str) -> Vec<String> {
+    shown
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter(|n| n["lladdr"].as_str().is_some_and(|at| !at.eq_ignore_ascii_case(mac)))
+                .filter_map(|n| n["dev"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Tell this node itself where a machine's address is now. An address
+/// is given again once the machine that had it is deleted, and the node
+/// may still hold it as being at that machine's card: it went on sending
+/// there, to nobody, and only asked again some nine seconds later. So
+/// the first thing the node sent to a machine that had just started on
+/// it, or just arrived, could wait that long. Only what it holds wrong
+/// is put right; what it does not hold it asks for as always.
+pub fn known_here(ip: &str, mac: &str) {
+    if ip.parse::<Ipv4Addr>().is_err() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("ip").args(["-j", "neigh", "show", "to", ip]).output() else { return };
+    let shown: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    for dev in held_wrong(&shown, mac) {
+        match std::process::Command::new("ip").args(["neigh", "replace", ip, "lladdr", mac, "dev", &dev, "nud", "reachable"]).output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => warn!("networks: could not put right where {ip} is on {dev}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) => warn!("networks: could not put right where {ip} is on {dev}: {e}"),
+        }
+    }
+}
+
 /// The same, through one interface: `mac` is on this side of it.
 pub fn tell_where(mac: &str, interface: &str) -> std::io::Result<()> {
     let bytes: Vec<u8> = mac.split(':').filter_map(|b| u8::from_str_radix(b, 16).ok()).collect();
@@ -532,6 +568,18 @@ mod tests {
         ] {
             assert!(bad.is_err());
         }
+    }
+
+    #[test]
+    fn only_what_the_node_holds_wrong_is_put_right() {
+        let shown = json!([
+            {"dst": "10.101.0.10", "dev": "caiman0", "lladdr": "02:ca:69:e6:a8:b4", "state": ["STALE"]},
+            {"dst": "10.101.0.10", "dev": "vmbr0", "lladdr": "02:CA:30:20:29:9C", "state": ["REACHABLE"]},
+            {"dst": "10.101.0.10", "dev": "eth9", "state": ["FAILED"]},
+        ]);
+        assert_eq!(held_wrong(&shown, "02:ca:30:20:29:9c"), ["caiman0"]);
+        assert!(held_wrong(&json!([]), "02:ca:30:20:29:9c").is_empty());
+        assert!(held_wrong(&Value::Null, "02:ca:30:20:29:9c").is_empty());
     }
 
     #[test]
