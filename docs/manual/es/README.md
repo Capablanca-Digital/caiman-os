@@ -2,7 +2,7 @@
 
 Este manual enseña a usar Havana, la consola web de Caimanos, pantalla por pantalla. Está escrito para quien administra u opera un cluster y no ha visto la consola antes.
 
-- Versión de la consola: 1.3.0 (se lee al pie de la barra lateral).
+- Versión de la consola: 1.3.0 (se lee en el menú de tu cuenta, al pie de la barra lateral).
 - Las capturas se tomaron en un cluster de laboratorio de tres nodos (`nodo-1`, `nodo-2`, `nodo-3`). Los nombres, direcciones y cifras que aparecen son de ese laboratorio.
 - La consola está en inglés. El manual nombra cada botón y cada rótulo tal como se ve en pantalla, en **negrita**, y lo explica en español.
 - Las fechas se muestran con el idioma y el formato del navegador de quien mira.
@@ -49,11 +49,11 @@ Cinco claves erróneas seguidas hacen que ese nombre tenga que esperar medio min
 
 La sesión dura un día. Cuando caduca, la consola vuelve a la pantalla de entrada con el aviso "Your session ended. Sign in again."
 
-Para salir, pulsa **Sign out** arriba a la derecha.
+Para salir, pulsa tu nombre, al pie de la barra lateral, y **Sign out**.
 
 ### Tema claro y tema nocturno
 
-El botón **Night** (o **Light**, según el tema activo) de la barra superior cambia entre los dos temas. La elección se recuerda en ese navegador. Todas las capturas de este manual están en el tema claro; así se ve el nocturno:
+El botón de la luna (o del sol, según el tema activo), a la derecha de la barra superior, cambia entre los dos temas, **Havana Light** y **Havana Dark**. Lo mismo hace la entrada del menú de tu cuenta. La elección se recuerda en ese navegador. Todas las capturas de este manual están en el tema claro; así se ve el nocturno:
 
 ![Overview en el tema nocturno](../img/01-tema-nocturno.jpg)
 
@@ -67,14 +67,16 @@ Todas las pantallas comparten el mismo armazón.
 
 **Barra lateral (izquierda).** De arriba abajo:
 
+- **La marca**, Caimanos Havana, y a su lado el botón que pliega la barra y la deja en una tira de iconos. El navegador recuerda cómo la dejaste.
+- **El cluster**: el nombre del cluster en el que estás, con un punto verde si contesta y su número de nodos. Al pulsarlo se abre la lista de clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). Si el cluster deja de contestar dice **Reconnecting**.
 - **Overview**, el resumen del cluster.
-- **Clusters**, los clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). El punto verde indica que el cluster contesta.
-- **Compute**: Virtual machines, Nodes, Networks, Firewall, Storage, DRS, Activity, Topology e Import.
+- **Compute**: Virtual machines y Nodes, cada una con su número al lado, Networks, Firewall y Storage.
+- **Operations**: DRS, Activity, Topology e Import.
 - **Access**: Users and roles.
 - **Planned**: páginas de lo que aún no está construido (ver [capítulo 15](#15-lo-que-todavía-no-existe)).
-- **Pie**: nombre del cluster y número de nodos, cuántas máquinas están encendidas y la versión de la consola. Si el cluster deja de contestar, el pie pasa a rojo y dice **Reconnecting**.
+- **Tu cuenta**, al pie: tu nombre y tu papel. Al pulsarla se abre un menú con **Users and roles**, el cambio de tema, **Sign out** y la versión de la consola.
 
-**Barra superior.** A la izquierda, el cluster y la sección en la que estás y el título de la página. A la derecha, el botón del tema, tu nombre con tu papel (al pulsarlo vas a **Users and roles**) y **Sign out**.
+**Barra superior.** A la izquierda, el cluster y el grupo en el que estás y, debajo, el título de la página. A la derecha, el buscador (**Search machines, nodes, networks**; la tecla `/` lleva a él desde cualquier página, y elegir una máquina abre su panel), la hora de la última lectura (**Live**, o **Reconnecting** en rojo si el cluster no contesta) y el botón del tema.
 
 **Avisos.** El resultado de cada acción aparece unos segundos en un recuadro abajo a la derecha.
 
@@ -93,14 +95,16 @@ caimanos auth whoami     # con qué cuenta estás
 
 ## 3. Overview: el resumen
 
-Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectura está arriba (**Updated**).
+Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectura está arriba (**Live**).
 
 ![Overview](../img/03-overview.jpg)
 
-- **Cuatro tarjetas**: uso de CPU y número de hilos del cluster, memoria usada sobre el total, máquinas virtuales (encendidas, vCPU y memoria asignadas) y nodos que informan.
+- **Cuatro tarjetas**: uso de CPU con los hilos y nodos del cluster, memoria usada sobre el total, máquinas virtuales (encendidas y memoria asignada) y nodos que informan. Las de CPU y memoria dibujan cómo ha ido la cifra desde que abriste la página.
 - **Health**: un anillo con las máquinas encendidas sobre el total, y cuatro líneas: si la API del nodo contesta, cuántos nodos informan, cuántas máquinas están encendidas y tu nivel de acceso.
 - **Resource usage**: gráfico de CPU y memoria. Empieza cuando abres la página, porque el nodo todavía no guarda historia.
 - **Tarjeta del nodo**: CPU, memoria y disco del nodo al que está conectada la consola, tiempo encendido, máquinas que lleva y tráfico de red.
+
+Las cifras de uso son lo que cada nodo mide: la CPU que gastan sus procesos y la memoria que tiene entregada. La de una máquina es la memoria que el nodo le ha dado hasta ahora, no la que su sistema dice usar por dentro.
 - **Virtual machines**: la lista de máquinas con su estado, vCPU, memoria, dirección y nodo. **New VM** lleva a crear una.
 - **Recent activity**: los últimos sucesos. **See all** abre [Activity](#10-activity-lo-que-ha-pasado).
 
@@ -123,11 +127,15 @@ caimanos volume space
 
 ![Lista de máquinas](../img/04-maquinas-lista.jpg)
 
-Arriba, cuatro tarjetas: número de máquinas (encendidas y apagadas), vCPU asignadas, memoria asignada y nodos en uso con cuántas lleva cada uno.
+Arriba, cuatro tarjetas: número de máquinas (encendidas y apagadas), CPU en uso con las vCPU asignadas y los hilos que hay, memoria en uso sobre la del cluster y la asignada, y cuántas máquinas lleva cada nodo.
 
-Debajo, un buscador por nombre (**Search by name**), tres filtros (**All**, **Running**, **Stopped**) y el botón **New VM**.
+Debajo, un filtro por nombre o dirección, tres filtros de estado (**All**, **Running**, **Stopped**), un desplegable para ver solo las de un nodo, el botón **Columns** y el botón **New VM**.
 
-La tabla da, por máquina: nombre, estado, nodo, vCPU, memoria, dirección, forma de arranque y tiempo encendida.
+La tabla da, por máquina: nombre, estado, nodo, vCPU, CPU que gasta ahora, memoria que tiene entregada sobre la asignada, y dirección. **Columns** enseña u oculta columnas; la forma de arranque y el tiempo encendida están ocultas de entrada. Pulsar una cabecera ordena por esa columna, y otra vez, al revés. El navegador recuerda las columnas y el orden.
+
+A la derecha de cada fila hay dos botones: el de encendido (apaga la máquina de forma ordenada si está encendida, o la enciende si está apagada) y el de consola, que abre el panel en la pestaña Console.
+
+Las casillas de la izquierda eligen varias máquinas a la vez; con alguna marcada aparece una barra con **Start**, **Shut down** y **Restart** para todas las elegidas.
 
 **Estados que puede mostrar una máquina:** Running (encendida), Starting (arrancando), Stopped (apagada), Paused (en pausa), Suspended (suspendida a disco), Recovering (el cluster la está recuperando), Error y Unknown (el cluster no sabe de ella en este momento).
 
@@ -149,17 +157,11 @@ Pulsa **New VM**.
 | **Disk** | virtio (lo más rápido) o NVMe. |
 | **Network card** | virtio (lo más rápido) o e1000. |
 
-NVMe y e1000 son para invitados sin controladores virtio, como las máquinas importadas de otro hipervisor.
-
-El formulario sigue más abajo:
-
-![Parte baja del formulario New virtual machine](../img/04-maquina-nueva-abajo.jpg)
-
-| Campo | Qué es |
-|---|---|
+| **Network mode** | **NAT**, **Bridge** o **None**. |
 | **SSH public key for root** | Opcional. Clave pública con la que entrar como `root` por SSH. |
 | **Root password** | Opcional. Clave de `root` dentro de la máquina. |
-| **Network** (abajo) | **NAT**, **Bridge** o **None**. |
+
+El formulario va en dos columnas: a la izquierda quién es la máquina y cuánto tiene, a la derecha de dónde arranca y cómo se entra en ella. NVMe y e1000 son para invitados sin controladores virtio, como las máquinas importadas de otro hipervisor.
 
 La clave pública y la clave de `root` se entregan al invitado por cloud-init, junto con su nombre y su dirección.
 
@@ -171,22 +173,28 @@ Si la máquina no puede arrancar con lo elegido (por ejemplo, falta la imagen en
 
 ### El detalle de una máquina
 
-Al pulsar una fila se abre un panel a la derecha.
+Al pulsar una fila se abre un panel a la derecha. El borde izquierdo del panel se arrastra para darle más o menos ancho, y el navegador lo recuerda.
 
 ![Detalle de una máquina](../img/04-maquina-detalle.jpg)
 
-Arriba, el nombre, el estado, el botón de la acción más habitual (**Shut down** si está encendida) y el menú **Actions**. Debajo, dos pestañas:
+Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, seis pestañas:
 
-- **Details**: vCPU, memoria y CPU de ahora mismo; dirección, MAC, nodo, dónde vive el disco, arranque, tipo de disco y de tarjeta, red, fechas de creación y de arranque, e identificador. Al final, **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
+- **Summary**: CPU y memoria de ahora mismo, con su dibujo, y los datos de la máquina en cuatro apartados: **Info** (estado, vCPU, memoria, tiempo encendida), **Network** (dirección, MAC, red y tarjeta; el botón de al lado copia la dirección o la MAC), **Placement** (nodo y dónde vive el disco) y **System** (arranque, tipo de disco, fechas de creación y de arranque, identificador).
 - **Console**: la consola serie de la máquina.
+- **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
+- **Snapshots**: sus instantáneas (ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina)).
+- **Firewall**: sus grupos y lo que las reglas le dejan (ver [capítulo 7](#7-firewall-las-reglas-entre-máquinas)).
+- **History**: lo que le ha pasado.
 
 ![Consola serie](../img/04-maquina-consola.jpg)
 
 En **Console** se lee lo que la máquina escribe por su puerto serie. Para enviarle una línea, escríbela abajo y pulsa **Send** o Intro. Quien tiene papel de solo lectura no ve consolas.
 
-### El menú Actions
+### El menú de acciones
 
-![Menú Actions](../img/04-maquina-acciones.jpg)
+Se abre con el botón **⋯** del panel.
+
+![El menú de acciones](../img/04-maquina-acciones.jpg)
 
 Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por qué (por ejemplo, "It is already on" o "Stop it first").
 
@@ -225,11 +233,11 @@ Una acción que no se puede hacer ahora sigue en la lista, en gris, y dice por q
 
 Con la máquina apagada el menú cambia: lo que pide que esté encendida queda en gris ("Only while it is running") y se activan **Clone** y **Edit**.
 
-![Menú Actions de una máquina apagada](../img/04-maquina-acciones-apagada.jpg)
+![El menú de acciones de una máquina apagada](../img/04-maquina-acciones-apagada.jpg)
 
 ### Mover una máquina a otro nodo
 
-**Actions**, **Move to another node**. Elige el nodo de destino y pulsa **Move**; **Leave it here** cierra sin mover.
+El botón **Move** del panel, o **⋯**, **Move to another node**. Elige el nodo de destino y pulsa **Move**; **Leave it here** cierra sin mover.
 
 ![Mover una máquina](../img/04-maquina-mover.jpg)
 
@@ -239,12 +247,12 @@ En el laboratorio, mover una máquina de 1 GiB recién arrancada tardó 2,4 segu
 
 ### Los discos y el historial de una máquina
 
-Al final de **Details** están los discos y lo que le ha pasado a la máquina.
+Los discos están en la pestaña **Disks** y lo que le ha pasado a la máquina, en **History**.
 
-![Discos e historial de una máquina](../img/04-maquina-discos-historia.jpg)
+![La pestaña Disks de una máquina](../img/04-maquina-discos-historia.jpg)
 
 - **Disks**: el disco de arranque (se borra con la máquina) y los volúmenes conectados. **Add a disk** conecta otro y **Detach** lo desconecta; las dos cosas piden la máquina apagada. Un volumen creado aparte se conserva cuando se borra la máquina.
-- **What happened to it**: los sucesos de esa máquina, los mismos que en [Activity](#10-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
+- **History**: los sucesos de esa máquina, los mismos que en [Activity](#10-activity-lo-que-ha-pasado): cuándo se creó y en qué nodo, traslados, apagados, volúmenes conectados.
 
 #### Añadir un disco
 
@@ -261,15 +269,15 @@ Pulsa **Add**. El disco aparece en la lista con dos botones: **Detach and keep**
 
 ### Las instantáneas de una máquina
 
-Una instantánea guarda la máquina como está en un momento: todos sus discos, sus procesadores y su tamaño de memoria. Sirve para volver a ese momento, por ejemplo antes de una actualización. Están en **Details**, en el apartado **Snapshots**, entre los discos y el historial. Cada máquina puede tener hasta 32.
+Una instantánea guarda la máquina como está en un momento: todos sus discos, sus procesadores y su tamaño de memoria. Sirve para volver a ese momento, por ejemplo antes de una actualización. Están en la pestaña **Snapshots** del panel. Cada máquina puede tener hasta 32.
 
-![Apartado Snapshots sin ninguna instantánea](../img/04-instantaneas-vacia.jpg)
+![La pestaña Snapshots sin ninguna instantánea](../img/04-instantaneas-vacia.jpg)
 
 #### Tomar una instantánea
 
-Pulsa **Take a snapshot** en el apartado, o **Actions**, **Take a snapshot**: las dos cosas abren el mismo formulario.
+Pulsa **Take a snapshot** en la pestaña, o **⋯**, **Take a snapshot**: las dos cosas abren el mismo formulario.
 
-![Take a snapshot en el menú Actions](../img/04-instantaneas-menu.jpg)
+![Take a snapshot en el menú de acciones](../img/04-instantaneas-menu.jpg)
 
 - **Name**: el nombre con el que la reconocerás. No se puede repetir en la misma máquina.
 - **Description, if any**: una línea libre.
@@ -322,7 +330,7 @@ Volver también pone los procesadores y la memoria que la máquina tenía entonc
 
 #### Clonar desde una instantánea
 
-**Clone**, en la fila de la instantánea, o **Actions**, **Clone** y elegirla en **From**. La máquina nueva sale de los discos que guarda la instantánea, con los procesadores y la memoria de entonces. La máquina original no se toca y puede seguir encendida: así se saca una copia de una máquina sin pararla.
+**Clone**, en la fila de la instantánea, o **⋯**, **Clone** y elegirla en **From**. La máquina nueva sale de los discos que guarda la instantánea, con los procesadores y la memoria de entonces. La máquina original no se toca y puede seguir encendida: así se saca una copia de una máquina sin pararla.
 
 ![Clonar desde una instantánea con la máquina encendida](../img/04-instantanea-clonar.jpg)
 
@@ -340,7 +348,7 @@ En el laboratorio, clonar desde una instantánea una máquina con tres discos (6
 
 ### Editar una máquina
 
-Con la máquina apagada, **Actions**, **Edit**.
+Con la máquina apagada, **⋯**, **Edit**.
 
 ![Editar una máquina](../img/04-maquina-editar.jpg)
 
@@ -348,7 +356,7 @@ Se puede cambiar el nombre, las vCPU, la memoria, la tarjeta de red, el tipo de 
 
 ### Dónde puede estar una máquina
 
-**Actions**, **Change where it may be**.
+**⋯**, **Change where it may be**.
 
 ![Reglas de colocación](../img/04-maquina-colocacion.jpg)
 
@@ -359,7 +367,7 @@ Al guardar no se mueve nada: las reglas cuentan la próxima vez que la máquina 
 
 ### Clonar una máquina
 
-Con la máquina apagada, **Actions**, **Clone**. Pon el nombre de la copia y pulsa **Clone**. Si la máquina tiene instantáneas, el formulario enseña además **From**, para clonar desde una de ellas: ver [Clonar desde una instantánea](#clonar-desde-una-instantánea).
+Con la máquina apagada, **⋯**, **Clone**. Pon el nombre de la copia y pulsa **Clone**. Si la máquina tiene instantáneas, el formulario enseña además **From**, para clonar desde una de ellas: ver [Clonar desde una instantánea](#clonar-desde-una-instantánea).
 
 ![Clonar una máquina](../img/04-maquina-clonar.jpg)
 
@@ -373,7 +381,7 @@ Los discos de más del clon son suyos y se borran con él, aunque en el original
 
 ### Borrar una máquina
 
-**Actions**, **Delete**.
+**⋯**, **Delete**.
 
 ![Confirmación de borrar una máquina](../img/04-maquina-borrar.jpg)
 
@@ -443,9 +451,9 @@ La consola gráfica de la máquina solo existe en Havana. `vm log` enseña lo qu
 
 ![Nodes](../img/05-nodos.jpg)
 
-Arriba se lee cuántos miembros tiene el cluster y cuál lo dirige (**led by**), la dirección del cluster y en qué nodo está ahora, y cómo hablan los miembros entre sí.
+Arriba se lee cuántos miembros tiene el cluster y cuál lo dirige (**led by**). Cuatro tarjetas dan los nodos que informan, la CPU y la memoria en uso en todo el cluster y las máquinas que hay. Debajo, la dirección del cluster y en qué nodo está ahora, y cómo hablan los miembros entre sí.
 
-La tabla da, por nodo: nombre y dirección, estado, relación con el almacén compartido (**Writing** cuando lo está usando con normalidad), papel (**Leader** o **Member**), CPU, memoria, máquinas que lleva, tiempo encendido y el botón **Empty**.
+La tabla da, por nodo: nombre y dirección, estado, relación con el almacén compartido (**Writing** cuando lo está usando con normalidad), papel (**Leader** o **Member**), CPU y memoria en uso con su barra, máquinas que lleva, tiempo encendido y el botón **Empty**. Pulsar una cabecera con flechas ordena la tabla por esa columna; lo mismo vale en las tablas de Networks, Firewall, Storage, DRS y Users.
 
 ### Detalle de un nodo
 
@@ -561,6 +569,8 @@ caimanos auth passwd
 
 ![Networks](../img/06-redes.jpg)
 
+Las tarjetas de arriba dan cuántas redes del sitio hay y cuántas van en una VLAN, cuántas máquinas están en ellas, en cuántos nodos está la red interna y si el puente del sitio está listo en el nodo al que está conectada la consola.
+
 Hay dos clases de red:
 
 - **La red interna** (`default`). Es la misma en todos los nodos. Cada máquina sale al exterior a través del nodo en el que está, detrás de NAT. Entre nodos viaja por un túnel VXLAN, sin cifrar.
@@ -598,7 +608,7 @@ caimanos network delete manual-red       # se rechaza si tiene máquinas
 
 ![Firewall: todas las reglas en una tabla](../img/07-firewall.jpg)
 
-Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abrir ella. Se hace con **grupos** y **reglas**:
+Aquí se decide qué puede llegar a cada máquina y, si quieres, qué puede abrir ella. Las tarjetas de arriba dan cuántas reglas hay (de entrada y de salida), cuántos grupos y cuántos limitan la salida, cuántas máquinas están filtradas y cuántos nodos tienen cargadas las reglas. Se hace con **grupos** y **reglas**:
 
 - Un grupo es un nombre para unas cuantas máquinas.
 - Una regla dice **de dónde** viene algo, **a dónde** va y **qué servicio** es. Solo deja pasar: no hay reglas de prohibir, así que su orden no importa.
@@ -872,6 +882,8 @@ En un almacén sobre LUN se retira el grupo de volúmenes, se borran las llaves 
 - **Nodes on the SAN**: por nodo, su iniciador iSCSI (el nombre que hay que autorizar en la cabina), sus puertos de Fibre Channel, el estado de multipath y cuántos LUN ve.
 - **LUNs**: los LUN que ven los nodos. Los discos propios de un nodo no salen aquí.
 
+Encima, cuatro tarjetas resumen lo mismo: destinos y sesiones abiertas sobre las esperadas, LUN libres y en uso, caminos vivos sobre el total y nodos en la SAN.
+
 **Look again** vuelve a mirar ahora. Lo que ven los demás nodos es lo que cada uno dijo por última vez, con hasta medio minuto de retraso.
 
 #### Añadir un destino iSCSI
@@ -895,7 +907,7 @@ Con el destino dado de alta, la pestaña queda así:
 
 - En **iSCSI targets**, el destino con su nombre, sus portales, si usa CHAP y las sesiones de cada nodo ("2 of 2" quiere decir que el nodo ha entrado por los dos portales).
 - En **Nodes on the SAN**, cuántos LUN ve cada nodo.
-- En **LUNs**, cada LUN con su WWID, tamaño, origen, cuántos nodos lo ven, por cuántos caminos lo ve cada uno y si está libre (**Free**) o lo usa un almacén.
+- En **LUNs**, cada LUN con su fabricante y modelo, su WWID debajo, tamaño, origen, cuántos nodos lo ven, por cuántos caminos lo ve cada uno y si está libre (**Free**) o lo usa un almacén.
 
 #### Quitar un destino
 
@@ -999,7 +1011,7 @@ caimanos drs apply --all                 # sigue hasta que los nodos queden pare
 
 ![Activity](../img/09-actividad.jpg)
 
-Lista los últimos 500 sucesos del cluster, agrupados por día. Cada uno lleva la hora, una etiqueta, el texto, quién lo pidió (**Asked by**) y qué nodo lo contó (**Said by**).
+Arriba, cuatro tarjetas cuentan los sucesos a la vista y cuántos son de cada clase (**Done**, **Handled**, **Needs you**). Debajo se listan los últimos 500 sucesos del cluster, agrupados por día. Cada uno lleva la hora, una etiqueta, el texto, quién lo pidió (**Asked by**) y qué nodo lo contó (**Said by**).
 
 Etiquetas:
 
@@ -1286,7 +1298,7 @@ caimanos auth token remove copias
 
 ## 14. Varios clusters en la misma consola
 
-La misma consola puede mostrar más de un cluster. En **Clusters**, en la barra lateral, pulsa **Connect a cluster**.
+La misma consola puede mostrar más de un cluster. Pulsa el nombre del cluster, arriba en la barra lateral, y después **Connect a cluster**.
 
 ![Formulario Connect a cluster](../img/13-conectar-cluster.jpg)
 
@@ -1330,7 +1342,7 @@ El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Ca
 
 La consola enseña a cada persona solo lo que su papel le deja hacer.
 
-Tu papel se lee siempre arriba a la derecha, junto a tu nombre, y en **Your access** dentro de Overview.
+Tu papel se lee siempre al pie de la barra lateral, bajo tu nombre, y en **Your access** dentro de Overview.
 
 ### Administrator
 
@@ -1348,7 +1360,7 @@ Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM
 
 ![Overview visto por un usuario de solo lectura](../img/15-lector-overview.jpg)
 
-En el detalle de una máquina no tiene botón de encendido ni menú **Actions**, y tampoco la pestaña **Console**; en su lugar lee que su acceso es de solo lectura. Ve la lista de instantáneas, sin **Take a snapshot**, **Revert** ni **Delete**.
+En el detalle de una máquina no tiene botón de encendido ni menú **⋯**, y tampoco la pestaña **Console**; en su lugar lee que su acceso es de solo lectura. Ve la lista de instantáneas, sin **Take a snapshot**, **Revert** ni **Delete**.
 
 ![Detalle de una máquina visto con solo lectura](../img/15-lector-maquina.jpg)
 
