@@ -376,6 +376,8 @@ const CSS = `${EDS_CSS}
 .st-dialog h2 { font-size: 18px; font-weight: 700; }
 .st-dialog p { color: var(--dim); }
 .st-dialog label, .st-field { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+.st-dialog label { grid-template-columns: auto 1fr; align-items: baseline; }
+.st-dialog label > :not(em) { grid-column: 1 / -1; }
 .st-dialog small { font-size: 12.5px; font-weight: 400; color: var(--dim); }
 .st-dialog input, .st-dialog select { font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line2); background: var(--bg); color: var(--text); width: 100%; min-width: 0; }
 .st-seg { display: flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; }

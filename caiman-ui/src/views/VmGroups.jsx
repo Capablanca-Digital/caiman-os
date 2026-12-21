@@ -120,14 +120,14 @@ export default function VmGroups({ vm }) {
               </label>
             ))}
           </fieldset>
-          {closes && <p className="vg-warn">Nothing is filtered for it today. From now on it takes only what the rules of {picking.join(', ')} let in. Connections open now go on.</p>}
-          {leaves && <p className="vg-warn">It will be in no group: nothing filters what reaches it from then on.</p>}
           {error && <p className="vd-error" role="alert">{error}</p>}
           <div>
             <button type="submit" className="vd-btn primary" disabled={busy || (picking.length === mine.length && picking.every(n => mine.includes(n)))}>{busy ? 'Saving' : 'Save'}</button>
             <button type="button" className="vd-btn" onClick={() => setPicking(null)} disabled={busy}>Cancel</button>
             <button type="button" className="vd-btn" onClick={() => setView('firewall')} disabled={busy}>Open Firewall</button>
           </div>
+          {closes && <p className="vg-warn">Nothing is filtered for it today. From now on it takes only what the rules of {picking.join(', ')} let in. Connections open now go on.</p>}
+          {leaves && <p className="vg-warn">It will be in no group: nothing filters what reaches it from then on.</p>}
         </form>
       )}
       <style>{CSS}</style>
