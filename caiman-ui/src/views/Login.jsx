@@ -49,7 +49,7 @@ export default function Login({ onLogin, notice = '' }) {
       <div style={{ background: 'var(--panel)', border: '1px solid var(--line)', borderRadius: 6, padding: '32px 32px 24px',
         width: 380, maxWidth: '100%', boxShadow: 'var(--shadow)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 28 }}>
-          <span aria-hidden="true" style={{ width: 40, height: 40, borderRadius: 4, background: 'var(--nav-on)', color: '#fff', display: 'grid', placeItems: 'center', flex: 'none' }}>
+          <span aria-hidden="true" style={{ width: 40, height: 40, borderRadius: 10, background: 'var(--mark)', color: 'var(--on-mark)', display: 'grid', placeItems: 'center', flex: 'none' }}>
             <svg viewBox="0 0 32 24" width="28" height="21"><path d="M1 16c2.6 0 3.9-2.9 6-5.4 2-2.4 5.9-2.9 8.3-.8 1.4 1.2 2.3 2.3 4.6 2.5l5 .3c1.1 0 1.6-1.4 3-1.400 1.500 0 2.300 1.100 2.900 2.200.6 1.100 1.200 2.600 1.200 2.600z" fill="currentColor"/></svg>
           </span>
           <div>
