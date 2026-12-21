@@ -51,10 +51,10 @@ export default function VmGroups({ vm }) {
   const opens = rules.filter(r => r.direction === 'out')
   const letIn = all.filter(g => !(mine.includes(g.name) && others(g.name).length === 0)).flatMap(g => (g.rules || []).filter(r => r.direction !== 'out' && r.fromText.startsWith('group ') && mine.includes(r.fromText.slice(6))).map(r => ({ ...r, group: g.name })))
   const see = (r) => { sessionStorage.setItem(FIND, `${r.group} ${r.fromText.startsWith('group ') ? r.fromText.slice(6) : r.fromText === 'anywhere' ? 'anywhere' : r.fromText} ${serviceOf(r)}`); setView('firewall') }
-  const Line = ({ r, children, small }) => (
-    <li><div className="vd-row"><div>
-      <b>{children}</b><span>{serviceOf(r)}</span>
-      <small>{small}{small ? ' ' : ''}{r.note ? `${r.note}. ` : ''}A rule of {r.group}.</small>
+  const line = (r, key, head, small) => (
+    <li key={key}><div className="vd-row"><div>
+      <b>{head}</b><span>{serviceOf(r)}</span>
+      <small>{small}{small ? ' ' : ''}{r.note ? `${r.note}${/[.!?]$/.test(r.note) ? '' : '.'} ` : ''}A rule of {r.group}.</small>
     </div><button className="vd-btn" onClick={() => see(r)} aria-label={`See the rule of ${r.group} in Firewall`}>See the rule</button></div></li>
   )
   const limited = all.some(g => mine.includes(g.name) && g.limitOut)
@@ -89,14 +89,14 @@ export default function VmGroups({ vm }) {
           <li><div className="vd-row"><div><b>{mine.join(', ')}</b><span>{mine.length === 1 ? 'its group' : 'its groups'}</span>
             <small>It takes only what {mine.length === 1 ? 'this group lets' : 'these groups let'} in, and the answers to what it asks for. {limited ? `It opens only what ${mine.length === 1 ? 'its rules' : 'their rules'} let out.` : 'It opens anything.'}</small></div></div></li>
           <li className="vg-part"><div className="vd-row"><div><b>What reaches it</b>{reaches.length === 0 && <small>Nothing but the answers to what it asks for: no rule lets anything in.</small>}</div></div></li>
-          {reaches.map(r => { const e = end(r); return <Line key={r.group + r.id} r={r} small={e.small}>From {e.who}</Line> })}
+          {reaches.map(r => { const e = end(r); return line(r, r.group + r.id, `From ${e.who}`, e.small) })}
           <li className="vg-part"><div className="vd-row"><div><b>What it may open</b>
             {!limited && <small>Anything: none of its groups limits what goes out.{opens.length > 0 ? ` Its ${opens.length} rule${opens.length === 1 ? '' : 's'} for what goes out ${opens.length === 1 ? 'counts' : 'count'} for nothing until one does.` : ''}</small>}
             {limited && opens.length === 0 && <small>Nothing: its group limits what goes out and no rule lets anything out. It still answers what reaches it.</small>}
           </div></div></li>
-          {limited && opens.map(r => { const e = end(r); return <Line key={r.group + r.id} r={r} small={e.small}>Towards {e.who}</Line> })}
+          {limited && opens.map(r => { const e = end(r); return line(r, r.group + r.id, `Towards ${e.who}`, e.small) })}
           {letIn.length > 0 && <li className="vg-part"><div className="vd-row"><div><b>Where it is let in</b><small>Other machines that take something from it, for being in {mine.join(', ')}.{limited ? ' It also needs a rule to open it, above.' : ''}</small></div></div></li>}
-          {letIn.map(r => { const there = others(r.group); return <Line key={'to' + r.group + r.id} r={r} small={there.length === 0 ? `${r.group} has no machine yet.` : `Today: ${there.slice(0, 6).map(m => m.ip ? `${m.name} (${m.ip})` : m.name).join(', ')}${there.length > 6 ? ` and ${there.length - 6} more` : ''}.`}>To the machines of {r.group}</Line> })}
+          {letIn.map(r => { const there = others(r.group); return line(r, 'to' + r.group + r.id, `To the machines of ${r.group}`, there.length === 0 ? `${r.group} has no machine yet.` : `Today: ${there.slice(0, 6).map(m => m.ip ? `${m.name} (${m.ip})` : m.name).join(', ')}${there.length > 6 ? ` and ${there.length - 6} more` : ''}.`) })}
           {sides.map(([key, title, word]) => (
             <li key={key}><div className="vd-row"><div>
               <b>{title}</b><span>{dropped[key].dropped == null ? 'Dropped frames not counted' : `${dropped[key].dropped.toLocaleString()} frame${dropped[key].dropped === 1 ? '' : 's'} dropped`}</span>
