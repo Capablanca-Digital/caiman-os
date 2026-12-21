@@ -739,7 +739,7 @@ The rules are applied by each node. The **On each node** table says of each one:
 ### What it does not do yet
 
 - The list of what was dropped does not record ping, and does not follow the machine to another node.
-- On a live move, what the machine has open goes with it and carries on at the other node: TCP and UDP connections over IPv4, up to 16,384 a machine. Ping and IPv6 do not.
+- On a live move, what the machine has open goes with it and carries on at the other node: TCP and UDP connections, over IPv4 and IPv6, up to 16,384 a machine of each. Ping does not.
 
 ### Firewall with caimanos
 

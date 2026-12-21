@@ -740,7 +740,7 @@ Las reglas las aplica cada nodo. La tabla **On each node** dice de cada uno:
 ### Lo que no hace todavía
 
 - La lista de lo que se ha tirado no recoge ping, y no acompaña a la máquina a otro nodo.
-- En un traslado en vivo, lo que la máquina tiene abierto va con ella y sigue en el otro nodo: conexiones TCP y UDP de IPv4, hasta 16.384 por máquina. No van el ping ni IPv6.
+- En un traslado en vivo, lo que la máquina tiene abierto va con ella y sigue en el otro nodo: conexiones TCP y UDP, de IPv4 y de IPv6, hasta 16.384 por máquina de cada una. No va el ping.
 
 ### Firewall con caimanos
 

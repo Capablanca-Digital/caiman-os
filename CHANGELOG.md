@@ -11,6 +11,10 @@ What follows is on `main` and in no ISO yet.
 
 ### Rules between machines (micro-segmentation)
 
+- What a machine has open over IPv6 goes with it on a live move, as
+  what it has open over IPv4 does, and every node's kernel forgets it
+  when the machine is deleted. A node learns a machine's IPv6 addresses
+  from what it sends.
 - A rule can name a range of IPv6 addresses, such as `2001:db8::/64`,
   or one address, where it could only name IPv4. A machine in a group on
   a site's network takes that network's router announcements, and only

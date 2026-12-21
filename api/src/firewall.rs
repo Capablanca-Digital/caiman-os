@@ -28,7 +28,7 @@
 //! or is recovered, its rules are there before its tap is.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use axum::extract::Path;
@@ -63,6 +63,9 @@ const SEEN_FOR: Duration = Duration::from_secs(3600);
 const OPEN: usize = 16_384;
 const OPEN_FOR: Duration = Duration::from_secs(120);
 const QUIET_FOR: Duration = Duration::from_secs(3600);
+/// How many IPv6 addresses of its own a machine is remembered by. It
+/// takes them itself, so they are learnt from what it sends.
+const OWN: usize = 16;
 
 fn state_key(node: u64) -> String {
     format!("node/{node}/firewall")
@@ -428,9 +431,12 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
     // address, the protocol, the other's port, the machine's port.
     for m in &members {
         let tap = in_table(&tap_of(&m.id));
-        for side in ["op", "mv"] {
-            t += &format!("\tset {side}_{tap} {{\n\t\ttype ipv4_addr . inet_proto . inet_service . inet_service\n\t\tsize {OPEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t}}\n", OPEN_FOR.as_secs());
+        for (side, kind) in [("op", "ipv4_addr"), ("mv", "ipv4_addr"), ("op6", "ipv6_addr"), ("mv6", "ipv6_addr")] {
+            t += &format!("\tset {side}_{tap} {{\n\t\ttype {kind} . inet_proto . inet_service . inet_service\n\t\tsize {OPEN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t}}\n", OPEN_FOR.as_secs());
         }
+        // The IPv6 addresses it sends from: nobody gave it them, and its
+        // conversations in the kernel's list are found by them.
+        t += &format!("\tset me6_{tap} {{\n\t\ttype ipv6_addr\n\t\tsize {OWN}\n\t\tflags dynamic,timeout\n\t\ttimeout {}s\n\t}}\n", QUIET_FOR.as_secs());
     }
     t += &chains;
 
@@ -444,6 +450,7 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
             t += &format!("\t\tip saddr != {ip} counter drop\n");
             t += &format!("\t\tether type arp arp saddr ip != {{ {ip}, 0.0.0.0 }} counter drop\n");
         }
+        t += &format!("\t\tip6 saddr != :: update @me6_{tap} {{ ip6 saddr }}\n");
         if limited(m) {
             // What it opens: only what a rule of one of its groups lets
             // out. It still answers what it was let in, finds its
@@ -451,6 +458,7 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
             t += "\t\tct state established,related accept\n";
             // What it goes on saying in a conversation it brought along.
             t += &format!("\t\tip daddr . meta l4proto . th dport . th sport @mv_{tap} update @mv_{tap} {{ ip daddr . meta l4proto . th dport . th sport }} counter accept\n");
+            t += &format!("\t\tip6 daddr . meta l4proto . th dport . th sport @mv6_{tap} update @mv6_{tap} {{ ip6 daddr . meta l4proto . th dport . th sport }} counter accept\n");
             t += "\t\tether type arp accept\n";
             t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept\n";
             t += "\t\tudp sport 68 udp dport 67 accept\n";
@@ -465,10 +473,12 @@ pub fn table(groups: &[Group], members: &[Member]) -> Option<String> {
         // What reaches it.
         t += &format!("\tchain to_{tap} {{\n");
         t += &format!("\t\tmeta l4proto {{ tcp, udp }} ct state established update @op_{tap} {{ ip saddr . meta l4proto . th sport . th dport }}\n");
+        t += &format!("\t\tmeta l4proto {{ tcp, udp }} ct state established update @op6_{tap} {{ ip6 saddr . meta l4proto . th sport . th dport }}\n");
         t += "\t\tct state established,related accept\n";
         // A conversation it brought along from another node goes on, and
         // is kept for as long as it does.
         t += &format!("\t\tip saddr . meta l4proto . th sport . th dport @mv_{tap} update @mv_{tap} {{ ip saddr . meta l4proto . th sport . th dport }} counter accept\n");
+        t += &format!("\t\tip6 saddr . meta l4proto . th sport . th dport @mv6_{tap} update @mv6_{tap} {{ ip6 saddr . meta l4proto . th sport . th dport }} counter accept\n");
         t += "\t\tether type arp accept\n";
         t += "\t\ticmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept\n";
         // What the site's DHCP answers a machine of an external network:
@@ -1394,16 +1404,17 @@ fn seen_in(read: &Value) -> Vec<Value> {
 /// One conversation of a machine: the other's address, the protocol (6
 /// or 17), the other's port, the machine's port, and for how many
 /// seconds without a frame the node it moves to is to keep it.
-pub type Open = (Ipv4Addr, u8, u16, u16, u64);
+pub type Open = (IpAddr, u8, u16, u16, u64);
 
 /// The conversations a set of this table holds, from what `nft -j list
 /// set` wrote.
-fn open_in(read: &Value) -> Vec<(Ipv4Addr, u8, u16, u16)> {
+#[cfg(test)]
+fn open_in(read: &Value) -> Vec<(IpAddr, u8, u16, u16)> {
     kept_in(read).into_iter().map(|(c, _)| c).collect()
 }
 
 /// The same, each with the seconds it is still kept for without a frame.
-fn kept_in(read: &Value) -> Vec<((Ipv4Addr, u8, u16, u16), u64)> {
+fn kept_in(read: &Value) -> Vec<((IpAddr, u8, u16, u16), u64)> {
     let mut all = Vec::new();
     for part in read["nftables"].as_array().into_iter().flatten() {
         for elem in part["set"]["elem"].as_array().into_iter().flatten() {
@@ -1423,25 +1434,69 @@ fn kept_in(read: &Value) -> Vec<((Ipv4Addr, u8, u16, u16), u64)> {
     all
 }
 
-/// The conversations of the machine at `ip` among those the kernel of
-/// this node follows, from what `/proc/net/nf_conntrack` says: those of
-/// TCP that are established, and those of UDP.
-fn open_in_kernel(list: &str, ip: Ipv4Addr) -> Vec<(Ipv4Addr, u8, u16, u16)> {
+/// The addresses a set of addresses holds, from what `nft -j list set`
+/// wrote.
+fn own_in(read: &Value) -> Vec<IpAddr> {
+    let mut all = Vec::new();
+    for part in read["nftables"].as_array().into_iter().flatten() {
+        for elem in part["set"]["elem"].as_array().into_iter().flatten() {
+            let val = if elem["elem"].is_object() { &elem["elem"]["val"] } else { elem };
+            all.extend(val.as_str().and_then(|a| a.parse::<Ipv6Addr>().ok()).map(IpAddr::V6));
+        }
+    }
+    all
+}
+
+/// The IPv6 addresses a machine of this node has sent from of late.
+/// None for a machine in no group, or of another node.
+pub async fn own_here(id: &str) -> Vec<IpAddr> {
+    let tap = in_table(&tap_of(id));
+    let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, &format!("me6_{tap}")]).output().await else { return Vec::new() };
+    serde_json::from_slice::<Value>(&out.stdout).map(|read| own_in(&read)).unwrap_or_default()
+}
+
+/// `GET /cluster/firewall/own/:id`, for the other members.
+pub async fn own_for_peers(Path(id): Path<String>) -> axum::response::Response {
+    Json(own_here(&id).await).into_response()
+}
+
+/// The IPv6 addresses of a machine, asked of the node that runs it,
+/// before it is taken out of the record: afterwards nobody knows them.
+pub async fn own_of(cluster: &Cluster, id: &str) -> Vec<IpAddr> {
+    let Some(record) = crate::registry::records(cluster).await.into_iter().find(|r| r.id == id) else { return Vec::new() };
+    if record.groups.is_empty() {
+        return Vec::new();
+    }
+    if record.owner == cluster.id() {
+        return own_here(id).await;
+    }
+    let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr) else { return Vec::new() };
+    let (http, addr) = crate::cluster::to(&addr).await;
+    match http.get(format!("{addr}/cluster/firewall/own/{id}")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(3)).send().await {
+        Ok(said) if said.status().is_success() => said.json::<Vec<IpAddr>>().await.unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// The conversations of the machine that has these addresses among those
+/// the kernel of this node follows, from what `/proc/net/nf_conntrack`
+/// says: those of TCP that are established, and those of UDP.
+fn open_in_kernel(list: &str, ips: &[IpAddr]) -> Vec<(IpAddr, u8, u16, u16)> {
     let mut all = Vec::new();
     for line in list.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let protocol = match (words.first(), words.get(2), words.get(5)) {
-            (Some(&"ipv4"), Some(&"tcp"), Some(&"ESTABLISHED")) => 6,
-            (Some(&"ipv4"), Some(&"udp"), _) => 17,
+            (Some(&"ipv4" | &"ipv6"), Some(&"tcp"), Some(&"ESTABLISHED")) => 6,
+            (Some(&"ipv4" | &"ipv6"), Some(&"udp"), _) => 17,
             _ => continue,
         };
         // The first of each is the way the conversation began.
         let first = |key: &str| words.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('='));
         let (Some(src), Some(dst), Some(sport), Some(dport)) = (first("src"), first("dst"), first("sport"), first("dport")) else { continue };
-        let (Ok(src), Ok(dst), Ok(sport), Ok(dport)) = (src.parse::<Ipv4Addr>(), dst.parse::<Ipv4Addr>(), sport.parse::<u16>(), dport.parse::<u16>()) else { continue };
-        if src == ip {
+        let (Ok(src), Ok(dst), Ok(sport), Ok(dport)) = (src.parse::<IpAddr>(), dst.parse::<IpAddr>(), sport.parse::<u16>(), dport.parse::<u16>()) else { continue };
+        if ips.contains(&src) {
             all.push((dst, protocol, dport, sport));
-        } else if dst == ip {
+        } else if ips.contains(&dst) {
             all.push((src, protocol, sport, dport));
         }
     }
@@ -1450,15 +1505,17 @@ fn open_in_kernel(list: &str, ip: Ipv4Addr) -> Vec<(Ipv4Addr, u8, u16, u16)> {
 
 /// What a machine of this node has open: what its chain noted, what it
 /// brought along when it came, and what the kernel follows for its
-/// address. Nothing for a machine in no group.
+/// addresses. Nothing for a machine in no group.
 async fn open_of(id: &str, ip: Option<Ipv4Addr>) -> Vec<Open> {
     let tap = in_table(&tap_of(id));
     // Each for the longest any of the three would keep it.
-    let mut all: BTreeMap<(Ipv4Addr, u8, u16, u16), u64> = BTreeMap::new();
-    for side in ["op", "mv"] {
+    let mut all: BTreeMap<(IpAddr, u8, u16, u16), u64> = BTreeMap::new();
+    for side in ["op", "mv", "op6", "mv6"] {
         let Ok(out) = tokio::process::Command::new(nft()).args(["-j", "list", "set", "bridge", TABLE, &format!("{side}_{tap}")]).output().await else { return Vec::new() };
         if !out.status.success() {
-            return Vec::new();
+            // No set of IPv4: it is in no group. No set of IPv6: the
+            // table is of before there were any.
+            if side.ends_with('6') { continue } else { return Vec::new() }
         }
         for (c, left) in serde_json::from_slice::<Value>(&out.stdout).map(|read| kept_in(&read)).unwrap_or_default() {
             // What it brought along and has not spoken on since is kept
@@ -1467,13 +1524,15 @@ async fn open_of(id: &str, ip: Option<Ipv4Addr>) -> Vec<Open> {
             *kept = (*kept).max(left).max(OPEN_FOR.as_secs());
         }
     }
-    if let Some(ip) = ip {
+    let mut ips: Vec<IpAddr> = ip.map(IpAddr::V4).into_iter().collect();
+    ips.extend(own_here(id).await);
+    if !ips.is_empty() {
         // What is quiet for longer than the chain remembers is still
         // open: the other end may be the next to speak. The kernel's
         // list is not read in one go and can leave one out: read twice.
         for _ in 0..2 {
             let list = tokio::fs::read_to_string("/proc/net/nf_conntrack").await.unwrap_or_default();
-            for c in open_in_kernel(&list, ip) {
+            for c in open_in_kernel(&list, &ips) {
                 all.entry(c).or_insert(if c.1 == 6 { QUIET_FOR.as_secs() } else { OPEN_FOR.as_secs() });
             }
         }
@@ -1485,19 +1544,26 @@ async fn open_of(id: &str, ip: Option<Ipv4Addr>) -> Vec<Open> {
 /// machine. Nothing when there is nothing to let.
 fn carried_script(id: &str, open: &[Open]) -> Option<String> {
     let tap = in_table(&tap_of(id));
-    let elements: Vec<String> = open
-        .iter()
-        .take(OPEN)
-        .filter_map(|&(address, protocol, theirs, ours, kept)| {
-            let protocol = match protocol {
-                6 => "tcp",
-                17 => "udp",
-                _ => return None,
-            };
-            Some(format!("{address} . {protocol} . {theirs} . {ours} timeout {}s", kept.clamp(1, QUIET_FOR.as_secs())))
-        })
-        .collect();
-    (!elements.is_empty()).then(|| format!("add element bridge {TABLE} mv_{tap} {{ {} }}\n", elements.join(", ")))
+    let mut script = String::new();
+    for (six, set) in [(false, "mv"), (true, "mv6")] {
+        let elements: Vec<String> = open
+            .iter()
+            .take(OPEN)
+            .filter(|c| c.0.is_ipv6() == six)
+            .filter_map(|&(address, protocol, theirs, ours, kept)| {
+                let protocol = match protocol {
+                    6 => "tcp",
+                    17 => "udp",
+                    _ => return None,
+                };
+                Some(format!("{address} . {protocol} . {theirs} . {ours} timeout {}s", kept.clamp(1, QUIET_FOR.as_secs())))
+            })
+            .collect();
+        if !elements.is_empty() {
+            script += &format!("add element bridge {TABLE} {set}_{tap} {{ {} }}\n", elements.join(", "));
+        }
+    }
+    (!script.is_empty()).then_some(script)
 }
 
 /// A machine of this node is moving to the node at `at`, and is stopped
@@ -1544,11 +1610,11 @@ fn conntrack() -> String {
 /// `ip`: those it began and those begun towards it. It kept them for
 /// days, and a machine given that address later would have been taken to
 /// have them open.
-async fn forget_with(tool: &str, ip: Ipv4Addr) -> Result<(), String> {
+async fn forget_with(tool: &str, ip: IpAddr) -> Result<(), String> {
     for side in ["--orig-src", "--orig-dst"] {
         // It ends badly when it finds none to delete: that is no failure.
         tokio::process::Command::new(tool)
-            .args(["-D", "-f", "ipv4", side, &ip.to_string()])
+            .args(["-D", "-f", if ip.is_ipv6() { "ipv6" } else { "ipv4" }, side, &ip.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -1558,7 +1624,7 @@ async fn forget_with(tool: &str, ip: Ipv4Addr) -> Result<(), String> {
     Ok(())
 }
 
-async fn forget_here(ip: Ipv4Addr) {
+async fn forget_here(ip: IpAddr) {
     if let Err(e) = forget_with(&conntrack(), ip).await {
         tracing::warn!("rules between machines: what the machine that had {ip} had open is not forgotten here: {e}");
     }
@@ -1567,23 +1633,28 @@ async fn forget_here(ip: Ipv4Addr) {
 /// A machine that had `ip` is gone from the record: every node forgets
 /// what it had open. Not while another machine has that address, on
 /// another network: the kernel tells the two apart by nothing else.
-pub async fn forget_everywhere(cluster: &Cluster, ip: &str) {
-    let Ok(ip) = ip.parse::<Ipv4Addr>() else { return };
-    if crate::registry::records(cluster).await.iter().any(|r| r.ip.as_deref().and_then(|other| other.parse::<Ipv4Addr>().ok()) == Some(ip)) {
-        return;
+pub async fn forget_everywhere(cluster: &Cluster, ip: &str, own: Vec<IpAddr>) {
+    let mut gone = own;
+    if let Ok(ip) = ip.parse::<Ipv4Addr>() {
+        if !crate::registry::records(cluster).await.iter().any(|r| r.ip.as_deref().and_then(|other| other.parse::<Ipv4Addr>().ok()) == Some(ip)) {
+            gone.push(IpAddr::V4(ip));
+        }
     }
-    tokio::spawn(forget_here(ip));
     let me = cluster.id();
-    for member in cluster.status().members.into_iter().filter(|m| m.id != me) {
-        tokio::spawn(async move {
-            let (http, addr) = crate::cluster::to(&member.addr).await;
-            let _ = http.post(format!("{addr}/cluster/firewall/forget/{ip}")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(5)).send().await;
-        });
+    let members: Vec<_> = cluster.status().members.into_iter().filter(|m| m.id != me).collect();
+    for ip in gone {
+        tokio::spawn(forget_here(ip));
+        for member in members.clone() {
+            tokio::spawn(async move {
+                let (http, addr) = crate::cluster::to(&member.addr).await;
+                let _ = http.post(format!("{addr}/cluster/firewall/forget/{ip}")).header(caiman_cluster::node::SECRET_HEADER, crate::cluster::secret()).timeout(Duration::from_secs(5)).send().await;
+            });
+        }
     }
 }
 
 /// `POST /cluster/firewall/forget/:ip`, between nodes.
-pub async fn forget_for_peers(Path(ip): Path<Ipv4Addr>) -> StatusCode {
+pub async fn forget_for_peers(Path(ip): Path<IpAddr>) -> StatusCode {
     tokio::spawn(forget_here(ip));
     StatusCode::NO_CONTENT
 }
@@ -1744,11 +1815,17 @@ mod tests {
         // then nothing.
         let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap().split("\n\t}").next().unwrap();
         let lines: Vec<&str> = db.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        assert_eq!(lines[..3], [
+        assert_eq!(lines[..5], [
             "meta l4proto { tcp, udp } ct state established update @op_caimaaaa0002 { ip saddr . meta l4proto . th sport . th dport }",
+            "meta l4proto { tcp, udp } ct state established update @op6_caimaaaa0002 { ip6 saddr . meta l4proto . th sport . th dport }",
             "ct state established,related accept",
             "ip saddr . meta l4proto . th sport . th dport @mv_caimaaaa0002 update @mv_caimaaaa0002 { ip saddr . meta l4proto . th sport . th dport } counter accept",
+            "ip6 saddr . meta l4proto . th sport . th dport @mv6_caimaaaa0002 update @mv6_caimaaaa0002 { ip6 saddr . meta l4proto . th sport . th dport } counter accept",
         ]);
+        // What it sends from is learnt, after it is known to be the machine.
+        let from = t.split("chain from_caimaaaa0002 {").nth(1).unwrap().split("\n\t}").next().unwrap();
+        assert!(from.find("ether saddr !=").unwrap() < from.find("ip6 saddr != :: update @me6_caimaaaa0002 { ip6 saddr }").unwrap(), "{from}");
+        assert!(t.contains("set me6_caimaaaa0002 {\n\t\ttype ipv6_addr\n\t\tsize 16\n\t\tflags dynamic,timeout\n\t\ttimeout 3600s\n\t}"), "{t}");
         assert_eq!(&lines[lines.len() - 4..], ["jump in_db", "meta l4proto { tcp, udp } update @di_caimaaaa0002 { ip saddr . meta l4proto . th dport }", "meta l4proto { tcp, udp } update @di6_caimaaaa0002 { ip6 saddr . meta l4proto . th dport }", "counter drop"], "{db}");
         let chain = |name: &str| t.split(&format!("chain {name} {{")).nth(1).unwrap().split("\n\t}").next().unwrap().to_string();
         assert_eq!(chain("in_db").trim(), "ether saddr @g_web tcp dport 5432 counter accept");
@@ -1825,7 +1902,7 @@ mod tests {
         // A web machine has no rule of its own: it takes answers only.
         let web = t.split("chain to_caimaaaa0001 {").nth(1).unwrap().split("\n\t}").next().unwrap();
         // Answers, what it brought along from another node, ARP, its neighbours, the site's DHCP and the site's router.
-        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 6, "{web}");
+        assert_eq!(web.lines().filter(|l| l.contains("accept")).count(), 7, "{web}");
         assert!(web.contains("iifname != \"caim*\" icmpv6 type nd-router-advert accept\n\t\ticmpv6 type nd-router-advert counter drop\n"), "{web}");
         // And that is before any rule of its groups is looked at.
         let db = t.split("chain to_caimaaaa0002 {").nth(1).unwrap();
@@ -1869,7 +1946,7 @@ mod tests {
 
         // What nft says a set holds.
         let read: Value = serde_json::from_str(r#"{"nftables": [{"metainfo": {"version": "1.0.9"}}, {"set": {"family": "bridge", "name": "mv_x", "table": "t", "type": ["ipv4_addr", "inet_proto", "inet_service", "inet_service"], "elem": [{"elem": {"val": {"concat": ["10.101.0.1", "tcp", 22, 5]}, "timeout": 3600, "expires": 3599}}, {"elem": {"val": {"concat": ["10.101.0.11", "udp", 7101, 40000]}, "expires": 119}}, {"concat": ["10.101.0.12", "tcp", 80, 41000]}, {"elem": {"val": {"concat": ["10.101.0.11", "icmp", 1, 2]}}}]}}]}"#).unwrap();
-        let a = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let a = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(open_in(&read), [(a("10.101.0.1"), 6, 22, 5), (a("10.101.0.11"), 17, 7101, 40000), (a("10.101.0.12"), 6, 80, 41000)]);
         assert_eq!(kept_in(&read).iter().map(|(_, left)| *left).collect::<Vec<_>>(), [3599, 119, 0]);
         assert!(open_in(&json!({})).is_empty());
@@ -1884,17 +1961,31 @@ ipv4     2 tcp      6 431999 ESTABLISHED src=10.101.0.11 dst=10.101.0.10 sport=7
 ipv4     2 tcp      6 300 ESTABLISHED src=10.101.0.12 dst=10.101.0.13 sport=1 dport=2 src=10.101.0.13 dst=10.101.0.12 sport=2 dport=1 [ASSURED] mark=0 zone=0 use=2\n\
 ipv6     10 tcp      6 300 ESTABLISHED src=fe80::1 dst=fe80::2 sport=1 dport=2 src=fe80::2 dst=fe80::1 sport=2 dport=1 [ASSURED] mark=0 zone=0 use=2\n\
 nonsense\n";
-        assert_eq!(open_in_kernel(list, a("10.101.0.10")), [
+        assert_eq!(open_in_kernel(list, &[a("10.101.0.10")]), [
             (a("10.101.0.11"), 6, 7001, 57360),
             (a("10.101.0.11"), 17, 7101, 49407),
             (a("10.101.0.11"), 17, 7101, 49407),
             (a("10.101.0.11"), 6, 7001, 51742),
         ]);
+        // With the IPv6 addresses it was seen to send from, those too:
+        // the kernel writes them out in full.
+        let six = "ipv6     10 tcp      6 431999 ESTABLISHED src=fd00:0006:0000:0000:0000:0000:0000:0005 dst=fd00:0006:0000:0000:0000:0000:0000:000e sport=40000 dport=7000 src=fd00:0006:0000:0000:0000:0000:0000:000e dst=fd00:0006:0000:0000:0000:0000:0000:0005 sport=7000 dport=40000 [ASSURED] mark=0 zone=0 use=2\n\
+ipv6     10 udp      17 29 src=fe80:0000:0000:0000:0000:0000:0000:0009 dst=fd00:0006:0000:0000:0000:0000:0000:0005 sport=5353 dport=53 src=fd00:0006:0000:0000:0000:0000:0000:0005 dst=fe80:0000:0000:0000:0000:0000:0000:0009 sport=53 dport=5353 mark=0 zone=0 use=2\n\
+ipv6     10 tcp      6 300 ESTABLISHED src=fe80::1 dst=fe80::2 sport=1 dport=2 src=fe80::2 dst=fe80::1 sport=2 dport=1 [ASSURED] mark=0 zone=0 use=2\n";
+        assert_eq!(open_in_kernel(six, &[a("10.101.0.10"), a("fd00:6::5")]), [(a("fd00:6::e"), 6, 7000, 40000), (a("fe80::9"), 17, 5353, 53)]);
+        // The addresses a machine was seen to send from, as nft says them.
+        let own: Value = serde_json::from_str(r#"{"nftables": [{"metainfo": {}}, {"set": {"name": "me6_x", "type": "ipv6_addr", "elem": [{"elem": {"val": "fd00:6::5", "timeout": 3600, "expires": 3590}}, {"elem": {"val": "fe80::ca:f5ff:fecc:2328", "timeout": 3600, "expires": 100}}, "fd00:7::5"]}}]}"#).unwrap();
+        assert_eq!(own_in(&own), [a("fd00:6::5"), a("fe80::ca:f5ff:fecc:2328"), a("fd00:7::5")]);
+        assert!(own_in(&json!({})).is_empty());
 
         // What the node it moves to is given.
         let open = [(a("10.101.0.11"), 17, 7101, 49407, 120), (a("10.101.0.11"), 6, 7001, 51742, 3600), (a("10.101.0.11"), 1, 0, 0, 120), (a("10.101.0.9"), 6, 1, 2, 999_999)];
         assert_eq!(carried_script("vm-aaaa0001", &open).unwrap(), "add element bridge caiman_microseg mv_caimaaaa0001 { 10.101.0.11 . udp . 7101 . 49407 timeout 120s, 10.101.0.11 . tcp . 7001 . 51742 timeout 3600s, 10.101.0.9 . tcp . 1 . 2 timeout 3600s }\n");
         assert_eq!(carried_script("vm-aaaa0001", &[]), None);
+        // Those of IPv6 go to a set of their own.
+        let both = [open[0], (a("fd00:6::e"), 6, 7000, 40000, 3600)];
+        assert_eq!(carried_script("vm-aaaa0001", &both).unwrap(), "add element bridge caiman_microseg mv_caimaaaa0001 { 10.101.0.11 . udp . 7101 . 49407 timeout 120s }\nadd element bridge caiman_microseg mv6_caimaaaa0001 { fd00:6::e . tcp . 7000 . 40000 timeout 3600s }\n");
+        assert_eq!(serde_json::to_string(&both[1..]).unwrap(), r#"[["fd00:6::e",6,7000,40000,3600]]"#);
         assert_eq!(carried_script("vm-aaaa0001", &open[2..3]), None);
         // As it goes between nodes.
         assert_eq!(serde_json::to_string(&open[..1]).unwrap(), r#"[["10.101.0.11",17,7101,49407,120]]"#);
