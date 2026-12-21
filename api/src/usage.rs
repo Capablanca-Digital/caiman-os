@@ -23,6 +23,8 @@ struct Seen {
     /// For each monitor process: its jiffies and when they were read.
     machines: HashMap<u32, (u64, Instant)>,
     machine_pct: HashMap<u32, f64>,
+    /// For each monitor process: the memory it and its worker hold, in MiB.
+    machine_mib: HashMap<u32, u64>,
 }
 
 fn seen() -> &'static Mutex<Seen> {
@@ -51,10 +53,39 @@ pub fn process_jiffies(stat: &str) -> Option<u64> {
     Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
 }
 
-/// The memory a process holds, in MiB, from its /proc/PID/status.
-pub fn resident_mib(status: &str) -> Option<u64> {
+/// The process that started this one, from its /proc/PID/stat.
+pub fn parent_of(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state is the 1st field, the parent the 2nd.
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The memory a process holds, in kB, from its /proc/PID/status.
+pub fn resident_kb(status: &str) -> Option<u64> {
     let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
-    Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// A machine is two processes: the monitor the API started, which only
+/// watches, and the worker it starts in turn, which holds the guest's
+/// memory and runs its processors. What the machine uses is what both
+/// use: `all` is every process as (pid, parent, jiffies), and the answer
+/// is the pids to count and the jiffies they have run between them.
+pub fn family(monitor: u32, all: &[(u32, u32, u64)]) -> (Vec<u32>, u64) {
+    let mine: Vec<&(u32, u32, u64)> = all.iter().filter(|(pid, parent, _)| *pid == monitor || *parent == monitor).collect();
+    (mine.iter().map(|p| p.0).collect(), mine.iter().map(|p| p.2).sum())
+}
+
+/// Every process of the node as (pid, parent, jiffies).
+fn processes() -> Vec<(u32, u32, u64)> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            Some((pid, parent_of(&stat)?, process_jiffies(&stat)?))
+        })
+        .collect()
 }
 
 /// Percentage of the node's processors that were busy between two looks.
@@ -80,10 +111,16 @@ fn look() {
         .filter_map(|v| Some((v.pid?, v.cpus as u32)))
         .collect();
     let now = Instant::now();
-    let read: Vec<(u32, u32, u64)> = running.into_iter()
+    let all = if running.is_empty() { Vec::new() } else { processes() };
+    let read: Vec<(u32, u32, u64, Option<u64>)> = running.into_iter()
         .filter_map(|(pid, cpus)| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            Some((pid, cpus, process_jiffies(&stat)?))
+            let (pids, jiffies) = family(pid, &all);
+            if pids.is_empty() { return None; }
+            let kb: Vec<u64> = pids.iter()
+                .filter_map(|p| resident_kb(&std::fs::read_to_string(format!("/proc/{p}/status")).ok()?))
+                .collect();
+            let mib = (!kb.is_empty()).then(|| kb.iter().sum::<u64>() / 1024);
+            Some((pid, cpus, jiffies, mib))
         })
         .collect();
 
@@ -94,7 +131,9 @@ fn look() {
     s.node = node;
     let mut machines = HashMap::new();
     let mut pct = HashMap::new();
-    for (pid, cpus, jiffies) in read {
+    let mut held = HashMap::new();
+    for (pid, cpus, jiffies, mib) in read {
+        if let Some(mib) = mib { held.insert(pid, mib); }
         if let Some((before, when)) = s.machines.get(&pid) {
             if let Some(p) = jiffies.checked_sub(*before)
                 .and_then(|d| machine_share(d, now.duration_since(*when).as_secs_f64(), per_sec, cpus)) {
@@ -105,6 +144,7 @@ fn look() {
     }
     s.machines = machines;
     s.machine_pct = pct;
+    s.machine_mib = held;
 }
 
 /// Looks every few seconds for as long as the API runs.
@@ -121,17 +161,20 @@ pub fn node_pct() -> Option<f64> {
     seen().lock().unwrap_or_else(|e| e.into_inner()).node_pct
 }
 
-/// Put into a machine's state what it uses now: processor from the last
-/// look, memory and time running read at this moment. A machine that is
+/// Put into a machine's state what it uses now: processor and memory from
+/// the last look, time running worked out at this moment. A machine that is
 /// not running is left with nothing.
 pub fn fill(vm: &mut VmState) {
     if vm.status != VmStatus::Active { return; }
     let Some(pid) = vm.pid else { return };
-    if let Some(p) = seen().lock().unwrap_or_else(|e| e.into_inner()).machine_pct.get(&pid) {
-        vm.cpu_usage_pct = (*p * 10.0).round() / 10.0;
-    }
-    if let Some(mib) = std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|s| resident_mib(&s)) {
-        vm.mem_used_mib = mib;
+    {
+        let s = seen().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = s.machine_pct.get(&pid) {
+            vm.cpu_usage_pct = (*p * 10.0).round() / 10.0;
+        }
+        if let Some(mib) = s.machine_mib.get(&pid) {
+            vm.mem_used_mib = *mib;
+        }
     }
     if let Some(at) = vm.started_at {
         vm.uptime_secs = (chrono::Utc::now() - at).num_seconds().max(0) as u64;
@@ -175,7 +218,25 @@ mod tests {
 
     #[test]
     fn memory_is_what_the_process_holds() {
-        assert_eq!(resident_mib("Name:\tx\nVmRSS:\t  524288 kB\n"), Some(512));
-        assert_eq!(resident_mib("Name:\tx\n"), None);
+        assert_eq!(resident_kb("Name:\tx\nVmRSS:\t  524288 kB\n"), Some(524288));
+        assert_eq!(resident_kb("Name:\tx\n"), None);
+    }
+
+    #[test]
+    fn the_parent_is_read_past_a_name_with_brackets() {
+        assert_eq!(parent_of("4243 (caiman (vmm)) S 4242 4242 4242 0 -1 0 0 0 0 0 7 3 0 0"), Some(4242));
+        assert_eq!(parent_of("garbage"), None);
+    }
+
+    #[test]
+    fn a_machine_is_its_monitor_and_the_worker_under_it() {
+        // 4242 watches and 4243 runs the guest; 4300 is another machine's
+        // monitor and 4301 its worker; 9 is a grandchild and is not counted.
+        let all = [(1, 0, 50), (4242, 1, 10), (4243, 4242, 900), (4300, 1, 20), (4301, 4300, 400), (9, 4243, 5)];
+        let (mut pids, jiffies) = family(4242, &all);
+        pids.sort();
+        assert_eq!(pids, [4242, 4243]);
+        assert_eq!(jiffies, 910);
+        assert_eq!(family(7777, &all), (vec![], 0));
     }
 }
