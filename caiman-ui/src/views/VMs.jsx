@@ -559,7 +559,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       ['State', <State vm={vm} />],
       ['vCPU', vm.cpus],
       ['Memory', fmtMem(memTotal)],
-      ['Up', isOn(vm) ? vm.uptime : '—'],
+      ['Up', isOn(vm) ? upOf(vm) : '—'],
     ]],
     ['Network', [
       ['Address', vm.ip && vm.ip !== '—' ? vm.ip : 'none', 'm', vm.ip && vm.ip !== '—' ? vm.ip : ''],
@@ -811,7 +811,9 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           <div className="vm-boxes">
             <section>
               <h3>CPU</h3>
-              <p><b>{isOn(vm) ? Math.round(vm.cpu) : '—'}</b>{isOn(vm) ? ` % of ${vm.cpus} vCPU` : ` ${vm.cpus} vCPU, stopped`}</p>
+              {isOn(vm) && read.usage
+                ? <p><b>{Math.round(vm.cpu)}</b> % of {vm.cpus} vCPU</p>
+                : <p><b>{vm.cpus}</b> vCPU assigned</p>}
               <Trend data={trail} dataKey="cpu" color="var(--blue)" />
             </section>
             <section>
@@ -894,7 +896,7 @@ function Summary({ list, running, stopped, recovering, unknown, clustered, nodes
   const most = Math.max(1, ...where.map(([, c]) => c))
   // What the nodes say they are using, when they say it.
   const threads = nodes.reduce((a, n) => a + (n.cores || 0), 0)
-  const cpuNow = nodes.length ? nodes.reduce((a, n) => a + (n.cpu || 0), 0) / nodes.length : null
+  const cpuNow = nodes.some(n => n.cpu > 0) ? nodes.reduce((a, n) => a + (n.cpu || 0), 0) / nodes.length : null
   const memAll = nodes.reduce((a, n) => a + (n.ram || 0), 0)
   const memNow = nodes.reduce((a, n) => a + (n.memUsedGib || 0), 0)
   const gib = (x) => x.toFixed(x < 10 ? 1 : 0)
@@ -945,6 +947,18 @@ function Summary({ list, running, stopped, recovering, unknown, clustered, nodes
 // ── The columns of the list ───────────────────────────────────────────────
 // What each shows and what it is put in order by. The name is always
 // there; the rest can be hidden, and some are hidden until asked for.
+// Whether any machine says what it is using. In a cluster the list comes
+// from the registry, which holds no readings: then a nought is not a
+// measure, and none is shown as one.
+const read = { usage: false }
+// How long it has been up: what the node counts, or since it was started.
+const upOf = (vm) => {
+  if (vm.uptime && vm.uptime !== '—') return vm.uptime
+  const since = Date.now() - new Date(vm.startedAt || 0).getTime()
+  if (!vm.startedAt || !(since > 0)) return '—'
+  const m = Math.floor(since / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24)
+  return d ? `${d}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : `${m}m`
+}
 const ipKey = (vm) => {
   const parts = String(vm.ip || '').split('.').map(Number)
   return parts.length === 4 && parts.every(n => Number.isInteger(n)) ? parts.reduce((a, n) => a * 256 + n, 0) : Number.MAX_SAFE_INTEGER
@@ -954,14 +968,14 @@ const COLUMNS = [
   { id: 'state', label: 'State', key: v => stateOf(v).label, cell: v => <State vm={v} /> },
   { id: 'node', label: 'Node', clustered: true, key: v => String(v.node || ''), cell: v => v.node },
   { id: 'cpus', label: 'vCPU', cls: 'n', key: v => Number(v.cpus) || 0, cell: v => v.cpus },
-  { id: 'cpu', label: 'CPU', key: v => (isOn(v) ? Number(v.cpu) || 0 : -1), cell: v => (isOn(v) ? <Bar pct={v.cpu} color="var(--blue)" /> : <span className="vm-none">—</span>) },
+  { id: 'cpu', label: 'CPU', key: v => (isOn(v) ? Number(v.cpu) || 0 : -1), cell: v => (isOn(v) && read.usage ? <Bar pct={v.cpu} color="var(--blue)" /> : <span className="vm-none" title={isOn(v) ? 'Its node does not say how much it uses' : undefined}>—</span>) },
   { id: 'mem', label: 'Memory', key: v => Number(v.mem) || 0, cell: v => (isOn(v) && v.mem_used_mib > 0 && v.mem > 0
       ? <Bar pct={(v.mem_used_mib / v.mem) * 100} color="var(--purple)" text={`${fmtMem(Math.round(v.mem_used_mib))} / ${fmtMem(v.mem)}`} />
       : <span className="vm-mem">{fmtMem(v.mem)}</span>) },
   { id: 'ip', label: 'Address', cls: 'm', key: ipKey, cell: v => v.ip },
   { id: 'network', label: 'Network', off: true, key: v => String(v.network || ''), cell: v => v.network || 'Internal' },
   { id: 'boot', label: 'Boot', cls: 'd', off: true, key: v => bootOf(v), cell: v => bootOf(v) },
-  { id: 'up', label: 'Up', cls: 'n2', off: true, key: v => (isOn(v) ? Number(v.uptime_secs) || 0 : -1), cell: v => (isOn(v) ? v.uptime : '—') },
+  { id: 'up', label: 'Up', cls: 'n2', off: true, key: v => (isOn(v) ? Number(v.uptime_secs) || 0 : -1), cell: v => (isOn(v) ? upOf(v) : '—') },
   { id: 'created', label: 'Created', cls: 'n2', off: true, key: v => new Date(v.createdAt || 0).getTime() || 0, cell: v => fmtDate(v.createdAt) },
   { id: 'id', label: 'Identifier', cls: 'm', off: true, key: v => String(v.id), cell: v => v.id },
 ]
@@ -1086,6 +1100,7 @@ export default function VMs() {
       const first = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })
       return (sort.down ? -first : first) || (a.name || '').localeCompare(b.name || '', undefined, { numeric: true })
     })
+  read.usage = list.some(v => isOn(v) && (Number(v.cpu) > 0 || v.mem_used_mib > 0))
   const selected = list.find(v => v.id === selectedId)
   const places = [...new Set(list.map(v => v.node).filter(n => n && n !== '—'))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   // Only what is still in the list stays ticked.
@@ -1266,7 +1281,7 @@ const CSS = `
 .vm-metric-bar i { display: block; height: 100%; border-radius: 2px; background: var(--c); }
 .vm-split-bar { flex: 1; display: flex; gap: 3px; height: 4px; margin-bottom: 6px; }
 .vm-split-bar i { height: 4px; border-radius: 2px; min-width: 6px; }
-.vm-metric-note { margin-top: auto; padding-top: 9px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vm-metric-note { margin-top: auto; padding-top: 9px; font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 1.4; color: var(--dim); }
 .vm-per { margin-top: 10px; display: grid; gap: 7px; }
 .vm-per > div { display: grid; grid-template-columns: minmax(52px, auto) minmax(0, 1fr); align-items: center; gap: 10px; }
 .vm-per dt { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
