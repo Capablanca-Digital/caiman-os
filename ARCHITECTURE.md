@@ -454,11 +454,16 @@ of caiman-bridge (section 7).
 
 ### 5.7 caiman-gpu — GPU passthrough and partitioning
 
-Status: partial (~543 lines).
+Status: skeleton (~543 lines), never run on a card.
 
-VFIO-PCI passthrough is implemented for full GPU assignment to a VM.
-NVIDIA MIG and vGPU support are present as code skeletons but require
-NVIDIA's licensed drivers and are not functional today.
+Handing a graphics card to a virtual machine does not work today. The
+crate holds the steps that give a card to `vfio-pci`, and nothing calls
+them; `caiman-vmm` has no VFIO code and cannot pass a real PCI device.
+NVIDIA MIG and vGPU are stubs and would need NVIDIA's licensed drivers.
+
+What works is the inventory, in `api/src/gpu.rs`: each node reads its own
+`/sys` and says which graphics cards it has and whether each could be
+handed over whole (`GET /api/gpus`, `caimanos gpu list`).
 
 ### 5.8 Micro-segmentation
 

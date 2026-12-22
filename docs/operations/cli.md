@@ -700,6 +700,32 @@ leader: where nodes do not reach the same networks, try it on each.
 Setting, trying and removing are the administrator's; anyone who is in
 can see where alerts are told.
 
+## Graphics cards
+
+    caimanos gpu list
+
+The graphics cards of every node, and whether each one could be handed
+whole to a machine. This only looks. Handing a card to a machine is not
+there yet.
+
+Each node reads its own `/sys`, so a card of any maker is seen, with or
+without its driver. A card stands in one of three ways:
+
+- `the node's`: the node's own system uses it, and nothing is in the way
+  of handing it over.
+- `free`: it was taken from the node's system (`vfio-pci` holds it).
+- `cannot`: something is in the way, and the last column says what. The
+  node's IOMMU is off (VT-d or AMD-Vi in its firmware, and
+  `intel_iommu=on` or `amd_iommu=on` when it starts); the card shares its
+  IOMMU group with a device that would have to go with it; or the node
+  shows its own screen on it.
+
+What shares the card's slot, its sound output mostly, goes with it and is
+in nobody's way: `-o json` lists it under `with`. A node whose IOMMU is
+off is named above the list even when it has no card, and so is a node
+that did not answer. A node that is a virtual machine itself has no card
+to hand over.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password
