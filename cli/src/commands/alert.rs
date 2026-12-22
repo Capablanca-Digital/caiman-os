@@ -7,13 +7,20 @@ use crate::fail::{Done, Fail};
 use crate::output::{Column, Format};
 use crate::Run;
 
-const NOW: &[Column] = &[("level", &["level"]), ("on", &["name"]), ("what", &["says"]), ("now %", &["value"]), ("since", &["since"]), ("node", &["node"]), ("id", &["id"])];
+const NOW: &[Column] = &[("level", &["level"]), ("on", &["name"]), ("what", &["says"]), ("now", &["now"]), ("since", &["since"]), ("node", &["node"]), ("seen by", &["seenBy"]), ("id", &["id"])];
 const RULES: &[Column] = &[("id", &["id"]), ("on", &["on"]), ("measure", &["measure"]), ("above %", &["above"]), ("for", &["for"]), ("level", &["level"]), ("state", &["state"])];
 
 #[derive(Subcommand)]
 pub enum Alert {
     /// The alerts that hold now, the gravest first.
     List,
+    /// Mark an alert as seen: it holds all the same, and no longer counts as waiting.
+    Seen {
+        /// The alert, as `alert list` gives it: node-cpu/nodo-2.
+        id: String,
+    },
+    /// Take the seen mark off an alert.
+    Unseen { id: String },
     /// The rules that raise them.
     #[command(subcommand)]
     Rule(Rule),
@@ -25,18 +32,18 @@ pub enum Rule {
     List,
     /// Add a rule: the average over a time, against a mark.
     Add {
-        /// What to watch: nodes, vms, node:NAME or vm:NAME.
+        /// What to watch: nodes, vms, stores, node:NAME, vm:NAME or store:NAME.
         #[arg(long, value_name = "WHAT")]
         on: String,
-        /// cpu or memory. Memory is for nodes only.
-        #[arg(long, value_parser = ["cpu", "memory"])]
+        /// cpu, memory (nodes only), silent (a node that does not answer) or space (how full a store is).
+        #[arg(long, value_parser = ["cpu", "memory", "silent", "space"])]
         measure: String,
-        /// The mark, in percent.
+        /// The mark, in percent. Not for silent.
         #[arg(long, value_name = "PERCENT")]
-        above: f64,
-        /// For how long the average must be above it: 10m, 90s. From 1 to 59 minutes.
-        #[arg(long = "for", value_name = "TIME", default_value = "10m")]
-        time: String,
+        above: Option<f64>,
+        /// For how long: 10m, 90s. From 1 to 59 minutes; 10m if not said, 2m for silent. Not for space.
+        #[arg(long = "for", value_name = "TIME")]
+        time: Option<String>,
         #[arg(long, value_parser = ["warn", "error"], default_value = "warn")]
         level: String,
     },
@@ -87,6 +94,11 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                     if let Some(since) = row["since"].as_i64() {
                         row["since"] = json!(super::usage::when(since));
                     }
+                    row["now"] = match (row["measure"].as_str(), row["value"].as_f64()) {
+                        (Some("silent"), _) => json!("silent"),
+                        (_, Some(value)) => json!(format!("{value:.1} %")),
+                        _ => json!("-"),
+                    };
                 }
                 if rows.is_empty() {
                     run.out.say(format!("No alert holds now. {} of {} rules are on.", answer["rulesOn"].as_u64().unwrap_or(0), answer["rules"].as_u64().unwrap_or(0)));
@@ -98,18 +110,46 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
             }
             run.out.rows(&answer, &rows, NOW);
         }
+        Alert::Seen { id } => {
+            let now = run.api.post("/api/alerts/seen", Some(json!({ "id": id, "seen": true }))).await?;
+            run.out.say(format!("Alert {id} is marked as seen by {}. It holds until what raised it is over.", now["seenBy"].as_str().unwrap_or("you")));
+        }
+        Alert::Unseen { id } => {
+            run.api.post("/api/alerts/seen", Some(json!({ "id": id, "seen": false }))).await?;
+            run.out.say(format!("Alert {id} is no longer marked as seen."));
+        }
         Alert::Rule(Rule::List) => {
             let answer = run.api.get("/api/alerts/rules").await?;
             let mut rows = answer["rules"].as_array().cloned().unwrap_or_default();
             for row in &mut rows {
-                row["for"] = json!(time_words(row["forSecs"].as_i64().unwrap_or(0)));
+                row["for"] = match row["forSecs"].as_i64().unwrap_or(0) {
+                    0 => json!("-"),
+                    secs => json!(time_words(secs)),
+                };
+                if row["measure"] == json!("silent") {
+                    row["above"] = json!("-");
+                }
                 row["state"] = json!(if row["enabled"].as_bool() == Some(true) { "on" } else { "off" });
             }
             run.out.rows(&answer, &rows, RULES);
         }
         Alert::Rule(Rule::Add { on, measure, above, time, level }) => {
-            let body = json!({ "on": on, "measure": measure, "above": above, "forSecs": seconds(&time)?, "level": level });
-            let made = run.api.post("/api/alerts/rules", Some(body)).await?;
+            let mut body = Map::new();
+            body.insert("on".into(), json!(on));
+            body.insert("measure".into(), json!(measure));
+            body.insert("level".into(), json!(level));
+            match (above, measure.as_str()) {
+                (Some(_), "silent") => return Err(Fail::usage("A node is silent or it is not: there is no --above for silent.")),
+                (None, "silent") => {}
+                (Some(above), _) => { body.insert("above".into(), json!(above)); }
+                (None, _) => return Err(Fail::usage("Say the mark: --above, in percent.")),
+            }
+            match (time, measure.as_str()) {
+                (Some(_), "space") => return Err(Fail::usage("How full a store is is judged as it is read: there is no --for for space.")),
+                (Some(time), _) => { body.insert("forSecs".into(), json!(seconds(&time)?)); }
+                (None, _) => {}
+            }
+            let made = run.api.post("/api/alerts/rules", Some(Value::Object(body))).await?;
             run.out.say(format!("Rule {} is added: {}, level {}.", made["id"].as_str().unwrap_or(""), made["says"].as_str().unwrap_or(""), level_words(&made)));
         }
         Alert::Rule(Rule::Edit { id, above, time, level }) => {

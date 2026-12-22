@@ -1747,6 +1747,7 @@ async fn main() {
             .route("/api/usage/vms/:id",              get(usage_history::vm))
             .route("/api/usage/cluster",              get(usage_history::cluster))
             .route("/api/alerts",                     get(alerts::list))
+            .route("/api/alerts/seen",                post(alerts::mark_seen))
             .route("/api/alerts/rules",               get(alerts::list_rules).post(alerts::add_rule))
             .route("/api/alerts/rules/:id",           axum::routing::put(alerts::change_rule).delete(alerts::remove_rule))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))

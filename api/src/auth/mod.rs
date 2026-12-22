@@ -558,7 +558,9 @@ pub async fn generate_token(
 /// the administrator until it is named here.
 fn is_the_operator_s(path: &str) -> bool {
     let under = |root: &str| path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
-    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import")
+    // Marking an alert as seen changes nothing that runs: whoever is on
+    // watch does it. The rules stay the administrator's.
+    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen"
 }
 
 /// What a token of `role` may do with `method` on `path`.
@@ -783,6 +785,11 @@ mod tests {
             (&put, "/api/users/ana"),
             (&put, "/api/users/ana/password"),
             (&delete, "/api/users/ana"),
+            // The rules of the alerts; marking one as seen is the operator's too.
+            (&post, "/api/alerts/rules"),
+            (&put, "/api/alerts/rules/node-cpu"),
+            (&delete, "/api/alerts/rules/a-1"),
+            (&post, "/api/alerts/seenx"),
             // Something like a machine's route that is not one.
             (&post, "/api/vmsx"),
             (&post, "/api/importsomething"),
