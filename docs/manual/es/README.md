@@ -1019,7 +1019,7 @@ Etiquetas:
 - **Handled**: un problema que el cluster resolvió solo.
 - **Needs you**: algo que pide la atención de una persona.
 
-Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los problemas (**Problems**) o solo lo que te necesita (**Needs you**). Debajo de las tarjetas, **Day**, **Node** y **Machine** acotan la lista a un día, al nodo que lo contó o a una máquina; solo ofrecen lo que los sucesos guardados nombran. A la derecha se lee cuántos quedan a la vista, y **Clear** quita lo elegido.
+Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los problemas (**Problems**) o solo lo que te necesita (**Needs you**). Debajo de las tarjetas, el campo de búsqueda deja solo los sucesos cuyo nombre de máquina o texto contiene lo que escribes, útil cuando hay muchas máquinas, y **Day**, **Node** y **Machine** acotan la lista a un día, al nodo que lo contó o a una máquina; solo ofrecen lo que los sucesos guardados nombran. A la derecha se lee cuántos quedan a la vista, y **Clear** quita lo elegido.
 
 ![Activity filtrada por Needs you](../img/09-actividad-necesita.jpg)
 

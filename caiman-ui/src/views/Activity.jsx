@@ -74,6 +74,7 @@ export default function Activity() {
   const [day, setDay] = useState('')
   const [node, setNode] = useState('')
   const [machine, setMachine] = useState('')
+  const [find, setFind] = useState('')
   const { events, unwritten } = useEvents(null, 500)
 
   // What can be chosen is what the events themselves name: the days they
@@ -90,10 +91,14 @@ export default function Activity() {
   const onDay = days.some(([k]) => k === day) ? day : ''
   const onNode = nodes.includes(node) ? node : ''
   const onMachine = machines.includes(machine) ? machine : ''
-  const narrowed = !!(onDay || onNode || onMachine)
+  // Typed words: every one of them has to be in the machine's name or in
+  // what the event says, in any order and whatever the case.
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean)
+  const has = (e) => { const t = `${e.vmName || ''} ${e.vm || ''} ${e.text || ''}`.toLowerCase(); return words.every(w => t.includes(w)) }
+  const narrowed = !!(onDay || onNode || onMachine || words.length)
 
   const shown = all.filter(e => (only === 'all' || (only === 'attention' ? e.level !== 'info' : e.level === 'error'))
-    && (!onDay || dayKey(e) === onDay) && (!onNode || e.node === onNode) && (!onMachine || (e.vm && nameOf(e) === onMachine)))
+    && (!onDay || dayKey(e) === onDay) && (!onNode || e.node === onNode) && (!onMachine || (e.vm && nameOf(e) === onMachine)) && (!words.length || has(e)))
   const errors = (events || []).filter(e => e.level === 'error').length
 
   let summary
@@ -139,6 +144,7 @@ export default function Activity() {
 
       {events && events.length > 0 && (
         <div className="ev-narrow" role="group" aria-label="Narrow the events">
+          <input type="search" value={find} onChange={e => setFind(e.target.value)} placeholder="Search by machine or text" aria-label="Search the events by machine or text" spellCheck={false} />
           <label>Day
             <select value={onDay} onChange={e => setDay(e.target.value)}>
               <option value="">Any day</option>
@@ -158,7 +164,7 @@ export default function Activity() {
             </select>
           </label>
           <span className="ev-count">{shown.length === events.length ? `${events.length} shown` : `${shown.length} of ${events.length} shown`}</span>
-          {narrowed && <button type="button" className="ev-clear" onClick={() => { setDay(''); setNode(''); setMachine('') }}>Clear</button>}
+          {narrowed && <button type="button" className="ev-clear" onClick={() => { setDay(''); setNode(''); setMachine(''); setFind('') }}>Clear</button>}
         </div>
       )}
 
@@ -215,7 +221,9 @@ const CSS = `${EDS_CSS}
 .ev-narrow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 12px; }
 .ev-narrow label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--dim); }
 .ev-narrow select { font: inherit; font-size: 13px; font-weight: 400; height: 30px; max-width: 220px; padding: 0 9px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; }
-.ev-narrow select:focus-visible, .ev-clear:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.ev-narrow input { font: inherit; font-size: 13px; height: 30px; flex: 0 1 240px; min-width: 150px; padding: 0 9px; color: var(--text); background: var(--bg); border: 1px solid var(--line2); border-radius: 6px; }
+.ev-narrow input::placeholder { color: var(--faint); }
+.ev-narrow input:focus-visible, .ev-narrow select:focus-visible, .ev-clear:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .ev-count { margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--dim); }
 .ev-clear { font: inherit; font-size: 12.5px; color: var(--green); background: none; border: 0; padding: 2px 4px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .ev-warn { border-radius: 8px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;

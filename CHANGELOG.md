@@ -24,7 +24,8 @@ It is built: it is now under **In this cluster**, with a link to Firewall.
 - **Virtual machines.** The column headings stay in sight while a long list
   scrolls under them.
 - **Activity.** The list can be narrowed to a day, to the node that said
-  it and to a machine, on top of the kind of event.
+  it and to a machine, on top of the kind of event, and searched by the
+  machine's name or the event's text.
 - **DRS.** The card **Apart** is now called **Imbalance**, and each advised
   move says the imbalance before and after it.
 
