@@ -1093,6 +1093,19 @@ caimanos alert rule disable node-memory-high
 caimanos alert rule delete a-57ae2a62
 ```
 
+Para que las alertas avisen fuera de la consola (Slack, Teams, un buscapersonas o un guion propio), se da una dirección y Caimanos envía allí un JSON cada vez que una alerta se levanta y cada vez que termina. Hoy se hace con `caimanos`; Havana todavía no lo enseña.
+
+```bash
+caimanos alert notice set https://hooks.example.com/services/T0/B0/abc   # a dónde se avisa
+caimanos alert notice test                   # un aviso de prueba, ahora
+caimanos alert notice show                   # a dónde, y cómo fue el último
+caimanos alert notice off                    # deja de avisar y guarda la dirección
+caimanos alert notice on
+caimanos alert notice remove
+```
+
+Si la dirección no contesta se intenta tres veces y queda un suceso en Activity; la alerta sigue en la pantalla como estaba. La dirección no se vuelve a enseñar entera, solo la máquina: puede llevar un secreto. Lo demás está en `docs/operations/cli.md`.
+
 ---
 
 ## 11. Topology: el cluster en un dibujo

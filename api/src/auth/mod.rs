@@ -790,6 +790,10 @@ mod tests {
             (&put, "/api/alerts/rules/node-cpu"),
             (&delete, "/api/alerts/rules/a-1"),
             (&post, "/api/alerts/seenx"),
+            // Where alerts are told outside, and trying it.
+            (&put, "/api/alerts/notice"),
+            (&delete, "/api/alerts/notice"),
+            (&post, "/api/alerts/notice/test"),
             // Something like a machine's route that is not one.
             (&post, "/api/vmsx"),
             (&post, "/api/importsomething"),

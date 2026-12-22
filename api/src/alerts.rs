@@ -33,7 +33,7 @@ use crate::events::{self, Level};
 use crate::vm::state::VmState;
 
 const RULES: &str = "alert/rule/";
-const NOW: &str = "alert/now/";
+pub(crate) const NOW: &str = "alert/now/";
 const FILE: &str = "/var/lib/caiman/alerts.json";
 /// How often each node judges, in seconds.
 const EVERY: u64 = 60;
@@ -307,7 +307,7 @@ fn write_file(all: &BTreeMap<String, Value>) -> bool {
 
 /// What is kept under `prefix`: in the cluster's record, or in this
 /// node's file when it is in no cluster.
-async fn kept(prefix: &str) -> Vec<(String, Value)> {
+pub(crate) async fn kept(prefix: &str) -> Vec<(String, Value)> {
     match crate::cluster::current().await {
         Some(cluster) => cluster.list(prefix).await,
         None => read_file().into_iter().filter(|(k, _)| k.starts_with(prefix)).collect(),
@@ -316,7 +316,7 @@ async fn kept(prefix: &str) -> Vec<(String, Value)> {
 
 /// Keep `value` under `key`, or with nothing take the key away. False
 /// when it could not be written: there is no majority, or the disk said no.
-async fn keep(key: &str, value: Option<Value>) -> bool {
+pub(crate) async fn keep(key: &str, value: Option<Value>) -> bool {
     match crate::cluster::current().await {
         Some(cluster) => {
             let command = match value {
@@ -336,7 +336,7 @@ async fn keep(key: &str, value: Option<Value>) -> bool {
     }
 }
 
-async fn rules() -> Vec<Rule> {
+pub(crate) async fn rules() -> Vec<Rule> {
     merged(kept(RULES).await.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect())
 }
 
@@ -358,13 +358,13 @@ fn held() -> &'static Mutex<Held> {
     HELD.get_or_init(Default::default)
 }
 
-fn this_node() -> String {
+pub(crate) fn this_node() -> String {
     sysinfo::System::host_name().unwrap_or_else(|| "node".into())
 }
 
 /// "on nodo-2", "on the store shared"; nothing for a machine, which the
 /// event names by itself.
-fn on_what(alert: &Alert) -> String {
+pub(crate) fn on_what(alert: &Alert) -> String {
     match alert.kind.as_str() {
         "vm" => String::new(),
         "store" => format!(" on the store {}", alert.name),
@@ -372,7 +372,7 @@ fn on_what(alert: &Alert) -> String {
     }
 }
 
-fn raised_words(alert: &Alert) -> String {
+pub(crate) fn raised_words(alert: &Alert) -> String {
     let what = match alert.measure {
         Measure::Silent => format!("it has not answered for {}", minutes((alert.value as i64 / 60).max(1) * 60)),
         Measure::Space => format!("{:.0} % used, more than {} %", alert.value, alert.above),
@@ -381,7 +381,7 @@ fn raised_words(alert: &Alert) -> String {
     format!("Alert{}: {what}.", on_what(alert))
 }
 
-fn over_words(alert: &Alert, now: i64) -> String {
+pub(crate) fn over_words(alert: &Alert, now: i64) -> String {
     let lasted = minutes(((now - alert.since).max(60) / 60) * 60);
     let what = match alert.measure {
         Measure::Silent => "it answers again".to_string(),

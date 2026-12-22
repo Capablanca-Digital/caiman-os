@@ -23,6 +23,7 @@ use tracing::info;
 
 mod address;
 mod alerts;
+mod alerts_out;
 mod auth;
 mod cluster;
 mod dhcp;
@@ -1664,6 +1665,8 @@ async fn main() {
         tokio::spawn(usage::run());
         // What is too much for too long, said once and until it is over.
         tokio::spawn(alerts::run());
+        // And told outside, to whoever is not looking at the console.
+        tokio::spawn(alerts_out::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
         tokio::spawn(auth::sources::run());
@@ -1750,6 +1753,8 @@ async fn main() {
             .route("/api/alerts/seen",                post(alerts::mark_seen))
             .route("/api/alerts/rules",               get(alerts::list_rules).post(alerts::add_rule))
             .route("/api/alerts/rules/:id",           axum::routing::put(alerts::change_rule).delete(alerts::remove_rule))
+            .route("/api/alerts/notice",              get(alerts_out::show).put(alerts_out::set).delete(alerts_out::remove))
+            .route("/api/alerts/notice/test",         post(alerts_out::test))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
