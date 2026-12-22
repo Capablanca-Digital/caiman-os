@@ -9,6 +9,11 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Overview no longer lists micro-segmentation as not built
+
+The Overview page still named micro-segmentation under **Not built yet**.
+It is built: it is now under **In this cluster**, with a link to Firewall.
+
 ### Havana: five things from the interface study
 
 - **Scroll bars follow the theme.** Wherever something scrolls, the bar
