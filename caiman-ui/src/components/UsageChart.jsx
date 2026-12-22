@@ -21,7 +21,7 @@ function tick(range, secs) {
 }
 const whole = secs => { const d = new Date(secs * 1000); return `${d.getDate()} ${MONTH[d.getMonth()]}, ${clock(d)}` }
 const gib = mib => (mib / 1024).toFixed(mib < 10240 ? 1 : 0)
-const span = secs => secs < 120 ? `${secs} seconds` : secs < 3600 ? `${secs / 60} minutes` : `${secs / 3600} hour${secs === 3600 ? '' : 's'}`
+const span = secs => secs < 120 ? `${secs} seconds` : secs < 3600 ? `${secs / 60} minutes` : secs === 3600 ? 'hour' : `${secs / 3600} hours`
 
 // The answer of the API as what the chart draws: both figures as a share
 // of the whole, so that one axis serves them. For the cluster, a point
@@ -53,7 +53,7 @@ function Said({ active, payload, step }) {
           <span><i style={{ background: 'var(--purple)' }} />Memory <em>{gib(p.memMib)} GiB</em> <small>peak {gib(p.memMibMax)} GiB</small></span>
         </>
       )}
-      <small>over {span(step)}</small>
+      <small>over {step === 3600 ? 'an hour' : span(step)}</small>
     </div>
   )
 }
@@ -120,7 +120,7 @@ export default function UsageChart({ answer, failed, range, what = 'It' }) {
       )}
       <p className="uc-key">
         <span><i style={{ background: 'var(--blue)' }} />CPU</span>
-        <span><i style={{ background: 'var(--purple)' }} />Memory{answer.memTotalMib ? ` of ${gib(answer.memTotalMib)} GiB` : ''}</span>
+        <span><i style={{ background: 'var(--purple)' }} />Memory{answer.memTotalMib ? ` of ${(answer.memTotalMib / 1024).toFixed(1)} GiB` : ''}</span>
         <span className="uc-how"><i className="avg" />average<i className="peak" />up to the peak</span>
         <small>A point every {span(answer.stepSecs)}{read < points.length ? `. Gaps had no reading` : ''}{partial > 0 ? `; ${partial} left out because not every node had one` : ''}.</small>
       </p>
