@@ -9,6 +9,7 @@ pub mod san;
 pub mod source;
 pub mod token;
 pub mod store;
+pub mod usage;
 pub mod user;
 pub mod vm;
 pub mod volume;

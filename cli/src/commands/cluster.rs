@@ -36,6 +36,14 @@ pub enum Node {
     List,
     /// One node, by name or address.
     Show { node: String },
+    /// What a node used over the last hour, day, week or thirty days. Each
+    /// node keeps its own: without a name, the node this is run on.
+    Usage {
+        #[arg(default_value = "here")]
+        node: String,
+        #[command(flatten)]
+        asked: super::usage::Asked,
+    },
     /// Empty a node: its machines go to the others while they run, and
     /// nothing new is put on it. For updating it or switching it off.
     Drain {
@@ -313,6 +321,9 @@ fn say_how_it_stands(run: &mut Run, node: &str, how: &Value) {
 }
 
 pub async fn node(run: &mut Run, command: Node) -> Done {
+    if let Node::Usage { node, asked } = &command {
+        return super::usage::show(run, &format!("/api/usage/nodes/{node}"), asked).await;
+    }
     match &command {
         Node::Drain { node, status, stop, no_wait } => {
             if *stop {
@@ -404,7 +415,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
-        Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
+        Node::Usage { .. } | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
     }
     Ok(())
 }

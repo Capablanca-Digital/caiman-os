@@ -53,6 +53,7 @@ mod registry;
 mod shared;
 mod timing;
 mod usage;
+mod usage_history;
 mod vmnet;
 mod ui;
 
@@ -1301,6 +1302,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("deleting the machine: {e}")).into_response(),
     }
     volumes::http::machine_gone(going).await;
+    usage_history::forget(&id);
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
     // Gone from this node; now from the cluster's record, with its address.
@@ -1737,6 +1739,8 @@ async fn main() {
             .route("/api/san/targets/:id",            delete(san::remove_target))
             .route("/api/san/rescan",                 post(san::rescan_all))
             .route("/api/events",                     get(events::list))
+            .route("/api/usage/nodes/:node",          get(usage_history::node))
+            .route("/api/usage/vms/:id",              get(usage_history::vm))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
