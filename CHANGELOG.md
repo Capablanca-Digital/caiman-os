@@ -24,10 +24,14 @@ a stretch with no reading.
 - `GET /api/usage/nodes/:node` and `GET /api/usage/vms/:id`, with
   `?range=hour|day|week|month`.
 - `caimanos node usage [NODE]` and `caimanos vm usage VM`, with `--range`.
+- `GET /api/usage/cluster`, and `caimanos cluster usage`: the nodes added
+  up.
 
-This first piece answers only from the node that kept the readings. Asking
-any node for any other, a machine that has moved, and the charts in the
-console come in the pieces after it.
+Any node can be asked for any other, and for any machine: it asks the
+nodes that keep the readings. A machine that ran on several nodes is shown
+as one. A node that does not answer is named under `missing`; what it
+keeps is not in the answer. Deleting a machine drops its readings on every
+node. The charts in the console come next.
 
 ### Overview no longer lists micro-segmentation as not built
 

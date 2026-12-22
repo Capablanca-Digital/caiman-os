@@ -76,13 +76,21 @@ pub async fn show(run: &mut Run, path: &str, asked: &Asked) -> Done {
     let answer = run.api.get(&format!("{path}?range={range}")).await?;
     let (rows, all) = read(&answer);
     if run.out.format == Format::Table {
-        let who = [&answer["name"], &answer["id"]].into_iter().find_map(|v| v.as_str()).unwrap_or("?");
+        let who = [&answer["name"], &answer["id"]].into_iter().find_map(|v| v.as_str()).unwrap_or("the cluster");
+        let kept_by = match answer["nodes"].as_array() {
+            Some(nodes) => nodes.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", "),
+            None => answer["node"].as_str().unwrap_or("?").to_string(),
+        };
+        // A node that did not answer may keep a piece that is not shown.
+        let missing: Vec<&str> = answer["missing"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+        if !missing.is_empty() {
+            run.out.say(format!("NOT ANSWERING: {}. What {} kept is not in what follows.", missing.join(", "), if missing.len() == 1 { "it" } else { "they" }));
+        }
         let total = answer["points"].as_array().map_or(0, Vec::len);
         match all {
             Some([cpu, cpu_peak, mem, mem_peak]) => {
                 run.out.say(format!(
-                    "{who}, last {range}, kept by {}: {} of {total} points have a reading (one every {} s). Times are UTC.",
-                    answer["node"].as_str().unwrap_or("?"),
+                    "{who}, last {range}, kept by {kept_by}: {} of {total} points have a reading (one every {} s). Times are UTC.",
                     rows.len(),
                     answer["stepSecs"]
                 ));
