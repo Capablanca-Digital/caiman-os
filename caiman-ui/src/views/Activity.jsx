@@ -82,15 +82,18 @@ export default function Activity() {
   const dayKey = (e) => new Date(e.at).toDateString()
   const days = [...new Map(all.map(e => [dayKey(e), dayOf(new Date(e.at))])).entries()]
   const nodes = [...new Set(all.map(e => e.node).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-  const machines = [...new Map(all.filter(e => e.vm).map(e => [e.vm, e.vmName || e.vm])).entries()].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }))
+  // By name, not by ID: a machine deleted and made again under the same
+  // name is one line here, and its events are read together.
+  const nameOf = (e) => e.vmName || e.vm
+  const machines = [...new Set(all.filter(e => e.vm).map(nameOf))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   // A choice that the list no longer holds counts as no choice.
   const onDay = days.some(([k]) => k === day) ? day : ''
   const onNode = nodes.includes(node) ? node : ''
-  const onMachine = machines.some(([id]) => id === machine) ? machine : ''
+  const onMachine = machines.includes(machine) ? machine : ''
   const narrowed = !!(onDay || onNode || onMachine)
 
   const shown = all.filter(e => (only === 'all' || (only === 'attention' ? e.level !== 'info' : e.level === 'error'))
-    && (!onDay || dayKey(e) === onDay) && (!onNode || e.node === onNode) && (!onMachine || e.vm === onMachine))
+    && (!onDay || dayKey(e) === onDay) && (!onNode || e.node === onNode) && (!onMachine || (e.vm && nameOf(e) === onMachine)))
   const errors = (events || []).filter(e => e.level === 'error').length
 
   let summary
@@ -151,7 +154,7 @@ export default function Activity() {
           <label>Machine
             <select value={onMachine} onChange={e => setMachine(e.target.value)}>
               <option value="">Any machine</option>
-              {machines.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              {machines.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
           <span className="ev-count">{shown.length === events.length ? `${events.length} shown` : `${shown.length} of ${events.length} shown`}</span>
