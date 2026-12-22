@@ -72,6 +72,14 @@ function Meter({ name, pct, text, tone = T.blue }) {
   )
 }
 
+// Whose readings the chart adds up: the nodes that answered, of all of them.
+function together(answer, all) {
+  const said = answer?.nodes?.length ?? all
+  const silent = answer?.missing?.length || 0
+  if (silent) return `${said} of ${said + silent} nodes together`
+  return all > 1 ? `${all} nodes together` : 'this node'
+}
+
 export default function Dashboard() {
   const { nodes, vms, history, lastUpdated, unreachable, isLive, setView, membership } = useApp()
   const cluster = getActiveCluster()
@@ -88,8 +96,10 @@ export default function Dashboard() {
   const trend = kept.length > 1 ? kept : history
 
   const node = nodes[0]
-  const cores = nodes.reduce((a, n) => a + (n.cores || 0), 0)
-  const cpu = nodes.length ? nodes.reduce((a, n) => a + n.cpu, 0) / nodes.length : 0
+  // A node that does not answer has no figures: it is counted, not averaged.
+  const answering = nodes.filter(n => n.status !== 'UNREACHABLE')
+  const cores = answering.reduce((a, n) => a + (n.cores || 0), 0)
+  const cpu = answering.length ? answering.reduce((a, n) => a + n.cpu, 0) / answering.length : 0
   const memTotal = nodes.reduce((a, n) => a + (n.ram || 0), 0)
   const memUsed = nodes.reduce((a, n) => a + (n.memUsedGib || 0), 0)
   const memPct = memTotal ? (memUsed / memTotal) * 100 : 0
@@ -132,7 +142,7 @@ export default function Dashboard() {
       <div className="eds-metrics">
         {measured ? (
           <Card name="CPU in use" icon={ICON.cpu} color={T.blue} value={Math.round(cpu)} unit="%" pct={cpu}
-            note={`${cores} threads on ${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}`}>
+            note={`${cores} threads on ${answering.length === nodes.length ? '' : `${answering.length} of `}${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}`}>
             <Trend data={trend} dataKey="cpu" color={T.blue} />
           </Card>
         ) : (
@@ -163,7 +173,7 @@ export default function Dashboard() {
         </section>
 
         <section className="hv-panel">
-          <h2>Resource usage <small>{nodes.length > 1 ? `${nodes.length} nodes together` : 'this node'}</small><RangePicker value={range} onChange={setRange} /></h2>
+          <h2>Resource usage <small>{together(usage.answer, nodes.length)}</small><RangePicker value={range} onChange={setRange} /></h2>
           <UsageChart answer={usage.answer} failed={usage.failed} range={range} what="The node" />
         </section>
 

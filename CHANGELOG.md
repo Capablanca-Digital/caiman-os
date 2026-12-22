@@ -40,6 +40,10 @@ where there was no reading, and a notice naming a node that does not
 answer. A machine's panel has the same chart under **Summary**; one that
 ran on several nodes is drawn as a single series.
 
+A node that does not answer keeps its name in the list of nodes, where it
+used to be shown by its address, and Overview says how many nodes its
+figures come from when one is silent ("2 of 3 nodes together").
+
 ### Overview no longer lists micro-segmentation as not built
 
 The Overview page still named micro-segmentation under **Not built yet**.
