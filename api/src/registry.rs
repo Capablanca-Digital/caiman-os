@@ -577,8 +577,9 @@ pub(crate) async fn relay(addr: &str, method: reqwest::Method, path: &str, body:
         // across the network if it goes to the shared store.
         // Making one on a LUN writes its whole disk, which takes longer.
         // A snapshot copies every disk of a machine, whole where the file
-        // system cannot share blocks.
-        .timeout(Duration::from_secs(if path == "/cluster/vms" || path.ends_with("/snapshots") { 6 * 3600 } else { 600 }));
+        // system cannot share blocks. A backup reads every disk whole, and
+        // restoring one writes them.
+        .timeout(Duration::from_secs(if path == "/cluster/vms" || path.ends_with("/snapshots") || path.ends_with("/backups") || path.starts_with("/cluster/backups/") { 6 * 3600 } else { 600 }));
     if let Some(body) = body {
         request = request.json(&body);
     }

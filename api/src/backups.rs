@@ -1,0 +1,878 @@
+//! Backups: a machine kept whole outside the stores it lives on, and
+//! made again from what was kept.
+//!
+//! They go to a store of backups: a directory an NFS server exports,
+//! which is not a store of machines, entered once under
+//! `backup/store/<id>` and mounted by every member by itself at
+//! `/var/lib/caiman/backups/<id>`. What such a directory holds, and how a
+//! disk goes into it, is in [`crate::backup_repo`]. A node that is in no
+//! cluster keeps its entries in its own file, and backs up the same.
+//!
+//! A backup is taken by the node that has the machine, of a machine that
+//! is stopped and whose disks are files. It can be listed, read again
+//! and restored by any member, since all of them mount the store. A
+//! restore makes a new machine, which starts as any new machine does:
+//! the one the backup was taken of is not touched.
+//!
+//! Not here yet: a running machine, a machine on a LUN, plans that take
+//! backups by themselves, and giving back the room of backups that were
+//! deleted (their pieces stay until then).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use anyhow::Result;
+use axum::extract::{Path as UrlPath, Query};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::alerts::{keep, kept};
+use crate::backup_repo::{Backup, Of, Repo, Source};
+use crate::events::{note, Level};
+use crate::registry::{self, Refusal};
+use crate::vm::runner::{CloneDisk, CreateVmRequest};
+use crate::vm::state::VmState;
+
+const KEY: &str = "backup/store/";
+const LOOK_LIMIT: Duration = Duration::from_secs(8);
+
+/// One store of backups.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    /// `bs-1a2b3c4d`.
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub export: String,
+    pub options: String,
+    /// What its directory must hold for a member to use it.
+    pub mark: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl Entry {
+    fn source(&self) -> String {
+        format!("{}:{}", self.server, self.export)
+    }
+}
+
+/// Where the stores of backups are mounted.
+fn root() -> PathBuf {
+    std::env::var_os("CAIMAN_BACKUPS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/caiman/backups"))
+}
+
+fn dir_of(id: &str) -> PathBuf {
+    root().join(id)
+}
+
+/// Every store of backups, the oldest first.
+pub async fn entered() -> Vec<Entry> {
+    let mut all: Vec<Entry> = kept(KEY).await.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect();
+    all.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    all
+}
+
+/// The one asked for by its name or its id; the only one when none is
+/// asked for.
+async fn called(asked: Option<&str>) -> Result<Entry> {
+    let all = entered().await;
+    let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
+    let names = || all.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ");
+    match asked.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(asked) => all.iter().find(|s| s.id == asked).or_else(|| all.iter().find(|s| s.name == asked)).cloned().ok_or_else(|| match all.is_empty() {
+            true => invalid(format!("there is no store of backups called {asked}: none has been added yet (caimanos backup store add)")),
+            false => invalid(format!("there is no store of backups called {asked}; there are {}", names())),
+        }),
+        None if all.len() == 1 => Ok(all[0].clone()),
+        None if all.is_empty() => Err(invalid("there is no store of backups yet: add one first (caimanos backup store add NAME --nfs SERVER:/EXPORT)".into())),
+        None => Err(invalid(format!("there are {} stores of backups; say which one: {}", all.len(), names()))),
+    }
+}
+
+// ---- mounting ----------------------------------------------------------------------
+
+/// Why the last try at mounting each store failed.
+static FAILED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// What is being mounted or unmounted right now: one try at a time for
+/// each, as a server that stopped answering holds a try as long as it likes.
+static TRYING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+static NEWS: Mutex<Vec<(Level, String)>> = Mutex::new(Vec::new());
+
+fn mount(entry: &Entry) -> std::result::Result<(), String> {
+    let dir = dir_of(&entry.id);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Err(match crate::stores::in_the_mount_table(&dir) {
+            true => format!("it is mounted at {} and the server refuses or does not answer: {e}", dir.display()),
+            false => format!("{} cannot be made: {e}", dir.display()),
+        });
+    }
+    if !crate::stores::must_be_mounted() || crate::stores::is_mounted(&dir) {
+        return Ok(());
+    }
+    let options = crate::stores::options_for(&entry.options)?;
+    let mut command = std::process::Command::new("mount");
+    command.args(["-t", "nfs", "-o", &options, "--", &entry.source()]).arg(&dir);
+    crate::stores::run_for(command, Duration::from_secs(45))
+}
+
+fn unmount(dir: &Path) -> std::result::Result<(), String> {
+    if !dir.starts_with(root()) || dir == root() {
+        return Err(format!("{} is not a store of backups this node mounted", dir.display()));
+    }
+    if crate::stores::is_mounted(dir) {
+        let mut command = std::process::Command::new("umount");
+        command.arg("--").arg(dir);
+        crate::stores::run_for(command, Duration::from_secs(45))?;
+    } else if crate::stores::must_be_mounted() {
+        // Nothing is mounted: only an empty directory goes.
+        return std::fs::remove_dir(dir).map_err(|e| format!("{} could not be removed: {e}", dir.display()));
+    } else {
+        // Tried out with no server: the directory was the store itself,
+        // and is left as a server's export would be.
+        return Ok(());
+    }
+    std::fs::remove_dir(dir).map_err(|e| format!("{} was unmounted and could not be removed: {e}", dir.display()))
+}
+
+fn try_for(id: &str, work: impl FnOnce() + Send + 'static) {
+    if !TRYING.lock().unwrap().insert(id.to_string()) {
+        return;
+    }
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || {
+        work();
+        TRYING.lock().unwrap().remove(&id);
+    });
+}
+
+/// Mount what is entered and not mounted, unmount what is entered no longer.
+async fn round() {
+    let all = entered().await;
+    let known: Vec<String> = all.iter().map(|s| s.id.clone()).collect();
+    for entry in all {
+        let id = entry.id.clone();
+        try_for(&id, move || {
+            let was = FAILED.lock().unwrap().get(&entry.id).cloned();
+            match mount(&entry) {
+                Ok(()) => {
+                    if FAILED.lock().unwrap().remove(&entry.id).is_some() {
+                        NEWS.lock().unwrap().push((Level::Info, format!("The store of backups {} ({}) is mounted here now.", entry.name, entry.source())));
+                    }
+                }
+                Err(why) => {
+                    if was.as_deref() != Some(why.as_str()) {
+                        NEWS.lock().unwrap().push((
+                            Level::Error,
+                            format!("The store of backups {} ({}) could not be mounted on this node: {why}. It is tried again every half minute; no backup is taken from here meanwhile.", entry.name, entry.source()),
+                        ));
+                    }
+                    FAILED.lock().unwrap().insert(entry.id.clone(), why);
+                }
+            }
+        });
+    }
+    if crate::stores::must_be_mounted() {
+        let left: Vec<String> = std::fs::read_dir(root())
+            .map(|dirs| dirs.flatten().map(|d| d.file_name().to_string_lossy().into_owned()).filter(|id| id.starts_with("bs-") && !known.contains(id)).collect())
+            .unwrap_or_default();
+        for id in left {
+            let dir = dir_of(&id);
+            try_for(&id.clone(), move || {
+                if let Err(why) = unmount(&dir) {
+                    warn!("backups: the store {id} is no longer entered and is still here: {why}");
+                }
+            });
+        }
+    }
+    for (level, text) in std::mem::take(&mut *NEWS.lock().unwrap()) {
+        note(level, None, text);
+    }
+    FAILED.lock().unwrap().retain(|id, _| known.contains(id));
+}
+
+/// Runs for the life of the API.
+pub async fn run() {
+    loop {
+        round().await;
+        tokio::time::sleep(Duration::from_secs(20)).await;
+    }
+}
+
+fn looked_at(dir: &Path, entry: &Entry) -> std::result::Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("there is no directory {}; it is mounted within half a minute of being added", dir.display()));
+    }
+    if crate::stores::must_be_mounted() && !crate::stores::is_mounted(dir) {
+        return Err(match FAILED.lock().unwrap().get(&entry.id) {
+            Some(why) => format!("{} could not be mounted at {}: {why}", entry.source(), dir.display()),
+            None => format!("{} is not mounted at {} yet", entry.source(), dir.display()),
+        });
+    }
+    match Repo::mark_at(dir) {
+        Some(mark) if mark == entry.mark => Ok(dir.to_path_buf()),
+        Some(_) => Err(format!("{} holds another store of backups than this one: something else is mounted there", dir.display())),
+        None => Err(format!("{} does not say it is a store of backups: what is mounted there is not this one", dir.display())),
+    }
+}
+
+/// The store, if this member may use it now: mounted, and holding the
+/// mark it was entered with.
+async fn ready(entry: &Entry) -> Result<Repo> {
+    let (dir, looked) = (dir_of(&entry.id), entry.clone());
+    let look = tokio::task::spawn_blocking(move || looked_at(&dir, &looked));
+    let name = &entry.name;
+    match tokio::time::timeout(LOOK_LIMIT, look).await {
+        Ok(Ok(Ok(dir))) => Ok(Repo::at(dir)),
+        Ok(Ok(Err(why))) => Err(Refusal::NotNow(format!("the store of backups {name} cannot be used here: {why}")).into()),
+        Ok(Err(e)) => Err(anyhow::anyhow!("looking at the store of backups {name}: {e}")),
+        Err(_) => Err(Refusal::NotNow(format!("the store of backups {name} cannot be used here: its server did not answer in {} s", LOOK_LIMIT.as_secs())).into()),
+    }
+}
+
+/// Off the threads that serve requests.
+async fn off<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| anyhow::anyhow!("it ended badly: {e}"))?
+}
+
+// ---- words -------------------------------------------------------------------------
+
+fn refused(e: anyhow::Error) -> Response {
+    (registry::status_of(&e), Json(json!({ "error": format!("{e:#}") }))).into_response()
+}
+
+fn invalid(why: impl Into<String>) -> Response {
+    refused(Refusal::Invalid(why.into()).into())
+}
+
+fn not_now(why: impl Into<String>) -> Response {
+    refused(Refusal::NotNow(why.into()).into())
+}
+
+/// "1.5 GiB", "340 MiB".
+fn size(bytes: u64) -> String {
+    const GIB: f64 = (1u64 << 30) as f64;
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GiB", b as f64 / GIB),
+        b if b >= 1 << 20 => format!("{} MiB", b >> 20),
+        b => format!("{} KiB", b.div_ceil(1024)),
+    }
+}
+
+fn shown(backup: &Backup, entry: &Entry) -> Value {
+    let mut shown = serde_json::to_value(backup).unwrap_or(json!({}));
+    shown["store"] = json!(entry.name);
+    shown["storeId"] = json!(entry.id);
+    shown
+}
+
+// ---- the stores, over HTTP ---------------------------------------------------------
+
+async fn store_shown(entry: &Entry) -> Value {
+    let mut shown = json!({
+        "id": entry.id, "name": entry.name, "protocol": "nfs", "server": entry.server, "export": entry.export, "options": entry.options,
+        "path": dir_of(&entry.id), "createdAt": entry.created_at, "node": crate::alerts::this_node(),
+    });
+    match ready(entry).await {
+        Ok(repo) => {
+            let counted = tokio::time::timeout(Duration::from_secs(20), tokio::task::spawn_blocking(move || (crate::stores::space(repo.root()), repo.list(None)))).await;
+            shown["available"] = json!(true);
+            if let Ok(Ok((room, all))) = counted {
+                let (total, free) = room.unwrap_or((0, 0));
+                shown["totalBytes"] = json!(total);
+                shown["freeBytes"] = json!(free);
+                shown["backups"] = json!(all.len());
+                shown["machines"] = json!(all.iter().map(|b| b.machine_id.as_str()).collect::<std::collections::BTreeSet<_>>().len());
+            }
+        }
+        Err(e) => {
+            shown["available"] = json!(false);
+            shown["reason"] = json!(format!("{e:#}"));
+        }
+    }
+    shown
+}
+
+/// `GET /api/backups/stores`: each as this node has it.
+pub async fn stores() -> Response {
+    let mut all = Vec::new();
+    for entry in entered().await {
+        all.push(store_shown(&entry).await);
+    }
+    Json(json!({ "stores": all })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddRequest {
+    pub name: String,
+    pub server: String,
+    pub export: String,
+    #[serde(default)]
+    pub options: Option<String>,
+}
+
+/// `POST /api/backups/stores`: this member mounts it first, and only a
+/// directory that is empty, or was a store of backups before, is entered.
+pub async fn add(Json(req): Json<AddRequest>) -> Response {
+    let name = req.name.trim().to_string();
+    if let Some(why) = crate::volumes::name_refused(&name).map(|w| w.replace("a volume's name", "the name of a store of backups")) {
+        return invalid(why);
+    }
+    let (server, export) = (req.server.trim().to_string(), req.export.trim().trim_end_matches('/').to_string());
+    if let Some(why) = crate::stores::server_refused(&server).or_else(|| crate::stores::export_refused(&export)) {
+        return invalid(why);
+    }
+    let options = req.options.as_deref().map(str::trim).filter(|o| !o.is_empty()).unwrap_or(crate::stores::DEFAULT_OPTIONS).to_string();
+    if let Err(why) = crate::stores::options_for(&options) {
+        return invalid(why);
+    }
+    let all = entered().await;
+    if all.iter().any(|s| s.name == name) {
+        return invalid(format!("there is a store of backups called {name} already"));
+    }
+    if let Some(same) = all.iter().find(|s| s.server == server && s.export == export) {
+        return invalid(format!("{server}:{export} is the store of backups {} already", same.name));
+    }
+    if let Some(cluster) = crate::cluster::current().await {
+        if !cluster.status().has_quorum {
+            return refused(Refusal::NoMajority.into());
+        }
+        // Backups beside the disks they are of would be lost with them.
+        if let Some(same) = crate::stores::entered(&cluster).await.iter().find(|s| s.server == server && s.export == export) {
+            return invalid(format!("{server}:{export} is the store {}, where machines keep their disks: backups go somewhere else, so that losing one does not lose the other", same.name));
+        }
+    }
+    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now() };
+    let tried = {
+        let entry = entry.clone();
+        tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
+            let dir = dir_of(&entry.id);
+            let made = mount(&entry).and_then(|()| {
+                if dir.join(crate::shared::MARK).exists() {
+                    return Err("it is a store where machines keep their disks".to_string());
+                }
+                Repo::begin(&dir).map_err(|e| format!("{e:#}"))
+            });
+            if made.is_err() {
+                let _ = unmount(&dir);
+            }
+            made
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    entry.mark = match tried {
+        Ok(mark) => mark,
+        Err(why) => return not_now(format!("{} was not added as a store of backups: {why}", entry.source())),
+    };
+    if all.iter().any(|s| s.mark == entry.mark) {
+        let dir = dir_of(&entry.id);
+        let _ = tokio::task::spawn_blocking(move || unmount(&dir)).await;
+        return invalid(format!("{} is a store of backups here already, under another name or address", entry.source()));
+    }
+    if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
+        let dir = dir_of(&entry.id);
+        let _ = tokio::task::spawn_blocking(move || unmount(&dir)).await;
+        return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
+    }
+    info!("backups: the store {} ({}) entered as {}", entry.name, entry.source(), entry.id);
+    note(Level::Info, None, format!("The store of backups {} ({}) was added. Every node mounts it by itself within half a minute.", entry.name, entry.source()));
+    (StatusCode::CREATED, Json(store_shown(&entry).await)).into_response()
+}
+
+/// `DELETE /api/backups/stores/:id`: the entry goes and each member
+/// unmounts it. What is on the server stays as it is, and the same
+/// directory can be added again with its backups.
+pub async fn remove(UrlPath(asked): UrlPath<String>) -> Response {
+    let entry = match called(Some(&asked)).await {
+        Ok(entry) => entry,
+        Err(e) => return refused(e),
+    };
+    if BUSY.lock().unwrap().iter().any(|(_, store)| store == &entry.id) {
+        return not_now(format!("a backup is being taken to {} or restored from it on this node right now: wait for it to end", entry.name));
+    }
+    if !keep(&format!("{KEY}{}", entry.id), None).await {
+        return not_now("the store of backups could not be taken off the list: the cluster has no majority right now, or this node's disk refused");
+    }
+    note(Level::Info, None, format!("The store of backups {} ({}) was removed. Every node unmounts it by itself; the backups on the server stay as they are, and come back if it is added again.", entry.name, entry.source()));
+    Json(json!({ "removed": entry.name, "id": entry.id })).into_response()
+}
+
+// ---- taking ------------------------------------------------------------------------
+
+/// What is being backed up or restored on this node, and with which
+/// store: a machine's id or a backup's, one thing at a time for each.
+static BUSY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+struct Held(String);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap().retain(|(what, _)| what != &self.0);
+    }
+}
+
+fn hold(what: &str, store: &str) -> Option<Held> {
+    let mut busy = BUSY.lock().unwrap();
+    if busy.iter().any(|(held, _)| held == what) {
+        return None;
+    }
+    busy.push((what.to_string(), store.to_string()));
+    Some(Held(what.to_string()))
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeRequest {
+    /// The store of backups, when there is more than one.
+    #[serde(default)]
+    pub store: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// `POST /api/vms/:id/backups`: take a backup of the machine now. It
+/// answers when the backup is whole, which takes as long as reading
+/// every disk of the machine does.
+pub async fn take(UrlPath(id): UrlPath<String>, body: Option<Json<TakeRequest>>) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    if let Some(answer) = registry::pass_on_with(&id, "backups", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    take_here(id, req).await
+}
+
+pub async fn take_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>, Json(req): Json<TakeRequest>) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    take_here(id, req).await
+}
+
+async fn take_here(id: String, req: TakeRequest) -> Response {
+    // To the end, whoever asked or not: a backup cut short when its
+    // caller goes away would be work thrown away.
+    match crate::events::spawn_for_who_asked(async move { take_to_the_end(&id, req).await }).await {
+        Ok(Ok(taken)) => (StatusCode::CREATED, Json(taken)).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("the backup ended badly: {e}") }))).into_response(),
+    }
+}
+
+/// Why a machine as it is cannot be backed up yet, if it cannot.
+fn cannot_be_taken(s: &VmState, suspended: bool) -> Option<String> {
+    let name = &s.name;
+    if s.is_alive() {
+        return Some(format!("{name} is running, and a running machine is not backed up yet: shut it down first (caimanos vm stop {name})"));
+    }
+    if suspended {
+        return Some(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first"));
+    }
+    let Some(boot) = s.disk_path.as_deref() else {
+        return Some(format!("{name} has no disk of its own to back up"));
+    };
+    if let Some(d) = s.disks.iter().find(|d| d.device) {
+        return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are backed up", d.id));
+    }
+    if std::iter::once(boot).chain(s.disks.iter().map(|d| d.path.as_str())).any(|p| crate::lvm::of_path(p).is_some()) {
+        return Some(format!("{name} has a disk on a store on a LUN, and those are not backed up yet"));
+    }
+    None
+}
+
+async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
+    crate::on_this_node(id, None).await?;
+    let s = VmState::load(id).map_err(|_| Refusal::Invalid(format!("there is no machine {id} on this node")))?;
+    if let Some(why) = cannot_be_taken(&s, crate::vm::runner::is_suspended(id)) {
+        return Err(Refusal::NotNow(why).into());
+    }
+    let note_given = req.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    if note_given.as_ref().is_some_and(|n| n.chars().count() > 500) {
+        return Err(Refusal::Invalid("the note of a backup is at most 500 characters".into()).into());
+    }
+    let entry = called(req.store.as_deref()).await?;
+    let repo = ready(&entry).await?;
+    let busy = || -> anyhow::Error { Refusal::NotNow(format!("something is being done with {} right now, a backup or a snapshot: wait for it to end", s.name)).into() };
+    let _held = hold(id, &entry.id).ok_or_else(busy)?;
+    // Nor a snapshot taken, put back or deleted meanwhile.
+    if !crate::snapshots_busy().lock().unwrap().insert(id.to_string()) {
+        return Err(busy());
+    }
+    let groups = match crate::cluster::current().await {
+        Some(cluster) => registry::record(&cluster, id).await.map(|r| r.groups).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let mut sources = vec![Source { id: "boot".into(), path: PathBuf::from(s.disk_path.clone().unwrap_or_default()) }];
+    sources.extend(s.disks.iter().map(|d| Source { id: d.id.clone(), path: PathBuf::from(&d.path) }));
+    let of = Of {
+        machine_id: s.id.clone(),
+        machine_name: s.name.clone(),
+        cpus: s.cpus,
+        mem_mib: s.mem_mib,
+        by: crate::events::asking(),
+        note: note_given,
+        node: Some(crate::alerts::this_node()),
+        machine: json!({ "state": s, "groups": groups }),
+    };
+    let taken = off(move || repo.take(of, &sources)).await;
+    crate::snapshots_busy().lock().unwrap().remove(id);
+    let backup = match taken {
+        Ok(backup) => backup,
+        Err(e) => {
+            if registry::status_of(&e) == StatusCode::INTERNAL_SERVER_ERROR {
+                note(Level::Error, Some((id, &s.name)), format!("A backup to the store {} failed, and nothing of it is kept: {e:#}.", entry.name));
+            }
+            return Err(e);
+        }
+    };
+    note(
+        Level::Info,
+        Some((id, &s.name)),
+        format!(
+            "Backed up to the store {}: {} disk(s) of {} in all, {} new in the store, in {} s.",
+            entry.name,
+            backup.disks.len(),
+            size(backup.bytes),
+            size(backup.stored_bytes),
+            backup.seconds.round()
+        ),
+    );
+    Ok(shown(&backup, &entry))
+}
+
+// ---- listing, reading again, deleting ----------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    /// A machine, by its id or by the name it had.
+    #[serde(default)]
+    pub vm: Option<String>,
+    #[serde(default)]
+    pub store: Option<String>,
+}
+
+/// `GET /api/backups`: every backup in every store this node can read,
+/// the newest first, and the stores it could not read.
+pub async fn list(Query(q): Query<ListQuery>) -> Response {
+    let stores = match q.store.as_deref() {
+        Some(asked) => match called(Some(asked)).await {
+            Ok(entry) => vec![entry],
+            Err(e) => return refused(e),
+        },
+        None => entered().await,
+    };
+    let (mut all, mut unread) = (Vec::new(), Vec::new());
+    for entry in stores {
+        match ready(&entry).await {
+            Ok(repo) => {
+                let read = tokio::time::timeout(Duration::from_secs(60), tokio::task::spawn_blocking(move || repo.list(None))).await;
+                match read {
+                    Ok(Ok(found)) => all.extend(found.into_iter().map(|b| (b.taken_at, shown(&b, &entry)))),
+                    _ => unread.push(json!({ "store": entry.name, "reason": "its server did not answer in 60 s" })),
+                }
+            }
+            Err(e) => unread.push(json!({ "store": entry.name, "reason": format!("{e:#}") })),
+        }
+    }
+    if let Some(vm) = q.vm.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        all.retain(|(_, b)| b["machineId"] == json!(vm) || b["machineName"] == json!(vm));
+    }
+    all.sort_by_key(|b| std::cmp::Reverse(b.0));
+    Json(json!({ "backups": all.into_iter().map(|(_, b)| b).collect::<Vec<_>>(), "unread": unread })).into_response()
+}
+
+/// The backup called `id`, wherever it is.
+async fn found(id: &str) -> Result<(Backup, PathBuf, Repo, Entry)> {
+    let mut unread = Vec::new();
+    for entry in entered().await {
+        match ready(&entry).await {
+            Ok(repo) => {
+                let (looked, id) = (repo.clone(), id.to_string());
+                if let Some((backup, dir)) = off(move || Ok(looked.find(&id))).await? {
+                    return Ok((backup, dir, repo, entry));
+                }
+            }
+            Err(_) => unread.push(entry.name),
+        }
+    }
+    Err(match unread.is_empty() {
+        true => Refusal::Invalid(format!("there is no backup {id}; see them with: caimanos backup list")).into(),
+        false => Refusal::NotNow(format!("there is no backup {id} in the stores this node can read, and it cannot read {} now", unread.join(", "))).into(),
+    })
+}
+
+/// `GET /api/backups/:id`.
+pub async fn show(UrlPath(id): UrlPath<String>) -> Response {
+    match found(&id).await {
+        Ok((backup, _, _, entry)) => Json(shown(&backup, &entry)).into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+/// `POST /api/backups/:id/verify`: read every piece of it again. It
+/// answers when all were read.
+pub async fn verify(UrlPath(id): UrlPath<String>) -> Response {
+    let work = crate::events::spawn_for_who_asked(async move {
+        let (backup, dir, repo, entry) = found(&id).await?;
+        let read = backup.clone();
+        let verified = off(move || Ok(repo.verify(&read, &dir))).await?;
+        let about = (backup.machine_id.as_str(), backup.machine_name.as_str());
+        let when = backup.taken_at.format("%Y-%m-%d %H:%M UTC");
+        if verified.whole() {
+            note(Level::Info, Some(about), format!("Its backup of {when} in the store {} was read again and is whole: {} pieces, {}.", entry.name, verified.chunks, size(verified.bytes)));
+        } else {
+            note(
+                Level::Error,
+                Some(about),
+                format!(
+                    "Its backup of {when} ({}) in the store {} is damaged: {} piece(s) missing, {} changed{}. It cannot be restored whole.",
+                    backup.id,
+                    entry.name,
+                    verified.missing_count,
+                    verified.damaged_count,
+                    if verified.lists_changed.is_empty() { String::new() } else { format!(", and the list of pieces of {} is not the one it was taken with", verified.lists_changed.join(", ")) }
+                ),
+            );
+        }
+        let mut answer = serde_json::to_value(&verified)?;
+        answer["whole"] = json!(verified.whole());
+        answer["backup"] = shown(&backup, &entry);
+        Ok::<Value, anyhow::Error>(answer)
+    });
+    match work.await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("reading the backup again ended badly: {e}") }))).into_response(),
+    }
+}
+
+/// `DELETE /api/backups/:id`: out of the list for good. The room its
+/// pieces take is not given back yet.
+pub async fn delete(UrlPath(id): UrlPath<String>) -> Response {
+    let (backup, dir, repo, entry) = match found(&id).await {
+        Ok(found) => found,
+        Err(e) => return refused(e),
+    };
+    let Some(_held) = hold(&backup.id, &entry.id) else {
+        return not_now(format!("the backup {} is being restored on this node right now: wait for it to end", backup.id));
+    };
+    if let Err(e) = off(move || repo.delete(&dir)).await {
+        return refused(e);
+    }
+    note(
+        Level::Info,
+        Some((&backup.machine_id, &backup.machine_name)),
+        format!("Its backup of {} in the store {} was deleted.", backup.taken_at.format("%Y-%m-%d %H:%M UTC"), entry.name),
+    );
+    Json(json!({ "deleted": backup.id, "machine": backup.machine_name, "store": entry.name })).into_response()
+}
+
+// ---- restoring ---------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreRequest {
+    /// The name of the machine that is made.
+    pub name: String,
+    /// The store its disks go to; `local` for the node's own disk. As a
+    /// new machine when nothing is said.
+    #[serde(default)]
+    pub storage: Option<String>,
+    /// The node that makes it. This one when nothing is said.
+    #[serde(default)]
+    pub node: Option<String>,
+}
+
+/// `POST /api/backups/:id/restore`: a new machine, made of what the
+/// backup holds, under another name. It starts, as any new machine
+/// does. It answers when the machine is made, which takes as long as
+/// writing its disks.
+pub async fn restore(UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
+    if let Some(node) = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        let Some(cluster) = crate::cluster::current().await else {
+            return invalid("this node is in no cluster, so a backup cannot be restored on another one");
+        };
+        match registry::member_called(&cluster, node).await {
+            Ok((member, addr)) if member != cluster.id() => {
+                let body = serde_json::to_value(RestoreRequest { node: None, ..req.clone() }).ok();
+                return registry::relay(&addr, reqwest::Method::POST, &format!("/cluster/backups/{id}/restore"), body).await;
+            }
+            Ok(_) => {}
+            Err(e) => return refused(e),
+        }
+    }
+    restore_here(id, req).await
+}
+
+pub async fn restore_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    restore_here(id, req).await
+}
+
+async fn restore_here(id: String, req: RestoreRequest) -> Response {
+    match crate::events::spawn_for_who_asked(async move { restore_to_the_end(&id, req).await }).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("the restore ended badly: {e}") }))).into_response(),
+    }
+}
+
+/// Where a machine restored to `home` has its disks written first:
+/// beside where they will be, so that they are moved and not copied.
+fn staging(home: Option<&Path>, backup: &str) -> PathBuf {
+    let called = format!(".restoring-{backup}-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+    match home {
+        Some(store) => store.join(called),
+        // Not among the machines' own directories, each of which is taken
+        // for a machine.
+        None => VmState::dir("x").parent().and_then(Path::parent).map(|d| d.join("restoring")).unwrap_or_else(|| PathBuf::from("/var/lib/caiman/restoring")).join(called),
+    }
+}
+
+async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
+    let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(invalid("a restored machine is given a name: the one the backup was taken of is not touched".into()));
+    }
+    let (backup, dir, repo, entry) = found(id).await?;
+    let _held = hold(&backup.id, &entry.id).ok_or_else(|| -> anyhow::Error { Refusal::NotNow(format!("the backup {} is being restored on this node already: wait for it to end", backup.id)).into() })?;
+    let machine = {
+        let (repo, dir) = (repo.clone(), dir.clone());
+        off(move || repo.machine_of(&dir)).await?
+    };
+    let was: VmState = serde_json::from_value(machine["state"].clone()).map_err(|e| anyhow::anyhow!("the backup does not say what its machine was made of in a way this version reads: {e}"))?;
+    let groups: Vec<String> = serde_json::from_value(machine["groups"].clone()).unwrap_or_default();
+    if backup.disks.first().map(|d| d.id.as_str()) != Some("boot") {
+        return Err(anyhow::anyhow!("the backup has no disk to start a machine from"));
+    }
+    // Where it goes, asked the way a new machine's place is.
+    let home = crate::shared::home_for_new(req.storage.as_deref(), false).await?;
+    if home.as_deref().and_then(crate::lvm::store_of_home).is_some() {
+        return Err(Refusal::NotNow("a backup is not restored to a store on a LUN yet: name a store of files, or local".into()).into());
+    }
+    let storage = match (&home, req.storage.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+        (None, _) => "local".to_string(),
+        (Some(_), Some(asked)) => asked.to_string(),
+        (Some(_), None) => crate::stores::DEFAULT.to_string(),
+    };
+    let stage = staging(home.as_deref(), &backup.id);
+    let written = {
+        let (repo, backup, dir, stage) = (repo.clone(), backup.clone(), dir.clone(), stage.clone());
+        off(move || {
+            std::fs::create_dir_all(&stage).map_err(|e| anyhow::anyhow!("{} cannot be made: {e}", stage.display()))?;
+            // What the disks hold must fit before any of it is written.
+            let needed: u64 = backup.disks.iter().map(|d| (d.chunks * crate::backup_repo::CHUNK).min(d.bytes)).sum();
+            if let Some((_, free)) = crate::stores::space(&stage) {
+                if free < needed {
+                    return Err(Refusal::NotNow(format!("the disks of the backup hold up to {} and there is room for {} where they would go", size(needed), size(free))).into());
+                }
+            }
+            let mut written = 0;
+            for disk in &backup.disks {
+                written += repo.restore_disk(&backup, &dir, &disk.id, &stage.join(format!("{}.img", disk.id)))?;
+            }
+            Ok(written)
+        })
+        .await
+    };
+    let cleared = |stage: PathBuf| async move {
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(stage)).await;
+    };
+    let written = match written {
+        Ok(written) => written,
+        Err(e) => {
+            cleared(stage).await;
+            return Err(e);
+        }
+    };
+    let path_of = |disk: &str| stage.join(format!("{disk}.img")).to_string_lossy().into_owned();
+    let clone_disks = backup
+        .disks
+        .iter()
+        .skip(1)
+        .map(|d| CloneDisk { source: path_of(&d.id), id: d.id.clone(), bytes: d.bytes, cache: was.disks.iter().find(|x| x.id == d.id).and_then(|x| x.cache.clone()) })
+        .collect();
+    let mut labels = was.labels.clone();
+    labels.insert("caiman.restored-from".into(), backup.id.clone());
+    let request = CreateVmRequest {
+        node: None,
+        storage: Some(storage),
+        name: name.clone(),
+        cpus: Some(backup.cpus),
+        mem_mib: Some(backup.mem_mib),
+        kernel: Some(was.kernel.clone()),
+        initrd: was.initrd.clone(),
+        firmware: was.firmware.clone(),
+        disk_bus: was.disk_bus.clone(),
+        net_model: was.net_model.clone(),
+        root_password: None,
+        ssh_keys: None,
+        disk: None,
+        base_image: None,
+        uplink: None,
+        cmdline: None,
+        labels: Some(labels),
+        net_mode: was.net_mode.clone(),
+        network: was.network.clone(),
+        ip: None,
+        nested_virt: Some(was.nested_virt),
+        disk_gib: None,
+        clone_of: Some(path_of("boot")),
+        clone_disks,
+        clone_takes: true,
+        groups,
+        placed_because: None,
+    };
+    let answer = crate::create_here(request).await;
+    cleared(stage).await;
+    if answer.status().is_success() {
+        note(
+            Level::Info,
+            Some((&backup.machine_id, &backup.machine_name)),
+            format!("Its backup of {} in the store {} was restored as the new machine {name}, which was started: {} written.", backup.taken_at.format("%Y-%m-%d %H:%M UTC"), entry.name, size(written)),
+        );
+    }
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_as_a_person_says_them() {
+        assert_eq!(size(3 << 30), "3.0 GiB");
+        assert_eq!(size((3 << 30) + (512 << 20)), "3.5 GiB");
+        assert_eq!(size(340 << 20), "340 MiB");
+        assert_eq!(size(10), "1 KiB");
+    }
+
+    #[test]
+    fn one_thing_at_a_time_with_a_machine_or_a_backup() {
+        let first = hold("vm-held-1", "bs-1").expect("free");
+        assert!(hold("vm-held-1", "bs-1").is_none());
+        assert!(hold("vm-held-2", "bs-1").is_some(), "another machine is not in its way, and is let go at once");
+        drop(first);
+        assert!(hold("vm-held-1", "bs-2").is_some());
+    }
+
+    #[test]
+    fn a_restored_disk_is_first_written_beside_where_it_goes() {
+        let on_a_store = staging(Some(Path::new("/var/lib/caiman/stores/st-1")), "bk-12345678");
+        assert!(on_a_store.starts_with("/var/lib/caiman/stores/st-1"));
+        assert!(on_a_store.file_name().unwrap().to_string_lossy().starts_with(".restoring-bk-12345678-"));
+        let local = staging(None, "bk-12345678");
+        assert!(!local.starts_with(VmState::dir("x").parent().unwrap()), "{}", local.display());
+    }
+}

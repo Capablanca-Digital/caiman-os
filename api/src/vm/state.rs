@@ -318,6 +318,18 @@ impl VmState {
         Ok(disk_path.to_str().unwrap().to_string())
     }
 
+    /// Move into `dir`, as `called`, a disk that was written out for
+    /// this machine and is nobody else's: a restored backup's. Copied
+    /// instead where it was written on another file system.
+    pub fn take_disk_as(dir: &Path, source: &str, called: &str) -> Result<String> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let disk_path = dir.join(called);
+        if std::fs::rename(source, &disk_path).is_err() {
+            return Self::copy_disk_as(dir, source, called);
+        }
+        Ok(disk_path.to_str().unwrap().to_string())
+    }
+
     /// Create VM directory and clone base image
     pub fn create_disk(id: &str, base_image: &str) -> Result<String> {
         Self::create_disk_in(&Self::dir(id), base_image)

@@ -265,6 +265,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         disk_gib: None,
         clone_of: None,
         clone_disks: vec![],
+        clone_takes: false,
         groups: vec![],
         placed_because: None,
     };

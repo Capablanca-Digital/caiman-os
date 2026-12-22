@@ -244,14 +244,14 @@ static LOOKING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::coll
 /// How long a look at a store is waited for.
 const LOOK_LIMIT: Duration = Duration::from_secs(8);
 
-fn must_be_mounted() -> bool {
+pub(crate) fn must_be_mounted() -> bool {
     // Only for trying things out on one machine, where there is no export.
     std::env::var_os("CAIMAN_SHARED_UNMOUNTED").is_none()
 }
 
 /// Whether something is mounted at `dir`: it is on another device than the
 /// directory that holds it.
-fn is_mounted(dir: &Path) -> bool {
+pub(crate) fn is_mounted(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let parent = dir.parent().unwrap_or(Path::new("/"));
     match (std::fs::metadata(dir), std::fs::metadata(parent)) {
@@ -262,7 +262,7 @@ fn is_mounted(dir: &Path) -> bool {
 
 /// Whether the kernel lists something mounted at `dir`, asking nothing of
 /// whoever serves it.
-fn in_the_mount_table(dir: &Path) -> bool {
+pub(crate) fn in_the_mount_table(dir: &Path) -> bool {
     let wanted = dir.to_string_lossy();
     std::fs::read_to_string("/proc/self/mounts")
         .map(|all| all.lines().any(|line| line.split(' ').nth(1) == Some(wanted.as_ref())))
@@ -297,7 +297,7 @@ fn last_failure(id: &str) -> Option<String> {
 }
 
 /// Letters, digits, dots, hyphens and colons: a host name or an address.
-fn server_refused(server: &str) -> Option<String> {
+pub(crate) fn server_refused(server: &str) -> Option<String> {
     let fine = !server.is_empty()
         && server.len() <= 253
         && !server.starts_with('-')
@@ -305,7 +305,7 @@ fn server_refused(server: &str) -> Option<String> {
     (!fine).then(|| format!("server is a host name or an address, not {server:?}"))
 }
 
-fn export_refused(export: &str) -> Option<String> {
+pub(crate) fn export_refused(export: &str) -> Option<String> {
     let fine = export.starts_with('/')
         && export.len() <= 1024
         && !export.split('/').any(|part| part == "..")
@@ -316,7 +316,7 @@ fn export_refused(export: &str) -> Option<String> {
 /// The options a mount is given: those asked for, which may only be ones
 /// that say how to talk to the server, and always no devices and no
 /// programs that run as someone else.
-fn options_for(asked: &str) -> std::result::Result<String, String> {
+pub(crate) fn options_for(asked: &str) -> std::result::Result<String, String> {
     const ALLOWED: [&str; 21] = [
         "vers", "nfsvers", "minorversion", "proto", "port", "hard", "timeo", "retrans", "rsize", "wsize", "noatime", "relatime", "nodiratime",
         "actimeo", "acregmin", "acregmax", "nconnect", "sec", "tcp", "lookupcache", "noac",
@@ -338,7 +338,7 @@ fn options_for(asked: &str) -> std::result::Result<String, String> {
 }
 
 /// Run a command that may never return, and give up on it after `limit`.
-fn run_for(mut command: std::process::Command, limit: Duration) -> std::result::Result<(), String> {
+pub(crate) fn run_for(mut command: std::process::Command, limit: Duration) -> std::result::Result<(), String> {
     use std::io::Read;
     let mut child = command
         .stdin(std::process::Stdio::null())
@@ -513,7 +513,7 @@ fn coarse(mine: &Value) -> Value {
     coarse
 }
 
-fn space(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn space(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -718,12 +718,21 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     if let Some(same) = all.iter().find(|s| s.server == server && s.export == export) {
         return invalid(format!("{server}:{export} is the store {} already", same.name));
     }
+    // Machines beside their backups would be lost with them.
+    if let Some(same) = crate::backups::entered().await.iter().find(|s| s.server == server && s.export == export) {
+        return invalid(format!("{server}:{export} is the store of backups {}: machines keep their disks somewhere else, so that losing one does not lose the other", same.name));
+    }
     let mut store = Store { id: fresh_id(), name, protocol: "nfs".into(), server, export, options, wwid: None, mark: String::new(), created_at: Utc::now() };
     let tried = {
         let store = store.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
             let dir = dir_of(&store.id);
-            let made = mount(&store).and_then(|()| crate::shared::mark_of(&dir).map_err(|e| format!("it was mounted, and cannot be written to: {e:#}")));
+            let made = mount(&store).and_then(|()| {
+                if dir.join(crate::backup_repo::MARKER).exists() {
+                    return Err("it is a store of backups".to_string());
+                }
+                crate::shared::mark_of(&dir).map_err(|e| format!("it was mounted, and cannot be written to: {e:#}"))
+            });
             if made.is_err() {
                 let _ = unmount(&dir);
             }

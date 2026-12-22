@@ -255,6 +255,11 @@ pub struct CreateVmRequest {
     /// order the guest is given them. Set by this node, as `clone_of`.
     #[serde(skip)]
     pub clone_disks: Vec<CloneDisk>,
+    /// The disks to copy were written out for this machine alone (a
+    /// backup restored): they are moved into place, not copied. Set by
+    /// this node, as `clone_of`.
+    #[serde(skip)]
+    pub clone_takes: bool,
     /// A clone: the groups it is born in, for what may reach it: those
     /// of the machine it is made from. Set by this node; never read from
     /// a request, since who makes machines does not decide that.
@@ -630,13 +635,14 @@ async fn spawn_reserved(
             }
         }
         None => {
-            let (home, id, base, clone_of) = (home.clone(), id.clone(), base.clone(), req.clone_of.clone());
+            let (home, id, base, clone_of, takes) = (home.clone(), id.clone(), base.clone(), req.clone_of.clone(), req.clone_takes);
             tokio::task::spawn_blocking(move || {
                 let dir = match &home {
                     Some(store) => store.join(&id),
                     None => VmState::dir(&id),
                 };
                 match &clone_of {
+                    Some(source) if takes => VmState::take_disk_as(&dir, source, "disk.img"),
                     Some(source) => VmState::copy_disk_in(&dir, source),
                     None => VmState::create_disk_in(&dir, &base),
                 }
@@ -668,11 +674,13 @@ async fn spawn_reserved(
         (_, true) => vec![],
         (Some(first), false) if crate::lvm::of_path(first).is_none() => {
             let dir = std::path::Path::new(first).parent().map(std::path::Path::to_path_buf).context("the clone's first disk has no directory")?;
-            let (wanted, own) = (req.clone_disks.clone(), dir.ends_with(&id));
+            let (wanted, own, takes) = (req.clone_disks.clone(), dir.ends_with(&id), req.clone_takes);
             tokio::task::spawn_blocking(move || {
                 let mut made = Vec::new();
                 for d in &wanted {
-                    match VmState::copy_disk_as(&dir, &d.source, &format!("{}.img", d.id)) {
+                    let called = format!("{}.img", d.id);
+                    let put = if takes { VmState::take_disk_as(&dir, &d.source, &called) } else { VmState::copy_disk_as(&dir, &d.source, &called) };
+                    match put {
                         Ok(path) => made.push(crate::vm::state::ExtraDisk { id: d.id.clone(), path, size_gib: Some(d.bytes.div_ceil(1 << 30).max(1)), device: false, cache: d.cache.clone(), volume: None }),
                         Err(e) => {
                             if own {

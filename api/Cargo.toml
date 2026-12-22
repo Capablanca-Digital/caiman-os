@@ -40,3 +40,5 @@ include_dir = "0.7"
 # The console of a machine on another member is a WebSocket to that member.
 tokio-tungstenite = "0.24"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+# Backups: the pieces of a disk are packed with it.
+zstd = "0.13"
