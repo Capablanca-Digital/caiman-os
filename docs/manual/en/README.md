@@ -99,9 +99,9 @@ This is the first screen after signing in. It refreshes by itself; the time of t
 
 ![Overview](../img/03-overview.jpg)
 
-- **Four cards**: CPU use with the threads and nodes of the cluster, memory used out of the total, virtual machines (running, and memory assigned) and nodes reporting. The CPU and memory cards draw how the figure has gone since you opened the page.
+- **Four cards**: CPU use with the threads and nodes of the cluster, memory used out of the total, virtual machines (running, and memory assigned) and nodes reporting. The CPU and memory cards draw how the figure has gone over the last hour.
 - **Health**: a ring with the machines running out of the total, and four lines: whether the node's API answers, how many nodes report, how many machines are running and your level of access.
-- **Resource usage**: a chart of CPU and memory. It starts when you open the page, because the node does not keep history yet.
+- **Resource usage**: a chart of CPU and memory of all the nodes together, from what each node keeps. At the top right you choose how far back to look: **1 h**, **1 d**, **7 d** or **30 d**. The line is the average of each stretch and the band above it reaches the peak; both are a percentage of the whole, and hovering shows the time, the average and the peak, with memory in GiB. A gap is a stretch with no reading: no line is drawn across it. Points for which not every node had a reading are left out and counted underneath, so that no fall is drawn that did not happen. If a node does not answer, a notice names it: what it used is on its own disk and is missing from the chart until it is back.
 - **Node card**: CPU, memory and disk of the node the console is connected to, how long it has been up, the machines it runs and network traffic.
 
 The usage figures are what each node measures: the CPU its processes spend and the memory it has handed out. A machine's memory is what the node has given it so far, not what its own system says it uses inside.
@@ -462,6 +462,8 @@ Press the name of a node.
 ![Detail of a node](../img/05-nodo-detalle.jpg)
 
 It shows its state, role, address, member identifier, processor and memory use, how much memory and how many processors have been given to its machines and how much may be given (those limits are set in [DRS](#9-drs-spreading-machines-across-nodes)), whether it accepts new machines, and the list of its machines with where each one's disk lives.
+
+Under the facts, **What it used** draws that node's CPU and memory with the same **1 h**, **1 d**, **7 d** and **30 d** picker as the Overview page. Each node keeps thirty days of its own; if the node was off, that stretch stays empty.
 
 Machines whose disk is on the node itself stay on it when it is emptied, and are not started on another node if this one is lost.
 

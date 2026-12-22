@@ -3,7 +3,7 @@ import { useApp } from '../store.jsx'
 import { useEvents } from './Activity.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS } from '../components/eds.jsx'
-import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
+import UsageChart, { RangePicker, useUsage, shaped, USAGE_CSS } from '../components/UsageChart.jsx'
 
 // Havana: the overview of the Infrastructure Command Center.
 // Everything on this page comes from the node. What the platform cannot do
@@ -81,6 +81,11 @@ export default function Dashboard() {
 
   const [range, setRange] = useState('hour')
   const usage = useUsage(isLive ? '/api/usage/cluster' : null, range)
+  // The cards draw the last hour whatever the chart is showing. A node
+  // that keeps no readings yet leaves them what this page has seen.
+  const hour = useUsage(isLive && range !== 'hour' ? '/api/usage/cluster' : null, 'hour')
+  const kept = shaped((range === 'hour' ? usage : hour).answer).points.filter(p => p.cpu !== undefined)
+  const trend = kept.length > 1 ? kept : history
 
   const node = nodes[0]
   const cores = nodes.reduce((a, n) => a + (n.cores || 0), 0)
@@ -128,7 +133,7 @@ export default function Dashboard() {
         {measured ? (
           <Card name="CPU in use" icon={ICON.cpu} color={T.blue} value={Math.round(cpu)} unit="%" pct={cpu}
             note={`${cores} threads on ${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}`}>
-            <Trend data={history} dataKey="cpu" color={T.blue} />
+            <Trend data={trend} dataKey="cpu" color={T.blue} />
           </Card>
         ) : (
           <Card name="Processors" icon={ICON.cpu} color={T.blue} value={cores} unit=" threads"
@@ -136,7 +141,7 @@ export default function Dashboard() {
         )}
         <Card name="Memory in use" icon={ICON.mem} color={T.purple} value={memUsed.toFixed(memUsed < 10 ? 1 : 0)} unit=" GiB" pct={memPct}
           note={`of ${memTotal} GiB · ${Math.round(memPct)}% used`}>
-          <Trend data={history} dataKey="mem" color={T.purple} />
+          <Trend data={trend} dataKey="mem" color={T.purple} />
         </Card>
         <Card name="Virtual machines" icon={ICON.vm} color={T.green} value={vms.length} pct={vms.length ? (running / vms.length) * 100 : 0}
           note={`${running} running · ${fmtMem(vmMem)} assigned`} />

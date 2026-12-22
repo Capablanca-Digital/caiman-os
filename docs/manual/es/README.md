@@ -99,9 +99,9 @@ Es la primera pantalla al entrar. Se actualiza sola; la hora de la última lectu
 
 ![Overview](../img/03-overview.jpg)
 
-- **Cuatro tarjetas**: uso de CPU con los hilos y nodos del cluster, memoria usada sobre el total, máquinas virtuales (encendidas y memoria asignada) y nodos que informan. Las de CPU y memoria dibujan cómo ha ido la cifra desde que abriste la página.
+- **Cuatro tarjetas**: uso de CPU con los hilos y nodos del cluster, memoria usada sobre el total, máquinas virtuales (encendidas y memoria asignada) y nodos que informan. Las de CPU y memoria dibujan cómo ha ido la cifra en la última hora.
 - **Health**: un anillo con las máquinas encendidas sobre el total, y cuatro líneas: si la API del nodo contesta, cuántos nodos informan, cuántas máquinas están encendidas y tu nivel de acceso.
-- **Resource usage**: gráfico de CPU y memoria. Empieza cuando abres la página, porque el nodo todavía no guarda historia.
+- **Resource usage**: gráfico de CPU y memoria de todos los nodos juntos, con lo que cada nodo guarda. Arriba a la derecha eliges cuánto mirar atrás: **1 h**, **1 d**, **7 d** o **30 d**. La línea es la media de cada tramo y la banda sobre ella llega hasta el pico; los dos van en tanto por ciento del total, y al pasar el cursor sale la hora, la media y el pico, con la memoria en GiB. Un hueco es un tramo sin lectura: no se une con una línea. Los puntos en los que no todos los nodos tenían lectura se dejan fuera y se cuentan al pie, para no dibujar una caída que no ocurrió. Si un nodo no contesta, un aviso lo nombra: lo que usó está en su propio disco y falta en el gráfico hasta que vuelva.
 - **Tarjeta del nodo**: CPU, memoria y disco del nodo al que está conectada la consola, tiempo encendido, máquinas que lleva y tráfico de red.
 
 Las cifras de uso son lo que cada nodo mide: la CPU que gastan sus procesos y la memoria que tiene entregada. La de una máquina es la memoria que el nodo le ha dado hasta ahora, no la que su sistema dice usar por dentro.
@@ -462,6 +462,8 @@ Pulsa el nombre de un nodo.
 ![Detalle de un nodo](../img/05-nodo-detalle.jpg)
 
 Muestra su estado, papel, dirección, identificador de miembro, uso de procesador y de memoria, cuánta memoria y cuántos procesadores se han dado a sus máquinas y hasta cuánto se puede dar (esos límites se fijan en [DRS](#9-drs-el-reparto-de-máquinas-entre-nodos)), si acepta máquinas nuevas, y la lista de sus máquinas con dónde vive el disco de cada una.
+
+Bajo los datos, **What it used** dibuja la CPU y la memoria de ese nodo con el mismo selector de **1 h**, **1 d**, **7 d** y **30 d** que la página Overview. Cada nodo guarda treinta días de lo suyo; si el nodo estuvo apagado, ese tramo queda vacío.
 
 Las máquinas con el disco en el propio nodo se quedan en él cuando se vacía, y no se arrancan en otro nodo si este se pierde.
 
