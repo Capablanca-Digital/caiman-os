@@ -71,9 +71,26 @@ export function EventList({ events, withMachine, onMachine }) {
 export default function Activity() {
   const { isLive, setView } = useApp()
   const [only, setOnly] = useState('all')
+  const [day, setDay] = useState('')
+  const [node, setNode] = useState('')
+  const [machine, setMachine] = useState('')
   const { events, unwritten } = useEvents(null, 500)
 
-  const shown = (events || []).filter(e => only === 'all' || (only === 'attention' ? e.level !== 'info' : e.level === 'error'))
+  // What can be chosen is what the events themselves name: the days they
+  // fall on, the nodes that said them and the machines they are about.
+  const all = events || []
+  const dayKey = (e) => new Date(e.at).toDateString()
+  const days = [...new Map(all.map(e => [dayKey(e), dayOf(new Date(e.at))])).entries()]
+  const nodes = [...new Set(all.map(e => e.node).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const machines = [...new Map(all.filter(e => e.vm).map(e => [e.vm, e.vmName || e.vm])).entries()].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }))
+  // A choice that the list no longer holds counts as no choice.
+  const onDay = days.some(([k]) => k === day) ? day : ''
+  const onNode = nodes.includes(node) ? node : ''
+  const onMachine = machines.some(([id]) => id === machine) ? machine : ''
+  const narrowed = !!(onDay || onNode || onMachine)
+
+  const shown = all.filter(e => (only === 'all' || (only === 'attention' ? e.level !== 'info' : e.level === 'error'))
+    && (!onDay || dayKey(e) === onDay) && (!onNode || e.node === onNode) && (!onMachine || e.vm === onMachine))
   const errors = (events || []).filter(e => e.level === 'error').length
 
   let summary
@@ -117,12 +134,37 @@ export default function Activity() {
         )
       })()}
 
+      {events && events.length > 0 && (
+        <div className="ev-narrow" role="group" aria-label="Narrow the events">
+          <label>Day
+            <select value={onDay} onChange={e => setDay(e.target.value)}>
+              <option value="">Any day</option>
+              {days.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+            </select>
+          </label>
+          <label>Node
+            <select value={onNode} onChange={e => setNode(e.target.value)}>
+              <option value="">Any node</option>
+              {nodes.map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </label>
+          <label>Machine
+            <select value={onMachine} onChange={e => setMachine(e.target.value)}>
+              <option value="">Any machine</option>
+              {machines.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </label>
+          <span className="ev-count">{shown.length === events.length ? `${events.length} shown` : `${shown.length} of ${events.length} shown`}</span>
+          {narrowed && <button type="button" className="ev-clear" onClick={() => { setDay(''); setNode(''); setMachine('') }}>Clear</button>}
+        </div>
+      )}
+
       {events && shown.length > 0 && (
         <div className="ev-panel">
           <EventList events={shown} withMachine onMachine={() => setView('vms')} />
         </div>
       )}
-      {events && events.length > 0 && shown.length === 0 && <p className="ev-empty">No event of this kind.</p>}
+      {events && events.length > 0 && shown.length === 0 && <p className="ev-empty">{narrowed ? 'No event matches what you chose.' : 'No event of this kind.'}</p>}
       {events && events.length === 0 && (
         <p className="ev-empty">
           This page fills when a machine is moved, a node stops responding, or the cluster
@@ -167,6 +209,12 @@ const CSS = `${EDS_CSS}
 .ev-filter button { font: inherit; font-size: 13px; height: 30px; padding: 0 12px; border-radius: 6px; background: none; border: 0; color: var(--dim); cursor: pointer; }
 .ev-filter button[aria-pressed="true"] { background: var(--nav-on); color: var(--nav-on-text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--nav-on-line); }
 .ev-filter button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
+.ev-narrow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 12px; }
+.ev-narrow label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--dim); }
+.ev-narrow select { font: inherit; font-size: 13px; font-weight: 400; height: 30px; max-width: 220px; padding: 0 9px; color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; }
+.ev-narrow select:focus-visible, .ev-clear:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.ev-count { margin-left: auto; font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--dim); }
+.ev-clear { font: inherit; font-size: 12.5px; color: var(--green); background: none; border: 0; padding: 2px 4px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .ev-warn { border-radius: 8px; padding: 12px 16px; margin: 0 0 14px; max-width: 76ch;
   border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
 .ev-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding-bottom: 6px; }

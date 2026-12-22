@@ -6,21 +6,7 @@ import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clu
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
-import { draw, ICON, Trend, Bar, Card, EDS_CSS, fmtDate } from '../components/eds.jsx'
-
-function copyText(text) {
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).catch(() => {})
-  // Without https the browser offers no clipboard: the old way still works.
-  const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0'
-  document.body.appendChild(t); t.select(); try { document.execCommand('copy') } catch {} t.remove()
-}
-function Copy({ text, what }) {
-  const [done, setDone] = useState(false)
-  return (
-    <button type="button" className="vm-copy" title={done ? 'Copied' : `Copy the ${what.toLowerCase()}`} aria-label={`Copy the ${what.toLowerCase()}`}
-      onClick={() => { copyText(text); setDone(true); setTimeout(() => setDone(false), 1500) }}>{draw(done ? ICON.done : ICON.copy, 14)}</button>
-  )
-}
+import { draw, ICON, Trend, Bar, Card, Copy, EDS_CSS, fmtDate } from '../components/eds.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -1260,10 +1246,12 @@ ${EDS_CSS}
 .vm-cols-list span { flex: 1; white-space: nowrap; }
 .vm-cols-list button { width: 100%; font: inherit; font-size: 12.5px; color: var(--dim); background: transparent; border: 0; border-top: 1px solid var(--line); margin-top: 4px; padding: 7px 8px 5px; text-align: left; cursor: pointer; }
 .vm-cols-list button:hover { color: var(--text); }
-.vm-scroll { overflow-x: auto; }
+.vm-scroll { overflow: auto; max-height: calc(100vh - 120px); }
+/* The headings stay in sight while a long list scrolls under them. */
+.vm-table thead th { position: sticky; top: 0; z-index: 2; box-shadow: inset 0 1px 0 var(--line), inset 0 -1px 0 var(--line); }
+.vm-table thead th.vm-acts { z-index: 3; }
 .vm-table { width: 100%; border-collapse: collapse; }
-.vm-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); background: var(--panel2); padding: 0; height: 32px; white-space: nowrap;
-  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.vm-table th { text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); background: var(--panel2); padding: 0; height: 32px; white-space: nowrap; }
 .vm-table th button { display: inline-flex; align-items: center; gap: 5px; width: 100%; height: 30px; padding: 0 10px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .vm-table th.n button { justify-content: flex-end; }
 .vm-table th button:hover { color: var(--text); }
@@ -1377,8 +1365,6 @@ ${EDS_CSS}
 .vm-kv dt { font-weight: 600; white-space: nowrap; }
 .vm-kv dd { color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .vm-kv dd.m { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
-.vm-copy { width: 24px; height: 24px; display: grid; place-items: center; color: var(--faint); background: transparent; border: 0; border-radius: 5px; cursor: pointer; }
-.vm-copy:hover { color: var(--text); background: var(--panel2); }
 .vm-kv.vm-history .ev-list { padding: 2px 11px 6px; }
 .vm-history .ev-list h2 { padding: 10px 0 2px; }
 .vm-history .ev-row { grid-template-columns: auto 1fr; padding: 5px 0; row-gap: 2px; }

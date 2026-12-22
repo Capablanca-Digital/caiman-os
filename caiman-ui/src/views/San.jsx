@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react'
 import { storageCall, gib } from './Storage.jsx'
-import { draw, ICON, Card } from '../components/eds.jsx'
+import { draw, ICON, Card, Copy } from '../components/eds.jsx'
 
 // The SAN as the nodes see it: the iSCSI targets the cluster logs in to,
 // each node's own names on the SAN, and every LUN with who sees it and by
 // how many paths. A target's CHAP secret is sent once and never read back.
 
 const TRANSPORT = { iscsi: 'iSCSI', fc: 'Fibre Channel' }
+
+// Nodes always in the same order, by name, with nodo-2 before nodo-10:
+// each node answers when it can, and the rows would move otherwise.
+const byNode = (a, b) => String(a.node || '').localeCompare(String(b.node || ''), undefined, { numeric: true })
+const inOrder = (list) => [...(list || [])].sort(byNode)
 
 function AddTarget({ onDone, onClose }) {
   const [form, setForm] = useState({ name: '', portals: '', iqn: '', chapUser: '', chapSecret: '' })
@@ -110,8 +115,8 @@ export default function San({ admin, showToast }) {
     try {
       const said = await storageCall('POST', '/api/san/rescan')
       const not = said?.notYet || []
-      showToast(not.length ? `${(said?.looked || []).length} looked again; ${not.join(', ')} ${not.length === 1 ? 'has' : 'have'} not answered yet` : 'Every node looked at the SAN again')
-    } catch (e) { showToast(`The nodes were not asked to look again: ${e.message}`) }
+      showToast(not.length ? `${(said?.looked || []).length} rescanned; ${not.join(', ')} ${not.length === 1 ? 'has' : 'have'} not answered yet` : 'Every node rescanned the SAN')
+    } catch (e) { showToast(`The nodes were not asked to rescan: ${e.message}`) }
     setLooking(false); load()
   }
 
@@ -123,7 +128,7 @@ export default function San({ admin, showToast }) {
   if (!nodes) return <div className="st-sub"><p>Asking the node.</p></div>
 
   const clustered = nodes.clustered
-  const all = nodes.nodes || []
+  const all = inOrder(nodes.nodes)
   const tlist = targets?.targets || []
   const llist = luns?.luns || []
   const storeOf = (wwid) => stores.find(s => s.wwid === wwid)?.name
@@ -140,7 +145,7 @@ export default function San({ admin, showToast }) {
     <>
       <div className="st-sub">
         <p>{`${tlist.length} iSCSI ${tlist.length === 1 ? 'target' : 'targets'}, ${llist.length} ${llist.length === 1 ? 'LUN' : 'LUNs'} seen. What other nodes see is what each last said, up to half a minute ago.`}</p>
-        {admin && <button className="st-btn" onClick={rescan} disabled={looking}>{looking ? 'Looking' : 'Look again'}</button>}
+        {admin && <button className="st-btn" onClick={rescan} disabled={looking} title="Asks every node to look at the SAN again now">{looking ? 'Rescanning' : 'Rescan'}</button>}
         {admin && clustered && <button className="st-btn primary" onClick={() => setAsking('add')}>Add an iSCSI target</button>}
       </div>
 
@@ -169,11 +174,11 @@ export default function San({ admin, showToast }) {
                 {tlist.map(t => (
                   <tr key={t.id}>
                     <th scope="row"><span className="eds-name">{draw(ICON.link)}<span>{t.name}<small><code>{t.id}</code></small></span></span></th>
-                    <td className="st-line"><code>{t.iqn}</code></td>
+                    <td className="st-line"><code>{t.iqn}</code>{t.iqn && <Copy text={t.iqn} what="target name (IQN)" />}</td>
                     <td>{(t.portals || []).map(p => <div key={p} className="st-line"><code>{p}</code></div>)}</td>
                     <td>{t.chap ? <>Yes{t.chapUser && <small>as {t.chapUser}; the secret is not shown</small>}</> : 'No'}</td>
                     <td>
-                      {(t.onNodes || []).map(n => {
+                      {inOrder(t.onNodes).map(n => {
                         const want = (t.portals || []).length
                         return (
                           <div key={n.nodeId} className="st-line">
@@ -202,7 +207,7 @@ export default function San({ admin, showToast }) {
                 <th scope="row"><span className="eds-name">{draw(ICON.nodes)}<span>{n.node}</span></span></th>
                 {n.silent ? <td colSpan={4}><span className="st-dim">It has not said what it sees yet.</span></td> : (
                   <>
-                    <td className="st-line">{n.initiator ? <code>{n.initiator}</code> : <span className="st-dim">none</span>}
+                    <td className="st-line">{n.initiator ? <><code>{n.initiator}</code><Copy text={n.initiator} what="initiator name (IQN)" /></> : <span className="st-dim">none</span>}
                       {n.iscsiInstalled === false && <small className="st-amber">open-iscsi is not installed</small>}</td>
                     <td>{(n.fcPorts || []).length === 0 ? <span className="st-dim">none</span>
                       : n.fcPorts.map(p => <div key={p.host}><code>{p.wwpn}</code><small>{[p.host, p.state, p.speed].filter(Boolean).join(', ')}</small></div>)}</td>
@@ -229,11 +234,11 @@ export default function San({ admin, showToast }) {
                 const using = (l.onNodes || []).filter(n => n.inUse === true).map(n => n.node)
                 return (
                   <tr key={l.wwid}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.disk)}<span>{[l.vendor, l.model].filter(Boolean).join(' ') || 'LUN'}<small><code>{l.wwid}</code></small></span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.disk)}<span>{[l.vendor, l.model].filter(Boolean).join(' ') || 'LUN'}<small><code>{l.wwid}</code><Copy text={l.wwid} what="WWID" /></small></span></span></th>
                     <td className="st-line">{gib(l.sizeBytes)} GiB</td>
                     <td>{TRANSPORT[l.transport] || l.transport || '—'}{(l.targets || []).map(t => <small key={t} className="st-line"><code>{t}</code></small>)}</td>
                     <td><span className="eds-state" style={{ '--s': l.everywhere ? 'var(--green)' : 'var(--amber)' }}>{l.seenBy} of {l.nodes}</span></td>
-                    <td>{(l.onNodes || []).map(n => (
+                    <td>{inOrder(l.onNodes).map(n => (
                       <div key={n.nodeId || n.node} className="st-line">
                         {n.node}: {n.pathsAlive} alive{n.pathsDown ? <span className="st-red">, {n.pathsDown} down</span> : ''}
                         {!n.multipath && <small className="st-amber">no multipath map</small>}

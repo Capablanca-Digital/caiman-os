@@ -64,6 +64,22 @@ export const fmtTime = (d, none = '—') => {
 // A table that can be put in order by a column. `by` says, for each column
 // that can, what of a row is compared. The choice is kept in this browser
 // under `key`. `th` draws a heading; `rows` gives a list in the order chosen.
+export function copyText(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).catch(() => {})
+  // Without https the browser offers no clipboard: the old way still works.
+  const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0'
+  document.body.appendChild(t); t.select(); try { document.execCommand('copy') } catch {} t.remove()
+}
+
+// A small button that copies a name too long to type: an ID, an IQN, a WWID.
+export function Copy({ text, what }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button type="button" className="eds-copy" title={done ? 'Copied' : `Copy the ${what}`} aria-label={`Copy the ${what}`}
+      onClick={(e) => { e.stopPropagation(); copyText(text); setDone(true); setTimeout(() => setDone(false), 1500) }}>{draw(done ? ICON.done : ICON.copy, 14)}</button>
+  )
+}
+
 export function useSort(key, by, first) {
   const name = `caiman_sort_${key}`
   const [sort, setSort] = useState(() => {
@@ -134,6 +150,9 @@ export function Card({ name, icon, color, value, unit, note, pct, children }) {
 }
 
 export const EDS_CSS = `
+.eds-copy { width: 24px; height: 24px; display: inline-grid; place-items: center; vertical-align: middle; color: var(--faint); background: transparent; border: 0; border-radius: 5px; cursor: pointer; }
+.eds-copy:hover { color: var(--text); background: var(--panel2); }
+.eds-copy:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
 .eds-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .eds-metric { min-width: 0; background: var(--panel); border: 1px solid color-mix(in srgb, var(--c) 30%, var(--line)); border-radius: 10px; padding: 13px 15px 12px; display: flex; flex-direction: column; }
 .eds-metric h2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }

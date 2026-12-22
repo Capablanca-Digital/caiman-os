@@ -71,7 +71,7 @@ it.
 
 `san luns` lists every LUN any node sees, by its WWID, with the paths
 each node has to it and whether every node sees it. `san rescan` has
-every node look again, after a LUN is given to it on the array or grown.
+every node rescan, after a LUN is given to it on the array or grown.
 
 A node that has no `/etc/multipath.conf` is given a small one (names by
 WWID; a LUN that lost every path fails after a minute) and multipath is
