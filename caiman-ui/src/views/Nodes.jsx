@@ -3,6 +3,7 @@ import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
+import { AlertMark, useAlertRules, marksFor } from './Alerts.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -327,6 +328,7 @@ function AdminPassword({ clustered }) {
 // One node looked at closely: what it has, what its machines were given,
 // and which machines those are.
 function NodeDetail({ node, member, clustered, onClose }) {
+  const { rules } = useAlertRules()
   const { vms, isLive } = useApp()
   const [given, setGiven] = useState(null)
   const [range, setRange] = useState('hour')
@@ -373,7 +375,7 @@ function NodeDetail({ node, member, clustered, onClose }) {
       {gone && <p className="nd-small">It is not answering, so what follows is what the cluster last knew of it.</p>}
       <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       <h3 className="nd-used">What it used<RangePicker value={range} onChange={setRange} /></h3>
-      <div className="nd-usage"><UsageChart answer={usage.answer} failed={usage.failed} range={range} what={bare(node.name)} /></div>
+      <div className="nd-usage"><UsageChart answer={usage.answer} failed={usage.failed} range={range} what={bare(node.name)} marks={marksFor(rules, 'node', [bare(node.name)])} /></div>
       <h3>{mine.length === 0 ? 'No machine is on it' : mine.length === 1 ? 'One machine' : `${mine.length} machines`}{mine.length > 0 && `, ${mine.filter(on).length} running`}</h3>
       {mine.length > 0 && (
         <table className="nd-table nd-inner">
@@ -526,8 +528,8 @@ export default function Nodes() {
               return (
                 <tr key={node.clusterId || node.id} className={`${gone ? 'gone' : ''}${looking === keyOf(node) ? ' on' : ''}`}>
                   <td>
-                    <button type="button" className="nd-name" aria-expanded={looking === keyOf(node)}
-                      onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{draw(ICON.nodes, 15)}{bare(node.name)}</button>
+                    <div className="nd-named"><button type="button" className="nd-name" aria-expanded={looking === keyOf(node)}
+                      onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{draw(ICON.nodes, 15)}{bare(node.name)}</button><AlertMark kind="node" subject={bare(node.name)} /></div>
                     {node.addr && bare(node.addr) !== bare(node.name) && <span>{bare(node.addr)}</span>}
                   </td>
                   <td><span className={`nd-pill ${tone}`}>{label}</span>{more && <small className="nd-more">{more}</small>}</td>
@@ -704,6 +706,7 @@ ${EDS_CSS}
 .nd-addr { color: var(--dim); max-width: 86ch; margin-bottom: 14px !important; }
 .nd-name { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; display: flex; align-items: center; gap: 8px; text-align: left; }
 .nd-name svg { color: var(--teal); flex: none; }
+.nd-named { display: flex; align-items: center; }
 .nd-table tr.gone .nd-name svg { color: var(--faint); }
 .nd-name:hover { text-decoration: underline; text-decoration-color: var(--green); text-underline-offset: 3px; }
 .nd-name:focus-visible, .nd input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
