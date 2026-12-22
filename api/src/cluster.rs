@@ -445,6 +445,7 @@ pub async fn nodes() -> Json<Value> {
     let status: Status = cluster.status();
     let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
     let http = cluster.http();
+    let cluster = &cluster;
     let asked = status.members.iter().map(|member| {
         let (http, secret, me) = (http.clone(), secret.trim().to_string(), cluster.id());
         let at = cluster.reach(&member.addr);
@@ -466,7 +467,9 @@ pub async fn nodes() -> Json<Value> {
                 }
             };
             let reachable = node.is_some();
-            let node = node.get_or_insert_with(|| json!({ "hostname": member.addr, "status": "UNREACHABLE" }));
+            // A silent member keeps the name it gave while it answered.
+            let known = if reachable { String::new() } else { crate::timing::name_of(cluster, member.id).await };
+            let node = node.get_or_insert_with(|| json!({ "hostname": known, "status": "UNREACHABLE" }));
             if let Some(fields) = node.as_object_mut() {
                 if !reachable {
                     fields.insert("status".into(), json!("UNREACHABLE"));
