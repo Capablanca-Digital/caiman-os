@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
+import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -328,6 +329,8 @@ function AdminPassword({ clustered }) {
 function NodeDetail({ node, member, clustered, onClose }) {
   const { vms, isLive } = useApp()
   const [given, setGiven] = useState(null)
+  const [range, setRange] = useState('hour')
+  const usage = useUsage(isLive ? `/api/usage/nodes/${clustered ? encodeURIComponent(bare(node.name)) : 'here'}` : null, range)
   useEffect(() => {
     if (!isLive || !clustered) return
     let stopped = false
@@ -369,6 +372,8 @@ function NodeDetail({ node, member, clustered, onClose }) {
       </header>
       {gone && <p className="nd-small">It is not answering, so what follows is what the cluster last knew of it.</p>}
       <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      <h3 className="nd-used">What it used<RangePicker value={range} onChange={setRange} /></h3>
+      <div className="nd-usage"><UsageChart answer={usage.answer} failed={usage.failed} range={range} what={bare(node.name)} /></div>
       <h3>{mine.length === 0 ? 'No machine is on it' : mine.length === 1 ? 'One machine' : `${mine.length} machines`}{mine.length > 0 && `, ${mine.filter(on).length} running`}</h3>
       {mine.length > 0 && (
         <table className="nd-table nd-inner">
@@ -453,7 +458,7 @@ export default function Nodes() {
 
   return (
     <div className="nd">
-      <style>{CSS}</style>
+      <style>{CSS}{USAGE_CSS}</style>
       <header className="nd-head">
         <div>
           <h1>Nodes</h1>
@@ -707,6 +712,8 @@ ${EDS_CSS}
 .nd-detail header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .nd-detail h2 { font-size: 15px; font-weight: 700; }
 .nd-detail h3 { font-size: 13px; font-weight: 700; margin: 16px 0 6px; }
+.nd-detail h3.nd-used { display: flex; align-items: center; margin-top: 18px; }
+.nd-usage { display: flex; height: 268px; margin-bottom: 4px; }
 .nd-detail dl { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); column-gap: 28px; }
 .nd-detail dl div { display: flex; justify-content: space-between; gap: 16px; padding: 7px 0; border-top: 1px solid var(--line); }
 .nd-detail dt { color: var(--dim); }

@@ -1,8 +1,9 @@
+import { useState } from 'react'
 import { useApp } from '../store.jsx'
 import { useEvents } from './Activity.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate, ROLE_WORD } from '../components/clusters/ClusterStore.js'
-import { AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
 import { draw, ICON, Trend, Card, EDS_CSS } from '../components/eds.jsx'
+import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 
 // Havana: the overview of the Infrastructure Command Center.
 // Everything on this page comes from the node. What the platform cannot do
@@ -78,6 +79,9 @@ export default function Dashboard() {
   // What this page offers is making a machine: an operator's work too.
   const admin = mayOperate(cluster)
 
+  const [range, setRange] = useState('hour')
+  const usage = useUsage(isLive ? '/api/usage/cluster' : null, range)
+
   const node = nodes[0]
   const cores = nodes.reduce((a, n) => a + (n.cores || 0), 0)
   const cpu = nodes.length ? nodes.reduce((a, n) => a + n.cpu, 0) / nodes.length : 0
@@ -111,13 +115,9 @@ export default function Dashboard() {
     ['Virtual machines', failed === 0, failed ? `${failed} in error` : `${running}/${vms.length} running`],
     ['Your access', true, (ROLE_WORD[role] || ROLE_WORD.viewer).toLowerCase()],
   ]
-  // Under five minutes of data the minute alone repeats on every tick.
-  const short = history.length > 1 && history[history.length - 1].t - history[0].t < 5 * 60000
-  const chart = history.map(p => ({ ...p, label: new Date(p.t).toLocaleTimeString([], short ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false } : { hour: '2-digit', minute: '2-digit', hour12: false }) }))
-
   return (
     <div className="hv">
-      <style>{CSS}</style>
+      <style>{CSS}{USAGE_CSS}</style>
 
       <header className="hv-head">
         <h1>Overview</h1>
@@ -158,25 +158,8 @@ export default function Dashboard() {
         </section>
 
         <section className="hv-panel">
-          <h2>Resource usage <small>since you opened this page</small></h2>
-          {chart.length < 2 ? (
-            <p className="hv-empty">Collecting. The node keeps no history yet, so this chart starts when the page opens.</p>
-          ) : (
-            <div className="hv-chart">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -10 }}>
-                  <CartesianGrid stroke={T.line} vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: T.dim, fontSize: 12 }} tickLine={false} axisLine={{ stroke: T.line }} minTickGap={48} />
-                  <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: T.dim, fontSize: 12 }} tickLine={false} axisLine={false} unit="%" />
-                  <Tooltip contentStyle={{ background: T.panel2, border: `1px solid ${T.line2}`, borderRadius: 8, fontSize: 13, color: T.text }}
-                    labelStyle={{ color: T.dim }} formatter={(v, k) => [`${v}%`, k === 'cpu' ? 'CPU' : 'Memory']} />
-                  <Area type="monotone" dataKey="mem" stroke={T.purple} strokeWidth={1.75} fill={T.purple} fillOpacity={0.10} dot={false} isAnimationActive={false} />
-                  {measured && <Area type="monotone" dataKey="cpu" stroke={T.blue} strokeWidth={1.75} fill={T.blue} fillOpacity={0.14} dot={false} isAnimationActive={false} />}
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-          <p className="hv-legend">{measured && <><i style={{ background: T.blue }} />CPU {Math.round(cpu)}%</>}<i style={{ background: T.purple }} />Memory {Math.round(memPct)}%</p>
+          <h2>Resource usage <small>{nodes.length > 1 ? `${nodes.length} nodes together` : 'this node'}</small><RangePicker value={range} onChange={setRange} /></h2>
+          <UsageChart answer={usage.answer} failed={usage.failed} range={range} what="The node" />
         </section>
 
         <section className="hv-panel">
