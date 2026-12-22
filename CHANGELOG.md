@@ -31,7 +31,13 @@ Any node can be asked for any other, and for any machine: it asks the
 nodes that keep the readings. A machine that ran on several nodes is shown
 as one. A node that does not answer is named under `missing`; what it
 keeps is not in the answer. Deleting a machine drops its readings on every
-node. The charts in the console come next.
+node.
+
+In the console, **Resource usage** on the Overview page and a new **What
+it used** in a node's detail draw these readings, for the last hour, day,
+7 days or 30 days: the average as a line, a band up to the peak, gaps
+where there was no reading, and a notice naming a node that does not
+answer. The charts for a single machine come next.
 
 ### Overview no longer lists micro-segmentation as not built
 
