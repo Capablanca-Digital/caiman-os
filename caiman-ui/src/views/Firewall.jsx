@@ -364,6 +364,7 @@ export default function Firewall() {
       <header className="st-head">
         <div>
           <h1>Firewall</h1>
+          <p>Which machines may reach which. Rules let traffic in to the machines of a group; a machine in no group is not filtered.</p>
         </div>
         {admin && data?.clustered && (tab === 'rules' && groups.length > 0
           ? <button className="st-btn primary" onClick={() => setAsking({ what: 'rule-add' })}>Add a rule</button>

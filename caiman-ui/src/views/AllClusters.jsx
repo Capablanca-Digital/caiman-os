@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../store.jsx'
+import { fmtDate } from '../components/eds.jsx'
 import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
 
 // Every cluster this browser is signed in to, at once. Each is asked for
@@ -211,7 +212,7 @@ export function AllActivity() {
           <tbody>
             {events.map((ev, i) => (
               <tr key={`${ev.cluster.id}-${ev.at}-${i}`}>
-                <td className="nowrap"><time dateTime={ev.at}>{new Date(ev.at).toLocaleString()}</time></td>
+                <td className="nowrap"><time dateTime={ev.at}>{fmtDate(ev.at)}</time></td>
                 <td><button type="button" className="ac-link" onClick={() => open(ev.cluster, setView, 'activity')}>{ev.cluster.name}</button></td>
                 <td>{ev.node}</td>
                 <td>{ev.vmName || ''}</td>

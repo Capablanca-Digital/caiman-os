@@ -6,7 +6,7 @@ import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clu
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
-import { draw, ICON, Trend, Bar, Card, EDS_CSS } from '../components/eds.jsx'
+import { draw, ICON, Trend, Bar, Card, EDS_CSS, fmtDate } from '../components/eds.jsx'
 
 function copyText(text) {
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text).catch(() => {})
@@ -69,14 +69,6 @@ const isRecovering = (vm) => vm.status === 'RECOVERING'
 const hostOf = (addr) => String(addr || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '')
 
 const fmtMem = (mib) => !mib ? '—' : mib >= 1024 ? `${(mib / 1024).toFixed(mib % 1024 ? 1 : 0)} GiB` : `${mib} MiB`
-// One way of writing a date, whatever language the browser is in.
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-const two = (n) => String(n).padStart(2, '0')
-const fmtDate = (d) => {
-  const t = d ? new Date(d) : null
-  if (!t || Number.isNaN(t.getTime())) return '—'
-  return `${t.getDate()} ${MONTHS[t.getMonth()]} ${t.getFullYear()}, ${two(t.getHours())}:${two(t.getMinutes())}`
-}
 // A move as the API makes it when nothing else is asked.
 const HOW = { way: 'live', downtimeMs: '', allowStop: false, noCompress: false, verify: false }
 const bootOf = (vm) => vm.firmware ? 'Own disk (UEFI)' : 'Caimanos kernel'
@@ -593,7 +585,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       ) : isUnknown(vm) ? (
         <p className="vm-note pad" role="status">The node that runs this virtual machine, {vm.node}, is not responding. It may still be running there. Nothing can be done with it until that node is back.</p>
       ) : !admin ? (
-        <p className="vm-note pad">You have read-only access. Sign in as administrator to start, stop or delete this virtual machine.</p>
+        <p className="vm-note pad">You have read-only access. An operator or an administrator starts, stops or deletes this virtual machine.</p>
       ) : asking === 'delete' ? (
         <div className="vm-confirm" role="alert">
           <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
@@ -762,7 +754,8 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           ) : (
             <button className="vm-btn primary" onClick={() => run('start')} disabled={busy}>{draw(ICON.play, 14)}{suspended ? 'Start from where it was' : 'Start'}</button>
           )}
-          <button className="vm-btn" onClick={() => ask('move')} disabled={busy || !!moveOff} title={moveOff || (on ? 'It keeps running while it moves' : 'It arrives stopped; start it there')}>{draw(ICON.move, 14)}Move</button>
+          {/* The long name of the start button leaves no room for the word: the icon alone, so the menu stays on this line. */}
+          <button className={`vm-btn${suspended ? ' dots' : ''}`} aria-label="Move" onClick={() => ask('move')} disabled={busy || !!moveOff} title={moveOff || (on ? 'It keeps running while it moves' : 'It arrives stopped; start it there')}>{draw(ICON.move, 14)}{suspended ? null : 'Move'}</button>
           <ActionsMenu groups={groups} disabled={busy} label="More actions" dots />
         </div>
       )}
@@ -1330,7 +1323,7 @@ ${EDS_CSS}
 .vm-x:hover { color: var(--text); background: var(--panel); }
 .vm-ops, .vm-confirm { padding: 0 16px 12px 18px; }
 .vm-ops { display: flex; gap: 6px; flex-wrap: wrap; position: relative; background: var(--panel2); }
-.vm-ops .vm-btn { height: 30px; flex: 1 1 auto; padding: 0 9px; }
+.vm-ops .vm-btn { height: 30px; flex: 1 1 auto; padding: 0 9px; white-space: nowrap; }
 .vm-ops .vm-btn.dots { width: 32px; padding: 0; }
 .vm-ops .vm-menu { flex: 0 0 auto; display: flex; }
 .vm-confirm { padding-top: 12px; border-top: 1px solid var(--line); background: var(--panel2); }

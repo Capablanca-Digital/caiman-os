@@ -73,7 +73,7 @@ export default function VmDisks({ vm, admin, onVolumes }) {
                 <div className="vd-row">
                   <div>
                     <b>{d.boot ? 'Boot disk' : v?.name || d.id}</b>
-                    <span>{d.bytes ? `${gib(d.bytes)} GiB` : 'size unknown'}{d.kind === 'device' ? `, device ${d.path}` : ''}{d.cache === 'direct' ? ', past the node’s cache' : ''}</span>
+                    <span>{d.bytes ? `${gib(d.bytes)}\u00a0GiB` : 'size unknown'}{d.kind === 'device' ? `, device ${d.path}` : ''}{d.cache === 'direct' ? ', past the node’s cache' : ''}</span>
                     <small>{d.boot ? 'The machine starts from it. Deleted with the machine.'
                       : !v ? 'Deleted with the machine.'
                       : v.withMachine ? 'Made with the machine: deleted with it.'

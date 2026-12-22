@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useApp } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, isAdministrator, keepSession, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
-import { draw, ICON, useSort } from '../components/eds.jsx'
+import { draw, ICON, useSort, fmtDate } from '../components/eds.jsx'
 import Sources from './Sources.jsx'
 import Tokens from './Tokens.jsx'
 
@@ -20,7 +20,7 @@ const NAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
 const whyNotName = (name) =>
   !name ? '' : ['admin', 'root', 'guest'].includes(name) ? 'That name is the system’s.'
     : !NAME.test(name) ? '2 to 32 lower-case letters, digits, dots, hyphens and underscores, starting with a letter or a digit.' : ''
-const when = (at) => at ? new Date(at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : 'Never'
+const when = (at) => fmtDate(at, 'Never')
 
 function Veil({ busy, onClose, children }) {
   return <div className="st-veil" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>{children}</div>
@@ -261,7 +261,7 @@ export default function Users() {
         <div>
           <h2>{me.name || 'Signed in'}<span className={'us-role ' + myRole}>{ROLE_WORD[myRole]}</span></h2>
           <p>{MAY[myRole]}</p>
-          {me.expiresAt && <p className="st-dim">This session lasts until {me.expiresAt.toLocaleString()}.</p>}
+          {me.expiresAt && <p className="st-dim">This session lasts until {fmtDate(me.expiresAt)}.</p>}
         </div>
         {isLive && (me.source
           ? <small className="st-dim">You signed in through {me.source}: your password is changed there, not here.</small>

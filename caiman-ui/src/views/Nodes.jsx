@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
-import { draw, ICON, Trend, Card, EDS_CSS, useSort } from '../components/eds.jsx'
+import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -24,7 +24,7 @@ function standing(node, member) {
   if (member && !member.voter) return ['Joining', 'wait']
   // Being emptied, or emptied: it runs, and nothing new is put on it.
   const drain = member?.drain
-  if (drain?.state === 'draining') return [`Emptying, ${drain.moved} of ${drain.total} moved`, 'wait']
+  if (drain?.state === 'draining') return ['Emptying', 'wait', `${drain.moved} of ${drain.total} moved`]
   if (drain?.state === 'stopped') return ['Emptying stopped', 'wait']
   if (drain) return ['Emptied', 'wait']
   return ['Active', 'good']
@@ -459,7 +459,7 @@ export default function Nodes() {
           <h1>Nodes</h1>
           <p>{summary}</p>
         </div>
-        {lastUpdated && unreachable && <p className="nd-when">Not reachable. Last seen {lastUpdated.toLocaleTimeString()}</p>}
+        {lastUpdated && unreachable && <p className="nd-when">Not reachable. Last seen {fmtTime(lastUpdated)}</p>}
       </header>
 
       {(() => {
@@ -514,7 +514,7 @@ export default function Nodes() {
           </thead>
           <tbody>
             {order.rows(rows).map(({ node, member }) => {
-              const [label, tone] = standing(node, member)
+              const [label, tone, more] = standing(node, member)
               const gone = tone === 'bad'
               // It gives no figures: lost, or away on purpose.
               const silent = gone || node.status === 'UNREACHABLE' || member?.responding === false
@@ -525,7 +525,7 @@ export default function Nodes() {
                       onClick={() => setLooking(looking === keyOf(node) ? null : keyOf(node))}>{draw(ICON.nodes, 15)}{bare(node.name)}</button>
                     {node.addr && bare(node.addr) !== bare(node.name) && <span>{bare(node.addr)}</span>}
                   </td>
-                  <td><span className={`nd-pill ${tone}`}>{label}</span></td>
+                  <td><span className={`nd-pill ${tone}`}>{label}</span>{more && <small className="nd-more">{more}</small>}</td>
                   {hasStore && <td>{onStore(member)}</td>}
                   <td>{!membership ? 'Single node' : member?.leader ? 'Leader' : 'Member'}</td>
                   <td>{silent ? <i>no data</i> : nodes.some(n => n.cpu > 0) ? <Meter pct={node.cpu} note={`${node.cores} threads`} /> : <i>{node.cores} threads</i>}</td>
@@ -664,6 +664,7 @@ ${EDS_CSS}
 
 .nd-pill { display: inline-flex; align-items: center; gap: 6px; height: 20px; font-size: 12px; font-weight: 600; padding: 0 8px 0 7px; border-radius: 5px; border: 0; background: color-mix(in srgb, currentColor 15%, transparent); font-family: inherit !important; }
 .nd-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.nd-more { display: block; color: var(--dim); font-size: 12px; margin-top: 3px; font-variant-numeric: tabular-nums; }
 .nd-pill.good { color: var(--green) !important; }
 .nd-pill.bad { color: var(--red) !important; }
 .nd-pill.wait { color: var(--dim) !important; }
