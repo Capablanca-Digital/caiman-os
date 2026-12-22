@@ -9,6 +9,18 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Alerts in Havana
+
+Alerts leaves the Planned group and is a page under Operations: the alerts
+that hold now, the gravest first, with **Mark as seen** for whoever is on
+watch, and the rules, which the administrator adds, changes, switches off
+and removes. A bell in the top bar and a number beside Alerts in the
+sidebar say from any section how many wait for someone. A node, a machine
+or a store with an alert carries a mark beside its name in Nodes, Virtual
+machines and Stores, and the charts of what a node or a machine used draw
+the threshold of the rules that apply as a dashed line. An operator marks
+alerts as seen; a read-only account looks.
+
 ### Alerts: a node that is silent, a store that fills, and "seen"
 
 Three more rules come with Caimanos: `node-silent` (a node that has not

@@ -321,7 +321,8 @@ const CSS = `
 .al-sub { margin-top: 6px; }
 .al .al-none, .al .al-foot { margin: 0; }
 .al .al-none { padding: 18px 16px; } .al .al-foot { padding: 10px 14px; }
-.al td, .al tbody th { vertical-align: middle; }
+.al-now td:nth-child(3) { min-width: 150px; }
+@media (max-width: 1200px) { .al-now th:nth-child(6), .al-now td:nth-child(6) { display: none; } .al .st-acts .st-btn { margin: 0 0 4px 6px; } }
 .al .eds-band + table thead th { border-radius: 0; }
 .al-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .al-two > label:only-child { grid-column: 1 / -1; }

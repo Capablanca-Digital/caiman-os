@@ -22,7 +22,7 @@ Also available in [Spanish](../es/README.md).
 7. [Firewall: rules between machines](#7-firewall-rules-between-machines)
 8. [Storage: volumes, stores and SAN](#8-storage-volumes-stores-and-san)
 9. [DRS: spreading machines across nodes](#9-drs-spreading-machines-across-nodes)
-10. [Activity: what has happened](#10-activity-what-has-happened)
+10. [Activity: what has happened](#10-activity-what-has-happened), and [Alerts: what needs attention now](#alerts-what-needs-attention-now)
 11. [Topology: the cluster as a drawing](#11-topology-the-cluster-as-a-drawing)
 12. [Import: bringing a machine in](#12-import-bringing-a-machine-in)
 13. [Users and roles: who signs in and what they may do](#13-users-and-roles-who-signs-in-and-what-they-may-do)
@@ -71,7 +71,7 @@ Every screen shares the same frame.
 - **The cluster**: the name of the cluster you are in, with a green dot if it answers and its number of nodes. Pressing it opens the list of clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). If the cluster stops answering it says **Reconnecting**.
 - **Overview**, the summary of the cluster.
 - **Compute**: Virtual machines and Nodes, each with its count beside it, Networks, Firewall and Storage.
-- **Operations**: DRS, Activity, Topology and Import.
+- **Operations**: DRS, Alerts (with the number of those waiting for someone), Activity, Topology and Import.
 - **Access**: Users and roles.
 - **Planned**: pages for what is not built yet (see [chapter 15](#15-what-does-not-exist-yet)).
 - **Your account**, at the foot: your name and your role. Pressing it opens a menu with **Users and roles**, the change of theme, **Sign out** and the console version.
@@ -1034,6 +1034,62 @@ caimanos events --vm mig-1               # only those of one machine
 caimanos events -f                       # keeps showing new ones; Ctrl-C to stop
 ```
 
+### Alerts: what needs attention now
+
+**Alerts**, under **Operations**, shows what is out of the ordinary right now: a node whose processor or memory has been very high for a while, a machine with its processor high, a node that does not answer or a store that is filling up. Activity tells what happened; Alerts says what is still happening.
+
+![Alerts](../img/10-alertas.jpg)
+
+At the top, four cards: how many alerts wait for someone (**Waiting**), how many are grave (**Grave**), how many there are in all (**Holding now**) and how many rules are switched on (**Rules**). Below, **Holding now** lists the alerts, the gravest first. Each one shows its level (**Warning** or **Grave**), what it is about, which rule holds, the value now, since when, which node judges it and who has seen it. The name leads to the section of that node, machine or store.
+
+An alert comes when its rule has held for its whole time, so a short burst raises nothing, and it goes by itself when the rule no longer holds. Each alert raised or over is also an event in Activity.
+
+**Mark as seen** says someone has it in hand: the row then says who and when, it no longer counts as waiting, and it is written in Activity. The alert stays in the list until what raised it is over. **Unmark** takes the mark off. An alert that comes back later is a new one that nobody has seen.
+
+The bell in the top bar shows how many are waiting, in amber, or in red if one is grave, from any section; the same number is beside **Alerts** in the sidebar. Clicking it opens the alerts and **Open Alerts**.
+
+![The bell with the alerts that wait](../img/10-alertas-campana.jpg)
+
+Outside this page, a node, a machine or a store with an alert carries a triangle beside its name in Nodes, Virtual machines and Stores; hovering says which, and clicking opens Alerts. On the **What it used** charts of a node and of a machine, a dashed line marks the threshold of the rules that apply to it.
+
+#### The rules
+
+![The alert rules](../img/10-alertas-reglas.jpg)
+
+Six rules come with Caimanos; they can be changed and switched off, not removed:
+
+| Rule | Raised when | Level |
+|---|---|---|
+| `node-cpu` | a node's processor is above 90 % for 10 minutes | Warning |
+| `node-memory` | a node's memory is above 90 % for 10 minutes | Warning |
+| `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
+| `node-silent` | a node has not answered for 2 minutes | Grave |
+| `store-space` | a store is more than 85 % used | Warning |
+| `store-space-high` | a store is more than 95 % used | Grave |
+
+Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
+
+The administrator has **Add a rule**, and on each row **Change** (the mark, the time and the level), **Switch off** or **Switch on**, and **Remove** on rules of their own.
+
+![Adding a rule](../img/10-alertas-regla-nueva.jpg)
+
+A rule says what it measures (**Processor**, **Memory**, **Not answering** or **Space used**), on what (every node, every machine, every store, or one by its name), the mark in percent, for how long (1 to 59 minutes) and the level. There is no rule on the memory of a machine: what is measured is the memory the node has handed it, not what its system uses, and an idle machine already shows nearly all of it. **Not answering** has no mark and **Space used** has no time.
+
+### Alerts with caimanos
+
+```bash
+caimanos alert list                          # what holds now, the gravest first
+caimanos alert seen node-cpu/nodo-2          # someone has it in hand
+caimanos alert unseen node-cpu/nodo-2
+caimanos alert rule list
+caimanos alert rule add --on nodes --measure memory --above 85 --for 15m
+caimanos alert rule add --on vm:web-1 --measure cpu --above 95 --for 30m --level error
+caimanos alert rule add --on store:shared --measure space --above 70
+caimanos alert rule edit node-cpu --above 80 --for 5m
+caimanos alert rule disable node-memory-high
+caimanos alert rule delete a-57ae2a62
+```
+
 ---
 
 ## 11. Topology: the cluster as a drawing
@@ -1331,7 +1387,6 @@ The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each
 | Page | What it will be | Today |
 |---|---|---|
 | **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
-| **Alerts** | Rules that warn when a node or a machine needs attention. | Not available. Overview shows the present, without history. |
 | **Backup** | Scheduled copies of the machines, and restoring them. | Not available. |
 | **Logs and audit** | One place to read what happened and who did it. | Each machine's serial console, in Virtual machines. The services' logs are on the node. |
 
@@ -1349,13 +1404,13 @@ Sees and does everything described in this manual.
 
 ### Operator
 
-Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons. In **Firewall** an operator reads the groups and rules, with no buttons.
+Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons. In **Firewall** an operator reads the groups and rules, with no buttons. In **Alerts** an operator can mark an alert as seen and take the mark off; the rules are read, with no buttons.
 
 ![Nodes as seen by an operator](../img/15-operador-nodos.jpg)
 
 ### Read-only
 
-Looks. The sidebar does not show **Import** and Overview does not offer **New VM**.
+Looks. The sidebar does not show **Import** and Overview does not offer **New VM**. In **Alerts** the alerts and the rules are shown, with no button at all.
 
 ![Overview as seen by a read-only user](../img/15-lector-overview.jpg)
 
