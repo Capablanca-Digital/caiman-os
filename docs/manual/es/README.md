@@ -884,7 +884,7 @@ En un almacén sobre LUN se retira el grupo de volúmenes, se borran las llaves 
 
 Encima, cuatro tarjetas resumen lo mismo: destinos y sesiones abiertas sobre las esperadas, LUN libres y en uso, caminos vivos sobre el total y nodos en la SAN.
 
-**Look again** vuelve a mirar ahora. Lo que ven los demás nodos es lo que cada uno dijo por última vez, con hasta medio minuto de retraso.
+**Rescan** pide a todos los nodos que vuelvan a mirar la SAN ahora. Lo que ven los demás nodos es lo que cada uno dijo por última vez, con hasta medio minuto de retraso. Los nodos salen siempre en el mismo orden, por nombre, y junto a cada nombre largo (el del destino, el iniciador de cada nodo y el WWID de cada LUN) hay un botón que lo copia.
 
 #### Añadir un destino iSCSI
 
@@ -1019,7 +1019,7 @@ Etiquetas:
 - **Handled**: un problema que el cluster resolvió solo.
 - **Needs you**: algo que pide la atención de una persona.
 
-Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los problemas (**Problems**) o solo lo que te necesita (**Needs you**).
+Los filtros de arriba a la derecha dejan ver todo (**Everything**), solo los problemas (**Problems**) o solo lo que te necesita (**Needs you**). Debajo de las tarjetas, **Day**, **Node** y **Machine** acotan la lista a un día, al nodo que lo contó o a una máquina; solo ofrecen lo que los sucesos guardados nombran. A la derecha se lee cuántos quedan a la vista, y **Clear** quita lo elegido.
 
 ![Activity filtrada por Needs you](../img/09-actividad-necesita.jpg)
 

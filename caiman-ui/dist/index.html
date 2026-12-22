@@ -54,12 +54,17 @@
       font-family: Inter, system-ui, sans-serif;
       font-size: 13px;
     }
+    /* Scroll bars in the theme's own colours, wherever something scrolls.
+       The standard properties first, which every current browser reads;
+       the -webkit- ones are for the browsers that do not yet. */
+    * { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-corner { background: transparent; }
+    ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: var(--line2); }
   </style>
-  <script type="module" crossorigin src="/assets/index-DWojtQeB.js"></script>
+  <script type="module" crossorigin src="/assets/index-0_5O18kN.js"></script>
   <link rel="stylesheet" crossorigin href="/assets/index-DUFosgKR.css">
 </head>
 <body>

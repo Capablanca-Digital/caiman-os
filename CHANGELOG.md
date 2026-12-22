@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: five things from the interface study
+
+- **Scroll bars follow the theme.** Wherever something scrolls, the bar
+  takes the theme's own colours, in every current browser.
+- **SAN.** The nodes are listed in the same order everywhere, by name. The
+  target name, each node's initiator name and each LUN's WWID have a button
+  that copies them. **Look again** is now called **Rescan**.
+- **Virtual machines.** The column headings stay in sight while a long list
+  scrolls under them.
+- **Activity.** The list can be narrowed to a day, to the node that said
+  it and to a machine, on top of the kind of event.
+- **DRS.** The card **Apart** is now called **Imbalance**, and each advised
+  move says the imbalance before and after it.
+
 ### Small repairs in Havana
 
 - A refusal inside a dialog (removing a group that still has machines,

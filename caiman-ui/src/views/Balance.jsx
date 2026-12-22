@@ -101,7 +101,7 @@ export default function Balance() {
     <div className="bl">
       <style>{CSS}</style>
       <div className="eds-metrics">
-        <Card name="Apart" icon={ICON.scale} color={got.apartPct == null ? 'var(--dim)' : got.apartPct > got.withinPct ? 'var(--amber)' : 'var(--green)'}
+        <Card name="Imbalance" icon={ICON.scale} color={got.apartPct == null ? 'var(--dim)' : got.apartPct > got.withinPct ? 'var(--amber)' : 'var(--green)'}
           value={got.apartPct ?? '—'} unit={got.apartPct == null ? undefined : ' %'} pct={got.apartPct ?? 0}
           note={got.apartPct == null ? 'the nodes have not said yet' : `moves ${auto ? 'made' : 'advised'} above ${got.withinPct} %`} />
         <Card name="Who moves" icon={ICON.swap} color={auto ? 'var(--green)' : on ? 'var(--blue)' : 'var(--dim)'} value={auto ? 'Automatic' : on ? 'Advise' : 'Off'}
@@ -145,7 +145,7 @@ export default function Balance() {
               {advice.map((a, i) => (
                 <li key={a.id}>
                   <span><strong>{a.name}</strong><i>{a.from}</i>{draw(ICON.move, 14)}<i>{a.to}</i></span>
-                  <em>{a.apartBeforePct} % apart, then {a.apartAfterPct} %</em>
+                  <em>imbalance {a.apartBeforePct} %, then {a.apartAfterPct} %</em>
                   {admin && i === 0 && <button type="button" className="bl-go" disabled={!!busy} onClick={() => call('one', 'POST', '/api/drs/apply', { all: false }, moved)}>{busy === 'one' ? 'Moving' : 'Move it'}</button>}
                 </li>
               ))}

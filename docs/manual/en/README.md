@@ -883,7 +883,7 @@ For a store on a LUN, the volume group is taken off, the nodes' keys and the res
 
 Above, four cards sum up the same: targets and sessions open out of those expected, LUNs free and in use, paths alive out of the total, and nodes on the SAN.
 
-**Look again** looks again now. What the other nodes see is what each last said, up to half a minute old.
+**Rescan** asks every node to look at the SAN again now. What the other nodes see is what each last said, up to half a minute old. The nodes are always listed in the same order, by name, and next to each long name (the target's, each node's initiator and each LUN's WWID) there is a button that copies it.
 
 #### Adding an iSCSI target
 
@@ -1017,7 +1017,7 @@ Labels:
 - **Handled**: a problem the cluster solved by itself.
 - **Needs you**: something that needs a person's attention.
 
-The filters at the top right show everything (**Everything**), only problems (**Problems**) or only what needs you (**Needs you**).
+The filters at the top right show everything (**Everything**), only problems (**Problems**) or only what needs you (**Needs you**). Under the cards, **Day**, **Node** and **Machine** narrow the list to one day, to the node that said it or to one machine; they offer only what the kept events name. On the right it says how many are left in view, and **Clear** drops what was chosen.
 
 ![Activity filtered by Needs you](../img/09-actividad-necesita.jpg)
 
