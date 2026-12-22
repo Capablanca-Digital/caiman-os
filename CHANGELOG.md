@@ -37,7 +37,8 @@ In the console, **Resource usage** on the Overview page and a new **What
 it used** in a node's detail draw these readings, for the last hour, day,
 7 days or 30 days: the average as a line, a band up to the peak, gaps
 where there was no reading, and a notice naming a node that does not
-answer. The charts for a single machine come next.
+answer. A machine's panel has the same chart under **Summary**; one that
+ran on several nodes is drawn as a single series.
 
 ### Overview no longer lists micro-segmentation as not built
 

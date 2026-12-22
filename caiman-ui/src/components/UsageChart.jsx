@@ -86,8 +86,8 @@ export function useUsage(path, range) {
   return got.path === `${path}?${range}` ? got : { path: null, answer: null, failed: false }
 }
 
-export default function UsageChart({ answer, failed, range, what = 'It' }) {
-  if (!answer) return <p className="uc-none">{failed ? `${what} did not answer, and what was used is kept on the node itself: the chart comes back when it does.` : 'Reading.'}</p>
+export default function UsageChart({ answer, failed, range, what = 'It', none }) {
+  if (!answer) return <p className="uc-none">{failed ? (none || `${what} did not answer, and what was used is kept on the node itself: the chart comes back when it does.`) : 'Reading.'}</p>
   const { points, partial, read } = shaped(answer)
   const missing = answer.missing || []
   const from = points[0]?.t, to = points[points.length - 1]?.t
@@ -122,7 +122,7 @@ export default function UsageChart({ answer, failed, range, what = 'It' }) {
         <span><i style={{ background: 'var(--blue)' }} />CPU</span>
         <span><i style={{ background: 'var(--purple)' }} />Memory{answer.memTotalMib ? ` of ${(answer.memTotalMib / 1024).toFixed(1)} GiB` : ''}</span>
         <span className="uc-how"><i className="avg" />average<i className="peak" />up to the peak</span>
-        <small>A point every {span(answer.stepSecs)}{read < points.length ? `. Gaps had no reading` : ''}{partial > 0 ? `; ${partial} left out because not every node had one` : ''}.</small>
+        <small>A point every {span(answer.stepSecs)}{read < points.length ? `. Gaps had no reading` : ''}{partial > 0 ? `; ${partial} left out because not every node had one` : ''}.{answer.kind === 'vm' && answer.nodes?.length > 1 ? ` It ran on ${answer.nodes.join(', ')}.` : ''}</small>
       </p>
     </div>
   )

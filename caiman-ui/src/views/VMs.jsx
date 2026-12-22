@@ -7,6 +7,7 @@ import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
 import { draw, ICON, Trend, Bar, Card, Copy, EDS_CSS, fmtDate } from '../components/eds.jsx'
+import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -545,6 +546,9 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
     onWidth(e.currentTarget.parentElement.getBoundingClientRect().width + 20 + (e.key === 'ArrowLeft' ? 24 : -24))
   }
   const mayConsole = admin && !isUnknown(vm) && !isRecovering(vm)
+  // What the nodes kept of it, asked for only while Summary is in sight.
+  const [range, setRange] = useState('hour')
+  const usage = useUsage(tab === 'summary' ? `/api/usage/vms/${vm.id}` : null, range)
   const tabs = [['summary', 'Summary'], ...(mayConsole ? [['console', 'Console']] : []), ['disks', 'Disks'], ['snapshots', 'Snapshots'], ['firewall', 'Firewall'], ['history', 'History']]
 
   return (
@@ -754,7 +758,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
 
       {/* Every part stays in place while another is looked at: the questions above count its volumes and its snapshots. */}
       <div className="vm-body" hidden={tab === 'console'}>
-        <style>{EVENT_CSS}</style>
+        <style>{EVENT_CSS}{USAGE_CSS}{`.vm-used h3 { align-items: center; } .vm-kv.vm-used h3 .uc-range button { padding: 3px 9px; color: var(--dim); border-left: 1px solid var(--line2); } .vm-kv.vm-used h3 .uc-range button:first-child { border-left: 0; } .vm-kv.vm-used h3 .uc-range button:hover { text-decoration: none; color: var(--text); } .vm-kv.vm-used h3 .uc-range button[aria-pressed="true"] { background: var(--green); color: var(--on-mark, #04130c); } .vm-usage { display: flex; min-height: 262px; padding: 10px 12px 12px 6px; } .vm-usage .uc-key { padding-left: 6px; } .vm-usage .uc-key small { margin-left: 0; }`}</style>
         <div className="vm-pane" hidden={tab !== 'summary'}>
           <div className="vm-boxes">
             <section>
@@ -772,6 +776,13 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
               <Trend data={trail} dataKey="mem" color="var(--purple)" />
             </section>
           </div>
+          <section className="vm-kv vm-used">
+            <h3>What it used<RangePicker value={range} onChange={setRange} /></h3>
+            <div className="vm-usage">
+              <UsageChart answer={usage.answer} failed={usage.failed} range={range}
+                none="Nothing is kept of what it used: it has not run in the last thirty days, or the node that kept it is not answering." />
+            </div>
+          </section>
           {sections.map(([title, rows]) => (
             <section className="vm-kv" key={title}>
               <h3>{title}</h3>
