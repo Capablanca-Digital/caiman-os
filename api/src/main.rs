@@ -24,6 +24,7 @@ use tracing::info;
 mod address;
 mod alerts;
 mod alerts_out;
+mod gpu;
 mod auth;
 mod cluster;
 mod dhcp;
@@ -1755,6 +1756,7 @@ async fn main() {
             .route("/api/alerts/rules/:id",           axum::routing::put(alerts::change_rule).delete(alerts::remove_rule))
             .route("/api/alerts/notice",              get(alerts_out::show).put(alerts_out::set).delete(alerts_out::remove))
             .route("/api/alerts/notice/test",         post(alerts_out::test))
+            .route("/api/gpus",                       get(gpu::list))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
@@ -1802,6 +1804,7 @@ async fn main() {
         let peers = Router::new()
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
             .route("/cluster/node", get(cluster::node_for_peers))
+            .route("/cluster/gpus", get(gpu::for_peers))
             .route("/cluster/usage/:key", get(usage_history::for_peers).delete(usage_history::forget_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))

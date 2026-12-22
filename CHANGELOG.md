@@ -9,6 +9,16 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The graphics cards of the nodes, listed
+
+`caimanos gpu list` and `GET /api/gpus` show the graphics cards of every
+node and say whether each could be handed whole to a machine, or what is
+in the way: the node's IOMMU is off, the card shares its IOMMU group with
+something else, or the node shows its own screen on it. Read from `/sys`
+on each node, for a card of any maker. It only looks: handing a card to a
+machine does not work yet, and the README and ARCHITECTURE.md, which said
+it did, now say what is there.
+
 ### Alerts told outside the console
 
 `caimanos alert notice set URL` gives an address, and each alert that is
