@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Alerts told outside the console
+
+`caimanos alert notice set URL` gives an address, and each alert that is
+raised and each one that is over is posted there as JSON: a Slack or Teams
+webhook, a pager, a script. `--header` adds one header, `test` sends a
+notice that says it is a test, `show` says where and how the last one
+went, `off`, `on` and `remove` do what they say. The leader tells, once
+for each alert, and a new leader tells nothing again. An address that
+does not answer is tried three times and then noted as an event: the
+alert stays in the console and nothing waits for it. The address and the
+header are never given back by the API, only the host and the header's
+name. API: `GET`, `PUT` and `DELETE /api/alerts/notice`, and
+`POST /api/alerts/notice/test`. Havana does not show this yet.
+
 ### Alerts in Havana
 
 Alerts leaves the Planned group and is a page under Operations: the alerts

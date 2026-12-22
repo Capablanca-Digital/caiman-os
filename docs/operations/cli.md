@@ -640,6 +640,66 @@ alerts are the same on every node. Rules are the administrator's to
 change; an operator can mark an alert as seen; anyone who is in can list
 them.
 
+### Telling about alerts outside the console
+
+An alert that is only in the console tells nobody at night. Give Caimanos
+an address and it posts there, as JSON, each alert that is raised and each
+one that is over: a Slack or Teams webhook, a pager, ntfy, a script of
+your own.
+
+    caimanos alert notice set https://hooks.example.com/services/T0/B0/abc
+    caimanos alert notice set http://10.0.0.5:9000/alerts --header "Authorization: Bearer abc"
+    caimanos alert notice test      # one notice that says it is a test, now
+    caimanos alert notice show      # where, and how the last one went
+    caimanos alert notice off       # stop telling, keep the address
+    caimanos alert notice on
+    caimanos alert notice remove
+
+What is posted:
+
+    {
+      "state": "raised",                  // or "over", or "test"
+      "text": "Alert on nodo-2: memory above 90 % for 10 min, now 94 %.",
+      "id": "node-memory/nodo-2", "rule": "node-memory", "level": "warn",
+      "kind": "node", "subject": "nodo-2", "name": "nodo-2",
+      "measure": "memory", "above": 90.0, "forSecs": 600, "value": 94.1,
+      "since": 1797973985, "at": 1797974000,
+      "node": "nodo-2",                   // who judges it
+      "from": "nodo-1"                    // who sent this
+    }
+
+`text` is the whole of it in one line, which is where Slack and Teams
+look. One that is over carries `lastedSecs` too. Times are seconds since
+1970. Any answer from 200 to 299 counts as taken.
+
+One node tells: the leader, or the node itself when it is in no cluster.
+It looks every 30 seconds at the alerts that hold and at those it has told
+about, both in the cluster's record, so a new leader goes on where the
+last one was and tells nothing twice. Marking an alert as seen tells
+nothing.
+
+Telling holds nothing back. An address that does not answer in 8 seconds,
+or answers anything but 2xx, is tried three times within some 25 seconds;
+then it is noted as an event, the alert counts as told and stays in
+`alert list` and in Havana as it was. It is not tried again later: a
+notice that arrives an hour late says something that may no longer be
+true. While the address stays down only the first failure is noted, and
+one more event says when notices reach it again.
+
+When telling is switched on, or an address is given, the alerts that hold
+at that moment are told then. `off` and `remove` forget what was told.
+
+The address and the header can carry a secret, and the address of a Slack
+webhook is one. They are kept in the cluster's record, where root on a
+node can read them, and no answer of the API or event gives them back:
+`show` gives the host and the header's name, nothing else. To change the
+header, give the address again. Redirects are not followed, and an
+`https://` address needs a certificate signed by a public authority.
+`test` is sent from the node that is asked, which is not always the
+leader: where nodes do not reach the same networks, try it on each.
+Setting, trying and removing are the administrator's; anyone who is in
+can see where alerts are told.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password

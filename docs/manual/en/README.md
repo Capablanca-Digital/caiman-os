@@ -1090,6 +1090,19 @@ caimanos alert rule disable node-memory-high
 caimanos alert rule delete a-57ae2a62
 ```
 
+For alerts to tell someone outside the console (Slack, Teams, a pager or a script of your own), give an address and Caimanos posts JSON there each time an alert is raised and each time one is over. Today this is done with `caimanos`; Havana does not show it yet.
+
+```bash
+caimanos alert notice set https://hooks.example.com/services/T0/B0/abc   # where to tell
+caimanos alert notice test                   # a test notice, now
+caimanos alert notice show                   # where, and how the last one went
+caimanos alert notice off                    # stop telling and keep the address
+caimanos alert notice on
+caimanos alert notice remove
+```
+
+If the address does not answer it is tried three times and an event is left in Activity; the alert stays on the page as it was. The address is never shown whole again, only the host: it can carry a secret. The rest is in `docs/operations/cli.md`.
+
 ---
 
 ## 11. Topology: the cluster as a drawing

@@ -24,6 +24,32 @@ pub enum Alert {
     /// The rules that raise them.
     #[command(subcommand)]
     Rule(Rule),
+    /// Telling about alerts outside the console: a POST of JSON to an address of yours.
+    #[command(subcommand)]
+    Notice(Notice),
+}
+
+#[derive(Subcommand)]
+pub enum Notice {
+    /// Where alerts are told, and how the last notice went. The address itself is never shown again.
+    Show,
+    /// Say where to tell: each alert raised and each one over is posted there as JSON.
+    Set {
+        /// An http:// or https:// address: a Slack or Teams webhook, a pager, a script of yours.
+        url: String,
+        /// One header to send with each notice: "Authorization: Bearer abc". Empty takes it away.
+        #[arg(long, value_name = "NAME: VALUE")]
+        header: Option<String>,
+    },
+    /// Tell again, after `off`.
+    On,
+    /// Stop telling, and keep the address.
+    Off,
+    /// Send one notice that says it is a test, now, from the node you ask.
+    Test,
+    /// Forget the address.
+    #[command(alias = "delete")]
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -82,6 +108,20 @@ fn time_words(secs: i64) -> String {
 
 fn level_words(rule: &Value) -> &str {
     rule["level"].as_str().unwrap_or("warn")
+}
+
+/// "Alerts are told to https://hooks.example.com, with the header X-Key."
+fn told_words(answer: &Value) -> String {
+    if answer["set"].as_bool() != Some(true) {
+        return "Alerts are told nowhere: `caimanos alert notice set URL` says where.".into();
+    }
+    let to = answer["to"].as_str().unwrap_or("an address");
+    let with = answer["header"].as_str().map(|name| format!(", with the header {name}")).unwrap_or_default();
+    if answer["enabled"].as_bool() == Some(false) {
+        format!("Telling alerts to {to} is switched off{with}: `caimanos alert notice on` tells again.")
+    } else {
+        format!("Alerts are told to {to}{with}.")
+    }
 }
 
 pub async fn run(run: &mut Run, command: Alert) -> Done {
@@ -174,6 +214,46 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
         Alert::Rule(Rule::Delete { id }) => {
             run.api.delete(&format!("/api/alerts/rules/{id}")).await?;
             run.out.say(format!("Rule {id} is removed. The alerts it raised go within a minute."));
+        }
+        Alert::Notice(Notice::Show) => {
+            let answer = run.api.get("/api/alerts/notice").await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+                return Ok(());
+            }
+            run.out.say(told_words(&answer));
+            let last = &answer["last"];
+            if let Some(at) = last["at"].as_i64() {
+                let what = format!("{}, {}", last["alert"].as_str().unwrap_or("an alert"), last["state"].as_str().unwrap_or("told"));
+                run.out.say(match last["why"].as_str() {
+                    Some(why) => format!("The last notice ({what}) at {} did not go: {why}.", super::usage::when(at)),
+                    None => format!("The last notice ({what}) at {} went.", super::usage::when(at)),
+                });
+            }
+        }
+        Alert::Notice(Notice::Set { url, header }) => {
+            let mut body = Map::new();
+            body.insert("url".into(), json!(url));
+            body.insert("enabled".into(), json!(true));
+            if let Some(header) = header { body.insert("header".into(), json!(header)); }
+            let now = run.api.put("/api/alerts/notice", Some(Value::Object(body))).await?;
+            run.out.say(format!("{} Try it with `caimanos alert notice test`.", told_words(&now)));
+        }
+        Alert::Notice(Notice::On) => {
+            let now = run.api.put("/api/alerts/notice", Some(json!({ "enabled": true }))).await?;
+            run.out.say(told_words(&now));
+        }
+        Alert::Notice(Notice::Off) => {
+            let now = run.api.put("/api/alerts/notice", Some(json!({ "enabled": false }))).await?;
+            run.out.say(told_words(&now));
+        }
+        Alert::Notice(Notice::Test) => {
+            let went = run.api.post("/api/alerts/notice/test", None).await?;
+            run.out.say(format!("The test went from {} to {}, which answered {}.", went["from"].as_str().unwrap_or("this node"), went["to"].as_str().unwrap_or("the address"), went["answered"].as_u64().unwrap_or(0)));
+        }
+        Alert::Notice(Notice::Remove) => {
+            run.api.delete("/api/alerts/notice").await?;
+            run.out.say("Alerts are told nowhere now. They stay in `caimanos alert list` and in Havana.");
         }
     }
     Ok(())
