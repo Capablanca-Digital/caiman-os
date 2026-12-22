@@ -1302,7 +1302,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("deleting the machine: {e}")).into_response(),
     }
     volumes::http::machine_gone(going).await;
-    usage_history::forget(&id);
+    usage_history::forget_everywhere(&id).await;
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
     // Gone from this node; now from the cluster's record, with its address.
@@ -1741,6 +1741,7 @@ async fn main() {
             .route("/api/events",                     get(events::list))
             .route("/api/usage/nodes/:node",          get(usage_history::node))
             .route("/api/usage/vms/:id",              get(usage_history::vm))
+            .route("/api/usage/cluster",              get(usage_history::cluster))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
@@ -1788,6 +1789,7 @@ async fn main() {
         let peers = Router::new()
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
             .route("/cluster/node", get(cluster::node_for_peers))
+            .route("/cluster/usage/:key", get(usage_history::for_peers).delete(usage_history::forget_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))

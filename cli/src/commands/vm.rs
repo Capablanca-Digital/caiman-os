@@ -316,7 +316,7 @@ pub enum Vm {
         lines: Option<usize>,
     },
     /// What the machine used over the last hour, day, week or thirty
-    /// days, as kept by the node this is run on.
+    /// days, on whichever nodes it ran.
     Usage {
         vm: String,
         #[command(flatten)]

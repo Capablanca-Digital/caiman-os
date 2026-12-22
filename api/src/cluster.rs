@@ -47,7 +47,7 @@ pub fn is_member() -> bool {
     std::path::Path::new(&secret_file()).exists()
 }
 
-fn secret_file() -> String {
+pub fn secret_file() -> String {
     place("/etc/caiman/cluster-secret", "secret")
 }
 

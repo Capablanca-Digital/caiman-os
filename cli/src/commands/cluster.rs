@@ -36,8 +36,8 @@ pub enum Node {
     List,
     /// One node, by name or address.
     Show { node: String },
-    /// What a node used over the last hour, day, week or thirty days. Each
-    /// node keeps its own: without a name, the node this is run on.
+    /// What a node used over the last hour, day, week or thirty days.
+    /// Without a name, the node this is run on.
     Usage {
         #[arg(default_value = "here")]
         node: String,
@@ -94,6 +94,9 @@ pub enum Node {
 pub enum Cluster {
     /// The members: who leads, who answers, whether there is a majority.
     Status,
+    /// What all the nodes together used over the last hour, day, week or
+    /// thirty days.
+    Usage(super::usage::Asked),
     /// Found a cluster on this node.
     Init {
         /// The address the other nodes will reach this one at.
@@ -185,6 +188,7 @@ fn must_be_clustered(answer: &Value) -> Done {
 
 pub async fn run(run: &mut Run, command: Cluster) -> Done {
     match command {
+        Cluster::Usage(asked) => super::usage::show(run, "/api/usage/cluster", &asked).await?,
         Cluster::Status => {
             let answer = run.api.get("/api/cluster/members").await?;
             must_be_clustered(&answer)?;

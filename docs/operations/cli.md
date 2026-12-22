@@ -484,16 +484,25 @@ stretch; a stretch with no reading (the node was off, the machine was
 stopped) stays empty.
 
     caimanos node usage                     # this node, the last hour
-    caimanos node usage --range day         # hour, day, week or month
+    caimanos node usage nodo-2 --range day  # hour, day, week or month
     caimanos vm usage web-1 --range week
     caimanos vm usage web-1 -n 0            # every point, not the last 20
+    caimanos cluster usage --range month    # all the nodes added up
     caimanos node usage --range month -o json
 
-For now it is the node that kept the readings that answers: run it on the
-node itself, and for a machine on the node it runs on. Times are UTC. A
-machine's memory is what the node has given it, not what is in use inside
-it. The files are under `/var/lib/caiman/history/`, 36,744 bytes each, and
-a deleted machine's goes with it.
+Any node can be asked: it asks the node that keeps the readings. A machine
+that has run on several nodes, because it was moved or restarted elsewhere,
+has a piece on each, and they are shown as one. A node that does not answer
+is named on a line that starts `NOT ANSWERING`: what it keeps is missing
+from the answer until it is back, since nothing is copied between nodes.
+For the cluster, processor is the share of all the processors of the nodes
+that answered and memory is their sum; its peaks are the nodes' peaks added
+up, which is the most it can have been.
+
+Times are UTC. A machine's memory is what the node has given it, not what
+is in use inside it. The files are under `/var/lib/caiman/history/`,
+36,744 bytes each. When a machine is deleted every node drops its piece;
+a node that was off then drops it once it is thirty-one days old.
 
 **Make a cluster.** These three run on the node concerned, each with the
 address the other nodes will reach it at:

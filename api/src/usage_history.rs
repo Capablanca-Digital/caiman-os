@@ -250,6 +250,10 @@ fn write_all(k: &mut Kept, dir: &Path, at: i64) {
         }
     }
     k.series.retain(|key, s| key == NODE || at - s.read_at < WRITE_EVERY);
+    // Once an hour is plenty for something that takes thirty days to happen.
+    if at.div_euclid(3600) != k.written_at.div_euclid(3600) {
+        drop_the_expired(dir);
+    }
     k.written_at = at;
 }
 
@@ -286,6 +290,20 @@ pub fn node_memory(meminfo: &str) -> Option<(u64, u64)> {
     };
     let (total, free) = (kb("MemTotal:")?, kb("MemAvailable:")?);
     Some((total / 1024, total.saturating_sub(free) / 1024))
+}
+
+/// Files nothing has written for longer than the longest stretch hold no
+/// reading that could still be shown: a machine that was deleted while
+/// this node was off, or one that moved away for good.
+fn drop_the_expired(dir: &Path) {
+    let Ok(all) = std::fs::read_dir(dir) else { return };
+    let limit = std::time::Duration::from_secs(31 * 86_400);
+    for entry in all.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("use") { continue; }
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > limit);
+        if old { let _ = std::fs::remove_file(path); }
+    }
 }
 
 /// What is kept under a name: from memory if it is being read now, from
@@ -341,55 +359,292 @@ fn not_here(what: String) -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "error": what }))).into_response()
 }
 
-fn with(mut answer: Value, more: Value) -> Response {
+fn with(mut answer: Value, more: Value) -> Value {
     if let (Some(a), Some(m)) = (answer.as_object_mut(), more.as_object()) {
         a.extend(m.clone());
     }
-    Json(answer).into_response()
+    answer
 }
 
-/// `GET /api/usage/nodes/:node?range=hour|day|week|month`: what this node
-/// used. Each node keeps its own, so for now it is this node that has to
-/// be asked: by its name, by its number in the cluster, or as `here`.
+fn my_name() -> String {
+    sysinfo::System::host_name().unwrap_or_else(|| "node".into())
+}
+
+/// What this node keeps of itself, up to `now`.
+fn of_this_node(which: usize, now: i64) -> Value {
+    let series = series_of(NODE).unwrap_or_default();
+    let total = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| node_memory(&m)).map(|(total, _)| total);
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let name = my_name();
+    with(answer(&series, which, now), json!({ "kind": "node", "name": name, "node": name, "memTotalMib": total, "cpus": cpus }))
+}
+
+/// What this node keeps of a machine, if it ever ran here.
+fn of_a_machine_here(id: &str, which: usize, now: i64) -> Option<Value> {
+    let series = if id == NODE { None } else { series_of(id) }?;
+    let state = VmState::load(id).ok();
+    Some(with(answer(&series, which, now), json!({
+        "kind": "vm", "id": id, "node": my_name(),
+        "name": state.as_ref().map(|s| s.name.clone()),
+        "memTotalMib": state.as_ref().map(|s| s.mem_mib),
+        "cpus": state.as_ref().map(|s| s.cpus),
+    })))
+}
+
+/// What one member said when asked.
+enum Said {
+    This(Value),
+    /// It answers, and keeps nothing under that name.
+    Nothing,
+    /// It did not answer.
+    Silent,
+}
+
+struct Peer {
+    id: String,
+    name: String,
+    at: String,
+    me: bool,
+}
+
+async fn peers(cluster: &caiman_cluster::Cluster) -> Vec<Peer> {
+    let mut all = Vec::new();
+    for member in cluster.status().members {
+        all.push(Peer {
+            id: member.id.to_string(),
+            name: crate::timing::name_of(cluster, member.id).await,
+            at: cluster.reach(&member.addr),
+            me: member.id == cluster.id(),
+        });
+    }
+    all
+}
+
+/// Ask a member for what it keeps under `key` (`node`, or a machine's id).
+async fn ask(cluster: &caiman_cluster::Cluster, peer: &Peer, key: &str, which: usize, now: i64) -> Said {
+    if peer.me {
+        let key = key.to_string();
+        let found = tokio::task::spawn_blocking(move || {
+            if key == NODE { Some(of_this_node(which, now)) } else { of_a_machine_here(&key, which, now) }
+        }).await;
+        return match found { Ok(Some(v)) => Said::This(v), _ => Said::Nothing };
+    }
+    let secret = std::fs::read_to_string(crate::cluster::secret_file()).unwrap_or_default();
+    let answer = cluster.http()
+        .get(format!("{}/cluster/usage/{key}?range={}&at={now}", peer.at, RANGES[which]))
+        .header(caiman_cluster::node::SECRET_HEADER, secret.trim())
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await;
+    match answer {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.map(Said::This).unwrap_or(Said::Silent),
+        Ok(r) if r.status() == StatusCode::NOT_FOUND => Said::Nothing,
+        _ => Said::Silent,
+    }
+}
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+/// One machine's pieces, each kept by a node it ran on, as one: where two
+/// nodes have a reading for the same point (the machine moved in the
+/// middle of it) the averages are averaged and the higher peak stands.
+pub fn joined(parts: &[Value]) -> Vec<Value> {
+    let Some(first) = parts.first().and_then(|p| p["points"].as_array()) else { return Vec::new() };
+    first.iter().enumerate().map(|(i, point)| {
+        let read: Vec<[f64; 4]> = parts.iter()
+            .filter_map(|p| {
+                let q = &p["points"][i];
+                (q[0] == point[0]).then_some(())?;
+                Some([number(&q[1])?, number(&q[2])?, number(&q[3])?, number(&q[4])?])
+            })
+            .collect();
+        if read.is_empty() { return json!([point[0], null, null, null, null]); }
+        let n = read.len() as f64;
+        let mean = |k: usize| read.iter().map(|r| r[k]).sum::<f64>() / n;
+        let peak = |k: usize| read.iter().map(|r| r[k]).fold(f64::MIN, f64::max);
+        json!([point[0], (mean(0) * 10.0).round() / 10.0, peak(1), mean(2).round(), peak(3)])
+    }).collect()
+}
+
+/// The nodes' own readings as the cluster's: processor as the share of all
+/// the processors of the nodes that have a reading for the point, memory
+/// as their sum, and how many nodes that was. The peaks are the nodes'
+/// peaks added up, so they say the most it can have been, not that all
+/// peaked at once.
+pub fn summed(parts: &[Value]) -> Vec<Value> {
+    let Some(first) = parts.first().and_then(|p| p["points"].as_array()) else { return Vec::new() };
+    first.iter().enumerate().map(|(i, point)| {
+        let read: Vec<(f64, [f64; 4])> = parts.iter()
+            .filter_map(|p| {
+                let q = &p["points"][i];
+                (q[0] == point[0]).then_some(())?;
+                Some((p["cpus"].as_f64().unwrap_or(1.0).max(1.0), [number(&q[1])?, number(&q[2])?, number(&q[3])?, number(&q[4])?]))
+            })
+            .collect();
+        if read.is_empty() { return json!([point[0], null, null, null, null, 0]); }
+        let cpus: f64 = read.iter().map(|r| r.0).sum();
+        let share = |k: usize| ((read.iter().map(|r| r.1[k] * r.0).sum::<f64>() / cpus) * 10.0).round() / 10.0;
+        let sum = |k: usize| read.iter().map(|r| r.1[k]).sum::<f64>();
+        json!([point[0], share(0), share(1), sum(2), sum(3), read.len()])
+    }).collect()
+}
+
+/// `GET /api/usage/nodes/:node?range=hour|day|week|month`: what a node
+/// used. Each node keeps its own; whichever node is asked asks the one
+/// meant, by its name, its number in the cluster, or `here` for itself.
 pub async fn node(InPath(wanted): InPath<String>, Query(asked): Query<Asked>) -> Response {
     let which = match tier_asked(&asked) { Ok(w) => w, Err(r) => return r };
-    let name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
-    let number = crate::cluster::current().await.map(|c| c.id().to_string());
-    if wanted != "here" && wanted != name && Some(&wanted) != number.as_ref() {
-        return not_here(format!("each node keeps what it used; this one is {name}, so ask {wanted} itself"));
+    let now = chrono::Utc::now().timestamp();
+    let cluster = crate::cluster::current().await;
+    let local = wanted == "here" || wanted == my_name();
+    let Some(cluster) = cluster.filter(|c| !(local || wanted == c.id().to_string())) else {
+        if !local && crate::cluster::current().await.is_none() {
+            return not_here(format!("there is no node called \"{wanted}\": this one is {} and it is in no cluster", my_name()));
+        }
+        let id = crate::cluster::current().await.map(|c| c.id().to_string());
+        return match tokio::task::spawn_blocking(move || of_this_node(which, now)).await {
+            Ok(answer) => Json(with(answer, json!({ "id": id, "missing": [] }))).into_response(),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    };
+    let all = peers(&cluster).await;
+    let Some(peer) = all.iter().find(|p| p.name == wanted || p.id == wanted) else {
+        let names: Vec<&str> = all.iter().map(|p| p.name.as_str()).collect();
+        return not_here(format!("there is no node called \"{wanted}\"; the nodes are {}", names.join(", ")));
+    };
+    match ask(&cluster, peer, NODE, which, now).await {
+        Said::This(answer) => Json(with(answer, json!({ "id": peer.id, "missing": [] }))).into_response(),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+            "error": format!("{} does not answer, and what it used is kept on its own disk: it can be read when it is back", peer.name),
+            "missing": [peer.name],
+        }))).into_response(),
     }
-    let asked_at = chrono::Utc::now().timestamp();
-    let answer = tokio::task::spawn_blocking(move || {
-        let series = series_of(NODE).unwrap_or_default();
-        let total = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| node_memory(&m)).map(|(total, _)| total);
-        (answer(&series, which, asked_at), total)
-    }).await;
-    let Ok((answer, total)) = answer else { return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    with(answer, json!({ "kind": "node", "id": number, "name": name, "node": name, "memTotalMib": total, "cpus": cpus }))
 }
 
-/// `GET /api/usage/vms/:id?range=…`: what a machine used while it ran on
-/// this node.
+/// `GET /api/usage/vms/:id?range=…`: what a machine used, wherever it
+/// ran: every node is asked for the piece it keeps and the pieces are
+/// joined. `nodes` names those that had one, `missing` those that did not
+/// answer, whose piece, if they have one, is not in the answer.
 pub async fn vm(InPath(id): InPath<String>, Query(asked): Query<Asked>) -> Response {
     let which = match tier_asked(&asked) { Ok(w) => w, Err(r) => return r };
-    let name = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
-    let asked_at = chrono::Utc::now().timestamp();
-    let key = id.clone();
+    let now = chrono::Utc::now().timestamp();
+    let Some(cluster) = crate::cluster::current().await else {
+        let key = id.clone();
+        return match tokio::task::spawn_blocking(move || of_a_machine_here(&key, which, now)).await {
+            Ok(Some(answer)) => Json(with(answer.clone(), json!({ "nodes": [answer["node"]], "missing": [] }))).into_response(),
+            Ok(None) => not_here(format!("nothing is kept of what {id} used: it has not run in the last thirty days")),
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    };
+    let all = peers(&cluster).await;
+    let said = futures::future::join_all(all.iter().map(|p| ask(&cluster, p, &id, which, now))).await;
+    let (mut parts, mut nodes, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+    for (peer, said) in all.iter().zip(said) {
+        match said {
+            Said::This(v) => { nodes.push(peer.name.clone()); parts.push(v); }
+            Said::Nothing => {}
+            Said::Silent => missing.push(peer.name.clone()),
+        }
+    }
+    if parts.is_empty() {
+        let also = if missing.is_empty() { String::new() } else { format!(" ({} did not answer)", missing.join(", ")) };
+        let code = if missing.is_empty() { StatusCode::NOT_FOUND } else { StatusCode::SERVICE_UNAVAILABLE };
+        return (code, Json(json!({ "error": format!("no node keeps anything of what {id} used in the last thirty days{also}"), "missing": missing }))).into_response();
+    }
+    // Its name and size come from whichever node knows it as it is now.
+    let known = parts.iter().find(|p| !p["name"].is_null()).unwrap_or(&parts[0]).clone();
+    let points = joined(&parts);
+    Json(with(known, json!({ "points": points, "node": null, "nodes": nodes, "missing": missing }))).into_response()
+}
+
+/// `GET /api/usage/cluster?range=…`: the nodes' readings added up.
+pub async fn cluster(Query(asked): Query<Asked>) -> Response {
+    let which = match tier_asked(&asked) { Ok(w) => w, Err(r) => return r };
+    let now = chrono::Utc::now().timestamp();
+    let (parts, nodes, missing) = match crate::cluster::current().await {
+        None => match tokio::task::spawn_blocking(move || of_this_node(which, now)).await {
+            Ok(v) => (vec![v], vec![my_name()], Vec::new()),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        Some(cluster) => {
+            let all = peers(&cluster).await;
+            let said = futures::future::join_all(all.iter().map(|p| ask(&cluster, p, NODE, which, now))).await;
+            let (mut parts, mut nodes, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+            for (peer, said) in all.iter().zip(said) {
+                match said {
+                    Said::This(v) => { nodes.push(peer.name.clone()); parts.push(v); }
+                    _ => missing.push(peer.name.clone()),
+                }
+            }
+            (parts, nodes, missing)
+        }
+    };
+    let Some(first) = parts.first() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "no node answered", "missing": missing }))).into_response();
+    };
+    let total = |key: &str| parts.iter().filter_map(|p| p[key].as_u64()).sum::<u64>();
+    Json(json!({
+        "kind": "cluster",
+        "range": first["range"], "stepSecs": first["stepSecs"], "from": first["from"], "to": now,
+        "columns": ["at", "cpuPct", "cpuPctMax", "memMib", "memMibMax", "nodes"],
+        "points": summed(&parts),
+        "memTotalMib": total("memTotalMib"), "cpus": total("cpus"),
+        "nodes": nodes, "missing": missing,
+    })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AskedByPeer {
+    range: Option<String>,
+    /// The asker's clock, so that every piece has the same points.
+    at: Option<i64>,
+}
+
+/// `GET /cluster/usage/:key`: this node's own piece, for another member.
+pub async fn for_peers(headers: axum::http::HeaderMap, InPath(key): InPath<String>, Query(asked): Query<AskedByPeer>) -> Response {
+    if !crate::registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let which = match tier_asked(&Asked { range: asked.range }) { Ok(w) => w, Err(r) => return r };
+    let mine = chrono::Utc::now().timestamp();
+    // A clock far from this node's own would read the wrong points.
+    let now = asked.at.filter(|at| (at - mine).abs() <= 300).unwrap_or(mine);
     let found = tokio::task::spawn_blocking(move || {
-        let series = if key == NODE { None } else { series_of(&key) }?;
-        Some((answer(&series, which, asked_at), VmState::load(&key).ok()))
+        if key == NODE { Some(of_this_node(which, now)) } else { of_a_machine_here(&key, which, now) }
     }).await;
     match found {
-        Ok(Some((answer, state))) => with(answer, json!({
-            "kind": "vm", "id": id, "node": name,
-            "name": state.as_ref().map(|s| s.name.clone()),
-            "memTotalMib": state.as_ref().map(|s| s.mem_mib),
-            "cpus": state.as_ref().map(|s| s.cpus),
-        })),
-        Ok(None) => not_here(format!("{name} keeps nothing of what {id} used: it has not run here in the last thirty days")),
+        Ok(Some(answer)) => Json(answer).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// `DELETE /cluster/usage/:key`: a machine was deleted on another member;
+/// the piece this node keeps of it goes too.
+pub async fn forget_for_peers(headers: axum::http::HeaderMap, InPath(key): InPath<String>) -> Response {
+    if !crate::registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    forget(&key);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// A machine was deleted: every node lets go of what it keeps of it. A
+/// node that is off keeps its piece until it is thirty days old.
+pub async fn forget_everywhere(id: &str) {
+    forget(id);
+    let Some(cluster) = crate::cluster::current().await else { return };
+    let secret = std::fs::read_to_string(crate::cluster::secret_file()).unwrap_or_default();
+    let all = peers(&cluster).await;
+    futures::future::join_all(all.iter().filter(|p| !p.me).map(|p| {
+        cluster.http()
+            .delete(format!("{}/cluster/usage/{id}", p.at))
+            .header(caiman_cluster::node::SECRET_HEADER, secret.trim())
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+    })).await;
 }
 
 #[cfg(test)]
@@ -519,6 +774,33 @@ mod tests {
         assert_eq!(a["points"][179], json!([start, 12.3, 12.3, 2048.0, 2048.0]));
         assert_eq!(a["points"][178], json!([start - 20, null, null, null, null]));
         assert_eq!(a["from"], start - 179 * 20);
+    }
+
+    fn part(cpus: u64, points: Value) -> Value {
+        json!({ "cpus": cpus, "points": points })
+    }
+
+    #[test]
+    fn a_moved_machine_reads_as_one() {
+        let a = part(2, json!([[0, 10.0, 20.0, 500.0, 600.0], [20, 30.0, 50.0, 700.0, 800.0], [40, null, null, null, null], [60, null, null, null, null]]));
+        let b = part(2, json!([[0, null, null, null, null], [20, 10.0, 90.0, 300.0, 400.0], [40, 5.0, 6.0, 100.0, 110.0], [60, null, null, null, null]]));
+        assert_eq!(joined(&[a, b]), vec![
+            json!([0, 10.0, 20.0, 500.0, 600.0]),
+            json!([20, 20.0, 90.0, 500.0, 800.0]),
+            json!([40, 5.0, 6.0, 100.0, 110.0]),
+            json!([60, null, null, null, null]),
+        ]);
+    }
+
+    #[test]
+    fn the_cluster_is_its_nodes_added_up() {
+        let a = part(4, json!([[0, 50.0, 100.0, 1000.0, 1200.0], [20, 10.0, 10.0, 1000.0, 1000.0], [40, null, null, null, null]]));
+        let b = part(12, json!([[0, 10.0, 20.0, 3000.0, 3000.0], [20, null, null, null, null], [40, null, null, null, null]]));
+        assert_eq!(summed(&[a, b]), vec![
+            json!([0, 20.0, 40.0, 4000.0, 4200.0, 2]),
+            json!([20, 10.0, 10.0, 1000.0, 1000.0, 1]),
+            json!([40, null, null, null, null, 0]),
+        ]);
     }
 
     #[test]
