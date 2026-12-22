@@ -583,8 +583,10 @@ What has happened in the cluster, oldest first.
 
 ## Alerts
 
-An alert is a rule that holds right now for one node or one machine: "the
-memory of nodo-2 has been above 90 % for ten minutes". A rule looks at the
+An alert is a rule that holds right now for one node, one machine or one
+store: "the memory of nodo-2 has been above 90 % for ten minutes", "nodo-3
+has not answered for two minutes", "the store shared is more than 85 %
+used". A rule looks at the
 whole of the time it names, not at one reading: the measure has to be
 above the mark for that time (four readings in five at least), so a burst
 raises nothing, however high, and the alert goes away by itself when the
@@ -592,28 +594,51 @@ average of that same time is back at the mark or under it. Each alert raised and
 an event.
 
     caimanos alert list                     # what holds now, the gravest first
+    caimanos alert seen node-cpu/nodo-2     # someone has it in hand
+    caimanos alert unseen node-cpu/nodo-2
     caimanos alert rule list
     caimanos alert rule add --on nodes --measure memory --above 85 --for 15m
     caimanos alert rule add --on vm:web-1 --measure cpu --above 95 --for 30m --level error
+    caimanos alert rule add --on node:nodo-3 --measure silent --for 5m
+    caimanos alert rule add --on store:fast --measure space --above 70
     caimanos alert rule edit node-cpu --above 80 --for 5m
     caimanos alert rule disable node-memory-high
     caimanos alert rule enable node-memory-high
     caimanos alert rule delete a-57ae2a62
 
-`--on` is `nodes`, `vms`, `node:NAME` or `vm:NAME`; `--measure` is `cpu` or
-`memory`; `--for` is from 1 to 59 minutes; `--level` is `warn` or `error`.
-Three rules come with Caimanos: `node-cpu` (processor of every node above
-90 % for 10 minutes), `node-memory` (memory above 90 % for 10 minutes) and
-`node-memory-high` (memory above 97 % for 5 minutes, level error). They can
-be changed and switched off, not removed.
+`--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
+`--measure` is `cpu`, `memory`, `silent` or `space`; `--for` is from 1 to 59
+minutes; `--level` is `warn` or `error`. Six rules come with Caimanos:
+`node-cpu` (processor of every node above 90 % for 10 minutes),
+`node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
+(memory above 97 % for 5 minutes, level error), `node-silent` (a node that
+has not answered for 2 minutes, level error), `store-space` (a store more
+than 85 % used) and `store-space-high` (more than 95 % used, level error).
+They can be changed and switched off, not removed.
+
+`silent` is of nodes and has no mark: a node answers or it does not. A node
+whose API was stopped on purpose (maintenance) raises nothing. `space` is
+of stores and has no time: how full a store is does not come in bursts, so
+it is judged as it is read, from what the store itself says is used, and
+the alert is over one point under the mark, so that a store sitting at the
+mark does not raise and clear all day.
+
+`alert seen` says someone has the alert in hand: `alert list` shows who,
+it is noted as an event, and the alert no longer counts as waiting. It
+holds all the same until what raised it is over, and one raised again later
+is a new alert that nobody has seen.
 
 There is no rule on the memory of a machine: what is measured is the
 memory the node has handed it, not what its system uses, and an idle
 machine already shows nearly all of it.
 
-Each node judges itself and the machines that run on it, once a minute,
-and the rules and the alerts are the same on every node. Rules are the
-administrator's to change; anyone who is in can list them.
+Each node judges itself and the machines that run on it, once a minute.
+What a node cannot say of itself, and what belongs to no one node, the
+leader judges: who is silent and how full the stores are. If the leader
+changes, the new one takes the alerts as they stand. The rules and the
+alerts are the same on every node. Rules are the administrator's to
+change; an operator can mark an alert as seen; anyone who is in can list
+them.
 
 ## Logging in and profiles
 

@@ -9,6 +9,22 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Alerts: a node that is silent, a store that fills, and "seen"
+
+Three more rules come with Caimanos: `node-silent` (a node that has not
+answered for 2 minutes, level error), `store-space` (a store more than
+85 % used) and `store-space-high` (more than 95 %, level error). These
+are judged by the leader, since a silent node cannot say so itself and a
+store belongs to no one node; a new leader takes the alerts as they
+stand. A node whose API was stopped on purpose raises nothing. Rules of
+one's own take `--measure silent` on `nodes` or `node:NAME`, and
+`--measure space` on `stores` or `store:NAME`. `caimanos alert seen ID`
+(and `unseen`) marks an alert as in someone's hands: the list shows who,
+it is an event, and the alert holds until what raised it is over. An
+operator can mark; the rules stay the administrator's. The API is
+`POST /api/alerts/seen`, and `GET /api/alerts` now says how many are
+`waiting`.
+
 ### Alerts: rules that say when a node or a machine is at too much for too long
 
 `caimanos alert list` shows what holds now, and `caimanos alert rule`
