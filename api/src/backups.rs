@@ -117,10 +117,21 @@ fn mount(entry: &Entry) -> std::result::Result<(), String> {
     if !crate::stores::must_be_mounted() || crate::stores::is_mounted(&dir) {
         return Ok(());
     }
-    let options = crate::stores::options_for(&entry.options)?;
+    let options = seeing_what_comes_back(crate::stores::options_for(&entry.options)?);
     let mut command = std::process::Command::new("mount");
     command.args(["-t", "nfs", "-o", &options, "--", &entry.source()]).arg(&dir);
     crate::stores::run_for(command, Duration::from_secs(45))
+}
+
+/// A node that looked for a piece and did not find it must not go on saying
+/// so from memory once the piece is there, written by another node or put
+/// back on the server by hand: only what was found is remembered, unless
+/// whoever added the store said otherwise.
+fn seeing_what_comes_back(options: String) -> String {
+    match options.split(',').any(|o| o == "noac" || o.starts_with("lookupcache")) {
+        true => options,
+        false => format!("lookupcache=positive,{options}"),
+    }
 }
 
 fn unmount(dir: &Path) -> std::result::Result<(), String> {
@@ -849,6 +860,13 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piece_that_comes_back_is_seen_unless_the_admin_said_otherwise() {
+        assert_eq!(seeing_what_comes_back("nosuid,nodev".into()), "lookupcache=positive,nosuid,nodev");
+        assert_eq!(seeing_what_comes_back("lookupcache=all,nosuid,nodev".into()), "lookupcache=all,nosuid,nodev");
+        assert_eq!(seeing_what_comes_back("noac,nosuid,nodev".into()), "noac,nosuid,nodev");
+    }
 
     #[test]
     fn sizes_read_as_a_person_says_them() {

@@ -33,7 +33,9 @@ is in the store already is not written again, so each backup stands
 alone and takes the room of what changed, and reading a backup again
 tells whether every piece still holds what it did. A restore makes a new
 machine, on the store and the node that are named, and starts it; the
-machine the backup was taken of is not touched. Not yet: a running
+machine the backup was taken of is not touched. The nodes mount the
+store with `lookupcache=positive`, so that a piece that comes back is
+seen at once. Not yet: a running
 machine, a machine on a LUN, plans that take backups by themselves,
 giving back the room of deleted backups, and Havana. API:
 `POST /api/vms/:id/backups`, `GET /api/backups`, `GET` and

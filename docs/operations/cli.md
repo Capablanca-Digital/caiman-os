@@ -744,6 +744,9 @@ caimanos backup store list
 The directory must be empty, or have been a store of backups before: then
 it comes back with the backups it holds. `caimanos backup store remove
 copias` takes it off the list and leaves what is on the server as it is.
+The nodes mount it with `lookupcache=positive`, so that a piece another
+node wrote, or one put back on the server by hand, is seen at once;
+`--options` with a `lookupcache` of its own is taken as given.
 
 ```
 caimanos backup take web --note "before the upgrade"
