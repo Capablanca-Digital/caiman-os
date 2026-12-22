@@ -584,10 +584,11 @@ What has happened in the cluster, oldest first.
 ## Alerts
 
 An alert is a rule that holds right now for one node or one machine: "the
-memory of nodo-2 has been above 90 % for ten minutes". A rule compares the
-average of the time it names, not one reading, so a short burst raises
-nothing, and the alert goes away by itself when the average of that same
-time is back under the mark. Each alert raised and each one over is also
+memory of nodo-2 has been above 90 % for ten minutes". A rule looks at the
+whole of the time it names, not at one reading: the measure has to be
+above the mark for that time (four readings in five at least), so a burst
+raises nothing, however high, and the alert goes away by itself when the
+average of that same time is back at the mark or under it. Each alert raised and each one over is also
 an event.
 
     caimanos alert list                     # what holds now, the gravest first

@@ -1,9 +1,11 @@
 //! Alerts: a rule says what to watch and when it is too much, and an
 //! alert is a rule that holds right now for one node or one machine.
 //!
-//! A rule compares the average of the time it names, never one reading: a
-//! burst of twenty seconds raises nothing, and an alert goes away by
-//! itself once the average of that same time is back under the mark.
+//! A rule looks at the whole of the time it names, never at one reading:
+//! an alert is raised when the measure has been above the mark for that
+//! time (four readings in five at least, and their average), so a burst
+//! raises nothing, however high; and it goes away by itself once the
+//! average of that same time is back at the mark or under it.
 //!
 //! Each node judges what it reads itself: its own processor and memory and
 //! the processor of the machines that run on it, from the readings
@@ -213,8 +215,13 @@ fn applies(rule: &Rule, node: &str, machine: Option<(&str, &str)>) -> bool {
 enum Verdict {
     /// Not enough readings to say.
     Unknown,
+    /// Above the mark for the whole time, or nearly.
     Over(f64),
+    /// The average of the time is at the mark or under it.
     Under(f64),
+    /// The average is above the mark and it has not been so for the whole
+    /// time: an alert is not raised, and one that holds goes on.
+    Between,
 }
 
 /// The average of the readings of a rule's time against its mark.
@@ -224,7 +231,16 @@ fn judge(readings: &[Option<f64>], above: f64) -> Verdict {
         return Verdict::Unknown;
     }
     let mean = there.iter().sum::<f64>() / there.len() as f64;
-    if mean > above { Verdict::Over(mean) } else { Verdict::Under(mean) }
+    // The average alone would let half the time at full load pass for the
+    // whole of it: nearly every reading has to be above the mark as well.
+    let high = there.iter().filter(|v| **v > above).count() as f64;
+    if mean <= above {
+        Verdict::Under(mean)
+    } else if high >= readings.len() as f64 * ENOUGH {
+        Verdict::Over(mean)
+    } else {
+        Verdict::Between
+    }
 }
 
 fn file() -> std::path::PathBuf {
@@ -587,7 +603,13 @@ mod tests {
 
     #[test]
     fn the_average_is_what_counts_and_too_few_readings_say_nothing() {
-        assert_eq!(judge(&[Some(80.0), Some(100.0), Some(96.0)], 90.0), Verdict::Over(92.0));
+        assert_eq!(judge(&[Some(91.0), Some(100.0), Some(94.0)], 90.0), Verdict::Over(95.0));
+        // Half the time at full load is an average above the mark, and is
+        // not the whole time above it: seen in the lab, at 79 s of 120.
+        assert_eq!(judge(&[Some(1.0), Some(1.0), Some(1.0), Some(100.0), Some(100.0), Some(100.0)], 50.0), Verdict::Between);
+        // One dip in five is let pass.
+        assert_eq!(judge(&[Some(100.0), Some(100.0), Some(60.0), Some(100.0), Some(100.0)], 90.0), Verdict::Over(92.0));
+        assert_eq!(judge(&[Some(100.0), Some(60.0), Some(60.0), Some(100.0), Some(100.0)], 80.0), Verdict::Between);
         // One burst in a quiet time raises nothing.
         let mut quiet = vec![Some(10.0); 29];
         quiet.push(Some(100.0));

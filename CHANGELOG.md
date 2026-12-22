@@ -15,9 +15,10 @@ What follows is on `main` and in no ISO yet.
 lists, adds, changes, switches off and removes the rules. A rule names
 what it watches (`nodes`, `vms`, `node:NAME`, `vm:NAME`), a measure
 (processor, or memory for nodes), a mark in percent, a time from 1 to 59
-minutes and a level. It compares the average of that time, so a burst
-raises nothing, and the alert goes by itself when the average is back
-under the mark. Three rules come with Caimanos, for the processor and the
+minutes and a level. The measure has to be above the mark for the whole
+of that time, or nearly, so a burst raises nothing, and the alert goes by
+itself when the average of that time is back at the mark or under it.
+Three rules come with Caimanos, for the processor and the
 memory of every node. Each node judges itself and its machines once a
 minute from the readings it already keeps; rules and alerts are in the
 cluster's record, the same on every node, and each alert raised or over
