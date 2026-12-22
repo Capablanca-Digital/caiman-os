@@ -8,6 +8,7 @@ import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
 import { draw, ICON, Trend, Bar, Card, Copy, EDS_CSS, fmtDate } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
+import { AlertMark, useAlertRules, marksFor } from './Alerts.jsx'
 
 // The API decides what a token may do; this only keeps the page from
 // offering actions it knows will be refused.
@@ -549,6 +550,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   // What the nodes kept of it, asked for only while Summary is in sight.
   const [range, setRange] = useState('hour')
   const usage = useUsage(tab === 'summary' ? `/api/usage/vms/${vm.id}` : null, range)
+  const { rules: alertRules } = useAlertRules()
   const tabs = [['summary', 'Summary'], ...(mayConsole ? [['console', 'Console']] : []), ['disks', 'Disks'], ['snapshots', 'Snapshots'], ['firewall', 'Firewall'], ['history', 'History']]
 
   return (
@@ -779,7 +781,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           <section className="vm-kv vm-used">
             <h3>What it used<RangePicker value={range} onChange={setRange} /></h3>
             <div className="vm-usage">
-              <UsageChart answer={usage.answer} failed={usage.failed} range={range}
+              <UsageChart answer={usage.answer} failed={usage.failed} range={range} marks={marksFor(alertRules, 'vm', [vm.name, vm.id])}
                 none="Nothing is kept of what it used: it has not run in the last thirty days, or the node that kept it is not answering." />
             </div>
           </section>
@@ -910,7 +912,7 @@ const ipKey = (vm) => {
   return parts.length === 4 && parts.every(n => Number.isInteger(n)) ? parts.reduce((a, n) => a * 256 + n, 0) : Number.MAX_SAFE_INTEGER
 }
 const COLUMNS = [
-  { id: 'name', label: 'Name', fixed: true, key: v => (v.name || '').toLowerCase(), cell: v => <span className={isOn(v) ? 'vm-name on' : 'vm-name'}>{draw(ICON.vm, 15)}{v.name}</span> },
+  { id: 'name', label: 'Name', fixed: true, key: v => (v.name || '').toLowerCase(), cell: v => <><span className={isOn(v) ? 'vm-name on' : 'vm-name'}>{draw(ICON.vm, 15)}{v.name}</span><AlertMark kind="vm" subject={v.id} name={v.name} /></> },
   { id: 'state', label: 'State', key: v => stateOf(v).label, cell: v => <State vm={v} /> },
   { id: 'node', label: 'Node', clustered: true, key: v => String(v.node || ''), cell: v => v.node },
   { id: 'cpus', label: 'vCPU', cls: 'n', key: v => Number(v.cpus) || 0, cell: v => v.cpus },

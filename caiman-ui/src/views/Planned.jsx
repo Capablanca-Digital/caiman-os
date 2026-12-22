@@ -11,12 +11,6 @@ export const PLANNED = {
     today: 'Not available. Part of the passthrough code exists and has never run on a GPU.',
     when: 'Not scheduled yet.',
   },
-  alerts: {
-    name: 'Alerts',
-    what: 'Rules that warn you when a node or a virtual machine needs attention.',
-    today: 'Not available. The overview shows what the node reports right now, with no history.',
-    when: 'Not scheduled yet.',
-  },
   backup: {
     name: 'Backup',
     what: 'Scheduled copies of virtual machines, with changed-block tracking, and restore.',

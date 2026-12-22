@@ -22,7 +22,7 @@ También en [inglés](../en/README.md).
 7. [Firewall: las reglas entre máquinas](#7-firewall-las-reglas-entre-máquinas)
 8. [Storage: volúmenes, almacenes y SAN](#8-storage-volúmenes-almacenes-y-san)
 9. [DRS: el reparto de máquinas entre nodos](#9-drs-el-reparto-de-máquinas-entre-nodos)
-10. [Activity: lo que ha pasado](#10-activity-lo-que-ha-pasado)
+10. [Activity: lo que ha pasado](#10-activity-lo-que-ha-pasado), y [Alerts: lo que pide atención ahora](#alerts-lo-que-pide-atención-ahora)
 11. [Topology: el cluster en un dibujo](#11-topology-el-cluster-en-un-dibujo)
 12. [Import: traer una máquina](#12-import-traer-una-máquina)
 13. [Users and roles: quién entra y qué puede hacer](#13-users-and-roles-quién-entra-y-qué-puede-hacer)
@@ -71,7 +71,7 @@ Todas las pantallas comparten el mismo armazón.
 - **El cluster**: el nombre del cluster en el que estás, con un punto verde si contesta y su número de nodos. Al pulsarlo se abre la lista de clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). Si el cluster deja de contestar dice **Reconnecting**.
 - **Overview**, el resumen del cluster.
 - **Compute**: Virtual machines y Nodes, cada una con su número al lado, Networks, Firewall y Storage.
-- **Operations**: DRS, Activity, Topology e Import.
+- **Operations**: DRS, Alerts (con el número de las que esperan a alguien), Activity, Topology e Import.
 - **Access**: Users and roles.
 - **Planned**: páginas de lo que aún no está construido (ver [capítulo 15](#15-lo-que-todavía-no-existe)).
 - **Tu cuenta**, al pie: tu nombre y tu papel. Al pulsarla se abre un menú con **Users and roles**, el cambio de tema, **Sign out** y la versión de la consola.
@@ -1037,6 +1037,62 @@ caimanos events --vm mig-1               # solo los de una máquina
 caimanos events -f                       # sigue enseñando los nuevos; Ctrl-C para salir
 ```
 
+### Alerts: lo que pide atención ahora
+
+**Alerts**, en **Operations**, enseña lo que se sale de lo normal en este momento: un nodo con el procesador o la memoria muy altos durante un rato, una máquina con el procesador alto, un nodo que no contesta o un almacén que se llena. Activity cuenta lo que pasó; Alerts dice lo que sigue pasando.
+
+![Alerts](../img/10-alertas.jpg)
+
+Arriba, cuatro tarjetas: cuántas alertas esperan a alguien (**Waiting**), cuántas son graves (**Grave**), cuántas hay en total (**Holding now**) y cuántas reglas están encendidas (**Rules**). Debajo, **Holding now** lista las alertas, las graves primero. De cada una se lee su nivel (**Warning** o **Grave**), sobre qué es, qué regla se cumple, el valor de ahora, desde cuándo, qué nodo la evalúa y quién la ha visto. El nombre lleva a la sección de ese nodo, máquina o almacén.
+
+Una alerta aparece cuando su regla se ha cumplido durante todo su tiempo, así que un pico corto no avisa, y se va sola cuando deja de cumplirse. Cada alerta que aparece o termina queda además como suceso en Activity.
+
+**Mark as seen** dice que alguien la tiene en la mano: la fila pasa a decir quién y cuándo, deja de contar como pendiente y queda escrito en Activity. La alerta sigue en la lista hasta que termine lo que la provocó. **Unmark** quita la marca. Una alerta que vuelve a aparecer más tarde es nueva y nadie la ha visto.
+
+La campana de la barra superior enseña cuántas esperan, en ámbar, o en rojo si alguna es grave, desde cualquier sección; el mismo número sale junto a **Alerts** en la barra lateral. Al pulsarla se despliegan las alertas y **Open Alerts**.
+
+![La campana con las alertas pendientes](../img/10-alertas-campana.jpg)
+
+Fuera de esta pantalla, un nodo, una máquina o un almacén con alerta lleva un triángulo junto a su nombre en Nodes, Virtual machines y Stores; al pasar el ratón dice cuál, y al pulsarlo se abre Alerts. En las gráficas **What it used** de un nodo y de una máquina, una línea discontinua marca el umbral de las reglas que le tocan.
+
+#### Las reglas
+
+![Las reglas de las alertas](../img/10-alertas-reglas.jpg)
+
+Seis reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
+
+| Regla | Avisa cuando | Nivel |
+|---|---|---|
+| `node-cpu` | el procesador de un nodo pasa del 90 % durante 10 minutos | Warning |
+| `node-memory` | la memoria de un nodo pasa del 90 % durante 10 minutos | Warning |
+| `node-memory-high` | la memoria de un nodo pasa del 97 % durante 5 minutos | Grave |
+| `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
+| `store-space` | un almacén tiene más del 85 % usado | Warning |
+| `store-space-high` | un almacén tiene más del 95 % usado | Grave |
+
+Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
+
+El administrador tiene **Add a rule**, y en cada fila **Change** (el umbral, el tiempo y el nivel), **Switch off** o **Switch on**, y **Remove** en las reglas propias.
+
+![Añadir una regla](../img/10-alertas-regla-nueva.jpg)
+
+Una regla dice qué mide (**Processor**, **Memory**, **Not answering** o **Space used**), sobre qué (todos los nodos, todas las máquinas, todos los almacenes, o uno por su nombre), el umbral en tanto por ciento, durante cuánto tiempo (de 1 a 59 minutos) y el nivel. No hay regla sobre la memoria de una máquina: lo que se mide es la memoria que el nodo le ha entregado, no la que usa su sistema, y una máquina en reposo ya enseña casi toda. **Not answering** no lleva umbral y **Space used** no lleva tiempo.
+
+### Alerts con caimanos
+
+```bash
+caimanos alert list                          # lo que hay ahora, lo más grave primero
+caimanos alert seen node-cpu/nodo-2          # alguien la tiene en la mano
+caimanos alert unseen node-cpu/nodo-2
+caimanos alert rule list
+caimanos alert rule add --on nodes --measure memory --above 85 --for 15m
+caimanos alert rule add --on vm:web-1 --measure cpu --above 95 --for 30m --level error
+caimanos alert rule add --on store:shared --measure space --above 70
+caimanos alert rule edit node-cpu --above 80 --for 5m
+caimanos alert rule disable node-memory-high
+caimanos alert rule delete a-57ae2a62
+```
+
 ---
 
 ## 11. Topology: el cluster en un dibujo
@@ -1334,7 +1390,6 @@ El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Ca
 | Página | Qué será | Hoy |
 |---|---|---|
 | **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
-| **Alerts** | Reglas que avisan cuando un nodo o una máquina necesita atención. | No disponible. Overview enseña lo de ahora, sin historia. |
 | **Backup** | Copias programadas de las máquinas, y restaurarlas. | No disponible. |
 | **Logs and audit** | Un solo sitio donde leer qué pasó y quién lo hizo. | La consola serie de cada máquina, en Virtual machines. Los registros de los servicios están en el nodo. |
 
@@ -1352,13 +1407,13 @@ Ve y hace todo lo descrito en este manual.
 
 ### Operator
 
-Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones. En **Firewall** lee los grupos y las reglas, sin botones.
+Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones. En **Firewall** lee los grupos y las reglas, sin botones. En **Alerts** puede marcar una alerta como vista y quitar la marca; las reglas las lee, sin botones.
 
 ![Nodes visto por un operador](../img/15-operador-nodos.jpg)
 
 ### Read-only
 
-Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM**.
+Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM**. En **Alerts** ve las alertas y las reglas, sin ningún botón.
 
 ![Overview visto por un usuario de solo lectura](../img/15-lector-overview.jpg)
 

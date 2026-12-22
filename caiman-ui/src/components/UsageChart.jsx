@@ -3,7 +3,7 @@
 // of each stretch and the band above it reaches the peak. A stretch with
 // no reading is left empty: nothing is drawn across it.
 import { useEffect, useState } from 'react'
-import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from 'recharts'
+import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceLine } from 'recharts'
 import { clusterFetch } from '../store.jsx'
 
 export const RANGES = [['hour', '1 h', 'the last hour'], ['day', '1 d', 'the last day'], ['week', '7 d', 'the last 7 days'], ['month', '30 d', 'the last 30 days']]
@@ -86,7 +86,7 @@ export function useUsage(path, range) {
   return got.path === `${path}?${range}` ? got : { path: null, answer: null, failed: false }
 }
 
-export default function UsageChart({ answer, failed, range, what = 'It', none }) {
+export default function UsageChart({ answer, failed, range, what = 'It', none, marks = [] }) {
   if (!answer) return <p className="uc-none">{failed ? (none || `${what} did not answer, and what was used is kept on the node itself: the chart comes back when it does.`) : 'Reading.'}</p>
   const { points, partial, read } = shaped(answer)
   const missing = answer.missing || []
@@ -110,6 +110,9 @@ export default function UsageChart({ answer, failed, range, what = 'It', none })
                 tick={{ fill: 'var(--dim)', fontSize: 12 }} tickLine={false} axisLine={{ stroke: 'var(--line)' }} />
               <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={{ fill: 'var(--dim)', fontSize: 12 }} tickLine={false} axisLine={false} unit="%" />
               <Tooltip content={<Said step={answer.stepSecs} />} cursor={{ stroke: 'var(--line2)' }} isAnimationActive={false} />
+              {marks.map((m, i) => (
+                <ReferenceLine key={i} y={m.above} stroke={m.measure === 'memory' ? 'var(--purple)' : 'var(--blue)'} strokeDasharray={m.level === 'error' ? '2 3' : '6 4'} strokeOpacity={0.75} ifOverflow="extendDomain" />
+              ))}
               <Area dataKey="memTo" stroke="none" fill="var(--purple)" fillOpacity={0.16} isAnimationActive={false} activeDot={false} connectNulls={false} />
               <Area dataKey="cpuTo" stroke="none" fill="var(--blue)" fillOpacity={0.18} isAnimationActive={false} activeDot={false} connectNulls={false} />
               <Line dataKey="mem" stroke="var(--purple)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} activeDot={{ r: 4, stroke: 'var(--panel)', strokeWidth: 2 }} />
@@ -121,6 +124,7 @@ export default function UsageChart({ answer, failed, range, what = 'It', none })
       <p className="uc-key">
         <span><i style={{ background: 'var(--blue)' }} />CPU</span>
         <span><i style={{ background: 'var(--purple)' }} />Memory{answer.memTotalMib ? ` of ${(answer.memTotalMib / 1024).toFixed(1)} GiB` : ''}</span>
+        {marks.length > 0 && <span className="uc-how" title={marks.map(m => `${m.measure === 'memory' ? 'Memory' : 'CPU'}: ${m.says}`).join('\n')}><i className="mark" />alert at {[...new Set(marks.map(m => `${m.above} %`))].join(', ')}</span>}
         <span className="uc-how"><i className="avg" />average<i className="peak" />up to the peak</span>
         <small>A point every {span(answer.stepSecs)}{read < points.length ? `. Gaps had no reading` : ''}{partial > 0 ? `; ${partial} left out because not every node had one` : ''}.{answer.kind === 'vm' && answer.nodes?.length > 1 ? ` It ran on ${answer.nodes.join(', ')}.` : ''}</small>
       </p>
@@ -138,6 +142,7 @@ export const USAGE_CSS = `
 .uc-key i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .uc-key .uc-how { color: var(--dim); gap: 6px; }
 .uc-key i.avg { height: 2px; width: 14px; background: var(--dim); border-radius: 0; }
+.uc-key i.mark { height: 0; width: 16px; background: none; border-top: 2px dashed var(--dim); border-radius: 0; }
 .uc-key i.peak { width: 14px; height: 10px; background: var(--dim); opacity: .3; margin-left: 8px; }
 .uc-key small { font-size: 12px; color: var(--faint); margin-left: auto; }
 .uc-tip { background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 8px 10px; font-size: 12.5px; color: var(--text); display: grid; gap: 3px; box-shadow: 0 6px 18px rgb(0 0 0 / .25); }

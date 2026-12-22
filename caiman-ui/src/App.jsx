@@ -12,6 +12,8 @@ import Import from './views/Import.jsx'
 import Storage from './views/Storage.jsx'
 import Users from './views/Users.jsx'
 import Firewall from './views/Firewall.jsx'
+import Alerts, { LEVEL, lasting, nowWord, MARK_CSS } from './views/Alerts.jsx'
+import { draw, ICON } from './components/eds.jsx'
 import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
 import Planned, { PLANNED } from './views/Planned.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
@@ -27,12 +29,12 @@ const NAV = [
   { id: 'firewall',  label: 'Firewall', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2l6.5 2.5v5c0 4-2.7 7-6.5 8.5-3.8-1.500-6.5-4.5-6.5-8.5v-5L10 2z"/><path d="M7.200 10l2 2 3.600-4"/></svg> },
   { id: 'storage',   label: 'Storage', group: 'compute', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><ellipse cx="10" cy="6" rx="7" ry="2.5"/><path d="M3 6v8c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5V6"/><path d="M3 10c0 1.38 3.13 2.5 7 2.5s7-1.12 7-2.5"/></svg> },
   { id: 'drs',       label: 'DRS', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M3 7h13M13 4l3 3-3 3"/><path d="M17 13H4M7 10l-3 3 3 3"/></svg> },
+  { id: 'alerts',    label: 'Alerts', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
   { id: 'activity',  label: 'Activity', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M2 10h3.5l2-5 3.5 10 2.5-7 1.5 2H18"/></svg> },
   { id: 'topo',      label: 'Topology', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
   { id: 'import',    label: 'Import', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
   { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
   { id: 'gpu', planned: true,       label: 'GPU passthrough', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><rect x="1" y="5" width="18" height="10" rx="2"/><path d="M5 9h2v2H5zM9 9h2v2H9zM13 9h2v2h-2z"/></svg> },
-  { id: 'alerts', planned: true,    label: 'Alerts', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
   { id: 'backup', planned: true,    label: 'Backup', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2z"/><path d="M10 6v4l-3 3"/><path d="M6 2.5A8 8 0 012.5 6"/></svg> },
   { id: 'logs', planned: true,      label: 'Logs and audit', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
 ]
@@ -55,7 +57,7 @@ function currentTheme() { return document.documentElement.getAttribute('data-the
 // With every cluster on screen at once: what can be shown together is,
 // and what is set up cluster by cluster asks which.
 const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
-const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall }
+const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts }
 
 // The search in the top bar: machines, nodes, networks and sections by
 // name. Choosing one goes to it.
@@ -118,13 +120,53 @@ function Search({ wide, go }) {
   )
 }
 
+// The bell in the top bar: how many alerts wait for someone, and which.
+function Bell({ go }) {
+  const { alerts } = useApp()
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    const keys = (e) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', keys)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', keys) }
+  }, [open])
+  if (!alerts) return null
+  const waiting = alerts.filter(a => !a.seenBy)
+  const grave = waiting.some(a => a.level === 'error')
+  const said = !alerts.length ? 'No alert holds now' : waiting.length ? `${waiting.length} ${waiting.length === 1 ? 'alert waits' : 'alerts wait'} for someone` : `${alerts.length} ${alerts.length === 1 ? 'alert holds' : 'alerts hold'}, all seen`
+  return (
+    <div className="sh-bell" ref={box}>
+      <button type="button" className={'sh-icon' + (waiting.length ? (grave ? ' grave' : ' warn') : '')} onClick={() => setOpen(o => !o)} aria-haspopup="dialog" aria-expanded={open} title={said} aria-label={`Alerts: ${said}`}>
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 8.5a5 5 0 0 1 10 0c0 4 1.5 5 1.5 5h-13s1.500-1 1.500-5z"/><path d="M8.3 16.200a1.900 1.900 0 0 0 3.400 0"/></svg>
+        {waiting.length > 0 && <em>{waiting.length > 9 ? '9+' : waiting.length}</em>}
+      </button>
+      {open && (
+        <div className="sh-bell-list" role="dialog" aria-label="Alerts">
+          <h3>{said}</h3>
+          {alerts.slice(0, 6).map(a => (
+            <button type="button" key={a.id} className={a.seenBy ? 'seen' : ''} onClick={() => { setOpen(false); go('alerts') }}>
+              <i style={{ color: LEVEL[a.level]?.[0] }}>{draw(ICON.alert, 15)}</i>
+              <span><b>{a.name}</b>{a.says}<small>{nowWord(a)} · {lasting(a.since)}{a.seenBy ? ` · seen by ${a.seenBy}` : ''}</small></span>
+            </button>
+          ))}
+          {alerts.length > 6 && <p>And {alerts.length - 6} more.</p>}
+          <button type="button" className="all" onClick={() => { setOpen(false); go('alerts') }}>{alerts.length ? 'Open Alerts' : 'See the rules'}</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function fmtClock(d) {
   const two = (n) => String(n).padStart(2, '0')
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
 }
 
 function Layout() {
-  const { view, setView, toast, vms, nodes, lastUpdated, unreachable, scope, everywhere } = useApp()
+  const { view, setView, toast, vms, nodes, alerts, lastUpdated, unreachable, scope, everywhere } = useApp()
   const [menuOpen, setMenuOpen] = useState(false)
   const [clustersOpen, setClustersOpen] = useState(false)
   const [userOpen, setUserOpen] = useState(false)
@@ -163,11 +205,12 @@ function Layout() {
   const [folded, setFolded] = useState(() => { try { return localStorage.getItem('caiman_nav') === 'folded' } catch { return false } })
   const fold = (to) => { setFolded(to); setClustersOpen(false); setUserOpen(false); try { localStorage.setItem('caiman_nav', to ? 'folded' : 'open') } catch {} }
   const role = ROLE_WORD[who.role] || ROLE_WORD.viewer
-  const count = { vms: wide ? null : vms.length, nodes: wide ? null : nodes.length }
+  const waiting = wide || !alerts ? 0 : alerts.filter(a => !a.seenBy).length
+  const count = { vms: wide ? null : vms.length, nodes: wide ? null : nodes.length, alerts: waiting }
 
   return (
     <div className={'sh' + (menuOpen ? ' sh-open' : '') + (folded ? ' sh-folded' : '')}>
-      <style>{SHELL_CSS}</style>
+      <style>{SHELL_CSS}{MARK_CSS}</style>
 
       <aside className="sh-side">
         <div className="sh-brand">
@@ -201,7 +244,7 @@ function Layout() {
                   aria-current={view === item.id ? 'page' : undefined}>
                   {item.icon}
                   <span>{item.label}</span>
-                  {count[item.id] > 0 && <em>{count[item.id]}</em>}
+                  {count[item.id] > 0 && <em className={item.id === 'alerts' ? 'hot' : undefined}>{count[item.id]}</em>}
                 </button>
               ))}
             </div>
@@ -239,6 +282,7 @@ function Layout() {
           <p className={'sh-live' + (unreachable && !wide ? ' bad' : '')} role="status">
             <i />{unreachable && !wide ? 'Reconnecting' : seen ? `Live · ${fmtClock(seen)}` : 'Connecting'}
           </p>
+          {!wide && <Bell go={go} />}
           <button className="sh-icon" onClick={switchTheme} title={theme === 'night' ? 'Havana Light' : 'Havana Dark'} aria-label={theme === 'night' ? 'Switch to Havana Light' : 'Switch to Havana Dark'}>
             {theme === 'night' ? (
               <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>
@@ -300,6 +344,25 @@ const SHELL_CSS = `
 .sh-nav .sh-item.on { color: var(--nav-on-text); font-weight: 600; background: var(--nav-on); border-color: var(--nav-on-line); }
 .sh-nav .sh-item.on svg, .sh-nav .sh-item.on em { color: var(--nav-on-text); }
 .sh-nav .sh-item.on em { background: color-mix(in srgb, var(--green) 18%, transparent); }
+.sh-nav .sh-item em.hot, .sh-nav .sh-item.on em.hot { color: var(--on-mark, #04130c); background: var(--amber); }
+.sh-bell { position: relative; }
+.sh-bell .sh-icon { position: relative; }
+.sh-bell .sh-icon.warn { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 55%, transparent); }
+.sh-bell .sh-icon.grave { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, transparent); }
+.sh-bell .sh-icon em { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; font-style: normal; font-size: 10.5px; font-weight: 700; line-height: 17px; text-align: center;
+  font-variant-numeric: tabular-nums; color: var(--on-mark, #04130c); background: var(--amber); box-shadow: 0 0 0 2px var(--panel); }
+.sh-bell .sh-icon.grave em { background: var(--red); color: #fff; }
+.sh-bell-list { position: absolute; z-index: 60; top: calc(100% + 6px); right: 0; width: 340px; max-width: calc(100vw - 24px); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
+.sh-bell-list h3 { margin: 0; padding: 8px 10px; font-size: 12.5px; font-weight: 600; color: var(--text); border-bottom: 1px solid var(--line); }
+.sh-bell-list p { margin: 0; padding: 6px 10px; color: var(--dim); font-size: 12px; }
+.sh-bell-list button { width: 100%; display: flex; align-items: flex-start; gap: 9px; font: inherit; font-size: 13px; color: var(--text); background: transparent; border: 0; border-radius: 5px; padding: 8px 10px; text-align: left; cursor: pointer; }
+.sh-bell-list button:hover, .sh-bell-list button:focus-visible { background: color-mix(in srgb, var(--green) 12%, transparent); outline: none; }
+.sh-bell-list button i { flex: none; display: grid; margin-top: 1px; }
+.sh-bell-list button span { min-width: 0; display: grid; gap: 1px; }
+.sh-bell-list button b { font-weight: 600; }
+.sh-bell-list button small { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sh-bell-list button.seen { opacity: .7; }
+.sh-bell-list button.all { justify-content: center; font-weight: 600; color: var(--green); border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; margin-top: 4px; }
 .sh-menu:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
 .sh-nav .sh-item.sample { height: 28px; font-size: 12.5px; font-weight: 400; color: var(--nav-dim); }
 .sh-nav .sh-item.sample svg { width: 15px; height: 15px; opacity: .8; }

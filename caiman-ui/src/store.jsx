@@ -28,13 +28,6 @@ export const INITIAL_SNAPSHOTS = [
   { id: 'snap-003', vm: 'worker-01',   vmId: 'vm-g7h8', created: '2026-05-02 22:15', size: '1.4 GB', status: 'OK', desc: 'Auto-snapshot' },
 ]
 
-export const INITIAL_ALERTS = [
-  { id: 'al-1', name: 'CPU High',     metric: 'cpu',    threshold: 80, op: '>', severity: 'warn', active: true,  fired: 1 },
-  { id: 'al-2', name: 'RAM Critical', metric: 'mem',    threshold: 90, op: '>', severity: 'crit', active: true,  fired: 0 },
-  { id: 'al-3', name: 'VM Down',      metric: 'status', threshold: 0,  op: '=', severity: 'crit', active: true,  fired: 0 },
-  { id: 'al-4', name: 'Disk Usage',   metric: 'disk',   threshold: 85, op: '>', severity: 'warn', active: false, fired: 0 },
-]
-
 export const INITIAL_TENANTS = [
   { id: 't1', name: 'prod', color: '#22c55e', vms: 4, vcpus: 15, ram: 11264, quota_vcpus: 32, quota_ram: 32768, members: 5, role: 'admin'  },
   { id: 't2', name: 'dev',  color: '#60a5fa', vms: 2, vcpus: 4,  ram: 2048,  quota_vcpus: 16, quota_ram: 16384, members: 8, role: 'viewer' },
@@ -171,7 +164,9 @@ export function AppProvider({ children }) {
   const [membership, setMembership] = useState(null)
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
   const [tenants]                 = useState(INITIAL_TENANTS)
-  const [alerts, setAlerts]       = useState(INITIAL_ALERTS)
+  // The alerts that hold now, as the cluster judges them; null until it
+  // answers, and on a node whose software is older than them.
+  const [alertsSaid, setAlertsSaid] = useState(null)
   const [backups]                 = useState(INITIAL_BACKUPS)
   const [gpus, setGpus]           = useState(INITIAL_GPUS)
   const [view, setView]           = useState('dashboard')
@@ -218,12 +213,14 @@ export function AppProvider({ children }) {
     const cluster = getActiveCluster()
     if (!cluster) { setIsLive(false); return }
 
-    const [clusterData, vmsData, nodesData, membersData] = await Promise.all([
+    const [clusterData, vmsData, nodesData, membersData, alertsData] = await Promise.all([
       clusterFetch('/api/cluster'),
       clusterFetch('/api/vms'),
       clusterFetch('/api/nodes'),
       clusterFetch('/api/cluster/members'),
+      clusterFetch('/api/alerts'),
     ])
+    if (alertsData?.alerts) setAlertsSaid(alertsData)
 
     const silent = !clusterData && !vmsData
     setUnreachable(silent)
@@ -283,7 +280,7 @@ export function AppProvider({ children }) {
     fetchEverywhere()
     const interval = setInterval(fetchClusterData, 5000)
     const wide = setInterval(fetchEverywhere, 8000)
-    const handler = () => { setScopeState(getScope()); setNodes([]); setVms([]); setMembership(null); setIsLive(false); fetchClusterData(); fetchEverywhere() }
+    const handler = () => { setScopeState(getScope()); setNodes([]); setVms([]); setMembership(null); setAlertsSaid(null); setIsLive(false); fetchClusterData(); fetchEverywhere() }
     window.addEventListener('caiman:cluster-changed', handler)
     return () => { clearInterval(interval); clearInterval(wide); window.removeEventListener('caiman:cluster-changed', handler) }
   }, [])
@@ -324,14 +321,17 @@ export function AppProvider({ children }) {
     showToast('Snapshot created: ' + vm.name)
   }
   const deleteSnapshot = (id) => { setSnaps(prev => prev.filter(s => s.id !== id)); showToast('Snapshot deleted') }
-  const toggleAlert    = (id) => setAlerts(prev => prev.map(a => a.id === id ? { ...a, active: !a.active } : a))
+  const refreshAlerts = async () => {
+    const said = await clusterFetch('/api/alerts')
+    if (said?.alerts) setAlertsSaid(said)
+  }
 
   return (
     <AppContext.Provider value={{
-      nodes, membership, vms, snapshots, tenants, alerts, backups, gpus,
+      nodes, membership, vms, snapshots, tenants, alerts: alertsSaid?.alerts || null, alertsSaid, refreshAlerts, backups, gpus,
       view, setView, toast, showToast, isLive, history, lastUpdated, unreachable,
       deleteVM, stopVM, startVM, migrateVM, createSnapshot,
-      deleteSnapshot, toggleAlert, migrating,
+      deleteSnapshot, migrating,
       segRules: SEG_RULES, drsRules: DRS_RULES,
       refreshData: fetchClusterData,
       scope, everywhere, refreshEverywhere: fetchEverywhere,
