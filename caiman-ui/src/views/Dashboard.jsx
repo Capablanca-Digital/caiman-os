@@ -27,10 +27,10 @@ const IN_A_CLUSTER = [
   ['High availability', 'The VMs of a node that fails start again on another', 'nodes'],
   ['Live migration', 'A running VM moves to another node without stopping', 'vms'],
   ['DRS', 'VMs go where there is most room, and nodes are kept even', 'drs'],
+  ['Micro-segmentation', 'Network rules for each VM, by the groups it is in', 'firewall'],
 ]
 const NOT_BUILT = [
   ['Distributed storage', 'Replicated disks without a separate storage server'],
-  ['Micro-segmentation', 'Network rules for each VM'],
   ['Backup', 'Copies of a VM kept somewhere else, and brought back from there'],
 ]
 

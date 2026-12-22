@@ -1017,7 +1017,7 @@ Labels:
 - **Handled**: a problem the cluster solved by itself.
 - **Needs you**: something that needs a person's attention.
 
-The filters at the top right show everything (**Everything**), only problems (**Problems**) or only what needs you (**Needs you**). Under the cards, **Day**, **Node** and **Machine** narrow the list to one day, to the node that said it or to one machine; they offer only what the kept events name. On the right it says how many are left in view, and **Clear** drops what was chosen.
+The filters at the top right show everything (**Everything**), only problems (**Problems**) or only what needs you (**Needs you**). Under the cards, the search field keeps only the events whose machine name or text holds what you type, which helps when there are many machines, and **Day**, **Node** and **Machine** narrow the list to one day, to the node that said it or to one machine; they offer only what the kept events name. On the right it says how many are left in view, and **Clear** drops what was chosen.
 
 ![Activity filtered by Needs you](../img/09-actividad-necesita.jpg)
 
