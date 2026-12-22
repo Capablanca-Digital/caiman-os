@@ -22,6 +22,7 @@ use tower_http::cors::CorsLayer;
 use tracing::info;
 
 mod address;
+mod alerts;
 mod auth;
 mod cluster;
 mod dhcp;
@@ -1303,6 +1304,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
     }
     volumes::http::machine_gone(going).await;
     usage_history::forget_everywhere(&id).await;
+    alerts::forget(&id);
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
     // Gone from this node; now from the cluster's record, with its address.
@@ -1660,6 +1662,8 @@ async fn main() {
         // The cluster's times, before the guard acts on them.
         tokio::spawn(timing::run());
         tokio::spawn(usage::run());
+        // What is too much for too long, said once and until it is over.
+        tokio::spawn(alerts::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
         tokio::spawn(auth::sources::run());
@@ -1742,6 +1746,9 @@ async fn main() {
             .route("/api/usage/nodes/:node",          get(usage_history::node))
             .route("/api/usage/vms/:id",              get(usage_history::vm))
             .route("/api/usage/cluster",              get(usage_history::cluster))
+            .route("/api/alerts",                     get(alerts::list))
+            .route("/api/alerts/rules",               get(alerts::list_rules).post(alerts::add_rule))
+            .route("/api/alerts/rules/:id",           axum::routing::put(alerts::change_rule).delete(alerts::remove_rule))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))

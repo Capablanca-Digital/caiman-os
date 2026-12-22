@@ -33,7 +33,7 @@ pub struct Asked {
 }
 
 /// When a point starts, to the second and in UTC: 2026-12-22 13:05:20
-fn when(secs: i64) -> String {
+pub fn when(secs: i64) -> String {
     let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Days since 1970 to a date, by the civil-from-days rule.
     let z = days + 719_468;
