@@ -1,3 +1,4 @@
+pub mod alert;
 pub mod auth;
 pub mod cluster;
 pub mod drs;

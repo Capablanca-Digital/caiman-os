@@ -9,6 +9,22 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Alerts: rules that say when a node or a machine is at too much for too long
+
+`caimanos alert list` shows what holds now, and `caimanos alert rule`
+lists, adds, changes, switches off and removes the rules. A rule names
+what it watches (`nodes`, `vms`, `node:NAME`, `vm:NAME`), a measure
+(processor, or memory for nodes), a mark in percent, a time from 1 to 59
+minutes and a level. The measure has to be above the mark for the whole
+of that time, or nearly, so a burst raises nothing, and the alert goes by
+itself when the average of that time is back at the mark or under it.
+Three rules come with Caimanos, for the processor and the
+memory of every node. Each node judges itself and its machines once a
+minute from the readings it already keeps; rules and alerts are in the
+cluster's record, the same on every node, and each alert raised or over
+is an event. The API is `GET /api/alerts` and `/api/alerts/rules`. The
+console does not show them yet.
+
 ### Each node keeps what it and its machines used, for thirty days
 
 Until now only the last reading of processor and memory existed, and the

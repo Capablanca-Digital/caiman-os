@@ -86,6 +86,9 @@ pub enum Command {
     /// The images machines are made from.
     #[command(subcommand)]
     Image(commands::image::Image),
+    /// Alerts: what is too much for too long right now, and the rules that say so.
+    #[command(subcommand)]
+    Alert(commands::alert::Alert),
     /// What has happened: the cluster's record of events.
     Events(commands::events::Events),
     /// Logging in, and your own password.
@@ -162,6 +165,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Firewall(c) => commands::firewall::run(&mut run, c).await,
         Command::Image(c) => commands::image::run(&mut run, c).await,
         Command::Drs(c) => commands::drs::run(&mut run, c).await,
+        Command::Alert(c) => commands::alert::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
         Command::User(c) => commands::user::run(&mut run, c).await,

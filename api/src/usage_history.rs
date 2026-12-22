@@ -275,6 +275,26 @@ pub fn note(node: Option<(f64, f64)>, machines: &[(String, f64, f64)]) {
     }
 }
 
+/// What is in memory of the last `secs` for the node (`None`) or a
+/// machine read here: one (processor %, memory MiB) per 20 s, oldest
+/// first, nothing where there was no reading. The point being filled now
+/// is left out, so every one counted is whole.
+pub fn lately(machine: Option<&str>, secs: i64, now: i64) -> Vec<Option<(f64, f64)>> {
+    let k = kept().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(series) = k.series.get(machine.unwrap_or(NODE)) else { return Vec::new() };
+    let step = TIERS[0].0;
+    let want = (secs / step).clamp(1, TIERS[0].1 as i64 - 1) as usize;
+    let mut all = series.points(0, now);
+    all.pop();
+    all.split_off(all.len().saturating_sub(want)).into_iter().map(|(_, p)| p.map(|p| (p[0] as f64, p[2] as f64))).collect()
+}
+
+/// The machines read on this node within the last minute.
+pub fn machines_read(now: i64) -> Vec<String> {
+    let k = kept().lock().unwrap_or_else(|e| e.into_inner());
+    k.series.iter().filter(|(key, s)| key.as_str() != NODE && now - s.read_at < WRITE_EVERY).map(|(key, _)| key.clone()).collect()
+}
+
 /// A machine was deleted: what it used goes with it.
 pub fn forget(id: &str) {
     if !plain(id) || id == NODE { return; }
