@@ -1,5 +1,6 @@
 pub mod alert;
 pub mod auth;
+pub mod backup;
 pub mod cluster;
 pub mod drs;
 pub mod events;

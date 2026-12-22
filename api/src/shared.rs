@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 
 use crate::registry::Refusal;
 
-const MARK: &str = ".caiman-store";
+pub(crate) const MARK: &str = ".caiman-store";
 const KEY: &str = "store/shared";
 
 pub fn dir() -> PathBuf {

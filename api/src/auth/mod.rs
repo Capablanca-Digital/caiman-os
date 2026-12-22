@@ -560,7 +560,10 @@ fn is_the_operator_s(path: &str) -> bool {
     let under = |root: &str| path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'));
     // Marking an alert as seen changes nothing that runs: whoever is on
     // watch does it. The rules stay the administrator's.
-    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen"
+    // A backup is read again, or made a new machine of, by whoever runs
+    // machines. Where backups go, and deleting one, stay the administrator's.
+    let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && (rest.ends_with("/verify") || rest.ends_with("/restore")));
+    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
 }
 
 /// What a token of `role` may do with `method` on `path`.
@@ -750,6 +753,10 @@ mod tests {
             (&post, "/api/imports"),
             (&post, "/api/import/discover"),
             (&post, "/api/import/vm"),
+            // A backup taken, read again, or made a new machine of.
+            (&post, "/api/vms/vm-1/backups"),
+            (&post, "/api/backups/bk-1/verify"),
+            (&post, "/api/backups/bk-1/restore"),
         ];
         let administrator: &[(&Method, &str)] = &[
             (&post, "/api/nodes/nodo-1/drain"),
@@ -794,6 +801,12 @@ mod tests {
             (&put, "/api/alerts/notice"),
             (&delete, "/api/alerts/notice"),
             (&post, "/api/alerts/notice/test"),
+            // Where backups go, and deleting one.
+            (&post, "/api/backups/stores"),
+            (&delete, "/api/backups/stores/bs-1"),
+            (&delete, "/api/backups/bk-1"),
+            (&post, "/api/backups/stores/verify"),
+            (&post, "/api/backups/stores/x/restore"),
             // Something like a machine's route that is not one.
             (&post, "/api/vmsx"),
             (&post, "/api/importsomething"),

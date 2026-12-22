@@ -92,6 +92,9 @@ pub enum Command {
     /// The graphics cards of the nodes.
     #[command(subcommand)]
     Gpu(commands::gpu::Gpu),
+    /// Backups: a machine kept whole outside the stores it lives on, and made again from it.
+    #[command(subcommand)]
+    Backup(commands::backup::Backup),
     /// What has happened: the cluster's record of events.
     Events(commands::events::Events),
     /// Logging in, and your own password.
@@ -170,6 +173,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Drs(c) => commands::drs::run(&mut run, c).await,
         Command::Alert(c) => commands::alert::run(&mut run, c).await,
         Command::Gpu(c) => commands::gpu::run(&mut run, c).await,
+        Command::Backup(c) => commands::backup::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
         Command::User(c) => commands::user::run(&mut run, c).await,

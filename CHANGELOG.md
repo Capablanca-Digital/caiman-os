@@ -19,6 +19,30 @@ on each node, for a card of any maker. It only looks: handing a card to a
 machine does not work yet, and the README and ARCHITECTURE.md, which said
 it did, now say what is there.
 
+### Backups of stopped machines
+
+A machine can be kept whole outside the stores it lives on, and made
+again from what was kept. `caimanos backup store add NAME --nfs
+SERVER:/EXPORT` enters a store of backups: a directory of an NFS server
+that is not a store of machines, which every node mounts by itself.
+`caimanos backup take MACHINE` keeps every disk of a stopped machine
+there, and what it was made of; `backup list`, `show`, `verify`,
+`restore ID --as NAME` and `delete` do what they say. A disk is kept in
+pieces of 4 MiB named by their SHA-256 and packed with zstd: a piece that
+is in the store already is not written again, so each backup stands
+alone and takes the room of what changed, and reading a backup again
+tells whether every piece still holds what it did. A restore makes a new
+machine, on the store and the node that are named, and starts it; the
+machine the backup was taken of is not touched. The nodes mount the
+store with `lookupcache=positive`, so that a piece that comes back is
+seen at once. Not yet: a running
+machine, a machine on a LUN, plans that take backups by themselves,
+giving back the room of deleted backups, and Havana. API:
+`POST /api/vms/:id/backups`, `GET /api/backups`, `GET` and
+`DELETE /api/backups/:id`, `POST /api/backups/:id/verify` and
+`/restore`, `GET` and `POST /api/backups/stores`,
+`DELETE /api/backups/stores/:id`.
+
 ### Alerts told outside the console
 
 `caimanos alert notice set URL` gives an address, and each alert that is

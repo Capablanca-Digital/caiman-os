@@ -25,6 +25,8 @@ mod address;
 mod alerts;
 mod alerts_out;
 mod gpu;
+mod backup_repo;
+mod backups;
 mod auth;
 mod cluster;
 mod dhcp;
@@ -868,6 +870,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         disk_gib: None,
         clone_of: Some(first),
         clone_disks,
+        clone_takes: false,
         groups: match cluster::current().await {
             Some(cluster) => registry::record(&cluster, id).await.map(|r| r.groups).unwrap_or_default(),
             None => Vec::new(),
@@ -1668,6 +1671,7 @@ async fn main() {
         tokio::spawn(alerts::run());
         // And told outside, to whoever is not looking at the console.
         tokio::spawn(alerts_out::run());
+        tokio::spawn(backups::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
         tokio::spawn(auth::sources::run());
@@ -1757,6 +1761,13 @@ async fn main() {
             .route("/api/alerts/notice",              get(alerts_out::show).put(alerts_out::set).delete(alerts_out::remove))
             .route("/api/alerts/notice/test",         post(alerts_out::test))
             .route("/api/gpus",                       get(gpu::list))
+            .route("/api/vms/:id/backups",            post(backups::take))
+            .route("/api/backups",                    get(backups::list))
+            .route("/api/backups/stores",             get(backups::stores).post(backups::add))
+            .route("/api/backups/stores/:id",         delete(backups::remove))
+            .route("/api/backups/:id",                get(backups::show).delete(backups::delete))
+            .route("/api/backups/:id/verify",         post(backups::verify))
+            .route("/api/backups/:id/restore",        post(backups::restore))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
@@ -1824,6 +1835,8 @@ async fn main() {
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
             .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
+            .route("/cluster/vms/:id/backups", post(backups::take_for_peers))
+            .route("/cluster/backups/:id/restore", post(backups::restore_for_peers))
             .route("/cluster/vms/:id/volumes", post(volumes::http::machine_for_peers))
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))

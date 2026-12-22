@@ -726,6 +726,66 @@ off is named above the list even when it has no card, and so is a node
 that did not answer. A node that is a virtual machine itself has no card
 to hand over.
 
+## Backups
+
+A backup keeps a machine whole outside the stores it lives on: every
+disk of it, and what it was made of. A snapshot is beside the disk it
+was taken of and is lost with it; a backup is somewhere else.
+
+Backups go to a store of backups, a directory that an NFS server exports
+and that is not a store of machines. It is entered once, and every node
+mounts it by itself:
+
+```
+caimanos backup store add copias --nfs 10.0.0.5:/srv/copias
+caimanos backup store list
+```
+
+The directory must be empty, or have been a store of backups before: then
+it comes back with the backups it holds. `caimanos backup store remove
+copias` takes it off the list and leaves what is on the server as it is.
+The nodes mount it with `lookupcache=positive`, so that a piece another
+node wrote, or one put back on the server by hand, is seen at once;
+`--options` with a `lookupcache` of its own is taken as given.
+
+```
+caimanos backup take web --note "before the upgrade"
+caimanos backup list
+caimanos backup list web
+caimanos backup show bk-1a2b3c4d
+caimanos backup verify bk-1a2b3c4d
+caimanos backup restore bk-1a2b3c4d --as web-back --store shared --node nodo-2
+caimanos backup delete bk-1a2b3c4d
+```
+
+- `take` needs the machine stopped, and its disks to be files: a running
+  machine, a machine on a LUN and one with a device of its node are
+  refused, each with its reason. It waits until the backup is whole,
+  which takes as long as reading the machine's disks. `--to` names the
+  store when there is more than one.
+- A disk is kept in pieces of 4 MiB, each named by the SHA-256 of what it
+  holds. A piece that is in the store already, from an earlier backup or
+  from another machine, is not written again, and zeros are not kept. So
+  every backup stands alone, any of them can be deleted, and each takes
+  the room of what changed: `added` in the list says how much.
+- Every backup reads the whole disk, because nothing says which blocks
+  changed since the last one.
+- `verify` reads every piece again and holds it to its name. It ends with
+  an error, and leaves an event, when a piece is missing or changed.
+- `restore` makes a new machine with the processors, memory, firmware,
+  network and firewall groups the backup's had, new addresses, and the
+  name given with `--as`. It is started, as any new machine is. The
+  machine the backup was taken of is not touched: if it is running with
+  an address set inside it, the two will have the same. Without
+  `--store` it goes where a new machine would; `--store local` puts it on
+  the node's own disk. A store on a LUN is refused for now.
+- `delete` takes one backup out of the list. The room its pieces take is
+  not given back yet.
+
+The administrator adds and removes stores of backups and deletes backups.
+An operator takes, verifies and restores them. A read-only account sees
+them.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password
@@ -1035,11 +1095,7 @@ everything it did give.
 
 ## What is not here yet
 
-The command line covers what the API does today. There are no commands
-for things the API cannot do:
-
-- backup.
-
-They will be added together with the API for each. Also not here yet: the
-interactive console of a machine, imports from other platforms, and
-managing the node's own service.
+The command line covers what the API does today. Not here yet: backups
+of running machines and backups taken by themselves on a plan, which
+come with the API for each; the interactive console of a machine,
+imports from other platforms, and managing the node's own service.
