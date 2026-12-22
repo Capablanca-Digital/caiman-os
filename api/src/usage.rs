@@ -106,9 +106,10 @@ pub fn machine_share(jiffies: u64, secs: f64, per_sec: f64, cpus: u32) -> Option
 fn look() {
     let per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     let node = std::fs::read_to_string("/proc/stat").ok().and_then(|s| node_jiffies(&s));
+    let mut ids: HashMap<u32, String> = HashMap::new();
     let running: Vec<(u32, u32)> = VmState::list_all().into_iter()
         .filter(|v| v.status == VmStatus::Active)
-        .filter_map(|v| Some((v.pid?, v.cpus as u32)))
+        .filter_map(|v| { ids.insert(v.pid?, v.id.clone()); Some((v.pid?, v.cpus as u32)) })
         .collect();
     let now = Instant::now();
     let all = if running.is_empty() { Vec::new() } else { processes() };
@@ -142,9 +143,19 @@ fn look() {
         }
         machines.insert(pid, (jiffies, now));
     }
+    // What was just read also goes into what is kept of the past. A
+    // machine counts once it has both figures, which is from its second look.
+    let past: Vec<(String, f64, f64)> = pct.iter()
+        .filter_map(|(pid, p)| Some((ids.get(pid)?.clone(), *p, *held.get(pid)? as f64)))
+        .collect();
+    let node_now = s.node_pct.zip(
+        std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| crate::usage_history::node_memory(&m)),
+    ).map(|(p, (_, used))| (p, used as f64));
     s.machines = machines;
     s.machine_pct = pct;
     s.machine_mib = held;
+    drop(s);
+    crate::usage_history::note(node_now, &past);
 }
 
 /// Looks every few seconds for as long as the API runs.

@@ -315,6 +315,13 @@ pub enum Vm {
         #[arg(short = 'n', long, value_name = "N")]
         lines: Option<usize>,
     },
+    /// What the machine used over the last hour, day, week or thirty
+    /// days, as kept by the node this is run on.
+    Usage {
+        vm: String,
+        #[command(flatten)]
+        asked: super::usage::Asked,
+    },
     /// What has happened to this machine.
     History {
         vm: String,
@@ -724,6 +731,10 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             for line in &all[from..] {
                 run.out.plain(line);
             }
+        }
+        Vm::Usage { vm, asked } => {
+            let found = find(run, &vm).await?;
+            super::usage::show(run, &format!("/api/usage/vms/{}", id_of(&found)), &asked).await?;
         }
         Vm::History { vm, limit } => {
             let found = find(run, &vm).await?;

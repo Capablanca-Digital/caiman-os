@@ -475,6 +475,26 @@ starts there all the same: running comes first.
     caimanos node list
     caimanos node show nodo-2
 
+**What was used, over time.** Each node keeps, on its own disk, how busy
+its processors were and how much memory was in use, for itself and for each
+machine that runs on it: a point every 20 seconds for the last hour, every
+2 minutes for the last day, every 15 minutes for the last week and every
+hour for thirty days. Each point is the average and the peak of its
+stretch; a stretch with no reading (the node was off, the machine was
+stopped) stays empty.
+
+    caimanos node usage                     # this node, the last hour
+    caimanos node usage --range day         # hour, day, week or month
+    caimanos vm usage web-1 --range week
+    caimanos vm usage web-1 -n 0            # every point, not the last 20
+    caimanos node usage --range month -o json
+
+For now it is the node that kept the readings that answers: run it on the
+node itself, and for a machine on the node it runs on. Times are UTC. A
+machine's memory is what the node has given it, not what is in use inside
+it. The files are under `/var/lib/caiman/history/`, 36,744 bytes each, and
+a deleted machine's goes with it.
+
 **Make a cluster.** These three run on the node concerned, each with the
 address the other nodes will reach it at:
 

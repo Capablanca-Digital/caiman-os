@@ -9,6 +9,26 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Each node keeps what it and its machines used, for thirty days
+
+Until now only the last reading of processor and memory existed, and the
+console drew its charts from what the browser had seen since the page was
+opened. Each node now keeps the readings of itself and of every machine
+that runs on it, on its own disk under `/var/lib/caiman/history/`: a point
+every 20 seconds for an hour, every 2 minutes for a day, every 15 minutes
+for a week and every hour for thirty days, each with its average and its
+peak. A file is 36,744 bytes and never grows; what changed is written once
+a minute, so stopping the API loses up to a minute. Nothing is made up for
+a stretch with no reading.
+
+- `GET /api/usage/nodes/:node` and `GET /api/usage/vms/:id`, with
+  `?range=hour|day|week|month`.
+- `caimanos node usage [NODE]` and `caimanos vm usage VM`, with `--range`.
+
+This first piece answers only from the node that kept the readings. Asking
+any node for any other, a machine that has moved, and the charts in the
+console come in the pieces after it.
+
 ### Overview no longer lists micro-segmentation as not built
 
 The Overview page still named micro-segmentation under **Not built yet**.
