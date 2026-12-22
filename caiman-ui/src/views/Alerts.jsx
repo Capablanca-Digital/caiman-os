@@ -278,7 +278,7 @@ export default function Alerts() {
                   <tr key={r.id} className={r.enabled ? '' : 'us-off'}>
                     <th scope="row">{r.says}<small><code>{r.id}</code>{r.builtin ? ' · comes with Caimanos' : ''}</small></th>
                     <td className="al-num">{r.measure === 'silent' ? '—' : `${r.above} %`}</td>
-                    <td>{r.forSecs ? `${Math.round(r.forSecs / 60)} min` : '—'}</td>
+                    <td className="al-num">{r.forSecs ? `${Math.round(r.forSecs / 60)} min` : '—'}</td>
                     <td><span className="eds-state" style={{ '--s': LEVEL[r.level]?.[0] }}>{LEVEL[r.level]?.[1] || r.level}</span></td>
                     <td><span className={'st-dot ' + (r.enabled ? 'ok' : 'none')} aria-hidden="true" />{r.enabled ? 'On' : 'Off'}</td>
                     <td className="al-num">{held || '—'}</td>
@@ -322,6 +322,7 @@ const CSS = `
 .al .al-none, .al .al-foot { margin: 0; }
 .al .al-none { padding: 18px 16px; } .al .al-foot { padding: 10px 14px; }
 .al-now td:nth-child(3) { min-width: 150px; }
+.al td.al-num, .al-rules td:nth-child(3) { white-space: nowrap; }
 @media (max-width: 1200px) { .al-now th:nth-child(6), .al-now td:nth-child(6) { display: none; } .al .st-acts .st-btn { margin: 0 0 4px 6px; } }
 .al .eds-band + table thead th { border-radius: 0; }
 .al-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
