@@ -22,7 +22,7 @@ También en [inglés](../en/README.md).
 7. [Firewall: las reglas entre máquinas](#7-firewall-las-reglas-entre-máquinas)
 8. [Storage: volúmenes, almacenes y SAN](#8-storage-volúmenes-almacenes-y-san)
 9. [DRS: el reparto de máquinas entre nodos](#9-drs-el-reparto-de-máquinas-entre-nodos)
-10. [Activity: lo que ha pasado](#10-activity-lo-que-ha-pasado), y [Alerts: lo que pide atención ahora](#alerts-lo-que-pide-atención-ahora)
+10. [Activity: lo que ha pasado](#10-activity-lo-que-ha-pasado), [Alerts: lo que pide atención ahora](#alerts-lo-que-pide-atención-ahora) y [Backups: copias de las máquinas guardadas aparte](#backups-copias-de-las-máquinas-guardadas-aparte)
 11. [Topology: el cluster en un dibujo](#11-topology-el-cluster-en-un-dibujo)
 12. [Import: traer una máquina](#12-import-traer-una-máquina)
 13. [Users and roles: quién entra y qué puede hacer](#13-users-and-roles-quién-entra-y-qué-puede-hacer)
@@ -71,7 +71,7 @@ Todas las pantallas comparten el mismo armazón.
 - **El cluster**: el nombre del cluster en el que estás, con un punto verde si contesta y su número de nodos. Al pulsarlo se abre la lista de clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). Si el cluster deja de contestar dice **Reconnecting**.
 - **Overview**, el resumen del cluster.
 - **Compute**: Virtual machines y Nodes, cada una con su número al lado, Networks, Firewall y Storage.
-- **Operations**: DRS, Alerts (con el número de las que esperan a alguien), Activity, Topology e Import.
+- **Operations**: DRS, Alerts (con el número de las que esperan a alguien), Backups, Activity, Topology e Import.
 - **Access**: Users and roles.
 - **Planned**: páginas de lo que aún no está construido (ver [capítulo 15](#15-lo-que-todavía-no-existe)).
 - **Tu cuenta**, al pie: tu nombre y tu papel. Al pulsarla se abre un menú con **Users and roles**, el cambio de tema, **Sign out** y la versión de la consola.
@@ -1107,6 +1107,63 @@ caimanos alert notice remove
 
 Si la dirección no contesta se intenta tres veces y queda un suceso en Activity; la alerta sigue en la pantalla como estaba. La dirección no se vuelve a enseñar entera, solo la máquina: puede llevar un secreto. Lo demás está en `docs/operations/cli.md`.
 
+### Backups: copias de las máquinas guardadas aparte
+
+**Backups**, en **Operations**, saca copias de las máquinas a un almacén distinto del que guarda sus discos, y las trae de vuelta. Una instantánea vive junto al disco y se va con él; una copia está en otro sitio y sobrevive a la pérdida del almacén.
+
+![Backups](../img/10-copias.jpg)
+
+Arriba, cuatro tarjetas: cuántas copias hay y de cuántas máquinas (**Backups**), cuántos planes están encendidos y cuándo toca el siguiente (**Plans**), lo que se está haciendo en este momento (**Going on now**) y el sitio que queda en los almacenes (**Room in the stores**). Mientras se hace algo, **Going on now** lo lista bajo las tarjetas, de todos los nodos: qué es, sobre qué máquina, cuánto lleva, en qué almacén y nodo, desde cuándo y quién lo pidió. **Call off** lo para; lo que una copia había escrito hasta entonces se devuelve al limpiar su almacén.
+
+La pantalla tiene tres pestañas.
+
+**Backups** lista todas las copias, la más nueva primero: la máquina, cuándo se sacó, el tamaño de sus discos, cuánto añadió al almacén y en cuánto tiempo, el almacén y quién la sacó, una persona o un plan. Cada copia se vale sola: cualquiera se puede borrar sin daño para las demás, porque lo que dos copias tienen en común se guarda una vez. El campo de arriba busca por máquina, nota o id. **Back up a machine** saca una ahora: se elige la máquina, el almacén y, si se quiere, una nota. Una máquina apagada se copia tal cual. Una encendida se detiene un instante, donde su almacén comparte bloques entre ficheros, y lo que se guarda son sus discos en ese instante, como tras un corte de luz; en los demás se rechaza y dice por qué.
+
+En cada fila:
+
+- **Restore** la trae de vuelta. **As a new machine** pide un nombre y un nodo, no toca la original y arranca la nueva. **Over the original**, solo para un administrador, pone los discos de la copia, todos o uno, en el lugar de los que la máquina tiene ahora: la máquina tiene que estar apagada, lo que escribió desde la copia se pierde, y hay que escribir su nombre para seguir.
+- **Verify** vuelve a leer la copia trozo a trozo y dice si está entera; la respuesta se queda bajo su nombre mientras la pantalla sigue abierta.
+- **Protect** la guarda de todos los planes y de **Delete**, hasta **Unprotect**. Una copia protegida lo dice junto a su nombre.
+- **Delete** la quita de la lista. Su sitio vuelve cuando se limpia el almacén.
+
+![Restaurar sobre la original](../img/10-copias-restaurar.jpg)
+
+**Plans** son las copias que se sacan solas. Un plan dice qué máquinas (todas, las de un nodo o algunas por su nombre), a qué almacén, a qué hora en UTC y qué días, y cuántas conserva de cada máquina: las tantas más nuevas, una al día durante tantos días, una a la semana durante tantas semanas y una al mes durante tantos meses. Tras cada pasada el plan borra las suyas que ya no conserva, nunca una protegida ni una sacada a mano, y limpia el almacén.
+
+![Plans](../img/10-copias-planes.jpg)
+
+Cada plan enseña su estado y cuándo le toca, y cómo fue la última vez: cuántas se hicieron, cuántas se pasaron por alto y cuántas fallaron, con **See why** para las que no se hicieron. Un plan no apaga ninguna máquina: la que no se puede copiar tal como está se pasa por alto, con un suceso en Activity. **Run now** lo lleva a cabo sin esperar a su hora, **Change** lo abre, **Switch off** lo deja ahí sin sacar nada, y **Remove** lo quita y deja sus copias, que ya nada borra por sí solo. Una máquina que un plan cubre y que lleva dos días sin copia levanta una alerta.
+
+![Un plan nuevo](../img/10-copias-plan-nuevo.jpg)
+
+**Stores** son los sitios adonde van las copias: un directorio que exporta un servidor NFS, aparte de los almacenes de las máquinas, que cada nodo monta por sí solo. **Add a store** pide un nombre, el servidor y el directorio; un directorio que ya fue almacén vuelve con las copias que guarda. Cada almacén enseña si está listo en este nodo, cuántas copias guarda y cuánto está lleno. Si un almacén no está listo, sus copias no se listan y un aviso arriba lo dice.
+
+![Almacenes de copias](../img/10-copias-almacenes.jpg)
+
+**Clean** devuelve el sitio de las copias borradas. Primero cuenta, sin tocar nada: lo que quitaría, lo que alguna copia usa todavía, y lo que deja por tener menos de un día, que puede ser de una copia que se está sacando. Después **Give back** lo hace. Un almacén no se limpia mientras se saca una copia hacia él. **Remove** quita el almacén de la lista; lo que guarda se queda en su servidor.
+
+![Limpiar un almacén](../img/10-copias-limpiar.jpg)
+
+Lo que todavía no hay: no se puede sacar una copia desde el panel de una máquina, solo desde esta pantalla; una máquina encendida no se copia en un almacén que no comparte bloques ni en un LUN; y no hay copia fuera del cluster ni cifrado.
+
+### Backups con caimanos
+
+```bash
+caimanos backup store add copias --nfs 10.0.0.9:/srv/copias
+caimanos backup take web-1 --to copias --note "antes de la subida"
+caimanos backup list
+caimanos backup running                      # lo que se está haciendo, y cuánto lleva
+caimanos backup verify bk-0456c002
+caimanos backup restore bk-0456c002 --as web-1-vuelta
+caimanos backup restore bk-0456c002 --over --yes
+caimanos backup protect bk-0456c002
+caimanos backup plan add nightly --machines all --to copias --at 02:30
+caimanos backup plan run nightly
+caimanos backup store clean copias --dry-run
+```
+
+El resto está en `docs/operations/cli.md`.
+
 ---
 
 ## 11. Topology: el cluster en un dibujo
@@ -1404,7 +1461,6 @@ El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Ca
 | Página | Qué será | Hoy |
 |---|---|---|
 | **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
-| **Backup** | Copias programadas de las máquinas, y restaurarlas. | No disponible. |
 | **Logs and audit** | Un solo sitio donde leer qué pasó y quién lo hizo. | La consola serie de cada máquina, en Virtual machines. Los registros de los servicios están en el nodo. |
 
 ---
@@ -1421,13 +1477,13 @@ Ve y hace todo lo descrito en este manual.
 
 ### Operator
 
-Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones. En **Firewall** lee los grupos y las reglas, sin botones. En **Alerts** puede marcar una alerta como vista y quitar la marca; las reglas las lee, sin botones.
+Lleva las máquinas, sus discos y volúmenes, sus consolas e Import. Ve los nodos, los almacenes, la SAN, las redes y DRS, pero no los cambia: en Nodes no tiene **Empty** ni los formularios de dirección, token y clave, y bajo los perfiles de tiempos lee "Only an administrator can change this". En Storage puede crear volúmenes; en **Stores** y **SAN** no tiene botones. En **Firewall** lee los grupos y las reglas, sin botones. En **Alerts** puede marcar una alerta como vista y quitar la marca; las reglas las lee, sin botones. En **Backups** saca copias, restaura como máquina nueva, verifica y cancela; los planes, los almacenes, proteger, borrar y restaurar sobre la original son del administrador.
 
 ![Nodes visto por un operador](../img/15-operador-nodos.jpg)
 
 ### Read-only
 
-Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM**. En **Alerts** ve las alertas y las reglas, sin ningún botón.
+Mira. La barra lateral no le enseña **Import** y Overview no le ofrece **New VM**. En **Alerts** ve las alertas y las reglas, sin ningún botón, y lo mismo las copias, los planes y los almacenes en **Backups**.
 
 ![Overview visto por un usuario de solo lectura](../img/15-lector-overview.jpg)
 

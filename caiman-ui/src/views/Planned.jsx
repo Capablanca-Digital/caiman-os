@@ -11,12 +11,6 @@ export const PLANNED = {
     today: 'Not available. Part of the passthrough code exists and has never run on a GPU.',
     when: 'Not scheduled yet.',
   },
-  backup: {
-    name: 'Backup',
-    what: 'Scheduled copies of virtual machines, with changed-block tracking, and restore.',
-    today: 'Not available. The backup service is an outline with its interfaces defined.',
-    when: 'Not scheduled yet.',
-  },
   logs: {
     name: 'Logs and audit',
     what: 'One place to read what happened on the platform and who did it.',
