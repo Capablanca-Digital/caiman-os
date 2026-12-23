@@ -25,13 +25,18 @@ const ONE: &[Column] = &[
     ("note", &["note"]),
 ];
 const DISKS: &[Column] = &[("disk", &["id"]), ("size", &["size"]), ("pieces", &["chunks"]), ("new", &["newChunks"])];
+const RUNNING: &[Column] = &[("id", &["id"]), ("what", &["what"]), ("machine", &["machine"]), ("backup", &["backup"]), ("store", &["store"]), ("node", &["node"]), ("done", &["gone"]), ("since", &["since"]), ("by", &["by"])];
 const STORES: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("from", &["from"]), ("ready here", &["ready"]), ("backups", &["backups"]), ("size", &["size"]), ("free", &["free"]), ("why not", &["reason"])];
 
 #[derive(Subcommand)]
 pub enum Backup {
     /// Take a backup of a machine now: every disk of it, and what it is
-    /// made of. The machine must be stopped. It waits until the backup is
-    /// whole, which takes as long as reading its disks.
+    /// made of. A stopped machine is taken as it is. A running one is
+    /// stopped for a moment while its disks' blocks are shared with a
+    /// copy, where its store can do that, and what is kept is its disks at
+    /// that moment, as after a power cut. It waits until the backup is
+    /// whole, which takes as long as reading its disks; `backup running`
+    /// in another terminal says how far it has gone.
     Take {
         /// The machine, by its name or its id.
         vm: String,
@@ -55,14 +60,24 @@ pub enum Backup {
     Show { id: String },
     /// Read every piece of a backup again, to know it can be restored.
     Verify { id: String },
-    /// Make a new machine of a backup, and start it, as any new machine
-    /// is. The machine it was taken of is not touched: if that one is
-    /// running with an address set inside it, the two will have the same.
+    /// Make a new machine of a backup (--as NAME), and start it, as any
+    /// new machine is: the machine it was taken of is not touched, and if
+    /// that one is running with an address set inside it, the two will
+    /// have the same. Or put the disks of the machine it was taken of
+    /// back as the backup has them (--over): that machine must be
+    /// stopped, and what its disks held since is gone.
     Restore {
         id: String,
         /// The name of the machine that is made.
-        #[arg(long = "as", value_name = "NAME")]
-        name: String,
+        #[arg(long = "as", value_name = "NAME", required_unless_present = "over", conflicts_with = "over")]
+        name: Option<String>,
+        /// Put the disks of the machine the backup was taken of back as
+        /// the backup has them, instead of making a new machine.
+        #[arg(long, conflicts_with_all = ["store", "node"])]
+        over: bool,
+        /// With --over, only this disk: boot, disk-1...
+        #[arg(long, requires = "over")]
+        disk: Option<String>,
         /// The store its disks go to, or `local` for the node's own disk.
         #[arg(long)]
         store: Option<String>,
@@ -70,6 +85,13 @@ pub enum Backup {
         #[arg(long)]
         node: Option<String>,
     },
+    /// The backups, restores and readings again that are going on now,
+    /// on every node, and how far each has gone.
+    Running,
+    /// Call off one of them, by its id as `backup running` gives it. It
+    /// stops within a moment and nothing of it is kept.
+    #[command(alias = "call-off")]
+    Cancel { job: String },
     /// Delete one backup. The others stay whole.
     #[command(alias = "remove")]
     Delete { id: String },
@@ -128,6 +150,27 @@ fn for_people(b: &Value) -> Value {
     b
 }
 
+/// How far a job has gone: "1.2 GiB of 6.0 GiB (20 %)", or pieces.
+fn gone(job: &Value) -> String {
+    let (done, total) = (job["done"].as_u64().unwrap_or(0), job["total"].as_u64().unwrap_or(0));
+    let said = match job["unit"].as_str() {
+        Some("pieces") => format!("{done} of {total} pieces"),
+        _ => format!("{} of {}", size(done), size(total)),
+    };
+    let off = if job["calledOff"] == json!(true) { ", called off" } else { "" };
+    match total {
+        0 => format!("starting{off}"),
+        _ => format!("{said} ({} %){off}", done.min(total) * 100 / total),
+    }
+}
+
+fn job_for_people(job: &Value) -> Value {
+    let mut job = job.clone();
+    job["gone"] = json!(gone(&job));
+    job["since"] = json!(taken(&job["startedAt"]));
+    job
+}
+
 fn store_for_people(s: &Value) -> Value {
     let mut s = s.clone();
     s["from"] = json!(format!("{}:{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or("")));
@@ -150,8 +193,13 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             if let Some(note) = note { body["note"] = json!(note); }
             let made = run.api.post_long(&format!("/api/vms/{id}/backups"), Some(body)).await?;
             let b = for_people(&made);
+            let how = match (made["running"] == json!(true), made["stoppedMs"].as_u64()) {
+                (true, Some(ms)) => format!(" It ran meanwhile, and was stopped for {ms} ms."),
+                (true, None) => " It was paused, and still is.".to_string(),
+                _ => String::new(),
+            };
             run.out.say(format!(
-                "Backed up {name} to the store {}: {} in {} disk(s), {} added to the store, in {} s. It is {}.",
+                "Backed up {name} to the store {}: {} in {} disk(s), {} added to the store, in {} s. It is {}.{how}",
                 b["store"].as_str().unwrap_or(""),
                 b["size"].as_str().unwrap_or(""),
                 b["diskCount"],
@@ -230,7 +278,45 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 )));
             }
         }
-        Backup::Restore { id, name, store, node } => {
+        Backup::Restore { id, over: true, disk, .. } => {
+            let found = run.api.get(&format!("/api/backups/{id}")).await?;
+            let b = for_people(&found);
+            let machine = b["machineName"].as_str().unwrap_or("its machine").to_string();
+            let which = match &disk {
+                Some(disk) => format!("The disk {disk} of {machine}"),
+                None => format!("Every disk of {machine} that the backup has"),
+            };
+            run.confirm(&format!("{which} will be put back as it was {}. What was written there since is lost. This cannot be undone.", b["taken"].as_str().unwrap_or("when the backup was taken")), &machine)?;
+            let mut body = json!({ "over": true });
+            if let Some(disk) = disk { body["disk"] = json!(disk); }
+            let done = run.api.post_long(&format!("/api/backups/{id}/restore"), Some(body)).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&done);
+            }
+            let disks = done["disks"].as_array().map(|d| d.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            run.out.say(format!("Put {disks} of {machine} back as the backup {id} has them: {} written. It is stopped: caimanos vm start {machine}", size(done["writtenBytes"].as_u64().unwrap_or(0))));
+        }
+        Backup::Running => {
+            let answer = run.api.get("/api/backups/running").await?;
+            let rows: Vec<Value> = answer["running"].as_array().map(|all| all.iter().map(job_for_people).collect()).unwrap_or_default();
+            if rows.is_empty() && run.out.format == Format::Table {
+                run.out.say("No backup, restore or reading again is going on.");
+            } else {
+                run.out.rows(&answer["running"], &rows, RUNNING);
+            }
+            for node in answer["missing"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                run.out.say(format!("NOT ANSWERING: {node}; what it is doing is not here."));
+            }
+        }
+        Backup::Cancel { job } => {
+            let said = run.api.delete(&format!("/api/backups/running/{job}")).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&said);
+            }
+            run.out.say(format!("Called off {job}: the {} of {} on {}. Nothing of it is kept.", said["what"].as_str().unwrap_or("work"), said["machine"].as_str().unwrap_or("its machine"), said["node"].as_str().unwrap_or("its node")));
+        }
+        Backup::Restore { id, name, store, node, .. } => {
+            let name = name.unwrap_or_default();
             let mut body = json!({ "name": name });
             if let Some(store) = store { body["storage"] = json!(store); }
             if let Some(node) = node { body["node"] = json!(node); }
@@ -299,6 +385,9 @@ mod tests {
         assert_eq!(b["taken"], json!("2026-12-22 23:10 UTC"));
         assert_eq!((b["size"].as_str(), b["read"].as_str(), b["added"].as_str()), (Some("6.0 GiB"), Some("700 MiB"), Some("2 KiB")));
         assert_eq!(b["diskCount"], json!(2));
+        assert_eq!(gone(&json!({ "done": 3u64 << 30, "total": 6u64 << 30, "unit": "bytes" })), "3.0 GiB of 6.0 GiB (50 %)");
+        assert_eq!(gone(&json!({ "done": 10, "total": 40, "unit": "pieces", "calledOff": true })), "10 of 40 pieces (25 %), called off");
+        assert_eq!(gone(&json!({ "done": 0, "total": 0 })), "starting");
         let s = store_for_people(&json!({ "server": "10.0.0.5", "export": "/srv/b", "available": false }));
         assert_eq!((s["from"].as_str(), s["ready"].as_str()), (Some("10.0.0.5:/srv/b"), Some("NO")));
     }

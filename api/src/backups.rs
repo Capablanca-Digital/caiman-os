@@ -8,19 +8,26 @@
 //! disk goes into it, is in [`crate::backup_repo`]. A node that is in no
 //! cluster keeps its entries in its own file, and backs up the same.
 //!
-//! A backup is taken by the node that has the machine, of a machine that
-//! is stopped and whose disks are files. It can be listed, read again
-//! and restored by any member, since all of them mount the store. A
-//! restore makes a new machine, which starts as any new machine does:
-//! the one the backup was taken of is not touched.
+//! A backup is taken by the node that has the machine. Of a stopped one,
+//! its disks as they are, files or volumes on a LUN. Of a running one,
+//! where its store shares blocks between files, copies of its disks made
+//! at one moment while its monitor held it stopped: see [`at_a_moment`].
+//! It can be listed, read again and restored by any member, since all of
+//! them mount the store. A restore makes a new machine, which starts as
+//! any new machine does, and the one the backup was taken of is not
+//! touched; or, asked to, it puts the disks of that one back as the
+//! backup has them: see [`over_to_the_end`].
 //!
-//! Not here yet: a running machine, a machine on a LUN, plans that take
-//! backups by themselves, and giving back the room of backups that were
-//! deleted (their pieces stay until then).
+//! What is going on is listed with how far it has gone, and can be
+//! called off, from any member: see [`going`] and [`call_off`].
+//!
+//! Not here yet: plans that take backups by themselves, giving back the
+//! room of backups that were deleted (their pieces stay until then), and
+//! a restore to a store on a LUN.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -34,7 +41,7 @@ use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::alerts::{keep, kept};
-use crate::backup_repo::{Backup, Of, Repo, Source};
+use crate::backup_repo::{Backup, Going, Of, Repo, Source};
 use crate::events::{note, Level};
 use crate::registry::{self, Refusal};
 use crate::vm::runner::{CloneDisk, CreateVmRequest};
@@ -440,6 +447,162 @@ fn hold(what: &str, store: &str) -> Option<Held> {
     Some(Held(what.to_string()))
 }
 
+// ---- what is going on ---------------------------------------------------------------
+
+/// A backup, a restore or a reading again that this node is doing now.
+struct Job {
+    id: String,
+    what: &'static str,
+    machine: String,
+    backup: Option<String>,
+    store: String,
+    began: DateTime<Utc>,
+    by: Option<String>,
+    going: Arc<Going>,
+}
+
+static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
+
+/// A job for as long as this is held.
+struct Doing(Arc<Job>);
+
+impl Doing {
+    fn going(&self) -> Arc<Going> {
+        self.0.going.clone()
+    }
+}
+
+impl Drop for Doing {
+    fn drop(&mut self) {
+        JOBS.lock().unwrap().retain(|job| job.id != self.0.id);
+    }
+}
+
+fn begin(what: &'static str, machine: &str, backup: Option<&str>, store: &str) -> Doing {
+    let job = Arc::new(Job {
+        id: format!("job-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        what,
+        machine: machine.to_string(),
+        backup: backup.map(str::to_string),
+        store: store.to_string(),
+        began: Utc::now(),
+        by: crate::events::asking(),
+        going: Arc::new(Going::default()),
+    });
+    JOBS.lock().unwrap().push(job.clone());
+    Doing(job)
+}
+
+fn going_here() -> Vec<Value> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let node = crate::alerts::this_node();
+    JOBS.lock()
+        .unwrap()
+        .iter()
+        .map(|job| {
+            // A reading again counts pieces; the others count bytes.
+            let unit = if job.what == "verify" { "pieces" } else { "bytes" };
+            json!({
+                "id": job.id, "what": job.what, "machine": job.machine, "backup": job.backup, "store": job.store, "node": node,
+                "startedAt": job.began, "by": job.by, "done": job.going.done.load(Relaxed), "total": job.going.total.load(Relaxed), "unit": unit,
+                "calledOff": job.going.called_off(),
+            })
+        })
+        .collect()
+}
+
+fn call_off_here(id: &str) -> Option<Value> {
+    let job = JOBS.lock().unwrap().iter().find(|job| job.id == id).cloned()?;
+    job.going.call_off();
+    Some(json!({ "calledOff": job.id, "what": job.what, "machine": job.machine, "node": crate::alerts::this_node() }))
+}
+
+/// The other members, and what is needed to ask them.
+async fn others() -> Option<(caiman_cluster::Cluster, String, Vec<caiman_cluster::node::Member>)> {
+    let cluster = crate::cluster::current().await?;
+    let secret = std::fs::read_to_string(crate::cluster::secret_file()).unwrap_or_default().trim().to_string();
+    let members = cluster.status().members.into_iter().filter(|m| m.id != cluster.id()).collect();
+    Some((cluster, secret, members))
+}
+
+pub async fn going_for_peers(headers: HeaderMap) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(json!({ "running": going_here() })).into_response()
+}
+
+/// `GET /api/backups/running`: every backup, restore and reading again
+/// that any node is doing now, how far each has gone, and the nodes that
+/// did not answer.
+pub async fn going() -> Json<Value> {
+    let mut all = going_here();
+    let mut missing = Vec::new();
+    if let Some((cluster, secret, members)) = others().await {
+        let asked = futures::future::join_all(members.iter().map(|member| {
+            cluster.http().get(format!("{}/cluster/backups/running", cluster.reach(&member.addr))).header(caiman_cluster::node::SECRET_HEADER, &secret).timeout(Duration::from_secs(3)).send()
+        }))
+        .await;
+        for (member, answer) in members.iter().zip(asked) {
+            let said = match answer {
+                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+                _ => None,
+            };
+            match said.and_then(|said| said["running"].as_array().cloned()) {
+                Some(theirs) => all.extend(theirs),
+                None => missing.push(crate::timing::name_of(&cluster, member.id).await),
+            }
+        }
+    }
+    all.sort_by(|a, b| a["startedAt"].as_str().cmp(&b["startedAt"].as_str()));
+    Json(json!({ "running": all, "missing": missing }))
+}
+
+pub async fn call_off_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match call_off_here(&id) {
+        Some(said) => Json(said).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// `DELETE /api/backups/running/:id`: call it off, on whichever node does
+/// it. It stops at its next piece and nothing of it is kept; whoever
+/// asked for it is told so.
+pub async fn call_off(UrlPath(id): UrlPath<String>) -> Response {
+    let said = match call_off_here(&id) {
+        Some(said) => Some(said),
+        None => match others().await {
+            Some((cluster, secret, members)) => {
+                let asked = futures::future::join_all(members.iter().map(|member| {
+                    cluster
+                        .http()
+                        .delete(format!("{}/cluster/backups/running/{id}", cluster.reach(&member.addr)))
+                        .header(caiman_cluster::node::SECRET_HEADER, &secret)
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                }))
+                .await;
+                let mut said = None;
+                for answer in asked.into_iter().flatten().filter(|r| r.status().is_success()) {
+                    said = answer.json::<Value>().await.ok().or(said);
+                }
+                said
+            }
+            None => None,
+        },
+    };
+    match said {
+        Some(said) => {
+            note(Level::Info, None, format!("The {} of {} that {} was doing was called off: nothing of it is kept.", said["what"].as_str().unwrap_or("work"), said["machine"].as_str().unwrap_or("a machine"), said["node"].as_str().unwrap_or("a node")));
+            Json(said).into_response()
+        }
+        None => invalid(format!("nothing called {id} is going on; see what is with: caimanos backup running")),
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TakeRequest {
@@ -478,12 +641,10 @@ async fn take_here(id: String, req: TakeRequest) -> Response {
     }
 }
 
-/// Why a machine as it is cannot be backed up yet, if it cannot.
-fn cannot_be_taken(s: &VmState, suspended: bool) -> Option<String> {
+/// Why a machine as it is cannot be backed up, if it cannot. `alive` is
+/// whether its monitor runs.
+fn cannot_be_taken(s: &VmState, suspended: bool, alive: bool) -> Option<String> {
     let name = &s.name;
-    if s.is_alive() {
-        return Some(format!("{name} is running, and a running machine is not backed up yet: shut it down first (caimanos vm stop {name})"));
-    }
     if suspended {
         return Some(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first"));
     }
@@ -493,16 +654,136 @@ fn cannot_be_taken(s: &VmState, suspended: bool) -> Option<String> {
     if let Some(d) = s.disks.iter().find(|d| d.device) {
         return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are backed up", d.id));
     }
+    if !alive {
+        return None;
+    }
     if std::iter::once(boot).chain(s.disks.iter().map(|d| d.path.as_str())).any(|p| crate::lvm::of_path(p).is_some()) {
-        return Some(format!("{name} has a disk on a store on a LUN, and those are not backed up yet"));
+        return Some(format!(
+            "{name} is running and has a disk on a store on a LUN, where nothing shares blocks: a copy of it would take as long as the disk is large, with the machine stopped all that time. Shut it down first (caimanos vm stop {name})"
+        ));
+    }
+    if s.disk_bus.is_some() || s.net_model.is_some() || s.nested_virt {
+        return Some(format!(
+            "{name} is running with an emulated NVMe disk, an e1000 card or virtual machines of its own, and such a machine has not been stopped for a moment and let go on yet: shut it down first (caimanos vm stop {name})"
+        ));
     }
     None
+}
+
+/// Every disk of a machine: what it calls it and where it is.
+fn disks_of(s: &VmState) -> Vec<Source> {
+    let mut sources = vec![Source { id: "boot".into(), path: PathBuf::from(s.disk_path.clone().unwrap_or_default()) }];
+    sources.extend(s.disks.iter().map(|d| Source { id: d.id.clone(), path: PathBuf::from(&d.path) }));
+    sources
+}
+
+const BACKING_UP: &str = ".backing-up-";
+
+/// A copy of `from` that shares its blocks, or why there is none.
+fn shared_copy(from: &Path, to: &Path) -> std::result::Result<(), String> {
+    let done = std::process::Command::new("cp").arg("--reflink=always").arg("--").arg(from).arg(to).output().map_err(|e| format!("running cp: {e}"))?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(to);
+    Err(String::from_utf8_lossy(&done.stderr).trim().to_string())
+}
+
+/// The disks of a running machine as they were at one moment: its monitor
+/// stops it, each disk's blocks are shared with a copy beside the first
+/// disk, and it goes on. The directory of the copies, the copies, and for
+/// how many milliseconds the machine was stopped. The directory is the
+/// caller's to remove.
+async fn at_a_moment(id: &str, s: &VmState) -> Result<(PathBuf, Vec<Source>, Option<u128>)> {
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
+    let disks = disks_of(s);
+    let home = disks[0].path.parent().map(Path::to_path_buf).ok_or_else(|| anyhow::anyhow!("the first disk of {} is in no directory", s.name))?;
+    let dir = home.join(format!("{BACKING_UP}{}", &uuid::Uuid::new_v4().simple().to_string()[..6]));
+    let name = s.name.clone();
+    {
+        let (home, dir) = (home.clone(), dir.clone());
+        off(move || {
+            // What a backup that this node did not end left behind.
+            for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(BACKING_UP) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+            std::fs::create_dir(&dir).map_err(|e| anyhow::anyhow!("{} cannot be made: {e}", dir.display()))?;
+            let (one, other) = (dir.join(".shares"), dir.join(".shares.b"));
+            let shares = std::fs::write(&one, b"caimanos").is_ok() && shared_copy(&one, &other).is_ok();
+            let _ = (std::fs::remove_file(&one), std::fs::remove_file(&other));
+            if !shares {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(Refusal::NotNow(format!(
+                    "{name} is running, and the file system its disks are on does not share blocks between files: a copy would take as long as its disks are large, with the machine stopped all that time. Shut it down first (caimanos vm stop {name})"
+                ))
+                .into());
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    let gone = |dir: PathBuf| async move {
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+    };
+    let paused = s.power_state == "Paused";
+    let began = std::time::Instant::now();
+    if !paused {
+        if let Err(e) = crate::vm::runner::order(id, "pause", Duration::from_secs(30)).await {
+            // Whether or not it stopped: it is not left stopped for this.
+            let _ = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await;
+            gone(dir).await;
+            return Err(e.context(format!("{} could not be stopped for the backup, and goes on as it was", s.name)));
+        }
+    }
+    let copied = {
+        let (disks, dir, name) = (disks.clone(), dir.clone(), s.name.clone());
+        off(move || {
+            let mut copies = Vec::new();
+            for disk in &disks {
+                // What the monitor wrote through the node's cache.
+                std::fs::File::open(&disk.path).and_then(|f| f.sync_all()).map_err(|e| anyhow::anyhow!("putting what was written to {} on the disk: {e}", disk.path.display()))?;
+                let to = dir.join(format!("{}.img", disk.id));
+                shared_copy(&disk.path, &to).map_err(|why| -> anyhow::Error {
+                    Refusal::NotNow(format!(
+                        "the disk {} of {name} shares no blocks with a copy beside its first disk ({why}): it is on another store, or on one that cannot. Shut {name} down first (caimanos vm stop {name})",
+                        disk.id
+                    ))
+                    .into()
+                })?;
+                copies.push(Source { id: disk.id.clone(), path: to });
+            }
+            Ok(copies)
+        })
+        .await
+    };
+    // Whatever came of it, the machine goes on, unless it was paused before.
+    if !paused {
+        if let Err(e) = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await {
+            let mut left = s.clone();
+            left.power_state = "Paused".to_string();
+            let _ = left.update();
+            gone(dir).await;
+            note(Level::Error, Some((id, &s.name)), format!("Stopped for a backup and could not be let go on: {e}. It is paused: caimanos vm continue {}.", s.name));
+            return Err(not_now(format!("the backup was not taken, and {} could not be let go on ({e}). It is paused: caimanos vm continue {}", s.name, s.name)));
+        }
+    }
+    let stopped = (!paused).then(|| began.elapsed().as_millis());
+    match copied {
+        Ok(copies) => Ok((dir, copies, stopped)),
+        Err(e) => {
+            gone(dir).await;
+            Err(e)
+        }
+    }
 }
 
 async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
     crate::on_this_node(id, None).await?;
     let s = VmState::load(id).map_err(|_| Refusal::Invalid(format!("there is no machine {id} on this node")))?;
-    if let Some(why) = cannot_be_taken(&s, crate::vm::runner::is_suspended(id)) {
+    let alive = s.is_alive();
+    if let Some(why) = cannot_be_taken(&s, crate::vm::runner::is_suspended(id), alive) {
         return Err(Refusal::NotNow(why).into());
     }
     let note_given = req.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
@@ -517,12 +798,51 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
     if !crate::snapshots_busy().lock().unwrap().insert(id.to_string()) {
         return Err(busy());
     }
-    let groups = match crate::cluster::current().await {
-        Some(cluster) => registry::record(&cluster, id).await.map(|r| r.groups).unwrap_or_default(),
+    let job = begin("backup", &s.name, None, &entry.name);
+    let taken = take_holding(id, &s, alive, repo, note_given, job.going()).await;
+    crate::snapshots_busy().lock().unwrap().remove(id);
+    drop(job);
+    let (backup, stopped) = match taken {
+        Ok(taken) => taken,
+        Err(e) => {
+            if registry::status_of(&e) == StatusCode::INTERNAL_SERVER_ERROR {
+                note(Level::Error, Some((id, &s.name)), format!("A backup to the store {} failed, and nothing of it is kept: {e:#}.", entry.name));
+            }
+            return Err(e);
+        }
+    };
+    let how = match (alive, stopped) {
+        (false, _) => String::new(),
+        (true, Some(ms)) => format!(" It was taken while the machine ran, which was stopped for {ms} ms."),
+        (true, None) => " It was taken while the machine was paused, and it still is.".to_string(),
+    };
+    note(
+        Level::Info,
+        Some((id, &s.name)),
+        format!(
+            "Backed up to the store {}: {} disk(s) of {} in all, {} new in the store, in {} s.{how}",
+            entry.name,
+            backup.disks.len(),
+            size(backup.bytes),
+            size(backup.stored_bytes),
+            backup.seconds.round()
+        ),
+    );
+    let mut answer = shown(&backup, &entry);
+    if let Some(ms) = stopped {
+        answer["stoppedMs"] = json!(ms);
+    }
+    Ok(answer)
+}
+
+/// The backup itself, with the machine held: where its disks are read
+/// from depends on whether it runs and on what they are.
+async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given: Option<String>, going: Arc<Going>) -> Result<(Backup, Option<u128>)> {
+    let cluster = crate::cluster::current().await;
+    let groups = match &cluster {
+        Some(cluster) => registry::record(cluster, id).await.map(|r| r.groups).unwrap_or_default(),
         None => Vec::new(),
     };
-    let mut sources = vec![Source { id: "boot".into(), path: PathBuf::from(s.disk_path.clone().unwrap_or_default()) }];
-    sources.extend(s.disks.iter().map(|d| Source { id: d.id.clone(), path: PathBuf::from(&d.path) }));
     let of = Of {
         machine_id: s.id.clone(),
         machine_name: s.name.clone(),
@@ -531,32 +851,29 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
         by: crate::events::asking(),
         note: note_given,
         node: Some(crate::alerts::this_node()),
+        running: alive,
         machine: json!({ "state": s, "groups": groups }),
     };
-    let taken = off(move || repo.take(of, &sources)).await;
-    crate::snapshots_busy().lock().unwrap().remove(id);
-    let backup = match taken {
-        Ok(backup) => backup,
-        Err(e) => {
-            if registry::status_of(&e) == StatusCode::INTERNAL_SERVER_ERROR {
-                note(Level::Error, Some((id, &s.name)), format!("A backup to the store {} failed, and nothing of it is kept: {e:#}.", entry.name));
-            }
-            return Err(e);
-        }
+    if alive {
+        let (dir, copies, stopped) = at_a_moment(id, s).await?;
+        let taken = off(move || repo.take(of, &copies, &going)).await;
+        let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+        return taken.map(|backup| (backup, stopped));
+    }
+    let sources = disks_of(s);
+    // A disk on a LUN is a volume no node has active while its machine is
+    // stopped: it is here for as long as it is read.
+    let volumes: Vec<(String, String)> = sources.iter().filter_map(|d| crate::lvm::of_path(&d.path.to_string_lossy())).collect();
+    let active = match (volumes.is_empty(), &cluster) {
+        (true, _) => None,
+        (false, Some(cluster)) => Some(crate::lvm::activate_all(cluster, &volumes).await?),
+        (false, None) => return Err(Refusal::NotNow(format!("{} has a disk on a store on a LUN, and this node is in no cluster", s.name)).into()),
     };
-    note(
-        Level::Info,
-        Some((id, &s.name)),
-        format!(
-            "Backed up to the store {}: {} disk(s) of {} in all, {} new in the store, in {} s.",
-            entry.name,
-            backup.disks.len(),
-            size(backup.bytes),
-            size(backup.stored_bytes),
-            backup.seconds.round()
-        ),
-    );
-    Ok(shown(&backup, &entry))
+    let taken = off(move || repo.take(of, &sources, &going)).await;
+    if let Some(active) = active {
+        active.let_go().await;
+    }
+    taken.map(|backup| (backup, None))
 }
 
 // ---- listing, reading again, deleting ----------------------------------------------
@@ -634,7 +951,10 @@ pub async fn verify(UrlPath(id): UrlPath<String>) -> Response {
     let work = crate::events::spawn_for_who_asked(async move {
         let (backup, dir, repo, entry) = found(&id).await?;
         let read = backup.clone();
-        let verified = off(move || Ok(repo.verify(&read, &dir))).await?;
+        let job = begin("verify", &backup.machine_name, Some(&backup.id), &entry.name);
+        let going = job.going();
+        let verified = off(move || repo.verify(&read, &dir, &going)).await?;
+        drop(job);
         let about = (backup.machine_id.as_str(), backup.machine_name.as_str());
         let when = backup.taken_at.format("%Y-%m-%d %H:%M UTC");
         if verified.whole() {
@@ -692,7 +1012,15 @@ pub async fn delete(UrlPath(id): UrlPath<String>) -> Response {
 #[serde(rename_all = "camelCase")]
 pub struct RestoreRequest {
     /// The name of the machine that is made.
+    #[serde(default)]
     pub name: String,
+    /// Instead of a new machine: put the disks of the machine the backup
+    /// was taken of back as the backup has them.
+    #[serde(default)]
+    pub over: bool,
+    /// With `over`, the one disk that is put back.
+    #[serde(default)]
+    pub disk: Option<String>,
     /// The store its disks go to; `local` for the node's own disk. As a
     /// new machine when nothing is said.
     #[serde(default)]
@@ -707,6 +1035,23 @@ pub struct RestoreRequest {
 /// does. It answers when the machine is made, which takes as long as
 /// writing its disks.
 pub async fn restore(UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
+    if req.over {
+        if !req.name.trim().is_empty() || req.storage.is_some() || req.node.is_some() {
+            return invalid("a backup is put back over the machine it was taken of, where that machine is: a name, a store or a node go with a new machine");
+        }
+        // Where the machine is: only its node has its disks to hand.
+        let machine = match found(&id).await {
+            Ok((backup, ..)) => backup.machine_id,
+            Err(e) => return refused(e),
+        };
+        if let Some(answer) = registry::pass_on_with(&machine, &format!("backups/{id}/over"), serde_json::to_value(&req).ok()).await {
+            return answer;
+        }
+        return over_here(id, req).await;
+    }
+    if req.disk.is_some() {
+        return invalid("one disk alone is put back over the machine the backup was taken of: say so (--over)");
+    }
     if let Some(node) = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         let Some(cluster) = crate::cluster::current().await else {
             return invalid("this node is in no cluster, so a backup cannot be restored on another one");
@@ -730,6 +1075,21 @@ pub async fn restore_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>,
     restore_here(id, req).await
 }
 
+pub async fn over_for_peers(headers: HeaderMap, UrlPath((_, id)): UrlPath<(String, String)>, Json(req): Json<RestoreRequest>) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    over_here(id, req).await
+}
+
+async fn over_here(id: String, req: RestoreRequest) -> Response {
+    match crate::events::spawn_for_who_asked(async move { over_to_the_end(&id, req).await }).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("the restore ended badly: {e}") }))).into_response(),
+    }
+}
+
 async fn restore_here(id: String, req: RestoreRequest) -> Response {
     match crate::events::spawn_for_who_asked(async move { restore_to_the_end(&id, req).await }).await {
         Ok(Ok(answer)) => answer,
@@ -748,6 +1108,143 @@ fn staging(home: Option<&Path>, backup: &str) -> PathBuf {
         // for a machine.
         None => VmState::dir("x").parent().and_then(Path::parent).map(|d| d.join("restoring")).unwrap_or_else(|| PathBuf::from("/var/lib/caiman/restoring")).join(called),
     }
+}
+
+/// `POST /api/backups/:id/restore` with `over`: the disks of the machine
+/// the backup was taken of are put back as the backup has them. The
+/// machine is stopped and stays so; its processors, memory and networks
+/// stay what they are now. Each disk is written whole beside the one it
+/// replaces and takes its place only when every one is written, so a
+/// restore that fails or is called off leaves the machine as it was.
+async fn over_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
+    let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
+    let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
+    let (backup, dir, repo, entry) = found(id).await?;
+    let (vm, name) = (backup.machine_id.clone(), backup.machine_name.clone());
+    crate::on_this_node(&vm, None).await?;
+    let s = VmState::load(&vm).map_err(|_| invalid(format!("{name}, the machine the backup was taken of, is not there any more: restore it as a new machine, with a name")))?;
+    if s.is_alive() {
+        return Err(not_now(format!("{} is running: shut it down first (caimanos vm stop {})", s.name, s.name)));
+    }
+    if crate::vm::runner::is_suspended(&vm) {
+        return Err(not_now(format!("{} is suspended, and what it has in memory would not go with the disks of the backup: start it and shut it down first", s.name)));
+    }
+    let asked = req.disk.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    let wanted: Vec<_> = backup.disks.iter().filter(|d| asked.is_none_or(|a| a == d.id)).cloned().collect();
+    if wanted.is_empty() {
+        return Err(invalid(format!("the backup {} has no disk {}; it has {}", backup.id, asked.unwrap_or(""), backup.disks.iter().map(|d| d.id.as_str()).collect::<Vec<_>>().join(", "))));
+    }
+    let mut targets = Vec::new();
+    for disk in &wanted {
+        let now = match disk.id.as_str() {
+            "boot" => s.disk_path.clone(),
+            other => s.disks.iter().find(|d| d.id == other).filter(|d| !d.device).map(|d| d.path.clone()),
+        };
+        let Some(path) = now else {
+            return Err(not_now(format!("{} has no disk {} of its own now, and the backup has one: restore it as a new machine, with a name", s.name, disk.id)));
+        };
+        if crate::lvm::of_path(&path).is_some() {
+            return Err(not_now(format!("the disk {} of {} is on a store on a LUN now, and a backup is not put back over one yet: restore it as a new machine, with a name", disk.id, s.name)));
+        }
+        targets.push((disk.clone(), PathBuf::from(path)));
+    }
+    let busy = || -> anyhow::Error { Refusal::NotNow(format!("something is being done with {} right now, a backup or a snapshot: wait for it to end", s.name)).into() };
+    let _held = hold(&vm, &entry.id).ok_or_else(busy)?;
+    if !crate::snapshots_busy().lock().unwrap().insert(vm.clone()) {
+        return Err(busy());
+    }
+    let job = begin("restore", &s.name, Some(&backup.id), &entry.name);
+    let going = job.going();
+    let written = {
+        let (backup, machine) = (backup.clone(), s.name.clone());
+        off(move || put_back(&repo, &backup, &dir, &machine, &targets, &going))
+    }
+    .await;
+    crate::snapshots_busy().lock().unwrap().remove(&vm);
+    drop(job);
+    let written = match written {
+        Ok(written) => written,
+        Err(e) => return Err(e),
+    };
+    let ids: Vec<&str> = wanted.iter().map(|d| d.id.as_str()).collect();
+    note(
+        Level::Info,
+        Some((&vm, &s.name)),
+        format!(
+            "Its disk(s) {} were put back as its backup of {} in the store {} has them: {} written. It is stopped, and what those disks held since is gone.",
+            ids.join(", "),
+            backup.taken_at.format("%Y-%m-%d %H:%M UTC"),
+            entry.name,
+            size(written)
+        ),
+    );
+    Ok(Json(json!({ "restoredOver": s.name, "machineId": vm, "backup": backup.id, "disks": ids, "writtenBytes": written })).into_response())
+}
+
+/// Write each disk of `targets` out beside the one it replaces, and when
+/// all are written give each its place. What was written.
+fn put_back(repo: &Repo, backup: &Backup, dir: &Path, machine: &str, targets: &[(crate::backup_repo::KeptDisk, PathBuf)], going: &Going) -> Result<u64> {
+    use std::os::unix::io::AsRawFd;
+    let mut held = Vec::new();
+    for (disk, path) in targets {
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| anyhow::anyhow!("opening the disk {} of {machine} ({}): {e}", disk.id, path.display()))?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(Refusal::NotNow(format!("the disk {} of {machine} is in use: its machine is running, or something else is being done with it", disk.id)).into());
+        }
+        let now = file.metadata()?.len();
+        if now != disk.bytes {
+            return Err(Refusal::NotNow(format!(
+                "the disk {} of {machine} was {} when the backup was taken and is {} now: restore the backup as a new machine, with a name",
+                disk.id,
+                size(disk.bytes),
+                size(now)
+            ))
+            .into());
+        }
+        held.push(file);
+        going.more(disk.bytes);
+    }
+    // Both are there for a moment: what the backup holds must fit.
+    for (disk, path) in targets {
+        let needed = (disk.chunks * crate::backup_repo::CHUNK).min(disk.bytes);
+        if let Some((_, free)) = path.parent().and_then(crate::stores::space) {
+            if free < needed {
+                return Err(Refusal::NotNow(format!("the disk {} of the backup holds up to {} and there is room for {} where it goes", disk.id, size(needed), size(free))).into());
+            }
+        }
+    }
+    let beside = |path: &Path| path.with_file_name(format!(".{}.restoring-{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), backup.id));
+    let clear = || {
+        for (_, path) in targets {
+            let _ = std::fs::remove_file(beside(path));
+        }
+    };
+    clear();
+    let mut written = 0;
+    for (disk, path) in targets {
+        match repo.restore_disk(backup, dir, &disk.id, &beside(path), going) {
+            Ok(bytes) => written += bytes,
+            Err(e) => {
+                clear();
+                return Err(e);
+            }
+        }
+    }
+    for (n, (disk, path)) in targets.iter().enumerate() {
+        if let Err(e) = std::fs::rename(beside(path), path) {
+            clear();
+            anyhow::bail!(
+                "the disk {} could not take its place ({e}): {} of the {} disks of {machine} are as the backup has them and the others as they were",
+                disk.id,
+                n,
+                targets.len()
+            );
+        }
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::File::open(parent).and_then(|d| d.sync_all());
+        }
+    }
+    Ok(written)
 }
 
 async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
@@ -778,9 +1275,11 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         (Some(_), None) => crate::stores::DEFAULT.to_string(),
     };
     let stage = staging(home.as_deref(), &backup.id);
+    let job = begin("restore", &name, Some(&backup.id), &entry.name);
     let written = {
-        let (repo, backup, dir, stage) = (repo.clone(), backup.clone(), dir.clone(), stage.clone());
+        let (repo, backup, dir, stage, going) = (repo.clone(), backup.clone(), dir.clone(), stage.clone(), job.going());
         off(move || {
+            going.more(backup.disks.iter().map(|d| d.bytes).sum());
             std::fs::create_dir_all(&stage).map_err(|e| anyhow::anyhow!("{} cannot be made: {e}", stage.display()))?;
             // What the disks hold must fit before any of it is written.
             let needed: u64 = backup.disks.iter().map(|d| (d.chunks * crate::backup_repo::CHUNK).min(d.bytes)).sum();
@@ -791,7 +1290,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
             }
             let mut written = 0;
             for disk in &backup.disks {
-                written += repo.restore_disk(&backup, &dir, &disk.id, &stage.join(format!("{}.img", disk.id)))?;
+                written += repo.restore_disk(&backup, &dir, &disk.id, &stage.join(format!("{}.img", disk.id)), &going)?;
             }
             Ok(written)
         })
@@ -800,6 +1299,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
     let cleared = |stage: PathBuf| async move {
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(stage)).await;
     };
+    drop(job);
     let written = match written {
         Ok(written) => written,
         Err(e) => {
@@ -860,6 +1360,68 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disks_are_put_back_all_or_none() {
+        let root = std::env::temp_dir().join(format!("caiman-backups-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("vm")).unwrap();
+        let repo = Repo::at(root.join("store"));
+        std::fs::create_dir_all(repo.root()).unwrap();
+        Repo::begin(repo.root()).unwrap();
+        let (boot, data) = (root.join("vm/disk.img"), root.join("vm/disk-1.img"));
+        let noise = |seed: u8| -> Vec<u8> { (0..(6u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8 ^ seed).collect() };
+        std::fs::write(&boot, noise(1)).unwrap();
+        std::fs::write(&data, noise(2)).unwrap();
+        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, running: false, machine: json!({}) };
+        let sources = [Source { id: "boot".into(), path: boot.clone() }, Source { id: "disk-1".into(), path: data.clone() }];
+        let backup = repo.take(of, &sources, &Going::default()).unwrap();
+        let (_, dir) = repo.find(&backup.id).unwrap();
+        let targets: Vec<_> = backup.disks.iter().cloned().zip([boot.clone(), data.clone()]).collect();
+
+        // Changed since; called off half way, both stay as they are.
+        std::fs::write(&boot, noise(3)).unwrap();
+        std::fs::write(&data, noise(4)).unwrap();
+        let off = Going::default();
+        off.call_off();
+        assert!(put_back(&repo, &backup, &dir, "web", &targets, &off).is_err());
+        assert_eq!(std::fs::read(&boot).unwrap(), noise(3));
+        assert_eq!(std::fs::read(&data).unwrap(), noise(4));
+        assert_eq!(std::fs::read_dir(root.join("vm")).unwrap().count(), 2, "nothing is left beside them");
+
+        // One disk alone.
+        let going = Going::default();
+        assert_eq!(put_back(&repo, &backup, &dir, "web", &targets[1..], &going).unwrap(), 6 << 20);
+        assert_eq!(std::fs::read(&boot).unwrap(), noise(3));
+        assert_eq!(std::fs::read(&data).unwrap(), noise(2));
+        assert_eq!(going.done.load(std::sync::atomic::Ordering::Relaxed), 6 << 20);
+
+        // All of them.
+        put_back(&repo, &backup, &dir, "web", &targets, &Going::default()).unwrap();
+        assert_eq!(std::fs::read(&boot).unwrap(), noise(1));
+        assert_eq!(std::fs::read_dir(root.join("vm")).unwrap().count(), 2);
+
+        // A disk that is not the size it was is not written over.
+        std::fs::OpenOptions::new().write(true).open(&boot).unwrap().set_len(8 << 20).unwrap();
+        let refused = put_back(&repo, &backup, &dir, "web", &targets, &Going::default()).unwrap_err();
+        assert!(refused.to_string().contains("as a new machine"), "{refused}");
+        assert_eq!(std::fs::read(&data).unwrap(), noise(2));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_job_is_listed_while_it_goes_and_can_be_called_off() {
+        let job = begin("backup", "web", None, "copias");
+        let id = job.0.id.clone();
+        job.going().more(100);
+        let listed = going_here().into_iter().find(|j| j["id"] == json!(id)).unwrap();
+        assert_eq!((listed["what"].as_str(), listed["total"].as_u64(), listed["calledOff"].as_bool()), (Some("backup"), Some(100), Some(false)));
+        assert!(call_off_here("job-none").is_none());
+        assert!(call_off_here(&id).is_some());
+        assert!(job.going().called_off());
+        drop(job);
+        assert!(!going_here().iter().any(|j| j["id"] == json!(id)));
+    }
 
     #[test]
     fn a_piece_that_comes_back_is_seen_unless_the_admin_said_otherwise() {

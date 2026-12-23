@@ -19,6 +19,25 @@ on each node, for a card of any maker. It only looks: handing a card to a
 machine does not work yet, and the README and ARCHITECTURE.md, which said
 it did, now say what is there.
 
+### Backups of running machines, over the original, and called off
+
+`caimanos backup take` takes a running machine where its store shares
+blocks between files: its monitor stops it for the moment it takes to
+share each disk's blocks with a copy, and the copies are read while it
+runs. What is kept is its disks at that moment, without its memory. A
+stopped machine with disks on a LUN is backed up too, each volume read
+whole. `caimanos backup restore ID --over` puts the disks of the machine
+the backup was taken of back as the backup has them, all or `--disk`
+one, each written beside the one it replaces and given its place when
+all are written. `caimanos backup running` lists the backups, restores
+and readings again of every node with how far each has gone, and
+`caimanos backup cancel JOB` calls one off. Not yet: a running machine
+on a store that does not share blocks or on a LUN, a restore to a store
+on a LUN, plans, giving back the room of deleted backups, and Havana.
+API: `over` and `disk` in `POST /api/backups/:id/restore`,
+`GET /api/backups/running`, `DELETE /api/backups/running/:id`;
+`running` and `stoppedMs` in what a backup says of itself.
+
 ### Backups of stopped machines
 
 A machine can be kept whole outside the stores it lives on, and made

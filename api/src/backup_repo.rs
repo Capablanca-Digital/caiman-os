@@ -32,7 +32,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, FileTypeExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
@@ -115,9 +115,47 @@ pub struct Of {
     pub by: Option<String>,
     pub note: Option<String>,
     pub node: Option<String>,
+    /// Whether its disks were taken as they were at a moment while it ran.
+    pub running: bool,
     /// The machine as it is, for whoever restores it.
     pub machine: Value,
 }
+
+/// How far something long has gone, and whether it was called off.
+/// Whoever does the work tells it of every piece; anyone may read it or
+/// call the work off, and the work stops at its next piece.
+#[derive(Debug, Default)]
+pub struct Going {
+    pub done: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+    off: std::sync::atomic::AtomicBool,
+}
+
+impl Going {
+    pub fn call_off(&self) {
+        self.off.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn called_off(&self) -> bool {
+        self.off.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn more(&self, bytes: u64) {
+        self.total.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `bytes` more are done. An error once it was called off.
+    fn step(&self, bytes: u64) -> Result<()> {
+        if self.called_off() {
+            return Err(Refusal::NotNow(CALLED_OFF.into()).into());
+        }
+        self.done.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// What work that was called off ends with.
+pub const CALLED_OFF: &str = "it was called off, and nothing of it is kept";
 
 /// What reading a backup again found.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -265,7 +303,7 @@ impl Repo {
     /// Take the disks at `sources` as a backup. Each is held for as long
     /// as it is read the way a monitor holds it, so its machine cannot be
     /// started half way through; one that is in use is refused.
-    pub fn take(&self, of: Of, sources: &[Source]) -> Result<Backup> {
+    pub fn take(&self, of: Of, sources: &[Source], going: &Going) -> Result<Backup> {
         let began = std::time::Instant::now();
         let mut held = Vec::new();
         for source in sources {
@@ -273,6 +311,7 @@ impl Repo {
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 return Err(Refusal::NotNow(format!("the disk {} of {} is in use: its machine is running, or something else is being done with it", source.id, of.machine_name)).into());
             }
+            going.more(size_of(&file)?);
             held.push(file);
         }
         let id = fresh("bk");
@@ -283,7 +322,7 @@ impl Repo {
         let built = (|| -> Result<Backup> {
             let (mut disks, mut read_bytes, mut stored_bytes) = (Vec::new(), 0u64, 0u64);
             for (source, file) in sources.iter().zip(&held) {
-                let (kept, read, stored) = self.take_disk(&source.id, file, &building).with_context(|| format!("taking the disk {} ({})", source.id, source.path.display()))?;
+                let (kept, read, stored) = self.take_disk(&source.id, file, &building, going).with_context(|| format!("taking the disk {} ({})", source.id, source.path.display()))?;
                 read_bytes += read;
                 stored_bytes += stored;
                 disks.push(kept);
@@ -299,7 +338,7 @@ impl Repo {
                 node: of.node.clone(),
                 cpus: of.cpus,
                 mem_mib: of.mem_mib,
-                running: false,
+                running: of.running,
                 bytes: disks.iter().map(|d| d.bytes).sum(),
                 disks,
                 read_bytes,
@@ -322,7 +361,7 @@ impl Repo {
 
     /// One disk: its list written in `dir`, what was read of it and what
     /// it added to the store.
-    fn take_disk(&self, id: &str, file: &std::fs::File, dir: &Path) -> Result<(KeptDisk, u64, u64)> {
+    fn take_disk(&self, id: &str, file: &std::fs::File, dir: &Path, going: &Going) -> Result<(KeptDisk, u64, u64)> {
         let bytes = size_of(file)?;
         let mut list = format!("{INDEX_HEAD} {bytes} {CHUNK}\n");
         let mut buf = vec![0u8; CHUNK as usize];
@@ -351,6 +390,7 @@ impl Repo {
             }
             list.push('\n');
             at += len as u64;
+            going.step(len as u64)?;
         }
         write_whole(&dir.join(format!("{id}.idx")), list.as_bytes())?;
         Ok((KeptDisk { id: id.to_string(), bytes, chunks, new_chunks, index_sha256: sha256(list.as_bytes()) }, read, stored))
@@ -434,8 +474,9 @@ impl Repo {
     }
 
     /// Read every piece of a backup again and hold it to its name.
-    pub fn verify(&self, backup: &Backup, dir: &Path) -> Verified {
+    pub fn verify(&self, backup: &Backup, dir: &Path, going: &Going) -> Result<Verified> {
         let began = std::time::Instant::now();
+        going.more(backup.disks.iter().map(|d| d.chunks).sum());
         let mut found = Verified::default();
         let mut seen = BTreeSet::new();
         let mut buf = Vec::with_capacity(CHUNK as usize);
@@ -445,6 +486,7 @@ impl Repo {
                 continue;
             };
             for name in pieces.into_iter().flatten() {
+                going.step(1)?;
                 if !seen.insert(name.clone()) {
                     continue;
                 }
@@ -467,13 +509,13 @@ impl Repo {
             }
         }
         found.seconds = (began.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        found
+        Ok(found)
     }
 
     /// Write a disk of a backup out as the file `to`, which must not be
     /// there. Each piece is held to its name on its way; the zeros are
     /// left as holes. What was written.
-    pub fn restore_disk(&self, backup: &Backup, dir: &Path, disk_id: &str, to: &Path) -> Result<u64> {
+    pub fn restore_disk(&self, backup: &Backup, dir: &Path, disk_id: &str, to: &Path, going: &Going) -> Result<u64> {
         let Some(disk) = backup.disks.iter().find(|d| d.id == disk_id) else { bail!("the backup has no disk {disk_id}") };
         let (bytes, pieces) = self.listed(dir, disk)?;
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).with_context(|| format!("creating {}", to.display()))?;
@@ -482,6 +524,7 @@ impl Repo {
             let mut buf = Vec::with_capacity(CHUNK as usize);
             let mut written = 0u64;
             for (n, name) in pieces.iter().enumerate() {
+                going.step(CHUNK.min(bytes - n as u64 * CHUNK))?;
                 let Some(name) = name else { continue };
                 match self.piece(name, &mut buf) {
                     Ok(()) => {}
@@ -529,7 +572,16 @@ enum Wrong {
 }
 
 fn size_of(file: &std::fs::File) -> Result<u64> {
-    Ok(file.metadata().context("asking the disk its size")?.len())
+    let meta = file.metadata().context("asking the disk its size")?;
+    if !meta.file_type().is_block_device() {
+        return Ok(meta.len());
+    }
+    // A device says its size where it ends.
+    let end = unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_END) };
+    if end < 0 {
+        bail!("asking the device its size: {}", std::io::Error::last_os_error());
+    }
+    Ok(end as u64)
 }
 
 /// Whether the file system says nothing was ever written in these bytes.
@@ -567,7 +619,7 @@ mod tests {
     }
 
     fn of(id: &str) -> Of {
-        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), machine: serde_json::json!({ "name": "web" }) }
+        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), running: false, machine: serde_json::json!({ "name": "web" }) }
     }
 
     /// A disk of `mib` MiB: noise at the start, a hole, a little at the end.
@@ -597,7 +649,7 @@ mod tests {
         std::fs::OpenOptions::new().write(true).open(&boot).unwrap().set_len((21 << 20) - 7).unwrap();
         let sources = [Source { id: "boot".into(), path: boot.clone() }];
 
-        let first = repo.take(of("vm-1"), &sources).unwrap();
+        let first = repo.take(of("vm-1"), &sources, &Going::default()).unwrap();
         assert_eq!(first.disks[0].bytes, (21 << 20) - 7);
         // Two pieces of noise; the hole and the cut-off end are zeros.
         assert_eq!((first.disks[0].chunks, first.disks[0].new_chunks), (2, 2));
@@ -606,13 +658,13 @@ mod tests {
 
         let out = root.join("out.img");
         let (_, dir) = repo.find(&first.id).unwrap();
-        repo.restore_disk(&first, &dir, "boot", &out).unwrap();
+        repo.restore_disk(&first, &dir, "boot", &out, &Going::default()).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&boot).unwrap());
-        assert!(repo.restore_disk(&first, &dir, "boot", &out).is_err(), "a file that is there is not written over");
+        assert!(repo.restore_disk(&first, &dir, "boot", &out, &Going::default()).is_err(), "a file that is there is not written over");
 
         // One byte changes in the second piece.
         std::fs::OpenOptions::new().write(true).open(&boot).unwrap().write_all_at(b"X", (4 << 20) + 9).unwrap();
-        let second = repo.take(of("vm-1"), &sources).unwrap();
+        let second = repo.take(of("vm-1"), &sources, &Going::default()).unwrap();
         assert_eq!((second.disks[0].chunks, second.disks[0].new_chunks), (2, 1));
         assert_eq!(files_under(&store.join("chunks")), 3);
         assert_eq!(repo.list(Some("vm-1")).iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![second.id.clone(), first.id.clone()]);
@@ -622,8 +674,37 @@ mod tests {
         let (_, second_dir) = repo.find(&second.id).unwrap();
         repo.delete(&second_dir).unwrap();
         assert!(repo.find(&second.id).is_none());
-        assert!(repo.verify(&first, &dir).whole());
+        assert!(repo.verify(&first, &dir, &Going::default()).unwrap().whole());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn work_that_is_called_off_stops_and_leaves_nothing() {
+        let root = scratch("off");
+        let repo = Repo::at(root.join("store"));
+        std::fs::create_dir_all(repo.root()).unwrap();
+        Repo::begin(repo.root()).unwrap();
+        let boot = root.join("boot.img");
+        disk(&boot, 12, 9);
+        let sources = [Source { id: "boot".into(), path: boot }];
+        let off = Going::default();
+        off.call_off();
+        let refused = repo.take(of("vm-9"), &sources, &off).unwrap_err();
+        assert!(format!("{refused:#}").contains("called off"), "{refused:#}");
+        assert_eq!(crate::registry::status_of(&refused), axum::http::StatusCode::CONFLICT);
+        assert!(repo.list(None).is_empty());
+        assert_eq!(files_under(&repo.root().join("backups")), 0, "nothing half made is left");
+
+        let going = Going::default();
+        let backup = repo.take(of("vm-9"), &sources, &going).unwrap();
+        assert_eq!(going.done.load(std::sync::atomic::Ordering::Relaxed), 12 << 20);
+        assert_eq!(going.total.load(std::sync::atomic::Ordering::Relaxed), 12 << 20);
+        let (_, dir) = repo.find(&backup.id).unwrap();
+        let out = root.join("out.img");
+        assert!(repo.restore_disk(&backup, &dir, "boot", &out, &off).is_err());
+        assert!(!out.exists(), "a disk half written is not left");
+        assert!(repo.verify(&backup, &dir, &off).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -635,9 +716,9 @@ mod tests {
         let repo = Repo::at(&store);
         let boot = root.join("disk.img");
         disk(&boot, 12, 3);
-        let backup = repo.take(of("vm-2"), &[Source { id: "boot".into(), path: boot }]).unwrap();
+        let backup = repo.take(of("vm-2"), &[Source { id: "boot".into(), path: boot }], &Going::default()).unwrap();
         let (_, dir) = repo.find(&backup.id).unwrap();
-        let whole = repo.verify(&backup, &dir);
+        let whole = repo.verify(&backup, &dir, &Going::default()).unwrap();
         assert!(whole.whole());
         assert_eq!(whole.chunks, 3);
 
@@ -646,18 +727,18 @@ mod tests {
         // One piece is changed for another that unpacks well, one is gone.
         std::fs::copy(repo.chunk_path(&names[1]), repo.chunk_path(&names[0])).unwrap();
         std::fs::remove_file(repo.chunk_path(&names[2])).unwrap();
-        let found = repo.verify(&backup, &dir);
+        let found = repo.verify(&backup, &dir, &Going::default()).unwrap();
         assert!(!found.whole());
         assert_eq!((found.damaged.clone(), found.missing.clone()), (vec![names[0].clone()], vec![names[2].clone()]));
         let out = root.join("out.img");
-        assert!(repo.restore_disk(&backup, &dir, "boot", &out).is_err());
+        assert!(repo.restore_disk(&backup, &dir, "boot", &out, &Going::default()).is_err());
         assert!(!out.exists(), "half a disk is not left behind");
 
         // A list that was touched is not believed.
         let list = dir.join("boot.idx");
         let text = std::fs::read_to_string(&list).unwrap();
         std::fs::write(&list, text.replacen(&names[1], &names[0], 1)).unwrap();
-        assert_eq!(repo.verify(&backup, &dir).lists_changed, vec!["boot".to_string()]);
+        assert_eq!(repo.verify(&backup, &dir, &Going::default()).unwrap().lists_changed, vec!["boot".to_string()]);
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -678,11 +759,11 @@ mod tests {
         disk(&boot, 8, 1);
         let held = std::fs::File::open(&boot).unwrap();
         assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-        let refused = repo.take(of("vm-3"), &[Source { id: "boot".into(), path: boot.clone() }]).unwrap_err();
+        let refused = repo.take(of("vm-3"), &[Source { id: "boot".into(), path: boot.clone() }], &Going::default()).unwrap_err();
         assert!(refused.to_string().contains("in use"), "{refused}");
         drop(held);
         // A disk that is not there leaves no backup half made.
-        assert!(repo.take(of("vm-3"), &[Source { id: "boot".into(), path: boot.clone() }, Source { id: "disk-1".into(), path: root.join("none.img") }]).is_err());
+        assert!(repo.take(of("vm-3"), &[Source { id: "boot".into(), path: boot.clone() }, Source { id: "disk-1".into(), path: root.join("none.img") }], &Going::default()).is_err());
         assert!(repo.list(None).is_empty());
         assert!(repo.find("bk-../../x").is_none());
         let _ = std::fs::remove_dir_all(root);
