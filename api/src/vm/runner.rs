@@ -1083,6 +1083,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     let mut child = cmd.spawn().with_context(|| format!("spawning {VMM_BINARY}"))?;
     let pid = child.id().unwrap_or(0);
     info!("VM {id} restarted: pid={pid}{}", if resuming.is_some() { ", going on from where it was suspended" } else { "" });
+    let resuming_checked_above = resuming.as_ref().map(|_| ());
     if let Some((saved, taken)) = resuming {
         // A monitor that cannot take the saved machine says so and ends at
         // once. Then the file goes back, and the machine stays suspended.
@@ -1098,6 +1099,20 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let _ = tokio::fs::remove_file(&taken).await;
         });
+    }
+    // A monitor that is gone at once never ran the machine: it could not
+    // take its disk or its network. Said to whoever asked, with its own
+    // words, and not "started" for a machine that is found switched off.
+    // One that waits for a machine to arrive is not held for this.
+    if resuming_checked_above.is_none() && incoming.is_none() {
+        if let Ok(ended) = tokio::time::timeout(FIRST_BREATH, child.wait()).await {
+            let how = ended.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+            let said = last_words(&format!("{STATE_DIR}/{id}.vmm.log"));
+            anyhow::bail!("{} stopped as soon as it was started ({how}){}", state.name, match said {
+                Some(said) => format!(": {said}"),
+                None => ", and its monitor said nothing".to_string(),
+            });
+        }
     }
     if incoming.is_none() {
         announce(&state);
@@ -1185,6 +1200,28 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
     state.save()
 }
 
+/// Whether a process has ended: it is not there, or only what is left of
+/// it for its parent to collect, which holds no file and no device.
+fn is_gone(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // "pid (name) S ...": the state follows the last parenthesis.
+        Ok(stat) => stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
+        Err(_) => true,
+    }
+}
+
+/// Wait until a process has ended, for at most `within`. Whether it has.
+fn wait_gone(pid: u32, within: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + within;
+    while !is_gone(pid) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
 /// Send SIGKILL to a VM process (force stop)
 pub fn kill_vm(state: &mut VmState) -> Result<()> {
     if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
@@ -1197,6 +1234,12 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
         }
         crate::monitor::on_purpose(&state.id);
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
+        // Killed is not yet gone: until the monitor has ended it holds
+        // its disk and its network, and a start that came right behind
+        // the kill found them taken and failed. It takes milliseconds.
+        if !wait_gone(pid, std::time::Duration::from_secs(5)) {
+            warn!("VM {}: its monitor (pid={pid}) was killed and is still there after 5 s", state.id);
+        }
     }
     state.status = VmStatus::ShutOff;
     state.pid    = None;
@@ -1388,6 +1431,24 @@ fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
         })
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+
+    #[test]
+    fn a_killed_process_is_waited_for_until_it_holds_nothing() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        assert!(!is_gone(pid));
+        assert!(!wait_gone(pid, std::time::Duration::from_millis(30)), "one that runs is not waited for longer than said");
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        // Not collected by its parent yet: what is left holds nothing.
+        assert!(wait_gone(pid, std::time::Duration::from_secs(5)));
+        child.wait().unwrap();
+        assert!(is_gone(pid));
+    }
 }
 
 #[cfg(test)]

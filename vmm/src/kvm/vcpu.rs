@@ -368,6 +368,24 @@ fn handle_mmio_write(id: u64, addr: u64, data: &[u8], serial: &Arc<Mutex<Serial>
     debug!("vCPU {id}: MMIO write {addr:#x} val={val32:#x}");
 }
 
+/// What KVM offers a guest for being told that a page of its memory is
+/// not there yet (the host has it in swap, or has not given it yet), so
+/// that it runs something else meanwhile: KVM_FEATURE_ASYNC_PF (bit 4),
+/// its delivery as an exit to a hypervisor in the guest (bit 10) and as
+/// an interrupt (bit 14).
+///
+/// Not offered. A Linux guest that takes it stops with "Host injected
+/// async #PF in kernel mode" if the notice reaches it while it runs its
+/// kernel, and a node did just that under a host that was swapping, with
+/// virtual machines of its own inside. Without it the processor that
+/// touched the page waits for it, which is all a guest loses.
+const ASYNC_PAGE_FAULTS: u32 = 1 << 4 | 1 << 10 | 1 << 14;
+
+/// The features of KVM a guest is told of, out of those KVM has.
+fn offered_to_the_guest(kvm_has: u32) -> u32 {
+    kvm_has & !ASYNC_PAGE_FAULTS
+}
+
 fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8, nested_virt: bool) -> Result<()> {
     let mut cpuid = vm.kvm().get_supported_cpuid(kvm_bindings::KVM_MAX_CPUID_ENTRIES)?;
     set_topology(&mut cpuid, id as u32, ncpus as u32)?;
@@ -383,6 +401,7 @@ fn configure_cpuid(vm: &Vm, fd: &VcpuFd, id: u64, ncpus: u8, nested_virt: bool) 
                 entry.ecx = 0x564b_4d56;
                 entry.edx = 0x0000_004d; // "KVMKVMKVM\0\0\0": the last 4 bytes are "M\0\0\0"
             }
+            0x4000_0001 => entry.eax = offered_to_the_guest(entry.eax),
             _ => {}
         }
     }
@@ -551,6 +570,16 @@ mod tests {
 
     fn entry(function: u32, index: u32, eax: u32, ebx: u32, ecx: u32, edx: u32) -> kvm_cpuid_entry2 {
         kvm_cpuid_entry2 { function, index, eax, ebx, ecx, edx, ..Default::default() }
+    }
+
+    #[test]
+    fn a_guest_is_not_offered_notices_of_pages_that_are_not_there() {
+        // What KVM of a 6.8 host offers, more or less: clock, async PF and
+        // its two deliveries, steal time, PV EOI, PV unhalt, PV TLB flush.
+        let kvm_has = 1 << 0 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 10 | 1 << 14;
+        let offered = offered_to_the_guest(kvm_has);
+        assert_eq!(offered & (1 << 4 | 1 << 10 | 1 << 14), 0);
+        assert_eq!(offered, kvm_has & !(1 << 4 | 1 << 10 | 1 << 14), "and nothing else is taken away");
     }
 
     // Roughly what an AMD Zen 2 host reports through KVM (host kernel 6.1).
