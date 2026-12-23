@@ -24,7 +24,7 @@ export function lasting(since) {
   if (secs < 86400) return `for ${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min`
   return `for ${Math.floor(secs / 86400)} d`
 }
-export const nowWord = (a) => a.measure === 'silent' ? 'Silent' : `${Number(a.value).toFixed(0)} %`
+export const nowWord = (a) => a.measure === 'silent' ? 'Silent' : a.measure === 'backup' ? `${Number(a.value).toFixed(1)} days` : `${Number(a.value).toFixed(0)} %`
 
 // The rules, asked again now and then: they change seldom.
 export function useAlertRules() {
@@ -94,7 +94,7 @@ function RuleForm({ rule, onDone, onClose }) {
   const pick = (m) => { setMeasure(m); if (!WATCHES[m].includes(watch)) { setWatch(WATCHES[m][0]); setOne('') } if (m === 'silent') setForSecs(120) }
   const names = watch === 'node' ? nodes.map(n => String(n.name).replace(/^https?:\/\//, '').replace(/:\d+$/, '')) : watch === 'vm' ? vms.map(v => v.name) : watch === 'store' ? stores.map(s => s.name) : []
   const mark = Number(above)
-  const wrongMark = measure !== 'silent' && !(mark >= 1 && mark <= 99) ? 'A percentage from 1 to 99.' : ''
+  const wrongMark = measure === 'backup' ? (Number.isInteger(mark) && mark >= 1 && mark <= 365 ? '' : 'A whole number of days from 1 to 365.') : measure !== 'silent' && !(mark >= 1 && mark <= 99) ? 'A percentage from 1 to 99.' : ''
   const single = ['node', 'vm', 'store'].includes(watch)
   const ready = !wrongMark && (!single || one)
   const submit = async (e) => {
@@ -102,7 +102,7 @@ function RuleForm({ rule, onDone, onClose }) {
     setBusy(true); setError('')
     const body = { level }
     if (measure !== 'silent') body.above = mark
-    if (measure !== 'space') body.forSecs = Number(forSecs)
+    if (measure !== 'space' && measure !== 'backup') body.forSecs = Number(forSecs)
     try {
       if (editing) { await call('PUT', `/api/alerts/rules/${encodeURIComponent(rule.id)}`, body); onDone(`The rule ${rule.id} is changed`) }
       else { const made = await call('POST', '/api/alerts/rules', { ...body, measure, on: single ? `${watch}:${one}` : watch }); onDone(`Added the rule: ${made?.says || made?.id}`) }
@@ -135,12 +135,12 @@ function RuleForm({ rule, onDone, onClose }) {
         </>)}
         <div className="al-two">
           {measure !== 'silent' && (
-            <label>{measure === 'space' ? 'More than, % used' : 'Above, %'}
+            <label>{measure === 'backup' ? 'More than, days without a backup' : measure === 'space' ? 'More than, % used' : 'Above, %'}
               <input value={above} onChange={e => setAbove(e.target.value)} inputMode="decimal" required autoComplete="off" />
               {wrongMark && <small role="status">{wrongMark}</small>}
             </label>
           )}
-          {measure !== 'space' && (
+          {measure !== 'space' && measure !== 'backup' && (
             <label>For
               <select value={forSecs} onChange={e => setForSecs(e.target.value)}>
                 {TIMES.map(([secs, word]) => <option key={secs} value={secs}>{word}</option>)}
@@ -154,7 +154,7 @@ function RuleForm({ rule, onDone, onClose }) {
             {[['warn', 'Warning'], ['error', 'Grave']].map(([key, word]) => <button type="button" key={key} role="radio" aria-checked={level === key} className={level === key ? 'on' : ''} disabled={busy} onClick={() => setLevel(key)}>{word}</button>)}
           </div>
         </div>
-        <p>{measure === 'space' ? 'A store is judged as it is read: how full it is does not come in bursts.' : measure === 'silent' ? 'The leader judges it. A node whose API was stopped on purpose raises nothing.' : 'The measure has to stay above the mark for the whole of that time, so a burst raises nothing.'}</p>
+        <p>{measure === 'backup' ? 'Only machines that a plan of backups covers are looked at. It is over when the machine has a backup again.' : measure === 'space' ? 'A store is judged as it is read: how full it is does not come in bursts.' : measure === 'silent' ? 'The leader judges it. A node whose API was stopped on purpose raises nothing.' : 'The measure has to stay above the mark for the whole of that time, so a burst raises nothing.'}</p>
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
           <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
@@ -277,7 +277,7 @@ export default function Alerts() {
                 return (
                   <tr key={r.id} className={r.enabled ? '' : 'us-off'}>
                     <th scope="row">{r.says}<small><code>{r.id}</code>{r.builtin ? ' · comes with Caimanos' : ''}</small></th>
-                    <td className="al-num">{r.measure === 'silent' ? '—' : `${r.above} %`}</td>
+                    <td className="al-num">{r.measure === 'silent' ? '—' : r.measure === 'backup' ? `${r.above} days` : `${r.above} %`}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{r.forSecs ? `${Math.round(r.forSecs / 60)} min` : '—'}</td>
                     <td><span className="eds-state" style={{ '--s': LEVEL[r.level]?.[0] }}>{LEVEL[r.level]?.[1] || r.level}</span></td>
                     <td><span className={'st-dot ' + (r.enabled ? 'ok' : 'none')} aria-hidden="true" />{r.enabled ? 'On' : 'Off'}</td>

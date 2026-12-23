@@ -55,13 +55,16 @@ pub enum Measure {
     Silent,
     /// The part of a store that is used.
     Space,
+    /// For how many days a machine that a plan of backups covers has had
+    /// no backup.
+    Backup,
 }
 
 impl Measure {
     /// Whether it is the leader that judges it, for the whole cluster:
     /// what a node cannot say of itself, and what belongs to no one node.
     fn the_leader_s(self) -> bool {
-        matches!(self, Measure::Silent | Measure::Space)
+        matches!(self, Measure::Silent | Measure::Space | Measure::Backup)
     }
 }
 
@@ -128,6 +131,7 @@ fn builtin() -> Vec<Rule> {
         rule("node-silent", "nodes", Measure::Silent, 0.0, 120, Level::Error),
         rule("store-space", "stores", Measure::Space, 85.0, 0, Level::Warn),
         rule("store-space-high", "stores", Measure::Space, 95.0, 0, Level::Error),
+        rule("vm-backup", "vms", Measure::Backup, 2.0, 0, Level::Warn),
     ]
 }
 
@@ -155,6 +159,7 @@ fn measure_word(measure: Measure) -> &'static str {
         Measure::Memory => "memory",
         Measure::Silent => "silence",
         Measure::Space => "space",
+        Measure::Backup => "backup",
     }
 }
 
@@ -169,11 +174,16 @@ fn on_words(on: &str) -> String {
     }
 }
 
+fn days(many: f64) -> String {
+    if many == 1.0 { "1 day".into() } else { format!("{many} days") }
+}
+
 /// What holds, without what it is about: "processor above 90 % for 10 min".
 fn what_words(measure: Measure, above: f64, for_secs: i64) -> String {
     match measure {
         Measure::Silent => format!("not answering for {}", minutes(for_secs)),
         Measure::Space => format!("more than {above} % used"),
+        Measure::Backup => format!("no backup for more than {}", days(above)),
         _ => format!("{} above {above} % for {}", measure_word(measure), minutes(for_secs)),
     }
 }
@@ -183,6 +193,7 @@ pub fn says(rule: &Rule) -> String {
     match rule.measure {
         Measure::Silent => format!("{} not answering for {}", on_words(&rule.on), minutes(rule.for_secs)),
         Measure::Space => format!("{} more than {} % used", on_words(&rule.on), rule.above),
+        Measure::Backup => format!("{} that a plan covers, without a backup for more than {}", on_words(&rule.on), days(rule.above)),
         _ => format!("{} of {} above {} % for {}", measure_word(rule.measure), on_words(&rule.on), rule.above, minutes(rule.for_secs)),
     }
 }
@@ -224,7 +235,8 @@ fn checked(mut rule: Rule, asked: &Asked) -> Result<Rule, String> {
         _ => return Err(format!("\"{}\" is not something to watch: say nodes, vms, stores, node:NAME, vm:NAME or store:NAME", rule.on)),
     };
     match (rule.measure, kind) {
-        (Measure::Cpu, "node" | "vm") | (Measure::Memory | Measure::Silent, "node") | (Measure::Space, "store") => {}
+        (Measure::Cpu, "node" | "vm") | (Measure::Memory | Measure::Silent, "node") | (Measure::Space, "store") | (Measure::Backup, "vm") => {}
+        (Measure::Backup, _) => return Err("backup is the measure of a machine: say vms or vm:NAME".into()),
         (Measure::Memory, "vm") => return Err("there is no rule on the memory of a machine: what is measured is the memory the node has handed it, not what its system uses, and an idle machine already shows nearly all of it".into()),
         (Measure::Space, _) => return Err("space is the measure of a store: say stores or store:NAME".into()),
         (Measure::Silent, _) => return Err("silent is the measure of a node: say nodes or node:NAME".into()),
@@ -232,10 +244,14 @@ fn checked(mut rule: Rule, asked: &Asked) -> Result<Rule, String> {
     }
     if rule.measure == Measure::Silent {
         rule.above = 0.0;
+    } else if rule.measure == Measure::Backup {
+        if !(rule.above >= 1.0 && rule.above <= 365.0 && rule.above.fract() == 0.0) {
+            return Err(format!("the mark of a rule on backups is a whole number of days from 1 to 365, and {} is not", rule.above));
+        }
     } else if !(rule.above >= 1.0 && rule.above < 100.0) {
         return Err(format!("the mark is a percentage from 1 to 99, and {} is not", rule.above));
     }
-    if rule.measure == Measure::Space {
+    if matches!(rule.measure, Measure::Space | Measure::Backup) {
         // Judged as it is read: how full a store is does not come in bursts.
         rule.for_secs = 0;
     } else if !(SHORTEST..=LONGEST).contains(&rule.for_secs) {
@@ -376,6 +392,7 @@ pub(crate) fn raised_words(alert: &Alert) -> String {
     let what = match alert.measure {
         Measure::Silent => format!("it has not answered for {}", minutes((alert.value as i64 / 60).max(1) * 60)),
         Measure::Space => format!("{:.0} % used, more than {} %", alert.value, alert.above),
+        Measure::Backup => format!("no backup for {:.1} days, more than {}", alert.value, days(alert.above)),
         _ => format!("{}, now {:.0} %", what_words(alert.measure, alert.above, alert.for_secs), alert.value),
     };
     format!("Alert{}: {what}.", on_what(alert))
@@ -386,6 +403,7 @@ pub(crate) fn over_words(alert: &Alert, now: i64) -> String {
     let what = match alert.measure {
         Measure::Silent => "it answers again".to_string(),
         Measure::Space => format!("back under {} % used", alert.above),
+        Measure::Backup => "it has a backup again".to_string(),
         _ => format!("{} back under {} %", measure_word(alert.measure), alert.above),
     };
     format!("Alert over{}: {what}, after {lasted}.", on_what(alert))
@@ -510,12 +528,26 @@ async fn one_judging() {
         read.extend(led.silent.keys().map(|name| Read { kind: "node", subject: name.clone(), name: name.clone(), by_the_leader: true }));
         read.extend(led.stores.iter().map(|(id, (name, _))| Read { kind: "store", subject: id.clone(), name: name.clone(), by_the_leader: true }));
     }
+    // Machines without a backup: the leader's to say, or this node's when
+    // it is in no cluster.
+    let backed = match led.is_some() || crate::cluster::current().await.is_none() {
+        true if rules.iter().any(|r| r.enabled && r.measure == Measure::Backup) => crate::backup_plans::ages().await,
+        _ => HashMap::new(),
+    };
+    read.extend(backed.iter().map(|(id, (name, _))| Read { kind: "vm", subject: id.clone(), name: name.clone(), by_the_leader: true }));
     let judged = |one: &Read, rule: &Rule| -> Verdict {
+        if rule.measure == Measure::Backup {
+            return match backed.get(&one.subject).and_then(|(_, days)| *days) {
+                Some(days) if days > rule.above => Verdict::Over(days),
+                Some(days) => Verdict::Under(days),
+                None => Verdict::Unknown,
+            };
+        }
         let led = led.as_ref().filter(|_| one.by_the_leader);
         match (rule.measure, led) {
             (Measure::Silent, Some(led)) => silence(led.silent.get(&one.subject).copied().flatten(), rule.for_secs),
             (Measure::Space, Some(led)) => fullness(led.stores.get(&one.subject).and_then(|(_, used)| *used), rule.above),
-            (Measure::Silent | Measure::Space, None) => Verdict::Unknown,
+            (Measure::Silent | Measure::Space | Measure::Backup, _) => Verdict::Unknown,
             (measure, _) => {
                 let machine = (one.kind == "vm").then_some(one.subject.as_str());
                 let readings: Vec<Option<f64>> = crate::usage_history::lately(machine, rule.for_secs, now)
@@ -735,12 +767,12 @@ pub async fn list_rules() -> Json<Value> {
 /// `POST /api/alerts/rules`
 pub async fn add_rule(Json(asked): Json<Asked>) -> Response {
     let (Some(_), Some(measure)) = (&asked.on, asked.measure) else {
-        return refuse(StatusCode::BAD_REQUEST, "a rule says what it is on (nodes, vms, stores, node:NAME, vm:NAME or store:NAME) and its measure (cpu, memory, silent or space)");
+        return refuse(StatusCode::BAD_REQUEST, "a rule says what it is on (nodes, vms, stores, node:NAME, vm:NAME or store:NAME) and its measure (cpu, memory, silent, space or backup)");
     };
     let above = match (asked.above, measure) {
         (Some(above), _) => above,
         (None, Measure::Silent) => 0.0,
-        (None, _) => return refuse(StatusCode::BAD_REQUEST, "a rule says its mark: above, in percent"),
+        (None, _) => return refuse(StatusCode::BAD_REQUEST, "a rule says its mark: above, in percent, or in days for backups"),
     };
     let all = rules().await;
     if all.len() >= MOST_RULES {
@@ -877,6 +909,12 @@ mod tests {
         assert!(checked(base(), &ask(r#"{"on":"everything"}"#)).is_err());
         assert!(checked(base(), &ask(r#"{"on":"vm:a b"}"#)).is_err());
         assert!(checked(base(), &ask(r#"{"on":"node:nodo-2","measure":"memory"}"#)).is_ok());
+        // A rule on backups is of machines, in whole days, judged as read.
+        let late = checked(base(), &ask(r#"{"on":"vms","measure":"backup","above":3}"#)).unwrap();
+        assert_eq!((late.above, late.for_secs), (3.0, 0));
+        assert!(checked(base(), &ask(r#"{"on":"nodes","measure":"backup","above":3}"#)).is_err());
+        assert!(checked(base(), &ask(r#"{"on":"vms","measure":"backup","above":1.5}"#)).is_err());
+        assert!(checked(base(), &ask(r#"{"on":"vms","measure":"backup","above":400}"#)).is_err());
         // The memory of a machine is not something to put a rule on.
         assert!(checked(base(), &ask(r#"{"on":"vms","measure":"memory"}"#)).unwrap_err().contains("memory of a machine"));
         assert!(checked(base(), &ask(r#"{"on":"vm:web-1"}"#)).is_ok());
@@ -904,11 +942,12 @@ mod tests {
         changed.enabled = false;
         let all = merged(vec![rule("a-9", "vms", Measure::Cpu, 95.0, 1800), changed]);
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["node-cpu", "node-memory", "node-memory-high", "node-silent", "store-space", "store-space-high", "a-9"]);
+        assert_eq!(ids, ["node-cpu", "node-memory", "node-memory-high", "node-silent", "store-space", "store-space-high", "vm-backup", "a-9"]);
         assert!(all[1].builtin && !all[1].enabled && all[1].above == 80.0);
-        assert!(all[0].enabled && !all[6].builtin);
+        assert!(all[0].enabled && all[6].builtin && !all[7].builtin);
+        assert_eq!(says(&all[6]), "every machine that a plan covers, without a backup for more than 2 days");
         assert_eq!(says(&all[0]), "processor of every node above 90 % for 10 min");
-        assert_eq!(says(&all[6]), "processor of every machine above 95 % for 30 min");
+        assert_eq!(says(&all[7]), "processor of every machine above 95 % for 30 min");
         assert_eq!(says(&all[3]), "every node not answering for 2 min");
         assert_eq!(says(&all[5]), "every store more than 95 % used");
     }

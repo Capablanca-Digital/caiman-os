@@ -61,13 +61,14 @@ pub enum Rule {
         /// What to watch: nodes, vms, stores, node:NAME, vm:NAME or store:NAME.
         #[arg(long, value_name = "WHAT")]
         on: String,
-        /// cpu, memory (nodes only), silent (a node that does not answer) or space (how full a store is).
-        #[arg(long, value_parser = ["cpu", "memory", "silent", "space"])]
+        /// cpu, memory (nodes only), silent (a node that does not answer), space (how full a store is) or
+        /// backup (a machine that a plan of backups covers, without a backup for more than --above days).
+        #[arg(long, value_parser = ["cpu", "memory", "silent", "space", "backup"])]
         measure: String,
-        /// The mark, in percent. Not for silent.
+        /// The mark, in percent; in days for backup. Not for silent.
         #[arg(long, value_name = "PERCENT")]
         above: Option<f64>,
-        /// For how long: 10m, 90s. From 1 to 59 minutes; 10m if not said, 2m for silent. Not for space.
+        /// For how long: 10m, 90s. From 1 to 59 minutes; 10m if not said, 2m for silent. Not for space or backup.
         #[arg(long = "for", value_name = "TIME")]
         time: Option<String>,
         #[arg(long, value_parser = ["warn", "error"], default_value = "warn")]
@@ -136,6 +137,7 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                     }
                     row["now"] = match (row["measure"].as_str(), row["value"].as_f64()) {
                         (Some("silent"), _) => json!("silent"),
+                        (Some("backup"), Some(value)) => json!(format!("{value:.1} days")),
                         (_, Some(value)) => json!(format!("{value:.1} %")),
                         _ => json!("-"),
                     };
@@ -169,6 +171,9 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                 if row["measure"] == json!("silent") {
                     row["above"] = json!("-");
                 }
+                if row["measure"] == json!("backup") {
+                    row["above"] = json!(format!("{} days", row["above"].as_f64().unwrap_or(0.0)));
+                }
                 row["state"] = json!(if row["enabled"].as_bool() == Some(true) { "on" } else { "off" });
             }
             run.out.rows(&answer, &rows, RULES);
@@ -182,10 +187,12 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                 (Some(_), "silent") => return Err(Fail::usage("A node is silent or it is not: there is no --above for silent.")),
                 (None, "silent") => {}
                 (Some(above), _) => { body.insert("above".into(), json!(above)); }
+                (None, "backup") => return Err(Fail::usage("Say the mark: --above, in days without a backup.")),
                 (None, _) => return Err(Fail::usage("Say the mark: --above, in percent.")),
             }
             match (time, measure.as_str()) {
                 (Some(_), "space") => return Err(Fail::usage("How full a store is is judged as it is read: there is no --for for space.")),
+                (Some(_), "backup") => return Err(Fail::usage("The mark of a rule on backups is already a time, in days: there is no --for for backup.")),
                 (Some(time), _) => { body.insert("forSecs".into(), json!(seconds(&time)?)); }
                 (None, _) => {}
             }

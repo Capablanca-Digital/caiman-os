@@ -1056,7 +1056,7 @@ Outside this page, a node, a machine or a store with an alert carries a triangle
 
 ![The alert rules](../img/10-alertas-reglas.jpg)
 
-Six rules come with Caimanos; they can be changed and switched off, not removed:
+Seven rules come with Caimanos; they can be changed and switched off, not removed:
 
 | Rule | Raised when | Level |
 |---|---|---|
@@ -1066,6 +1066,7 @@ Six rules come with Caimanos; they can be changed and switched off, not removed:
 | `node-silent` | a node has not answered for 2 minutes | Grave |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
+| `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |
 
 Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
 

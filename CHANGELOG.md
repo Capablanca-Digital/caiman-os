@@ -9,6 +9,30 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Plans of backups, what is kept, and the room given back
+
+`caimanos backup plan add nightly --machines all --at 02:30` makes a plan:
+at that time, in UTC, the leader asks the node that has each machine for
+a backup, one after another, and then deletes the backups of that plan
+that it no longer keeps: with nothing said, the newest of each of the
+last 7 days, 4 weeks and 6 months. A plan stops no machine: one that
+cannot be taken as it is is passed over, with an event. What was done is
+written down machine by machine, so a new leader takes nothing twice.
+`backup protect` keeps a backup from every plan and from `delete`.
+`backup store clean` gives back the room of deleted backups, which until
+now stayed taken: it removes the pieces no backup names, older than a
+day, and is done by itself after each plan; a store is not cleaned while
+a backup is taken to it, nor the other way round. A seventh rule comes
+with the alerts, `vm-backup`: a machine that a plan covers, without a
+backup for more than 2 days. One node takes two backups at a time at
+most.
+
+**Changed:** putting a backup back over its machine (`backup restore ID
+--over`) is the administrator's now, at `POST /api/backups/:id/restore-over`;
+an operator could do it since it was added, and what it loses is the
+machine's disks. `POST /api/backups/:id/restore` with `over` is refused
+and says where to ask.
+
 ### The graphics cards of the nodes, listed
 
 `caimanos gpu list` and `GET /api/gpus` show the graphics cards of every

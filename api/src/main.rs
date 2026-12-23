@@ -26,6 +26,7 @@ mod alerts;
 mod alerts_out;
 mod gpu;
 mod backup_repo;
+mod backup_plans;
 mod backups;
 mod auth;
 mod cluster;
@@ -1672,6 +1673,7 @@ async fn main() {
         // And told outside, to whoever is not looking at the console.
         tokio::spawn(alerts_out::run());
         tokio::spawn(backups::run());
+        tokio::spawn(backup_plans::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
         tokio::spawn(auth::sources::run());
@@ -1765,11 +1767,16 @@ async fn main() {
             .route("/api/backups",                    get(backups::list))
             .route("/api/backups/stores",             get(backups::stores).post(backups::add))
             .route("/api/backups/stores/:id",         delete(backups::remove))
+            .route("/api/backups/stores/:id/clean",   post(backups::clean))
+            .route("/api/backups/plans",              get(backup_plans::list).post(backup_plans::add))
+            .route("/api/backups/plans/:id",          axum::routing::put(backup_plans::change).delete(backup_plans::remove))
+            .route("/api/backups/plans/:id/run",      post(backup_plans::run_now))
             .route("/api/backups/running",            get(backups::going))
             .route("/api/backups/running/:id",        delete(backups::call_off))
-            .route("/api/backups/:id",                get(backups::show).delete(backups::delete))
+            .route("/api/backups/:id",                get(backups::show).put(backups::protect).delete(backups::delete))
             .route("/api/backups/:id/verify",         post(backups::verify))
             .route("/api/backups/:id/restore",        post(backups::restore))
+            .route("/api/backups/:id/restore-over",   post(backups::restore_over))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))

@@ -96,7 +96,37 @@ pub struct Backup {
     pub read_bytes: u64,
     pub stored_bytes: u64,
     pub seconds: f64,
+    /// The plan that took it, if one did: what a plan keeps and deletes
+    /// is its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// Kept whatever a plan says, and not deleted until this is taken off.
+    #[serde(default)]
+    pub protected: bool,
 }
+
+/// What cleaning a store found, and took away unless it was only asked.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleaned {
+    /// Pieces no backup names any more, old enough to go, and their room.
+    pub pieces: u64,
+    pub bytes: u64,
+    /// Pieces no backup names that are too new to be sure of.
+    pub too_new: u64,
+    /// Pieces that some backup names.
+    pub in_use: u64,
+    /// Backups half made that nobody is making any more.
+    pub half_made: u64,
+    /// Only asked: nothing was taken away.
+    pub dry: bool,
+    pub seconds: f64,
+}
+
+/// The store held against being cleaned while a backup is taken, or
+/// against a backup being taken while it is cleaned, for as long as this
+/// is kept. Every node sees it: it is a lock on a file of the store.
+pub struct StoreHeld(#[allow(dead_code)] std::fs::File);
 
 /// A disk to take: what the machine calls it and where it is.
 #[derive(Debug, Clone)]
@@ -115,6 +145,8 @@ pub struct Of {
     pub by: Option<String>,
     pub note: Option<String>,
     pub node: Option<String>,
+    /// The plan that asks for it, if one does.
+    pub plan: Option<String>,
     /// Whether its disks were taken as they were at a moment while it ran.
     pub running: bool,
     /// The machine as it is, for whoever restores it.
@@ -303,8 +335,103 @@ impl Repo {
     /// Take the disks at `sources` as a backup. Each is held for as long
     /// as it is read the way a monitor holds it, so its machine cannot be
     /// started half way through; one that is in use is refused.
+    /// Hold the store: `alone` to clean it, with others to take a backup.
+    /// Refused at once when it is held the other way.
+    pub fn hold(&self, alone: bool) -> Result<StoreHeld> {
+        let path = self.root.join(".lock");
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let how = if alone { libc::LOCK_EX } else { libc::LOCK_SH };
+        if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } != 0 {
+            return Err(Refusal::NotNow(match alone {
+                true => "a backup is being taken to this store right now, and it is not cleaned meanwhile: wait for it to end".into(),
+                false => "this store of backups is being cleaned right now, and nothing is taken to it meanwhile: wait for it to end".into(),
+            })
+            .into());
+        }
+        Ok(StoreHeld(file))
+    }
+
+    /// Mark a backup as protected, or take the mark off.
+    pub fn protect(&self, dir: &Path, protected: bool) -> Result<Backup> {
+        let meta = dir.join("meta.json");
+        let mut backup: Backup = serde_json::from_str(&std::fs::read_to_string(&meta).with_context(|| format!("reading {}", meta.display()))?)?;
+        backup.protected = protected;
+        let tmp = dir.join(".meta.json.new");
+        write_whole(&tmp, serde_json::to_string_pretty(&backup)?.as_bytes())?;
+        std::fs::rename(&tmp, &meta).with_context(|| format!("writing {}", meta.display()))?;
+        sync_dir(dir);
+        Ok(backup)
+    }
+
+    /// Take away the pieces no backup names any more, and so give their
+    /// room back. Only those older than `settled`: a piece that new may
+    /// be of something this node does not see whole yet. With `dry`
+    /// nothing is taken away. The store is held alone meanwhile.
+    pub fn clean(&self, settled: std::time::Duration, dry: bool, going: &Going) -> Result<Cleaned> {
+        let began = std::time::Instant::now();
+        let _held = self.hold(true)?;
+        let old = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age >= settled);
+        let mut found = Cleaned { dry, ..Default::default() };
+        // Every piece that any backup names. One list that cannot be read
+        // and nothing is taken away: its pieces would go.
+        let mut named = BTreeSet::new();
+        for machine in std::fs::read_dir(self.root.join("backups")).into_iter().flatten().flatten() {
+            for dir in std::fs::read_dir(machine.path()).into_iter().flatten().flatten() {
+                let name = dir.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    // Half made, or half deleted: nobody is at it, as the
+                    // store is held alone.
+                    if old(&dir.path()) {
+                        found.half_made += 1;
+                        if !dry {
+                            let _ = std::fs::remove_dir_all(dir.path());
+                        }
+                    }
+                    continue;
+                }
+                for file in std::fs::read_dir(dir.path()).with_context(|| format!("reading {}", dir.path().display()))?.flatten() {
+                    if file.path().extension().is_none_or(|e| e != "idx") {
+                        continue;
+                    }
+                    let list = std::fs::read_to_string(file.path()).with_context(|| format!("reading the list of pieces {}", file.path().display()))?;
+                    named.extend(list.lines().skip(1).filter(|l| *l != ZEROS && !l.is_empty()).map(str::to_string));
+                }
+            }
+        }
+        going.more(named.len() as u64);
+        for first in std::fs::read_dir(self.root.join("chunks")).into_iter().flatten().flatten() {
+            for second in std::fs::read_dir(first.path()).into_iter().flatten().flatten() {
+                for piece in std::fs::read_dir(second.path()).into_iter().flatten().flatten() {
+                    let name = piece.file_name().to_string_lossy().into_owned();
+                    if named.contains(&name) {
+                        found.in_use += 1;
+                        going.step(1)?;
+                        continue;
+                    }
+                    if going.called_off() {
+                        return Err(Refusal::NotNow(CALLED_OFF.into()).into());
+                    }
+                    if !old(&piece.path()) {
+                        found.too_new += 1;
+                        continue;
+                    }
+                    found.pieces += 1;
+                    found.bytes += piece.metadata().map(|m| m.len()).unwrap_or(0);
+                    if !dry {
+                        std::fs::remove_file(piece.path()).with_context(|| format!("removing the piece {name}"))?;
+                    }
+                }
+            }
+        }
+        found.seconds = (began.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        Ok(found)
+    }
+
     pub fn take(&self, of: Of, sources: &[Source], going: &Going) -> Result<Backup> {
         let began = std::time::Instant::now();
+        // Not while the store is cleaned: a piece this backup finds there
+        // already could be one that is on its way out.
+        let _store = self.hold(false)?;
         let mut held = Vec::new();
         for source in sources {
             let file = std::fs::OpenOptions::new().read(true).write(true).open(&source.path).with_context(|| format!("opening the disk {}", source.path.display()))?;
@@ -344,6 +471,8 @@ impl Repo {
                 read_bytes,
                 stored_bytes,
                 seconds: (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                plan: of.plan.clone(),
+                protected: false,
             };
             write_whole(&building.join("machine.json"), serde_json::to_string_pretty(&of.machine)?.as_bytes())?;
             write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&backup)?.as_bytes())?;
@@ -619,7 +748,7 @@ mod tests {
     }
 
     fn of(id: &str) -> Of {
-        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), running: false, machine: serde_json::json!({ "name": "web" }) }
+        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), plan: None, running: false, machine: serde_json::json!({ "name": "web" }) }
     }
 
     /// A disk of `mib` MiB: noise at the start, a hole, a little at the end.
@@ -704,6 +833,55 @@ mod tests {
         assert!(repo.restore_disk(&backup, &dir, "boot", &out, &off).is_err());
         assert!(!out.exists(), "a disk half written is not left");
         assert!(repo.verify(&backup, &dir, &off).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleaning_takes_away_only_what_no_backup_names() {
+        let root = scratch("clean");
+        let repo = Repo::at(root.join("store"));
+        std::fs::create_dir_all(repo.root()).unwrap();
+        Repo::begin(repo.root()).unwrap();
+        let boot = root.join("boot.img");
+        let sources = [Source { id: "boot".into(), path: boot.clone() }];
+        disk(&boot, 16, 1);
+        let first = repo.take(of("vm-1"), &sources, &Going::default()).unwrap();
+        disk(&boot, 16, 2);
+        let second = repo.take(of("vm-1"), &sources, &Going::default()).unwrap();
+        let pieces = files_under(&repo.root().join("chunks"));
+        let now = std::time::Duration::ZERO;
+
+        // Nothing to take away while both are there; nor while one is held.
+        let none = repo.clean(now, false, &Going::default()).unwrap();
+        assert_eq!((none.pieces, none.in_use as usize), (0, pieces));
+        let taking = repo.hold(false).unwrap();
+        assert!(repo.clean(now, false, &Going::default()).unwrap_err().to_string().contains("being taken"));
+        drop(taking);
+
+        // Protected, and said so in what is listed.
+        let (_, dir) = repo.find(&second.id).unwrap();
+        assert!(repo.protect(&dir, true).unwrap().protected);
+        assert!(repo.find(&second.id).unwrap().0.protected);
+
+        // The first goes: what only it named is found, and stays when only
+        // asked, or when it is too new to be sure of.
+        let (_, dir) = repo.find(&first.id).unwrap();
+        repo.delete(&dir).unwrap();
+        let asked = repo.clean(now, true, &Going::default()).unwrap();
+        assert!(asked.dry && asked.pieces >= 1 && asked.bytes > 0, "{asked:?}");
+        assert_eq!(files_under(&repo.root().join("chunks")), pieces);
+        let young = repo.clean(std::time::Duration::from_secs(86400), false, &Going::default()).unwrap();
+        assert_eq!((young.pieces, young.too_new), (0, asked.pieces));
+        let done = repo.clean(now, false, &Going::default()).unwrap();
+        assert_eq!((done.pieces, done.bytes), (asked.pieces, asked.bytes));
+        assert_eq!(files_under(&repo.root().join("chunks")) as u64, pieces as u64 - done.pieces);
+
+        // What is left is whole, and while cleaning nothing is taken.
+        let (kept, dir) = repo.find(&second.id).unwrap();
+        assert!(repo.verify(&kept, &dir, &Going::default()).unwrap().whole());
+        let cleaning = repo.hold(true).unwrap();
+        assert!(repo.take(of("vm-1"), &sources, &Going::default()).unwrap_err().to_string().contains("being cleaned"));
+        drop(cleaning);
         let _ = std::fs::remove_dir_all(&root);
     }
 
