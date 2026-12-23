@@ -476,13 +476,23 @@ nftables (bridge family, with connection tracking). See
 `microseg/` crate, a compiler from Kubernetes CRDs to BPF maps that
 never built, has been removed.
 
-### 5.9 caiman-bts — backup, templates, snapshots
+### 5.9 Backups and snapshots
 
-Status: scaffolding (~737 lines).
+Status: works in a lab (`api/src/backup_repo.rs`, `backups.rs`,
+`backup_plans.rs`; snapshots in `snapshots.rs` and `snapshots_lun.rs`).
 
-REST API for VM snapshots, backups, and templates. Storage backend not
-yet implemented. Will rest on top of caiman-storage once distributed
-storage is functional.
+Backups are part of the API, not a service of their own. A store of
+backups is a directory an NFS server exports, apart from the stores
+where machines keep their disks, mounted by every node. A disk is cut
+into pieces of 4 MiB, each named by its SHA-256 and packed with zstd,
+so a piece two backups share is kept once and every backup restores by
+itself. Each backup reads the disks whole: the hypervisor does not yet
+keep track of the blocks that changed. Plans are kept in the cluster's
+record and carried out by its leader; cleaning a store and taking a
+backup to it exclude each other with a lock on the store. Not there:
+a copy outside the cluster, encryption, a guest agent, single files.
+See `docs/operations/cli.md`. The earlier `bts/` crate, REST routes
+with nothing behind them, has been removed.
 
 ### 5.10 caiman-mcp — Model Context Protocol server
 

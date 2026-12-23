@@ -173,7 +173,7 @@ fi
 # ── 8. Pull OCI images ────────────────────────────────────────────────────
 step "Pulling Caimanos images"
 
-IMAGES=(caiman-api caiman-ui caiman-drs caiman-bts caiman-mcp)
+IMAGES=(caiman-api caiman-ui caiman-drs caiman-mcp)
 for img in "${IMAGES[@]}"; do
     echo -ne "  ${DIM}Pulling ${img}…${NC} "
     if docker pull -q "${REGISTRY}/${img}:${CAIMAN_VERSION}" &>/dev/null; then

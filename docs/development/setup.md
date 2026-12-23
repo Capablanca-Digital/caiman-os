@@ -104,7 +104,6 @@ caiman-os/
 │       ├── scheduler.rs K8s scheduler extender
 │       └── affinity.rs VM placement rules
 │
-├── bts/                Backup, Templates & Snapshots
 ├── livemig/            Live migration
 ├── cni/                CNI plugin
 ├── mcp/                MCP server

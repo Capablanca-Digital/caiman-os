@@ -21,7 +21,7 @@
 - [ ] `storage` — VSAN / vVols
 - [ ] `livemig` — live migration
 - [ ] `gpu` — GPU / MIG
-- [ ] `bts` — Backup, Templates & Snapshots
+- [ ] `backups` — copias de seguridad (`api/src/backup*.rs`)
 - [ ] `ui` — Dashboard React
 - [ ] `install` — proceso de instalación
 - [ ] `docs` — documentación

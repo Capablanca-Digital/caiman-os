@@ -100,7 +100,7 @@ docs: ## Build documentation
 # ── Docker / OCI Images ────────────────────────────────────────────────────
 
 REGISTRY ?= ghcr.io/your-org
-IMAGES    := caiman-vmm caiman-cni caiman-mcp caiman-drs caiman-bts caiman-api
+IMAGES    := caiman-vmm caiman-cni caiman-mcp caiman-drs caiman-api
 
 push-images: ## Build and push all OCI images
 	@for img in $(IMAGES); do \

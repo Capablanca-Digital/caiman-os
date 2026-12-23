@@ -33,16 +33,16 @@ Caimanos is built around three core principles:
 │  POST   /api/vms/:id/migrate  spawn caiman-livemig          │
 └──────────────────────────┬──────────────────────────────────┘
                            │ spawn processes
-          ┌────────────────┼────────────────────┐
-          │                │                    │
-┌─────────▼──────┐ ┌───────▼──────┐ ┌──────────▼─────┐
-│  caiman-vmm    │ │ caiman-drs   │ │ caiman-bts     │
-│                │ │ :8766        │ │ :8768          │
-│  /dev/kvm      │ │              │ │                │
-│  GuestMemory   │ │  σ-balancer  │ │  Restic backup │
-│  vCPU loop     │ │  K8s sched   │ │  COW snapshots │
-│  virtio-net    │ │  extender    │ │  Tera templates│
-│  virtio-blk    │ └──────────────┘ └────────────────┘
+          ┌────────────────┤
+          │                │
+┌─────────▼──────┐ ┌───────▼──────┐
+│  caiman-vmm    │ │ caiman-drs   │
+│                │ │ :8766        │
+│  /dev/kvm      │ │              │
+│  GuestMemory   │ │  σ-balancer  │
+│  vCPU loop     │ │  K8s sched   │
+│  virtio-net    │ │  extender    │
+│  virtio-blk    │ └──────────────┘
 │  serial ttyS0  │
 └───────┬────────┘
         │ /dev/kvm ioctls

@@ -16,7 +16,6 @@ COPY api/        api/
 COPY vmm/        vmm/
 COPY cni/        cni/
 COPY drs/        drs/
-COPY bts/        bts/
 COPY livemig/    livemig/
 COPY gpu/        gpu/
 COPY cli/        cli/

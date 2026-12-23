@@ -9,6 +9,13 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The `bts/` crate is gone
+
+`caiman-bts`, routes for backups, templates and snapshots with nothing
+behind them, never did any of it and is removed, with its image and its
+port 8768. Backups and snapshots are in the API. The README and
+ARCHITECTURE.md say what backups do today and what they do not.
+
 ### Backups in Havana
 
 **Backups** leaves the Planned group and is a page under Operations:

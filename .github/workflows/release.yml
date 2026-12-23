@@ -46,7 +46,7 @@ jobs:
       - name: Package binaries
         run: |
           mkdir -p dist
-          for bin in caiman-vmm caiman-api caiman-cni caiman-drs caiman-bts \
+          for bin in caiman-vmm caiman-api caiman-cni caiman-drs \
                      caiman-mcp caiman-livemig caiman-gpu caiman-storage caiman; do
             BIN_PATH="target/x86_64-unknown-linux-musl/release/$bin"
             if [ -f "$BIN_PATH" ]; then
