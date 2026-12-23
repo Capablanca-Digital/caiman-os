@@ -1083,6 +1083,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     let mut child = cmd.spawn().with_context(|| format!("spawning {VMM_BINARY}"))?;
     let pid = child.id().unwrap_or(0);
     info!("VM {id} restarted: pid={pid}{}", if resuming.is_some() { ", going on from where it was suspended" } else { "" });
+    let resuming_checked_above = resuming.as_ref().map(|_| ());
     if let Some((saved, taken)) = resuming {
         // A monitor that cannot take the saved machine says so and ends at
         // once. Then the file goes back, and the machine stays suspended.
@@ -1098,6 +1099,20 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             let _ = tokio::fs::remove_file(&taken).await;
         });
+    }
+    // A monitor that is gone at once never ran the machine: it could not
+    // take its disk or its network. Said to whoever asked, with its own
+    // words, and not "started" for a machine that is found switched off.
+    // One that waits for a machine to arrive is not held for this.
+    if resuming_checked_above.is_none() && incoming.is_none() {
+        if let Ok(ended) = tokio::time::timeout(FIRST_BREATH, child.wait()).await {
+            let how = ended.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+            let said = last_words(&format!("{STATE_DIR}/{id}.vmm.log"));
+            anyhow::bail!("{} stopped as soon as it was started ({how}){}", state.name, match said {
+                Some(said) => format!(": {said}"),
+                None => ", and its monitor said nothing".to_string(),
+            });
+        }
     }
     if incoming.is_none() {
         announce(&state);
@@ -1185,6 +1200,41 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
     state.save()
 }
 
+/// Whether a monitor has ended, with everything it started: no process of
+/// the group it leads is there, or only what is left of one for its
+/// parent to collect, which holds no file and no device. The group and
+/// not the monitor alone: it runs a second process that holds the disk
+/// as it does, and the lock on the disk is let go when the last of them
+/// ends.
+fn is_gone(group: u32) -> bool {
+    let Ok(all) = std::fs::read_dir("/proc") else { return true };
+    for entry in all.flatten() {
+        if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        // "pid (name) S ppid pgrp ...": what follows the last parenthesis.
+        let mut rest = stat.rsplit(')').next().unwrap_or("").split_whitespace();
+        let (state, _parent, its_group) = (rest.next(), rest.next(), rest.next());
+        if its_group == Some(group.to_string().as_str()) && state != Some("Z") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Wait until a monitor has ended, for at most `within`. Whether it has.
+fn wait_gone(group: u32, within: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + within;
+    while !is_gone(group) {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
 /// Send SIGKILL to a VM process (force stop)
 pub fn kill_vm(state: &mut VmState) -> Result<()> {
     if let Some(pid) = state.pid.filter(|_| state.is_alive()) {
@@ -1197,6 +1247,12 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
         }
         crate::monitor::on_purpose(&state.id);
         info!("VM {} sent SIGKILL to pid={}", state.id, pid);
+        // Killed is not yet gone: until the monitor has ended it holds
+        // its disk and its network, and a start that came right behind
+        // the kill found them taken and failed. It takes milliseconds.
+        if !wait_gone(pid, std::time::Duration::from_secs(5)) {
+            warn!("VM {}: its monitor (pid={pid}) was killed and is still there after 5 s", state.id);
+        }
     }
     state.status = VmStatus::ShutOff;
     state.pid    = None;
@@ -1388,6 +1444,32 @@ fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
         })
     };
     Ok(())
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn a_killed_monitor_is_waited_for_with_what_it_started() {
+        // A leader of its own group with a child that outlives it for a
+        // moment, as the monitor's second process does.
+        let mut leader = std::process::Command::new("sh").arg("-c").arg("sleep 60 & wait").process_group(0).spawn().unwrap();
+        let group = leader.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!is_gone(group));
+        assert!(!wait_gone(group, std::time::Duration::from_millis(30)), "one that runs is not waited for longer than said");
+        // The leader alone killed: its child is still there, and so is the group.
+        unsafe { libc::kill(group as i32, libc::SIGKILL) };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!is_gone(group), "what the leader started still holds what it held");
+        unsafe { libc::kill(-(group as i32), libc::SIGKILL) };
+        // The leader is not collected by its parent yet: what is left holds nothing.
+        assert!(wait_gone(group, std::time::Duration::from_secs(5)));
+        leader.wait().unwrap();
+        assert!(is_gone(group));
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,25 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A guest no longer stops with "Host injected async #PF in kernel mode"
+
+A node of the lab, itself a virtual machine with machines inside, stopped
+dead with that kernel panic while its host was swapping. `caiman-vmm`
+passed on to guests KVM's offer to tell them of pages that are not there
+yet, and a Linux guest that takes the offer panics if told while it runs
+its kernel. The monitor no longer makes the offer: the processor that
+touches such a page waits for it. Machines take it when they are next
+stopped and started; those running keep what they were told at boot.
+
+### A start right behind a kill no longer fails, and a start that fails says so
+
+`caimanos vm kill X && caimanos vm start X` started the new monitor 30 ms
+after killing the old one, which still held the disk: the new one ended
+at once, and the answer was "Started" all the same. A kill now waits for
+the monitor to be gone, and starting a stopped machine waits two seconds
+for its monitor's first breath, as making one already did: if it ends in
+that time the answer is the error, with the monitor's own last words.
+
 ### Backups read only what changed
 
 A backup now asks the machine's monitor which pieces were written since
