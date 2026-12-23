@@ -355,7 +355,7 @@ async fn carry_out(plan: Plan, slot: Option<DateTime<Utc>>) {
         if slot.is_some() && !carries_out().await {
             return;
         }
-        let asked = TakeRequest { store: Some(plan.store.clone()), note: Some(format!("plan {}", plan.name)), plan: Some(plan.id.clone()) };
+        let asked = TakeRequest { store: Some(plan.store.clone()), note: Some(format!("plan {}", plan.name)), plan: Some(plan.id.clone()), whole: false };
         let answer = backups::take_wherever(id.clone(), asked).await;
         let status = answer.status();
         let said = axum::body::to_bytes(answer.into_body(), 1 << 20).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);

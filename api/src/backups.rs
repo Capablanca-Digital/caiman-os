@@ -624,6 +624,9 @@ pub struct TakeRequest {
     /// The plan that asks, when one does. Only the cluster says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// Read every disk whole, whatever its monitor noted as written.
+    #[serde(default)]
+    pub whole: bool,
 }
 
 /// The most backups one node takes at a time: each reads a disk whole.
@@ -694,8 +697,8 @@ fn cannot_be_taken(s: &VmState, suspended: bool, alive: bool) -> Option<String> 
 
 /// Every disk of a machine: what it calls it and where it is.
 fn disks_of(s: &VmState) -> Vec<Source> {
-    let mut sources = vec![Source { id: "boot".into(), path: PathBuf::from(s.disk_path.clone().unwrap_or_default()) }];
-    sources.extend(s.disks.iter().map(|d| Source { id: d.id.clone(), path: PathBuf::from(&d.path) }));
+    let mut sources = vec![Source::read_whole("boot", PathBuf::from(s.disk_path.clone().unwrap_or_default()))];
+    sources.extend(s.disks.iter().map(|d| Source::read_whole(d.id.clone(), PathBuf::from(&d.path))));
     sources
 }
 
@@ -716,7 +719,12 @@ fn shared_copy(from: &Path, to: &Path) -> std::result::Result<(), String> {
 /// disk, and it goes on. The directory of the copies, the copies, and for
 /// how many milliseconds the machine was stopped. The directory is the
 /// caller's to remove.
-async fn at_a_moment(id: &str, s: &VmState) -> Result<(PathBuf, Vec<Source>, Option<u128>)> {
+///
+/// With the copies made and the machine still stopped, its monitor is
+/// asked what it noted as written since the last backup to `store`, and
+/// starts noting afresh: nothing is written between the two. `true` when
+/// it answered: it is then owed a word on how the backup ended.
+async fn at_a_moment(id: &str, s: &VmState, store: &str) -> Result<(PathBuf, Vec<Source>, Option<u128>, bool)> {
     let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
     let disks = disks_of(s);
     let home = disks[0].path.parent().map(Path::to_path_buf).ok_or_else(|| anyhow::anyhow!("the first disk of {} is in no directory", s.name))?;
@@ -774,11 +782,28 @@ async fn at_a_moment(id: &str, s: &VmState) -> Result<(PathBuf, Vec<Source>, Opt
                     ))
                     .into()
                 })?;
-                copies.push(Source { id: disk.id.clone(), path: to });
+                copies.push(Source::read_whole(disk.id.clone(), to));
             }
             Ok(copies)
         })
         .await
+    };
+    // A monitor that does not note (one started before it could), or one
+    // that is not stopped as it takes, gives nothing: the disks are read
+    // whole.
+    let mut asked = false;
+    let copied = match copied {
+        Ok(mut copies) => {
+            if let Ok(answer) = crate::vm::runner::order(id, &format!("changed cut {store}"), Duration::from_secs(30)).await {
+                asked = true;
+                let noted = crate::changed::cut(&answer);
+                for (disk, copy) in disks.iter().zip(copies.iter_mut()) {
+                    copy.since = noted.iter().find(|(path, _)| Path::new(path) == disk.path).map(|(_, since)| since.clone());
+                }
+            }
+            Ok(copies)
+        }
+        failed => failed,
     };
     // Whatever came of it, the machine goes on, unless it was paused before.
     if !paused {
@@ -786,6 +811,9 @@ async fn at_a_moment(id: &str, s: &VmState) -> Result<(PathBuf, Vec<Source>, Opt
             let mut left = s.clone();
             left.power_state = "Paused".to_string();
             let _ = left.update();
+            if asked {
+                let _ = crate::vm::runner::order(id, &format!("changed back {store}"), Duration::from_secs(30)).await;
+            }
             gone(dir).await;
             note(Level::Error, Some((id, &s.name)), format!("Stopped for a backup and could not be let go on: {e}. It is paused: caimanos vm continue {}.", s.name));
             return Err(not_now(format!("the backup was not taken, and {} could not be let go on ({e}). It is paused: caimanos vm continue {}", s.name, s.name)));
@@ -793,7 +821,7 @@ async fn at_a_moment(id: &str, s: &VmState) -> Result<(PathBuf, Vec<Source>, Opt
     }
     let stopped = (!paused).then(|| began.elapsed().as_millis());
     match copied {
-        Ok(copies) => Ok((dir, copies, stopped)),
+        Ok(copies) => Ok((dir, copies, stopped, asked)),
         Err(e) => {
             gone(dir).await;
             Err(e)
@@ -825,7 +853,7 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
         return Err(Refusal::NotNow(format!("this node is taking {AT_A_TIME} backups already, and each reads a disk whole: wait for one to end (caimanos backup running)")).into());
     }
     let job = begin("backup", &s.name, None, &entry.name);
-    let taken = take_holding(id, &s, alive, repo, note_given, req.plan.clone(), job.going()).await;
+    let taken = take_holding(id, &s, alive, repo, &entry.id, req.whole, note_given, req.plan.clone(), job.going()).await;
     crate::snapshots_busy().lock().unwrap().remove(id);
     drop(job);
     let (backup, stopped) = match taken {
@@ -837,6 +865,21 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
             return Err(e);
         }
     };
+    let read = match (backup.disks.iter().any(|d| d.since.is_some()), backup.compared) {
+        (true, _) => format!(" Only what was written since the backup before was read: {} of {}.", size(backup.read_bytes), size(backup.bytes)),
+        (false, Some(pieces)) if backup.missed == 0 => format!(" The disks were read whole, and the {pieces} piece(s) noted as not written were as the backup before has them."),
+        _ => String::new(),
+    };
+    if backup.missed > 0 {
+        note(
+            Level::Error,
+            Some((id, &s.name)),
+            format!(
+                "The backup {} read the disks whole and found {} piece(s) that were written without being noted. The backup itself is whole. What is noted of {} is not gone by again for the store {}: its backups there read its disks whole. This is a fault of Caimanos: report it.",
+                backup.id, backup.missed, s.name, entry.name
+            ),
+        );
+    }
     let how = match (alive, stopped) {
         (false, _) => String::new(),
         (true, Some(ms)) => format!(" It was taken while the machine ran, which was stopped for {ms} ms."),
@@ -846,7 +889,7 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
         Level::Info,
         Some((id, &s.name)),
         format!(
-            "Backed up to the store {}: {} disk(s) of {} in all, {} new in the store, in {} s.{how}",
+            "Backed up to the store {}: {} disk(s) of {} in all, {} new in the store, in {} s.{read}{how}",
             entry.name,
             backup.disks.len(),
             size(backup.bytes),
@@ -863,7 +906,8 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
 
 /// The backup itself, with the machine held: where its disks are read
 /// from depends on whether it runs and on what they are.
-async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given: Option<String>, plan: Option<String>, going: Arc<Going>) -> Result<(Backup, Option<u128>)> {
+#[allow(clippy::too_many_arguments)]
+async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, store: &str, whole: bool, note_given: Option<String>, plan: Option<String>, going: Arc<Going>) -> Result<(Backup, Option<u128>)> {
     let cluster = crate::cluster::current().await;
     let groups = match &cluster {
         Some(cluster) => registry::record(cluster, id).await.map(|r| r.groups).unwrap_or_default(),
@@ -878,16 +922,44 @@ async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given
         note: note_given,
         node: Some(crate::alerts::this_node()),
         plan,
+        store: store.to_string(),
+        whole,
         running: alive,
         machine: json!({ "state": s, "groups": groups }),
     };
     if alive {
-        let (dir, copies, stopped) = at_a_moment(id, s).await?;
+        let (dir, copies, stopped, asked) = at_a_moment(id, s, store).await?;
         let taken = off(move || repo.take(of, &copies, &going)).await;
         let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await;
+        // The monitor counts from this backup now, or takes back what it
+        // gave: a backup that failed loses nothing of what was noted. If
+        // it hears neither, it takes the backup as failed.
+        if asked {
+            let word = match &taken {
+                Ok(backup) if !backup.notes_off => format!("changed keep {store} {}", backup.id),
+                Ok(_) => format!("changed forget {store}"),
+                Err(_) => format!("changed back {store}"),
+            };
+            let _ = crate::vm::runner::order(id, &word, Duration::from_secs(30)).await;
+        }
         return taken.map(|backup| (backup, stopped));
     }
-    let sources = disks_of(s);
+    let mut sources = disks_of(s);
+    // What the monitor left noted beside each disk when it shut the
+    // machine down. A disk on a LUN has none: it is read whole.
+    {
+        let store = store.to_string();
+        sources = off(move || {
+            for source in sources.iter_mut().filter(|d| crate::lvm::of_path(&d.path.to_string_lossy()).is_none()) {
+                source.count_from_it = true;
+                if let Ok(meta) = std::fs::metadata(&source.path) {
+                    source.since = crate::changed::of_stopped(&source.path, meta.len(), &store);
+                }
+            }
+            Ok(sources)
+        })
+        .await?;
+    }
     // A disk on a LUN is a volume no node has active while its machine is
     // stopped: it is here for as long as it is read.
     let volumes: Vec<(String, String)> = sources.iter().filter_map(|d| crate::lvm::of_path(&d.path.to_string_lossy())).collect();
@@ -1331,6 +1403,9 @@ fn put_back(repo: &Repo, backup: &Backup, dir: &Path, machine: &str, targets: &[
         }
     }
     for (n, (disk, path)) in targets.iter().enumerate() {
+        // Whatever was noted as written since a backup was of the disk
+        // that is about to go.
+        crate::changed::forget(path);
         if let Err(e) = std::fs::rename(beside(path), path) {
             clear();
             anyhow::bail!(
@@ -1473,8 +1548,8 @@ mod tests {
         let noise = |seed: u8| -> Vec<u8> { (0..(6u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8 ^ seed).collect() };
         std::fs::write(&boot, noise(1)).unwrap();
         std::fs::write(&data, noise(2)).unwrap();
-        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, plan: None, running: false, machine: json!({}) };
-        let sources = [Source { id: "boot".into(), path: boot.clone() }, Source { id: "disk-1".into(), path: data.clone() }];
+        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, plan: None, store: "bs-test".into(), whole: false, running: false, machine: json!({}) };
+        let sources = [Source::read_whole("boot", boot.clone()), Source::read_whole("disk-1", data.clone())];
         let backup = repo.take(of, &sources, &Going::default()).unwrap();
         let (_, dir) = repo.find(&backup.id).unwrap();
         let targets: Vec<_> = backup.disks.iter().cloned().zip([boot.clone(), data.clone()]).collect();

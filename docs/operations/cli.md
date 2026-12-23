@@ -794,8 +794,25 @@ caimanos backup store clean copias
   from another machine, is not written again, and zeros are not kept. So
   every backup stands alone, any of them can be deleted, and each takes
   the room of what changed: `added` in the list says how much.
-- Every backup reads the whole disk, because nothing says which blocks
-  changed since the last one.
+- A backup reads only what was written since the one before to the
+  same store. The machine's monitor notes every piece of 4 MiB it writes;
+  the backup reads those and takes the others from the backup before.
+  It is still a backup that stands alone. `show` says, for each disk,
+  which backup the unwritten pieces were taken from.
+- The disks are read whole when there is nothing certain to go by: the
+  first backup to a store; after the machine's monitor was killed or its
+  node lost power or was taken for dead; after a snapshot was put back,
+  a backup was restored over the machine or a disk was grown; when the
+  backup before is gone; when the machine was started before its node
+  had this version (stop it and start it once); and always for a disk on
+  a LUN. A machine moved while running reads whole once after the move.
+- After six backups in a row by what was noted, the seventh reads the
+  disks whole and holds every piece noted as not written against the
+  backup before. `take --whole` does the same when asked. If a piece was
+  written without being noted, the backup is whole all the same, an
+  event of level error says so, and from then on the backups of that
+  machine to that store read its disks whole: it is a fault of Caimanos
+  to report.
 - `verify` reads every piece again and holds it to its name. It ends with
   an error, and leaves an event, when a piece is missing or changed.
 - `restore` makes a new machine with the processors, memory, firmware,

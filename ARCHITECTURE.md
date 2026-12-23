@@ -486,8 +486,11 @@ backups is a directory an NFS server exports, apart from the stores
 where machines keep their disks, mounted by every node. A disk is cut
 into pieces of 4 MiB, each named by its SHA-256 and packed with zstd,
 so a piece two backups share is kept once and every backup restores by
-itself. Each backup reads the disks whole: the hypervisor does not yet
-keep track of the blocks that changed. Plans are kept in the cluster's
+itself. The monitor notes each piece it writes, a bit a piece for each
+store of backups, so a backup reads only what was written since the one
+before and takes the rest from that one's list; whenever the note is
+not certain, and every seventh time to hold it to the disk, it reads
+the disks whole. Plans are kept in the cluster's
 record and carried out by its leader; cleaning a store and taking a
 backup to it exclude each other with a lock on the store. Not there:
 a copy outside the cluster, encryption, a guest agent, single files.
