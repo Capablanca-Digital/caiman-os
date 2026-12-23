@@ -1059,7 +1059,7 @@ Fuera de esta pantalla, un nodo, una máquina o un almacén con alerta lleva un 
 
 ![Las reglas de las alertas](../img/10-alertas-reglas.jpg)
 
-Seis reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
+Siete reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 
 | Regla | Avisa cuando | Nivel |
 |---|---|---|
@@ -1069,6 +1069,7 @@ Seis reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 | `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
 | `store-space` | un almacén tiene más del 85 % usado | Warning |
 | `store-space-high` | un almacén tiene más del 95 % usado | Grave |
+| `vm-backup` | una máquina que entra en un plan de copias lleva más de 2 días sin copia | Warning |
 
 Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
 

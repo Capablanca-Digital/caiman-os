@@ -601,19 +601,22 @@ an event.
     caimanos alert rule add --on vm:web-1 --measure cpu --above 95 --for 30m --level error
     caimanos alert rule add --on node:nodo-3 --measure silent --for 5m
     caimanos alert rule add --on store:fast --measure space --above 70
+    caimanos alert rule add --on vm:db-1 --measure backup --above 1 --level error
     caimanos alert rule edit node-cpu --above 80 --for 5m
     caimanos alert rule disable node-memory-high
     caimanos alert rule enable node-memory-high
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent` or `space`; `--for` is from 1 to 59
-minutes; `--level` is `warn` or `error`. Six rules come with Caimanos:
+`--measure` is `cpu`, `memory`, `silent`, `space` or `backup`; `--for` is from 1 to 59
+minutes; `--level` is `warn` or `error`. Seven rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
 has not answered for 2 minutes, level error), `store-space` (a store more
-than 85 % used) and `store-space-high` (more than 95 % used, level error).
+than 85 % used), `store-space-high` (more than 95 % used, level error) and
+`vm-backup` (a machine that a plan of backups covers, without a backup for
+more than 2 days).
 They can be changed and switched off, not removed.
 
 `silent` is of nodes and has no mark: a node answers or it does not. A node
@@ -621,7 +624,12 @@ whose API was stopped on purpose (maintenance) raises nothing. `space` is
 of stores and has no time: how full a store is does not come in bursts, so
 it is judged as it is read, from what the store itself says is used, and
 the alert is over one point under the mark, so that a store sitting at the
-mark does not raise and clear all day.
+mark does not raise and clear all day. `backup` is of machines, and its
+mark is a whole number of days: only the machines that a plan of backups
+that is on covers are looked at, the leader looks every few minutes, any
+backup of the machine counts, and one that has none yet is counted from
+when its plan was made. A store of backups that cannot be read raises
+nothing.
 
 `alert seen` says someone has the alert in hand: `alert list` shows who,
 it is noted as an event, and the alert no longer counts as waiting. It
@@ -760,6 +768,10 @@ caimanos backup restore bk-1a2b3c4d --over --disk disk-1
 caimanos backup running
 caimanos backup cancel job-5e6f7a8b
 caimanos backup delete bk-1a2b3c4d
+caimanos backup protect bk-1a2b3c4d
+caimanos backup unprotect bk-1a2b3c4d
+caimanos backup store clean copias --dry-run
+caimanos backup store clean copias
 ```
 
 - `take` of a stopped machine takes its disks as they are, whether they
@@ -807,12 +819,74 @@ caimanos backup delete bk-1a2b3c4d
   is doing now, and how far each has gone. `cancel` calls one off: it
   stops within a piece, nothing of it is kept, and whoever was waiting
   for it is told.
-- `delete` takes one backup out of the list. The room its pieces take is
-  not given back yet.
+- `delete` takes one backup out of the list. The room it took comes back
+  when its store is cleaned.
+- `protect` marks a backup so that no plan deletes it and `delete` refuses
+  it, until `unprotect`.
+- `store clean` gives back the room of the backups that were deleted: it
+  takes away the pieces that no backup names any more, and what was left
+  of a backup that never got to its end. It leaves alone the pieces
+  newer than a day (`--older-than HOURS` says otherwise): one that new
+  may be of a backup this node does not see whole yet. `--dry-run` only
+  says what would go. A store is not cleaned while a backup is taken to
+  it, from any node, and no backup is taken while it is cleaned: each is
+  refused with that reason. A plan cleans its store by itself when it has
+  been carried out.
+- One node takes two backups at a time at most, as each reads a disk
+  whole; a third is refused until one ends.
 
-The administrator adds and removes stores of backups and deletes backups.
-An operator takes, verifies and restores them, and calls off what is
-going on. A read-only account sees them.
+### Plans
+
+A plan takes backups by itself and says how many are kept.
+
+```
+caimanos backup plan add nightly --machines all --at 02:30
+caimanos backup plan add web --machines web-1,web-2 --at 23:00 --days mon,wed,fri --keep-last 3 --keep-daily 0 --keep-weekly 0 --keep-monthly 0
+caimanos backup plan add n3 --machines node:nodo-3 --at 04:00 --to copias
+caimanos backup plan list
+caimanos backup plan show nightly
+caimanos backup plan edit nightly --at 03:00 --keep-daily 14
+caimanos backup plan run nightly
+caimanos backup plan disable nightly
+caimanos backup plan enable nightly
+caimanos backup plan remove nightly
+```
+
+- `--machines` is `all`, `node:NAME` for the machines a node has when the
+  time comes, or names with commas between. `--at` is a time of day in
+  UTC, as every time Caimanos writes; `--days` keeps it to some days of
+  the week (`mon`...`sun`), and `--days every` in `edit` puts it back to
+  every day.
+- When the time comes, the leader of the cluster asks the node that has
+  each machine for a backup, one machine after another. It writes down
+  each machine it has done, so a node that becomes leader half way goes
+  on where the other was and takes nothing twice. A time that passed
+  with no leader to carry it out is made up for within twelve hours, and
+  left for the next one after that. A node in no cluster carries out its
+  own plans.
+- A plan stops no machine. One that cannot be taken as it is, such as a
+  running machine on a store that does not share blocks, is passed over
+  with an event that says why, and the plan's last time says `passed
+  over`. `plan show` says what happened with each machine.
+- What a plan keeps is said per machine: the newest `--keep-last`
+  backups, and the newest of each of the last `--keep-daily` days,
+  `--keep-weekly` weeks (from Monday) and `--keep-monthly` months that
+  have one. With nothing said it is 7 days, 4 weeks and 6 months. After
+  each backup the plan deletes those of its own, of that machine, that
+  it no longer keeps. It never deletes a protected backup, one taken by
+  hand, or one of another plan; and a machine whose backup failed or was
+  passed over loses none.
+- `plan run` carries it out now, whatever its time, and answers at once.
+- `plan remove` leaves the backups it took, and nothing deletes them by
+  itself any more.
+- The rule `vm-backup` (see Alerts) raises an alert for a machine that a
+  plan covers and has had no backup, of any kind, for more than two days.
+
+The administrator adds and removes stores of backups, deletes and
+protects backups, puts one back over its machine (`restore --over`),
+cleans a store and keeps the plans. An operator takes, verifies and
+restores backups as new machines, and calls off what is going on. A
+read-only account sees them.
 
 ## Logging in and profiles
 

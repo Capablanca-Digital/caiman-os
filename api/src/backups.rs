@@ -104,6 +104,16 @@ async fn called(asked: Option<&str>) -> Result<Entry> {
     }
 }
 
+/// The stores of backups there are: (id, name).
+pub(crate) async fn stores_named() -> Vec<(String, String)> {
+    entered().await.into_iter().map(|s| (s.id, s.name)).collect()
+}
+
+/// The store with this id, if this node may use it now.
+pub(crate) async fn repo_of(id: &str) -> Result<Repo> {
+    ready(&called(Some(id)).await?).await
+}
+
 // ---- mounting ----------------------------------------------------------------------
 
 /// Why the last try at mounting each store failed.
@@ -611,13 +621,25 @@ pub struct TakeRequest {
     pub store: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// The plan that asks, when one does. Only the cluster says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
+
+/// The most backups one node takes at a time: each reads a disk whole.
+const AT_A_TIME: usize = 2;
 
 /// `POST /api/vms/:id/backups`: take a backup of the machine now. It
 /// answers when the backup is whole, which takes as long as reading
 /// every disk of the machine does.
 pub async fn take(UrlPath(id): UrlPath<String>, body: Option<Json<TakeRequest>>) -> Response {
-    let req = body.map(|Json(b)| b).unwrap_or_default();
+    // Which plan a backup is of is not for whoever asks to say.
+    let req = TakeRequest { plan: None, ..body.map(|Json(b)| b).unwrap_or_default() };
+    take_wherever(id, req).await
+}
+
+/// Take a backup of a machine on the node that has it.
+pub(crate) async fn take_wherever(id: String, req: TakeRequest) -> Response {
     if let Some(answer) = registry::pass_on_with(&id, "backups", serde_json::to_value(&req).ok()).await {
         return answer;
     }
@@ -798,8 +820,12 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
     if !crate::snapshots_busy().lock().unwrap().insert(id.to_string()) {
         return Err(busy());
     }
+    if JOBS.lock().unwrap().iter().filter(|job| job.what == "backup").count() >= AT_A_TIME {
+        crate::snapshots_busy().lock().unwrap().remove(id);
+        return Err(Refusal::NotNow(format!("this node is taking {AT_A_TIME} backups already, and each reads a disk whole: wait for one to end (caimanos backup running)")).into());
+    }
     let job = begin("backup", &s.name, None, &entry.name);
-    let taken = take_holding(id, &s, alive, repo, note_given, job.going()).await;
+    let taken = take_holding(id, &s, alive, repo, note_given, req.plan.clone(), job.going()).await;
     crate::snapshots_busy().lock().unwrap().remove(id);
     drop(job);
     let (backup, stopped) = match taken {
@@ -837,7 +863,7 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
 
 /// The backup itself, with the machine held: where its disks are read
 /// from depends on whether it runs and on what they are.
-async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given: Option<String>, going: Arc<Going>) -> Result<(Backup, Option<u128>)> {
+async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given: Option<String>, plan: Option<String>, going: Arc<Going>) -> Result<(Backup, Option<u128>)> {
     let cluster = crate::cluster::current().await;
     let groups = match &cluster {
         Some(cluster) => registry::record(cluster, id).await.map(|r| r.groups).unwrap_or_default(),
@@ -851,6 +877,7 @@ async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, note_given
         by: crate::events::asking(),
         note: note_given,
         node: Some(crate::alerts::this_node()),
+        plan,
         running: alive,
         machine: json!({ "state": s, "groups": groups }),
     };
@@ -986,12 +1013,15 @@ pub async fn verify(UrlPath(id): UrlPath<String>) -> Response {
 }
 
 /// `DELETE /api/backups/:id`: out of the list for good. The room its
-/// pieces take is not given back yet.
+/// pieces take comes back when the store is cleaned.
 pub async fn delete(UrlPath(id): UrlPath<String>) -> Response {
     let (backup, dir, repo, entry) = match found(&id).await {
         Ok(found) => found,
         Err(e) => return refused(e),
     };
+    if backup.protected {
+        return not_now(format!("the backup {} is protected, and is not deleted while it is: take that off first (caimanos backup unprotect {})", backup.id, backup.id));
+    }
     let Some(_held) = hold(&backup.id, &entry.id) else {
         return not_now(format!("the backup {} is being restored on this node right now: wait for it to end", backup.id));
     };
@@ -1006,9 +1036,74 @@ pub async fn delete(UrlPath(id): UrlPath<String>) -> Response {
     Json(json!({ "deleted": backup.id, "machine": backup.machine_name, "store": entry.name })).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ProtectRequest {
+    pub protected: bool,
+}
+
+/// `PUT /api/backups/:id`: protect a backup, or take that off. A
+/// protected one is deleted by no plan and by nobody.
+pub async fn protect(UrlPath(id): UrlPath<String>, Json(req): Json<ProtectRequest>) -> Response {
+    let (backup, dir, repo, entry) = match found(&id).await {
+        Ok(found) => found,
+        Err(e) => return refused(e),
+    };
+    let changed = match off(move || repo.protect(&dir, req.protected)).await {
+        Ok(changed) => changed,
+        Err(e) => return refused(e),
+    };
+    if changed.protected != backup.protected {
+        let what = if changed.protected { "is protected now: no plan deletes it, and nobody does until that is taken off" } else { "is protected no longer" };
+        note(Level::Info, Some((&backup.machine_id, &backup.machine_name)), format!("Its backup of {} in the store {} {what}.", backup.taken_at.format("%Y-%m-%d %H:%M UTC"), entry.name));
+    }
+    Json(shown(&changed, &entry)).into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanRequest {
+    /// Only say what would go.
+    #[serde(default)]
+    pub dry: bool,
+    /// Leave alone the pieces newer than this many hours: 24 when not said.
+    #[serde(default)]
+    pub older_than_hours: Option<f64>,
+}
+
+/// `POST /api/backups/stores/:id/clean`: take away the pieces that no
+/// backup names any more, which is what gives back the room of the
+/// backups that were deleted.
+pub async fn clean(UrlPath(asked): UrlPath<String>, body: Option<Json<CleanRequest>>) -> Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let hours = req.older_than_hours.unwrap_or(24.0);
+    if !(0.0..=24.0 * 365.0).contains(&hours) {
+        return invalid("how old a piece must be to go is said in hours, from 0 to a year");
+    }
+    let entry = match called(Some(&asked)).await {
+        Ok(entry) => entry,
+        Err(e) => return refused(e),
+    };
+    let repo = match ready(&entry).await {
+        Ok(repo) => repo,
+        Err(e) => return refused(e),
+    };
+    let job = begin("clean", "", None, &entry.name);
+    let going = job.going();
+    let found = match off(move || repo.clean(Duration::from_secs_f64(hours * 3600.0), req.dry, &going)).await {
+        Ok(found) => found,
+        Err(e) => return refused(e),
+    };
+    if !req.dry && (found.pieces > 0 || found.half_made > 0) {
+        note(Level::Info, None, format!("The store of backups {} was cleaned: {} piece(s) that no backup names were taken away, {} given back.", entry.name, found.pieces, size(found.bytes)));
+    }
+    let mut said = serde_json::to_value(&found).unwrap_or(json!({}));
+    said["store"] = json!(entry.name);
+    Json(said).into_response()
+}
+
 // ---- restoring ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreRequest {
     /// The name of the machine that is made.
@@ -1035,22 +1130,8 @@ pub struct RestoreRequest {
 /// does. It answers when the machine is made, which takes as long as
 /// writing its disks.
 pub async fn restore(UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
-    if req.over {
-        if !req.name.trim().is_empty() || req.storage.is_some() || req.node.is_some() {
-            return invalid("a backup is put back over the machine it was taken of, where that machine is: a name, a store or a node go with a new machine");
-        }
-        // Where the machine is: only its node has its disks to hand.
-        let machine = match found(&id).await {
-            Ok((backup, ..)) => backup.machine_id,
-            Err(e) => return refused(e),
-        };
-        if let Some(answer) = registry::pass_on_with(&machine, &format!("backups/{id}/over"), serde_json::to_value(&req).ok()).await {
-            return answer;
-        }
-        return over_here(id, req).await;
-    }
-    if req.disk.is_some() {
-        return invalid("one disk alone is put back over the machine the backup was taken of: say so (--over)");
+    if req.over || req.disk.is_some() {
+        return invalid("a backup is put back over the machine it was taken of, all of it or one disk, with POST /api/backups/:id/restore-over, which is the administrator's (caimanos backup restore ID --over)");
     }
     if let Some(node) = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         let Some(cluster) = crate::cluster::current().await else {
@@ -1073,6 +1154,25 @@ pub async fn restore_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>,
         return StatusCode::FORBIDDEN.into_response();
     }
     restore_here(id, req).await
+}
+
+/// `POST /api/backups/:id/restore-over`: put the disks of the machine the
+/// backup was taken of back as the backup has them. The administrator's:
+/// what those disks hold now is lost.
+pub async fn restore_over(UrlPath(id): UrlPath<String>, body: Option<Json<RestoreRequest>>) -> Response {
+    let req = RestoreRequest { over: true, ..body.map(|Json(b)| b).unwrap_or_default() };
+    if !req.name.trim().is_empty() || req.storage.is_some() || req.node.is_some() {
+        return invalid("a backup is put back over the machine it was taken of, where that machine is: a name, a store or a node go with a new machine");
+    }
+    // Where the machine is: only its node has its disks to hand.
+    let machine = match found(&id).await {
+        Ok((backup, ..)) => backup.machine_id,
+        Err(e) => return refused(e),
+    };
+    if let Some(answer) = registry::pass_on_with(&machine, &format!("backups/{id}/over"), serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    over_here(id, req).await
 }
 
 pub async fn over_for_peers(headers: HeaderMap, UrlPath((_, id)): UrlPath<(String, String)>, Json(req): Json<RestoreRequest>) -> Response {
@@ -1373,7 +1473,7 @@ mod tests {
         let noise = |seed: u8| -> Vec<u8> { (0..(6u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8 ^ seed).collect() };
         std::fs::write(&boot, noise(1)).unwrap();
         std::fs::write(&data, noise(2)).unwrap();
-        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, running: false, machine: json!({}) };
+        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, plan: None, running: false, machine: json!({}) };
         let sources = [Source { id: "boot".into(), path: boot.clone() }, Source { id: "disk-1".into(), path: data.clone() }];
         let backup = repo.take(of, &sources, &Going::default()).unwrap();
         let (_, dir) = repo.find(&backup.id).unwrap();

@@ -562,7 +562,7 @@ fn is_the_operator_s(path: &str) -> bool {
     // watch does it. The rules stay the administrator's.
     // A backup is read again, or made a new machine of, by whoever runs
     // machines. Where backups go, and deleting one, stay the administrator's.
-    let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.starts_with("running/")));
+    let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && !rest.starts_with("plans") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.starts_with("running/")));
     under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
 }
 
@@ -808,6 +808,14 @@ mod tests {
             (&delete, "/api/backups/bk-1"),
             (&post, "/api/backups/stores/verify"),
             (&post, "/api/backups/stores/x/restore"),
+            // Putting a backup over its machine loses what the disks hold;
+            // protecting one, the plans, and cleaning a store.
+            (&post, "/api/backups/bk-1/restore-over"),
+            (&put, "/api/backups/bk-1"),
+            (&post, "/api/backups/plans"),
+            (&put, "/api/backups/plans/restore"),
+            (&post, "/api/backups/plans/bp-1/run"),
+            (&post, "/api/backups/stores/bs-1/clean"),
             // Something like a machine's route that is not one.
             (&post, "/api/vmsx"),
             (&post, "/api/importsomething"),
