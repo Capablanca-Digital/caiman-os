@@ -132,6 +132,10 @@ impl AtOnce {
                     }
                     at += d.len as usize;
                 }
+                // Noted before it is handed over, as every write is.
+                if !self.disk.note_write(offset, total) {
+                    return Some(answer(mem, head, &chain, S_IOERR, 0));
+                }
                 self.fly(Flight { head, chain, what: What::Write, buf, offset, done: 0 });
                 None
             }
@@ -316,6 +320,40 @@ mod tests {
             heads.extend(engine.wait(mem, kick).unwrap().into_iter().map(|a| a.head));
         }
         heads
+    }
+
+    #[test]
+    fn a_write_handed_to_the_kernel_is_noted_for_the_next_backup_and_none_passes_a_seal() {
+        let mem = GuestMemory::alloc(16, false).unwrap();
+        // 16 MiB: four pieces of a backup.
+        let (disk, file, path) = disk("noted", 4096, "");
+        let kick = EventFd::new(0).unwrap();
+        let changed = Arc::clone(disk.changed().expect("a file the machine may write has its maps"));
+        changed.cut("s").unwrap();
+        changed.keep("s", "bk-1").unwrap();
+        let mut engine = AtOnce::new(disk, "s".into()).unwrap();
+
+        mem.write_slice(&[7u8; BLOCK as usize], data_of(0)).unwrap();
+        // The second block of the disk, and one in its third piece.
+        assert!(engine.take(&mem, 0, request(&mem, 0, T_OUT, 8, BLOCK)).is_none());
+        assert!(engine.take(&mem, 1, request(&mem, 0, T_OUT, 2 * 4096 * 2 + 8, BLOCK)).is_none());
+        let said = changed.status();
+        assert_eq!(said["maps"][0]["changed"], 2, "noted before the kernel is done with them");
+        until(&mut engine, &mem, &kick, 2);
+        // A read notes nothing.
+        assert!(engine.take(&mem, 2, request(&mem, 1, T_IN, 3 * 4096 * 2, BLOCK)).is_none());
+        until(&mut engine, &mem, &kick, 1);
+        let cut = changed.cut("s").unwrap().since.unwrap().1;
+        assert_eq!(cut[0], 0b101);
+
+        changed.seal();
+        let refused = engine.take(&mem, 3, request(&mem, 3, T_OUT, 16, BLOCK)).expect("answered on the spot");
+        assert_eq!(refused.head, 3);
+        assert_eq!(status_of(&mem, 3), S_IOERR);
+        let mut on_disk = [0u8; BLOCK as usize];
+        file.read_exact_at(&mut on_disk, 2 * BLOCK as u64).unwrap();
+        assert_eq!(on_disk, [0u8; BLOCK as usize], "and nothing of it reached the disk");
+        std::fs::remove_file(path).ok();
     }
 
     #[test]

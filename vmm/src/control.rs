@@ -98,6 +98,11 @@ impl DiskHold {
         Ok(())
     }
 
+    /// Whether the disks are this monitor's now.
+    pub fn holds(&self) -> bool {
+        !self.held.lock().unwrap().is_empty()
+    }
+
     /// Let go, with everything written so far on the disks themselves.
     pub fn let_go(&self) -> Result<()> {
         for (file, path) in std::mem::take(&mut *self.held.lock().unwrap()).iter().zip(&self.paths) {
@@ -247,6 +252,7 @@ impl Machine {
                 moving.decide(order == "migrate-commit")?;
                 Ok("told".into())
             }
+            "changed" => crate::changed::obey(rest, self.halt.is_stopped() && snapshot::frozen()),
             "status" => Ok(if self.halt.is_stopped() { "stopped" } else { "running" }.into()),
             "pause" => {
                 self.halt.stop(false)?;
@@ -267,7 +273,7 @@ impl Machine {
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, changed <what>, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
         }
     }
 }

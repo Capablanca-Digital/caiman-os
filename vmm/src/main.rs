@@ -18,6 +18,7 @@ mod disk;
 mod kvm;
 mod seed;
 mod smbios;
+mod changed;
 mod snapshot;
 mod moving;
 mod sealed;
@@ -723,6 +724,11 @@ async fn run(args: Args) -> Result<VmEnd> {
     if let Some(arrival) = &mut arrival {
         arrival.mark("interrupt controllers");
     }
+    if arrival.is_none() {
+        // The disks are this monitor's: take up what the one before
+        // left about them, before anything can be written.
+        changed::begin().context("taking up the note of what changed on the disks")?;
+    }
     let _vcpu_threads: Vec<_> = vcpus
         .into_iter()
         .map(|vcpu| {
@@ -783,6 +789,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     if let Some(arrival) = &mut arrival {
         arrival.mark("threads and network card");
         arrival.ready()?;
+        changed::begin().context("taking up the note of what changed on the disks")?;
         info!("the machine that arrived is this monitor's now");
     }
     if saved.is_some() {
@@ -828,6 +835,10 @@ async fn run(args: Args) -> Result<VmEnd> {
         None        => info!("VM {} stopping: all vCPUs gone", args.vm_id),
     }
     serial.lock().unwrap().flush();
+    // Nothing more goes to the disks, and what changed on them since
+    // each backup is left beside them: unless they are another monitor's
+    // by now, which then keeps that note itself.
+    changed::end(machine.disk.as_ref().is_some_and(|hold| hold.holds()));
 
     println!("-----------------------------------------------------");
     if matches!(event, Some(device::platform::VmEvent::Reset)) && !args.no_reboot {

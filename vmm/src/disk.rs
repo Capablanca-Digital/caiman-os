@@ -131,6 +131,9 @@ pub struct Backing {
     pub direct: bool,
     pub read_only: bool,
     pub is_device: bool,
+    /// Which pieces were written since each backup: for a file this
+    /// machine may write. See [`crate::changed`].
+    changed: Option<std::sync::Arc<crate::changed::Changed>>,
 }
 
 impl Backing {
@@ -180,13 +183,17 @@ impl Backing {
         if !block.is_power_of_two() || (block as u64) < SECTOR || block as usize > ALIGN {
             bail!("disk {path} has blocks of {block} bytes, which is not something this monitor can use");
         }
-        Ok(Self { file, path: path.clone(), bytes: size / block as u64 * block as u64, block, direct, read_only: spec.read_only, is_device })
+        let bytes = size / block as u64 * block as u64;
+        // A LUN has nowhere beside it to leave the note, and is backed up
+        // whole.
+        let changed = (!spec.read_only && !is_device).then(|| crate::changed::of_disk(path, bytes));
+        Ok(Self { file, path: path.clone(), bytes, block, direct, read_only: spec.read_only, is_device, changed })
     }
 
     /// For tests: a file already open, through the node's cache.
     #[cfg(test)]
     pub fn of_file(file: File, bytes: u64) -> Self {
-        Self { file, path: "test".into(), bytes, block: SECTOR as u32, direct: false, read_only: false, is_device: false }
+        Self { file, path: "test".into(), bytes, block: SECTOR as u32, direct: false, read_only: false, is_device: false, changed: None }
     }
 
     pub fn path(&self) -> &str {
@@ -230,7 +237,26 @@ impl Backing {
         Ok(())
     }
 
+    /// Note a write about to be made, for the next backup. False when
+    /// the machine is over and its disks take nothing more: the write
+    /// must not be made. Whoever writes through [`raw_fd`] asks this
+    /// first; [`write_at`] does by itself.
+    ///
+    /// [`raw_fd`]: Backing::raw_fd
+    /// [`write_at`]: Backing::write_at
+    pub fn note_write(&self, offset: u64, len: u64) -> bool {
+        self.changed.as_ref().is_none_or(|changed| changed.mark(offset, len))
+    }
+
+    #[cfg(test)]
+    pub fn changed(&self) -> Option<&std::sync::Arc<crate::changed::Changed>> {
+        self.changed.as_ref()
+    }
+
     pub fn write_at(&self, from: &[u8], offset: u64) -> std::io::Result<()> {
+        if !self.note_write(offset, from.len() as u64) {
+            return Err(std::io::Error::other("the machine is over and its disks take no more writes"));
+        }
         if self.as_it_is(from.as_ptr(), from.len(), offset) {
             return self.file.write_all_at(from, offset);
         }
@@ -365,5 +391,31 @@ mod tests {
     fn only_files_and_block_devices_are_disks() {
         let refused = Backing::open(&Spec::file("/dev/null", false)).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(refused.contains("neither a file nor a block device"), "{refused}");
+    }
+
+    #[test]
+    fn a_write_is_noted_for_the_next_backup_and_a_disk_only_read_keeps_no_note() {
+        let dir = std::env::temp_dir().join(format!("caiman-disk-noted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("disk.img");
+        std::fs::File::create(&path).unwrap().set_len(16 << 20).unwrap();
+        let disk = Backing::open(&Spec::file(path.to_str().unwrap(), false)).unwrap();
+        let changed = disk.changed().unwrap();
+        changed.cut("s").unwrap();
+        changed.keep("s", "bk-1").unwrap();
+        disk.write_at(&[1u8; 512], (4 << 20) - 512).unwrap();
+        disk.write_at(&[1u8; 1024], (12 << 20) - 512).unwrap();
+        let mut seen = [0u8; 512];
+        disk.read_at(&mut seen, 9 << 20).unwrap();
+        assert_eq!(changed.cut("s").unwrap().since.unwrap().1[0], 0b1101);
+
+        changed.seal();
+        assert!(disk.write_at(&[2u8; 512], 0).is_err());
+        disk.read_at(&mut seen, 0).unwrap();
+        assert_eq!(seen, [0u8; 512], "a write after the end is not made");
+
+        let only_read = Backing::open(&Spec::file(path.to_str().unwrap(), true)).unwrap();
+        assert!(only_read.changed().is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 }
