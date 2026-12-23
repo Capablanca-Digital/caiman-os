@@ -9,8 +9,8 @@ RED='\033[38;2;239;83;80m'; NC='\033[0m'
 REGISTRY="ghcr.io/Capablanca-Digital"
 VERSION="${1:-0.1.0}"
 PUSH="${2:-}"
-RUST_CRATES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-bts caiman-mcp)
-IMAGES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-mcp caiman-bts caiman-ui)
+RUST_CRATES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-mcp)
+IMAGES=(caiman-storage caiman-gpu caiman-vmm caiman-api caiman-cni caiman-drs caiman-mcp caiman-ui)
 
 echo -e "\n${BRT}🐊 Caimanos — OCI Images v${VERSION}${NC}\n"
 

@@ -294,7 +294,7 @@ Types we use:
 - `chore` — tooling, CI, build system
 - `style` — formatting only (cargo fmt, prettier)
 
-Scopes follow the crate name: `vmm`, `api`, `ui`, `cni`, `drs`, `storage`, `bts`, `gpu`, `microseg`, `livemig`, `bridge`, `mcp`, `cli`, `kernel`, `website`, `ci`.
+Scopes follow the crate name: `vmm`, `api`, `ui`, `cni`, `drs`, `storage`, `gpu`, `microseg`, `livemig`, `bridge`, `mcp`, `cli`, `kernel`, `website`, `ci`.
 
 Examples:
 

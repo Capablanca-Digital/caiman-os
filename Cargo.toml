@@ -4,7 +4,6 @@ members = [
     "vmm",
     "cni",
     "drs",
-    "bts",
     "livemig",
     "gpu",
     "storage",

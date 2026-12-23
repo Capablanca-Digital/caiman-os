@@ -60,7 +60,6 @@ Stack completo:
 - storage/           — VSAN distribuido + vVols (iSCSI/NVMe-oF/NFS/FC)
 - livemig/           — live migration pre-copy < 200ms blackout
 - gpu/               — NVIDIA MIG + vGPU + passthrough
-- bts/               — Backup (Restic) + Templates (COW) + Snapshots
 - ui/                — Dashboard React: mejor que Rancher y vSphere
 - install/           — ISO + script + iDRAC/BMC provisioning
 

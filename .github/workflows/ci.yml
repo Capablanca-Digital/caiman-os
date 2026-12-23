@@ -34,8 +34,6 @@ jobs:
             pkg: caiman-cluster
           - crate: drs
             pkg: caiman-drs
-          - crate: bts
-            pkg: caiman-bts
           - crate: mcp
             pkg: caiman-mcp
           - crate: livemig

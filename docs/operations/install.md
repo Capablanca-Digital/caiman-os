@@ -173,7 +173,6 @@ Ports used by Caimanos:
 | 8765 | caiman-api | TCP | REST API + WebSocket |
 | 8766 | caiman-api | TCP | Cluster members, TLS (DRS has no port of its own: it is part of the API) |
 | 8767 | caiman-mcp | TCP | MCP server |
-| 8768 | caiman-bts | TCP | BTS server |
 | 7777 | caiman-livemig | TCP | Live migration |
 | 9091 | prometheus | TCP | Metrics |
 | 3001 | grafana | TCP | Dashboards |

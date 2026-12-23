@@ -57,18 +57,6 @@ services:
       caiman-api:
         condition: service_healthy
 
-  # ── Backup, Templates & Snapshots ─────────────────────────────────────────
-  caiman-bts:
-    image: ghcr.io/teampmladv/caiman-bts:0.7.0
-    container_name: caiman-bts
-    restart: unless-stopped
-    network_mode: host
-    environment:
-      RUST_LOG: caiman_bts=info
-    volumes:
-      - /var/lib/caiman:/var/lib/caiman
-      - /var/run/caiman:/var/run/caiman
-
   # ── Prometheus ───────────────────────────────────────────────────────────
   prometheus:
     image: prom/prometheus:v2.51.0
