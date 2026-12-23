@@ -1117,7 +1117,16 @@ Arriba, cuatro tarjetas: cuántas copias hay y de cuántas máquinas (**Backups*
 
 La pantalla tiene tres pestañas.
 
-**Backups** lista todas las copias, la más nueva primero: la máquina, cuándo se sacó, el tamaño de sus discos, cuánto añadió al almacén y en cuánto tiempo, el almacén y quién la sacó, una persona o un plan. Cada copia se vale sola: cualquiera se puede borrar sin daño para las demás, porque lo que dos copias tienen en común se guarda una vez. El campo de arriba busca por máquina, nota o id. **Back up a machine** saca una ahora: se elige la máquina, el almacén y, si se quiere, una nota. Una máquina apagada se copia tal cual. Una encendida se detiene un instante, donde su almacén comparte bloques entre ficheros, y lo que se guarda son sus discos en ese instante, como tras un corte de luz; en los demás se rechaza y dice por qué.
+**Backups** lista todas las copias, la más nueva primero: la máquina, cuándo se sacó, cuánto se leyó de sus discos, cuánto añadió al almacén y en cuánto tiempo, el almacén y quién la sacó, una persona o un plan. Cada copia se vale sola: cualquiera se puede borrar sin daño para las demás, porque lo que dos copias tienen en común se guarda una vez. El campo de arriba busca por máquina, nota o id. **Back up a machine** saca una ahora: se elige la máquina, el almacén y, si se quiere, una nota. Una máquina apagada se copia tal cual. Una encendida se detiene un instante, donde su almacén comparte bloques entre ficheros, y lo que se guarda son sus discos en ese instante, como tras un corte de luz; en los demás se rechaza y dice por qué.
+
+La primera copia de una máquina a un almacén lee sus discos enteros. Las siguientes leen solo los trozos escritos desde entonces, que el monitor de la máquina va apuntando mientras corre, y toman el resto de la copia anterior; cada copia se sigue valiendo sola. **Read** dice cómo fue cada una:
+
+- **written only**: leyó lo escrito desde la copia anterior, de unos discos del tamaño que indica.
+- **whole**: leyó todos los discos. Así es en la primera copia, después de que el monitor de la máquina muera o su nodo se quede sin corriente, después de volver a una instantánea, de restaurar una copia sobre la máquina o de agrandar un disco, y en los discos sobre LUN.
+- **whole · N checked**, en verde: una copia de cada siete lee los discos enteros y compara con la copia anterior cada trozo apuntado como no escrito. Ninguno había cambiado.
+- **whole · N not noted**, en rojo: esa comprobación halló trozos escritos sin apuntar. La copia es buena, porque lo leyó todo, y un aviso arriba de la pantalla dice que las copias de esa máquina a ese almacén leen entero desde entonces.
+
+En **Back up a machine**, la casilla **Read every disk whole** pide esa comprobación ahora.
 
 En cada fila:
 

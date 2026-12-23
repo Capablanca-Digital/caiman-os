@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana says how each backup read the disks
+
+In Backups, the column Size gives way to Read: how much was read and of
+how much, and whether that was only what was written since the backup
+before, the disks whole, or whole with the notes checked. A machine
+whose notes are no longer gone by is named at the top of the page.
+"Back up a machine" has a box that asks for a whole read. The manual
+tells it, in Spanish and English.
+
 ### What was written goes with a machine that moves
 
 A machine moved to another node while it runs takes with it the note of
@@ -62,7 +71,7 @@ not written against the backup before; `caimanos backup take VM --whole`
 does it when asked. A piece found written without having been noted
 leaves an event of level error and turns the notes off for that machine
 and store. `backup show` names, for each disk, the backup its unwritten
-pieces come from. Not yet: Havana does not show any of this.
+pieces come from.
 
 ### The monitor notes which pieces of a disk are written
 

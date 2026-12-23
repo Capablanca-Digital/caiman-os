@@ -60,11 +60,12 @@ function Take({ stores, onStarted, onClose }) {
   const [vm, setVm] = useState('')
   const [store, setStore] = useState(stores[0]?.name || '')
   const [note, setNote] = useState('')
+  const [whole, setWhole] = useState(false)
   const one = vms.find(v => v.id === vm)
   const submit = (e) => {
     e.preventDefault()
     // It takes as long as reading the disks: it is left going, and shows above.
-    call('POST', `/api/vms/${encodeURIComponent(vm)}/backups`, { store, note: note.trim() || undefined })
+    call('POST', `/api/vms/${encodeURIComponent(vm)}/backups`, { store, note: note.trim() || undefined, whole: whole || undefined })
       .then(b => showToast(`Backed up ${one?.name}: ${size(b?.storedBytes)} added to the store`))
       .catch(err => showToast(`The backup of ${one?.name} was not taken: ${err.message}`))
       .finally(onStarted)
@@ -88,11 +89,24 @@ function Take({ stores, onStarted, onClose }) {
         <label>Note
           <input value={note} onChange={e => setNote(e.target.value)} maxLength={500} placeholder="Before the upgrade" autoComplete="off" />
         </label>
-        <p>Every disk of the machine is read whole. A stopped machine is taken as it is. A running one is stopped for a moment, where its store shares blocks between files, and what is kept is its disks at that moment, as after a power cut; elsewhere it is refused and says why.</p>
+        <label className="st-check"><input type="checkbox" checked={whole} onChange={e => setWhole(e.target.checked)} />Read every disk whole, and hold what was noted as not written against the backup before.</label>
+        <p>The first backup of a machine to a store reads its disks whole. Those after it read only the pieces written since, which the machine's monitor notes, and take the rest from the backup before: each one still stands alone. One in seven reads whole to check the notes. A stopped machine is taken as it is. A running one is stopped for a moment, where its store shares blocks between files, and what is kept is its disks at that moment, as after a power cut; elsewhere it is refused and says why.</p>
         <Ends onClose={onClose} word="Back it up" disabled={!vm} />
       </form>
     </Veil>
   )
+}
+
+// How the disks were read: whole, or only the pieces the machine's
+// monitor noted as written since the backup before.
+function Read({ backup: b }) {
+  const disks = `of ${size(b.bytes)}, `
+  const noted = b.disks.filter(d => d.since)
+  const from = [...new Set(noted.map(d => d.since))]
+  if (b.missed > 0) return <small className="bk-bad"  title="Pieces written without the monitor noting them. The disks were read whole, so this backup is right. The notes of this machine are not gone by any more in this store.">{disks}whole · {b.missed} not noted</small>
+  if (b.compared != null) return <small className="bk-whole" title="Every piece noted as not written was held against the backup before, and none had changed.">{disks}whole · {b.compared} checked</small>
+  if (from.length) return <small title={`The pieces not written since are taken from ${from.join(', ')}. This backup stands alone all the same.`}>{disks}{noted.length < b.disks.length ? `written only, ${b.disks.length - noted.length} whole` : 'written only'}</small>
+  return <small title={b.notesOff ? 'The notes of this machine are not gone by in this store.' : undefined}>{disks}whole{b.notesOff ? ' · notes off' : ''}</small>
 }
 
 function Restore({ backup, onDone, onClose }) {
@@ -337,6 +351,8 @@ export default function Backups() {
   const list = backups || []
   const shown = useMemo(() => { const f = find.trim().toLowerCase(); return f ? list.filter(b => [b.machineName, b.id, b.note, b.by, b.store].some(t => t && String(t).toLowerCase().includes(f))) : list }, [list, find])
   const machines = new Set(list.map(b => b.machineId))
+  // The newest backup of each machine in each store says whether its notes are gone by.
+  const off = list.filter((b, i) => list.findIndex(x => x.machineId === b.machineId && x.store === b.store) === i && b.notesOff)
   const planName = (id) => plans?.find(p => p.id === id)?.name
   const plansOn = (plans || []).filter(p => p.enabled)
   const next = plansOn.map(p => p.next).filter(Boolean).sort()[0]
@@ -359,6 +375,7 @@ export default function Backups() {
       </div>
 
       {failed && <p className="st-warn" role="alert">The node did not answer about its backups.</p>}
+      {off.map(b => <p key={b.machineId + b.store} className="st-warn" role="status">What {b.machineName} writes is no longer noted in a way that can be gone by: a backup to {b.store} found a piece written without a note. Its backups there read the disks whole from now on, and are right.</p>)}
       {(unread || []).map(u => <p key={u.store} className="st-warn" role="status">The backups in the store {u.store} are not shown: {u.reason}.</p>)}
       {(missing || []).length > 0 && <p className="st-warn" role="status">{missing.join(', ')} {missing.length === 1 ? 'is' : 'are'} not answering: what {missing.length === 1 ? 'it is' : 'they are'} doing is not here.</p>}
 
@@ -403,14 +420,14 @@ export default function Backups() {
           )}
           {shown.length > 0 && (
             <table>
-              <thead><tr><th>Machine</th><th>Taken</th><th>Size</th><th>Added</th><th>Store</th><th>By</th><th><span className="st-sr">Actions</span></th></tr></thead>
+              <thead><tr><th>Machine</th><th>Taken</th><th>Read</th><th>Added</th><th>Store</th><th>By</th><th><span className="st-sr">Actions</span></th></tr></thead>
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id}>
                     <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
-                    <td className="al-num">{size(b.bytes)}<small>{b.disks.length} {b.disks.length === 1 ? 'disk' : 'disks'}</small></td>
-                    <td className="al-num">{size(b.storedBytes)}<small>in {Math.round(b.seconds)} s</small></td>
+                    <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
+                    <td className="al-num">{size(b.storedBytes)}<small>in {b.seconds < 10 ? Math.round(b.seconds * 10) / 10 : Math.round(b.seconds)} s</small></td>
                     <td>{b.store}</td>
                     <td>{b.plan ? <>Plan {planName(b.plan) || 'that is gone'}</> : (b.by || '—')}{b.note && !b.plan && <small>{b.note}</small>}</td>
                     <td className="st-acts">
@@ -555,6 +572,7 @@ const CSS = `
 .bk-prog > i b { display: block; height: 100%; border-radius: 3px; background: var(--green); transition: width .6s linear; }
 .bk-going { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
 .bk-t-backups td, .bk-t-going td, .bk-t-plans td:nth-child(3) { white-space: nowrap; }
+.bk-t-backups td:nth-child(3) small { white-space: normal; max-width: 17ch; }
 .bk-t-backups td:nth-child(6) small { white-space: normal; max-width: 22ch; }
 .bk-whybtn { display: block; margin-top: 3px; padding: 0; font: inherit; font-size: 12.5px; color: var(--dim); background: none; border: 0; text-decoration: underline; cursor: pointer; }
 .bk-whybtn:hover { color: var(--text); }
