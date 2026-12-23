@@ -9,6 +9,18 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Backups in Havana
+
+**Backups** leaves the Planned group and is a page under Operations:
+what is being done now on every node, with how far it has gone and
+**Call off**; the backups, with **Back up a machine**, **Restore** (as
+a new machine, or over the original for an administrator), **Verify**,
+**Protect** and **Delete**; the plans, with how the last time went and
+why a machine was passed over; and the stores, with **Clean**, which
+counts first and then gives the room back. An operator takes, restores
+as new, verifies and calls off; the rest is for an administrator. The
+manual has the section, in English and Spanish.
+
 ### Plans of backups, what is kept, and the room given back
 
 `caimanos backup plan add nightly --machines all --at 02:30` makes a plan:

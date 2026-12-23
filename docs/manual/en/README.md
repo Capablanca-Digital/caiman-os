@@ -22,7 +22,7 @@ Also available in [Spanish](../es/README.md).
 7. [Firewall: rules between machines](#7-firewall-rules-between-machines)
 8. [Storage: volumes, stores and SAN](#8-storage-volumes-stores-and-san)
 9. [DRS: spreading machines across nodes](#9-drs-spreading-machines-across-nodes)
-10. [Activity: what has happened](#10-activity-what-has-happened), and [Alerts: what needs attention now](#alerts-what-needs-attention-now)
+10. [Activity: what has happened](#10-activity-what-has-happened), [Alerts: what needs attention now](#alerts-what-needs-attention-now) and [Backups: copies of the machines kept apart](#backups-copies-of-the-machines-kept-apart)
 11. [Topology: the cluster as a drawing](#11-topology-the-cluster-as-a-drawing)
 12. [Import: bringing a machine in](#12-import-bringing-a-machine-in)
 13. [Users and roles: who signs in and what they may do](#13-users-and-roles-who-signs-in-and-what-they-may-do)
@@ -71,7 +71,7 @@ Every screen shares the same frame.
 - **The cluster**: the name of the cluster you are in, with a green dot if it answers and its number of nodes. Pressing it opens the list of clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). If the cluster stops answering it says **Reconnecting**.
 - **Overview**, the summary of the cluster.
 - **Compute**: Virtual machines and Nodes, each with its count beside it, Networks, Firewall and Storage.
-- **Operations**: DRS, Alerts (with the number of those waiting for someone), Activity, Topology and Import.
+- **Operations**: DRS, Alerts (with the number of those waiting for someone), Backups, Activity, Topology and Import.
 - **Access**: Users and roles.
 - **Planned**: pages for what is not built yet (see [chapter 15](#15-what-does-not-exist-yet)).
 - **Your account**, at the foot: your name and your role. Pressing it opens a menu with **Users and roles**, the change of theme, **Sign out** and the console version.
@@ -1104,6 +1104,63 @@ caimanos alert notice remove
 
 If the address does not answer it is tried three times and an event is left in Activity; the alert stays on the page as it was. The address is never shown whole again, only the host: it can carry a secret. The rest is in `docs/operations/cli.md`.
 
+### Backups: copies of the machines kept apart
+
+**Backups**, under **Operations**, takes copies of the machines to a store apart from the one where they keep their disks, and brings them back. A snapshot lives beside the disk and goes with it; a backup is in another place and survives the loss of the store.
+
+![Backups](../img/10-copias.jpg)
+
+At the top, four cards: how many backups there are and of how many machines (**Backups**), how many plans are on and when the next one is due (**Plans**), what is being done at this moment (**Going on now**) and the room left in the stores (**Room in the stores**). While something is being done, **Going on now** lists it under the cards, from every node: what it is, on which machine, how far it has gone, in which store and node, since when and who asked. **Call off** stops it; what a backup had written until then is given back when its store is cleaned.
+
+The page has three tabs.
+
+**Backups** lists every backup, the newest first: the machine, when it was taken, the size of its disks, how much it added to the store and in how long, the store and who took it, a person or a plan. Each backup stands alone: any of them can be deleted without harm to the others, because what two backups have in common is kept once. The field above finds by machine, note or id. **Back up a machine** takes one now: choose the machine, the store and, if you like, a note. A stopped machine is taken as it is. A running one is held for a moment, where its store shares blocks between files, and what is kept is its disks at that moment, as after a power cut; elsewhere it is refused and says why.
+
+On each row:
+
+- **Restore** brings it back. **As a new machine** asks for a name, a store and a node, and leaves the original alone. **Over the original**, only for an administrator, puts the disks of the backup, all or one, in place of those the machine has now: the machine must be stopped, what it wrote since the backup is lost, and its name has to be typed to go on.
+- **Verify** reads the backup again piece by piece and says whether it is whole.
+- **Protect** keeps it from every plan and from **Delete**, until **Unprotect**. A protected backup says so beside its name.
+- **Delete** takes it off the list. Its room comes back when the store is cleaned.
+
+![Restoring over the original](../img/10-copias-restaurar.jpg)
+
+**Plans** are the backups that take themselves. A plan says which machines (every one, those of one node, or some by name), to which store, at what time in UTC and on which days, and how many it keeps of each machine: the newest so many, one a day for so many days, one a week for so many weeks and one a month for so many months. After each round the plan deletes those of its own that it no longer keeps, never a protected one nor one taken by hand, and cleans the store.
+
+![Plans](../img/10-copias-planes.jpg)
+
+Each plan shows its state and when it is next due, and how the last time went: how many were done, passed over and failed, with **See why** for those that were not done. A plan stops no machine: one that cannot be taken as it is is passed over, with an event in Activity. **Run now** carries it out without waiting for its time, **Change** opens it, **Switch off** leaves it there without taking anything, and **Remove** takes it away and leaves its backups, which nothing deletes by itself any more. A machine that a plan covers and that has had no backup for two days raises an alert.
+
+![A new plan](../img/10-copias-plan-nuevo.jpg)
+
+**Stores** are where backups go: a directory that an NFS server exports, apart from the stores of the machines, which every node mounts by itself. **Add a store** asks for a name, the server and the directory; a directory that was a store before comes back with the backups it holds. Each store shows whether it is ready on this node, how many backups it holds and how full it is. If a store is not ready, its backups are not listed and a notice at the top says so.
+
+![Stores of backups](../img/10-copias-almacenes.jpg)
+
+**Clean** gives back the room of the backups deleted. It first counts, without touching anything: what it would take away, what some backup still uses, and what it leaves for being newer than a day, which may belong to a backup being taken. Then **Give back** does it. A store is not cleaned while a backup is being taken to it. **Remove** takes the store off the list; what it holds stays on its server.
+
+![Cleaning a store](../img/10-copias-limpiar.jpg)
+
+What is not there yet: a backup cannot be taken from the panel of a machine, only from this page; a running machine is not taken on a store that does not share blocks nor on a LUN; and there is no copy outside the cluster nor encryption.
+
+### Backups with caimanos
+
+```bash
+caimanos backup store add copias --nfs 10.0.0.9:/srv/copias
+caimanos backup take web-1 --store copias --note "before the upgrade"
+caimanos backup list
+caimanos backup running                      # what is being done, and how far
+caimanos backup verify bk-0456c002
+caimanos backup restore bk-0456c002 --as web-1-back
+caimanos backup restore bk-0456c002 --over --yes
+caimanos backup protect bk-0456c002
+caimanos backup plan add nightly --machines all --store copias --at 02:30
+caimanos backup plan run nightly
+caimanos backup store clean copias --dry-run
+```
+
+The rest is in `docs/operations/cli.md`.
+
 ---
 
 ## 11. Topology: the cluster as a drawing
@@ -1401,7 +1458,6 @@ The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each
 | Page | What it will be | Today |
 |---|---|---|
 | **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
-| **Backup** | Scheduled copies of the machines, and restoring them. | Not available. |
 | **Logs and audit** | One place to read what happened and who did it. | Each machine's serial console, in Virtual machines. The services' logs are on the node. |
 
 ---
@@ -1418,13 +1474,13 @@ Sees and does everything described in this manual.
 
 ### Operator
 
-Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons. In **Firewall** an operator reads the groups and rules, with no buttons. In **Alerts** an operator can mark an alert as seen and take the mark off; the rules are read, with no buttons.
+Runs the machines, their disks and volumes, their consoles and Import. Sees the nodes, the stores, the SAN, the networks and DRS, but does not change them: in Nodes there is no **Empty** and none of the address, token and password forms, and under the timing profiles it says "Only an administrator can change this". In Storage an operator can create volumes; in **Stores** and **SAN** there are no buttons. In **Firewall** an operator reads the groups and rules, with no buttons. In **Alerts** an operator can mark an alert as seen and take the mark off; the rules are read, with no buttons. In **Backups** an operator takes, restores as a new machine, verifies and calls off; plans, stores, protecting, deleting and restoring over the original are for an administrator.
 
 ![Nodes as seen by an operator](../img/15-operador-nodos.jpg)
 
 ### Read-only
 
-Looks. The sidebar does not show **Import** and Overview does not offer **New VM**. In **Alerts** the alerts and the rules are shown, with no button at all.
+Looks. The sidebar does not show **Import** and Overview does not offer **New VM**. In **Alerts** the alerts and the rules are shown, with no button at all, and so are the backups, plans and stores in **Backups**.
 
 ![Overview as seen by a read-only user](../img/15-lector-overview.jpg)
 
