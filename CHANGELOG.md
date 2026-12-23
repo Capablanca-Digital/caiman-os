@@ -23,6 +23,14 @@ by itself. This is the first piece of keeping backups somewhere else:
 plans that copy by themselves, a date until which a backup cannot be
 deleted, and a vault that refuses to delete come after.
 
+### A store of backups whose server is gone is let go of
+
+A store of backups taken off the cluster while its server no longer served it
+stayed mounted on the node for good: the node could not look at it, took it
+for not mounted, and wrote every twenty seconds that the directory was busy.
+The node now asks the kernel's table of mounts as well, and lets go by force
+of what the server will not answer for.
+
 ### Havana says how each backup read the disks
 
 In Backups, the column Size gives way to Read: how much was read and of

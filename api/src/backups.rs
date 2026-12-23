@@ -155,10 +155,18 @@ fn unmount(dir: &Path) -> std::result::Result<(), String> {
     if !dir.starts_with(root()) || dir == root() {
         return Err(format!("{} is not a store of backups this node mounted", dir.display()));
     }
-    if crate::stores::is_mounted(dir) {
+    // The table of mounts is asked too: a store whose server no longer
+    // answers for it cannot be looked at, and is mounted all the same.
+    if crate::stores::is_mounted(dir) || crate::stores::in_the_mount_table(dir) {
         let mut command = std::process::Command::new("umount");
         command.arg("--").arg(dir);
-        crate::stores::run_for(command, Duration::from_secs(45))?;
+        if let Err(why) = crate::stores::run_for(command, Duration::from_secs(45)) {
+            // Nothing of ours is open in a store that is entered no longer:
+            // what the server will not let go of is let go of here.
+            let mut command = std::process::Command::new("umount");
+            command.arg("-f").arg("-l").arg("--").arg(dir);
+            crate::stores::run_for(command, Duration::from_secs(45)).map_err(|then| format!("{why}; and forced: {then}"))?;
+        }
     } else if crate::stores::must_be_mounted() {
         // Nothing is mounted: only an empty directory goes.
         return std::fs::remove_dir(dir).map_err(|e| format!("{} could not be removed: {e}", dir.display()));
