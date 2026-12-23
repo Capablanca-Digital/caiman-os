@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The monitor notes which pieces of a disk are written
+
+First piece of backups that read only what changed. `caiman-vmm` keeps,
+for each disk a machine writes that is a file, a bit for every 4 MiB,
+set before each write. There is a map for each store of backups,
+counting from the last good backup to it. A backup will ask for it with
+the machine held (`changed cut STORE` on the control socket), and say
+how it ended (`changed keep STORE BACKUP`, `changed back STORE`);
+`changed status` shows the maps. They are left beside the disk
+(`<disk>.changed`) only when the machine ends in good order: while it
+runs the file says "in use", so after a kill or a power cut there is no
+map and the next backup reads the disk whole. **Nothing uses the maps
+yet:** backups still read every disk whole. A disk on a LUN has no map.
+
 ### The `bts/` crate is gone
 
 `caiman-bts`, routes for backups, templates and snapshots with nothing
