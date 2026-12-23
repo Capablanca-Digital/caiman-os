@@ -76,7 +76,7 @@ pub enum Backup {
         #[arg(long, conflicts_with_all = ["store", "node"])]
         over: bool,
         /// With --over, only this disk: boot, disk-1...
-        #[arg(long, requires = "over")]
+        #[arg(long)]
         disk: Option<String>,
         /// The store its disks go to, or `local` for the node's own disk.
         #[arg(long)]
@@ -315,7 +315,10 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             }
             run.out.say(format!("Called off {job}: the {} of {} on {}. Nothing of it is kept.", said["what"].as_str().unwrap_or("work"), said["machine"].as_str().unwrap_or("its machine"), said["node"].as_str().unwrap_or("its node")));
         }
-        Backup::Restore { id, name, store, node, .. } => {
+        Backup::Restore { id, name, store, node, disk, .. } => {
+            if disk.is_some() {
+                return Err(Fail::usage("One disk alone is put back over the machine the backup was taken of: say --over, without --as."));
+            }
             let name = name.unwrap_or_default();
             let mut body = json!({ "name": name });
             if let Some(store) = store { body["storage"] = json!(store); }
