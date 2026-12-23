@@ -1121,8 +1121,8 @@ La pantalla tiene tres pestañas.
 
 En cada fila:
 
-- **Restore** la trae de vuelta. **As a new machine** pide un nombre, un almacén y un nodo, y no toca la original. **Over the original**, solo para un administrador, pone los discos de la copia, todos o uno, en el lugar de los que la máquina tiene ahora: la máquina tiene que estar apagada, lo que escribió desde la copia se pierde, y hay que escribir su nombre para seguir.
-- **Verify** vuelve a leer la copia trozo a trozo y dice si está entera.
+- **Restore** la trae de vuelta. **As a new machine** pide un nombre y un nodo, no toca la original y arranca la nueva. **Over the original**, solo para un administrador, pone los discos de la copia, todos o uno, en el lugar de los que la máquina tiene ahora: la máquina tiene que estar apagada, lo que escribió desde la copia se pierde, y hay que escribir su nombre para seguir.
+- **Verify** vuelve a leer la copia trozo a trozo y dice si está entera; la respuesta se queda bajo su nombre mientras la pantalla sigue abierta.
 - **Protect** la guarda de todos los planes y de **Delete**, hasta **Unprotect**. Una copia protegida lo dice junto a su nombre.
 - **Delete** la quita de la lista. Su sitio vuelve cuando se limpia el almacén.
 

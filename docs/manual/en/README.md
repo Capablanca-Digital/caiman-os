@@ -1118,8 +1118,8 @@ The page has three tabs.
 
 On each row:
 
-- **Restore** brings it back. **As a new machine** asks for a name, a store and a node, and leaves the original alone. **Over the original**, only for an administrator, puts the disks of the backup, all or one, in place of those the machine has now: the machine must be stopped, what it wrote since the backup is lost, and its name has to be typed to go on.
-- **Verify** reads the backup again piece by piece and says whether it is whole.
+- **Restore** brings it back. **As a new machine** asks for a name and a node, leaves the original alone and starts the new one. **Over the original**, only for an administrator, puts the disks of the backup, all or one, in place of those the machine has now: the machine must be stopped, what it wrote since the backup is lost, and its name has to be typed to go on.
+- **Verify** reads the backup again piece by piece and says whether it is whole; the answer stays under its name while the page is open.
 - **Protect** keeps it from every plan and from **Delete**, until **Unprotect**. A protected backup says so beside its name.
 - **Delete** takes it off the list. Its room comes back when the store is cleaned.
 

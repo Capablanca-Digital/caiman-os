@@ -326,6 +326,7 @@ export default function Backups() {
   const [why, setWhy] = useState('')
   const admin = isAdministrator()
   const operator = mayOperate()
+  const [read, setRead] = useState({})
   const done = (said) => { setAsking(null); if (said) showToast(said); load() }
   const quietly = async (key, work, said) => {
     setBusy(key)
@@ -406,7 +407,7 @@ export default function Backups() {
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small></span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.bytes)}<small>{b.disks.length} {b.disks.length === 1 ? 'disk' : 'disks'}</small></td>
                     <td className="al-num">{size(b.storedBytes)}<small>in {Math.round(b.seconds)} s</small></td>
@@ -414,7 +415,7 @@ export default function Backups() {
                     <td>{b.plan ? <>Plan {planName(b.plan) || 'that is gone'}</> : (b.by || '—')}{b.note && !b.plan && <small>{b.note}</small>}</td>
                     <td className="st-acts">
                       {operator && <button className="st-btn primary" onClick={() => setAsking({ restore: b })}>Restore</button>}
-                      {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify`), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
+                      {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
                       {admin && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('PUT', `/api/backups/${b.id}`, { protected: !b.protected }), b.protected ? 'Protected no longer' : `Protected: no plan deletes it, and nobody does until that is taken off`)}>{b.protected ? 'Unprotect' : 'Protect'}</button>}
                       {admin && <button className="st-btn danger" disabled={b.protected} title={b.protected ? 'Protected: take that off first' : undefined} onClick={() => setAsking({ remove: b })}>Delete</button>}
                     </td>
@@ -545,6 +546,7 @@ const CSS = `
 .bk-sub input[type="search"]:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .bk-sub p { flex: 1; }
 .bk-dim { color: var(--dim); }
+.bk-whole { color: var(--green) !important; font-weight: 600; }
 .bk-kept { margin-left: 8px; vertical-align: 1px; }
 .bk-bad { color: var(--red) !important; font-weight: 600; }
 .bk-warn { color: var(--amber) !important; font-weight: 600; }
