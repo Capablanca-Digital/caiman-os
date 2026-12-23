@@ -1200,20 +1200,33 @@ pub fn stop_vm(state: &mut VmState) -> Result<()> {
     state.save()
 }
 
-/// Whether a process has ended: it is not there, or only what is left of
-/// it for its parent to collect, which holds no file and no device.
-fn is_gone(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        // "pid (name) S ...": the state follows the last parenthesis.
-        Ok(stat) => stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
-        Err(_) => true,
+/// Whether a monitor has ended, with everything it started: no process of
+/// the group it leads is there, or only what is left of one for its
+/// parent to collect, which holds no file and no device. The group and
+/// not the monitor alone: it runs a second process that holds the disk
+/// as it does, and the lock on the disk is let go when the last of them
+/// ends.
+fn is_gone(group: u32) -> bool {
+    let Ok(all) = std::fs::read_dir("/proc") else { return true };
+    for entry in all.flatten() {
+        if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        // "pid (name) S ppid pgrp ...": what follows the last parenthesis.
+        let mut rest = stat.rsplit(')').next().unwrap_or("").split_whitespace();
+        let (state, _parent, its_group) = (rest.next(), rest.next(), rest.next());
+        if its_group == Some(group.to_string().as_str()) && state != Some("Z") {
+            return false;
+        }
     }
+    true
 }
 
-/// Wait until a process has ended, for at most `within`. Whether it has.
-fn wait_gone(pid: u32, within: std::time::Duration) -> bool {
+/// Wait until a monitor has ended, for at most `within`. Whether it has.
+fn wait_gone(group: u32, within: std::time::Duration) -> bool {
     let until = std::time::Instant::now() + within;
-    while !is_gone(pid) {
+    while !is_gone(group) {
         if std::time::Instant::now() >= until {
             return false;
         }
@@ -1436,18 +1449,26 @@ fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
 #[cfg(test)]
 mod gone_tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
 
     #[test]
-    fn a_killed_process_is_waited_for_until_it_holds_nothing() {
-        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-        let pid = child.id();
-        assert!(!is_gone(pid));
-        assert!(!wait_gone(pid, std::time::Duration::from_millis(30)), "one that runs is not waited for longer than said");
-        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        // Not collected by its parent yet: what is left holds nothing.
-        assert!(wait_gone(pid, std::time::Duration::from_secs(5)));
-        child.wait().unwrap();
-        assert!(is_gone(pid));
+    fn a_killed_monitor_is_waited_for_with_what_it_started() {
+        // A leader of its own group with a child that outlives it for a
+        // moment, as the monitor's second process does.
+        let mut leader = std::process::Command::new("sh").arg("-c").arg("sleep 60 & wait").process_group(0).spawn().unwrap();
+        let group = leader.id();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!is_gone(group));
+        assert!(!wait_gone(group, std::time::Duration::from_millis(30)), "one that runs is not waited for longer than said");
+        // The leader alone killed: its child is still there, and so is the group.
+        unsafe { libc::kill(group as i32, libc::SIGKILL) };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!is_gone(group), "what the leader started still holds what it held");
+        unsafe { libc::kill(-(group as i32), libc::SIGKILL) };
+        // The leader is not collected by its parent yet: what is left holds nothing.
+        assert!(wait_gone(group, std::time::Duration::from_secs(5)));
+        leader.wait().unwrap();
+        assert!(is_gone(group));
     }
 }
 
