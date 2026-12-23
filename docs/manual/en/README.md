@@ -1154,7 +1154,7 @@ caimanos backup verify bk-0456c002
 caimanos backup restore bk-0456c002 --as web-1-back
 caimanos backup restore bk-0456c002 --over --yes
 caimanos backup protect bk-0456c002
-caimanos backup plan add nightly --machines all --store copias --at 02:30
+caimanos backup plan add nightly --machines all --to copias --at 02:30
 caimanos backup plan run nightly
 caimanos backup store clean copias --dry-run
 ```
