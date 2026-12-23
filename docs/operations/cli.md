@@ -805,7 +805,9 @@ caimanos backup store clean copias
   a backup was restored over the machine or a disk was grown; when the
   backup before is gone; when the machine was started before its node
   had this version (stop it and start it once); and always for a disk on
-  a LUN. A machine moved while running reads whole once after the move.
+  a LUN. A machine moved while running takes what was noted with it:
+  the backup after the move reads only what was written, when both nodes
+  have this version.
 - After six backups in a row by what was noted, the seventh reads the
   disks whole and holds every piece noted as not written against the
   backup before. `take --whole` does the same when asked. If a piece was

@@ -675,6 +675,8 @@ async fn run(args: Args) -> Result<VmEnd> {
     // Or a machine that arrives from another monitor: the same, with its
     // memory and state coming over a socket while it still runs there.
     let mut arrival = None;
+    // What the sender noted as written to each disk since its backups.
+    let mut carried_maps = serde_json::Value::Null;
     let saved = match &args.incoming {
         Some(path) => {
             let direct = match args.incoming_direct {
@@ -698,6 +700,7 @@ async fn run(args: Args) -> Result<VmEnd> {
                 return Err(e);
             }
             let state = arrived.state.take();
+            carried_maps = state["changed"].clone();
             arrival = Some(arrived);
             // Its vCPUs wait where they would begin until the sender says go.
             halt.hold();
@@ -789,7 +792,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     if let Some(arrival) = &mut arrival {
         arrival.mark("threads and network card");
         arrival.ready()?;
-        changed::begin().context("taking up the note of what changed on the disks")?;
+        changed::arrive(&carried_maps).context("taking up the note of what changed on the disks")?;
         info!("the machine that arrived is this monitor's now");
     }
     if saved.is_some() {

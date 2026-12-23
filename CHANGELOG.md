@@ -9,6 +9,19 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### What was written goes with a machine that moves
+
+A machine moved to another node while it runs takes with it the note of
+which pieces of its disks were written since each backup: the backup
+after the move reads only those, where until now it read the disks
+whole once. The note is handed over with the machine stopped, with the
+rest of its state, and the monitor it left writes nothing about a disk
+that is no longer its own. A backup under way during the move counts as
+not ended: what it was reading is read again. Both nodes need this
+version; a machine that arrives from an older one reads whole once, as
+before. After a monitor is killed, or its node loses power and the
+machine is started on another, the disks are still read whole once.
+
 ### A guest no longer stops with "Host injected async #PF in kernel mode"
 
 A node of the lab, itself a virtual machine with machines inside, stopped
@@ -49,9 +62,7 @@ not written against the backup before; `caimanos backup take VM --whole`
 does it when asked. A piece found written without having been noted
 leaves an event of level error and turns the notes off for that machine
 and store. `backup show` names, for each disk, the backup its unwritten
-pieces come from. Not yet: the notes of a machine moved while running
-do not travel with it (it reads whole once), and Havana does not show
-any of this.
+pieces come from. Not yet: Havana does not show any of this.
 
 ### The monitor notes which pieces of a disk are written
 

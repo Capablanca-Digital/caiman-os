@@ -355,6 +355,58 @@ impl Changed {
         write_whole(&path, &json!({ "version": 1, "inUse": false, "bytes": self.bytes, "piece": PIECE, "ino": self.ino(), "maps": maps }))
     }
 
+    /// The maps as they go with a machine that moves to another monitor
+    /// while it runs, taken with the machine stopped: what was written
+    /// since each backup, a backup still to say how it ended taken as not
+    /// ended. Nothing here changes: if the move fails, this monitor goes
+    /// on with what it has.
+    pub fn carried(&self) -> Value {
+        let of = self.of.lock().unwrap();
+        let mut maps = Vec::new();
+        for (at, o) in of.iter().enumerate() {
+            let (false, Some(base)) = (o.store.is_empty(), o.base.clone()) else { continue };
+            let mut words = self.live[at].read();
+            if let Some(aside) = &o.aside {
+                words.iter_mut().zip(aside).for_each(|(w, a)| *w |= a);
+            }
+            maps.push(json!({ "store": o.store, "base": base, "bits": hex(&words) }));
+        }
+        json!({ "disk": self.disk, "bytes": self.bytes, "piece": PIECE, "maps": maps })
+    }
+
+    /// The disk is this monitor's from now, and the machine arrived from
+    /// another that sent `said` with it (`carried`, of every disk): its
+    /// maps are taken up in place of anything a file says. The file says
+    /// "in use" from here, as after `begin`.
+    pub fn arrive(&self, said: &Value) -> Result<()> {
+        let mine = said.as_array().and_then(|all| all.iter().find(|d| d["disk"] == self.disk.as_str() && d["bytes"] == self.bytes && d["piece"] == PIECE));
+        let words = self.live[0].0.len();
+        let maps: Option<Vec<(String, String, Vec<u64>)>> = mine.and_then(|d| d["maps"].as_array()).and_then(|maps| {
+            maps.iter()
+                .map(|map| {
+                    let store = map["store"].as_str().filter(|s| !s.is_empty())?;
+                    Some((store.to_string(), map["base"].as_str()?.to_string(), from_hex(map["bits"].as_str()?, words)?))
+                })
+                .collect()
+        });
+        let mut taken = 0;
+        if let Some(maps) = &maps {
+            let mut of = self.of.lock().unwrap();
+            for (at, (store, base, words)) in maps.iter().take(MOST).enumerate() {
+                self.live[at].add(words);
+                of[at] = Of { store: store.clone(), base: Some(base.clone()), aside: None, used: at as u64 + 1 };
+                taken += 1;
+            }
+        }
+        // Whatever a file says was the sender's, and is no longer so.
+        let path = self.file();
+        if taken > 0 || path.exists() {
+            write_whole(&path, &json!({ "version": 1, "inUse": true }))?;
+        }
+        self.begun.store(true, SeqCst);
+        Ok(())
+    }
+
     /// Which file the disk is, as its file system numbers it.
     fn ino(&self) -> Option<u64> {
         use std::os::unix::fs::MetadataExt;
@@ -397,6 +449,19 @@ fn all() -> Vec<Arc<Changed>> {
 /// The disks are this monitor's from now.
 pub fn begin() -> Result<()> {
     all().iter().try_for_each(|changed| changed.begin())
+}
+
+/// What goes with the machine to the monitor it moves to: the maps of
+/// every disk. Asked with the machine stopped.
+pub fn carried() -> Value {
+    Value::Array(all().iter().map(|changed| changed.carried()).collect())
+}
+
+/// The disks are this monitor's from now, and the machine came from
+/// another monitor that sent `said` with it. A sender that sent nothing
+/// (one of before) leaves every disk with no map.
+pub fn arrive(said: &Value) -> Result<()> {
+    all().iter().try_for_each(|changed| changed.arrive(said))
 }
 
 /// The machine is over. `ours`: its disks are still this monitor's.
@@ -630,6 +695,52 @@ mod tests {
         changed.seal();
         changed.leave(false).unwrap();
         assert!(std::fs::read_to_string(changed.file()).unwrap().contains("\"inUse\":true"), "the file is the other monitor's");
+    }
+
+    #[test]
+    fn the_maps_go_with_a_machine_that_moves_and_the_one_it_left_writes_nothing() {
+        let disk = beside("travel");
+        let here = with_a_map(&disk, 64 * MIB);
+        assert!(here.mark(5 * MIB, 512));
+        // A backup under way when it moves: taken as not ended.
+        assert_eq!(set(&here.cut("s").unwrap().since.unwrap().1), vec![1]);
+        assert!(here.mark(40 * MIB, 512));
+        let sent = Value::Array(vec![here.carried()]);
+        // What it left goes on as it was if the move fails...
+        here.back("s");
+        assert_eq!(set(&here.cut("s").unwrap().since.unwrap().1), vec![1, 10]);
+        here.back("s");
+        // ...and if it does not, ends without writing about a disk that is not its own.
+        here.seal();
+        here.leave(false).unwrap();
+
+        let there = Changed::new(&disk, 64 * MIB);
+        there.arrive(&sent).unwrap();
+        assert!(std::fs::read_to_string(there.file()).unwrap().contains("\"inUse\":true"));
+        assert!(there.mark(50 * MIB, 512));
+        let cut = there.cut("s").unwrap().since.unwrap();
+        assert_eq!((cut.0.as_str(), set(&cut.1)), ("bk-1", vec![1, 10, 12]));
+        // A store it had no map for has none there either.
+        assert!(there.cut("other").unwrap().since.is_none());
+    }
+
+    #[test]
+    fn a_machine_that_arrives_with_nothing_or_with_another_disks_maps_has_none() {
+        let disk = beside("bare");
+        let sender = with_a_map(&disk, 64 * MIB);
+        sender.seal();
+        sender.leave(true).unwrap();
+        assert!(std::fs::read_to_string(sender.file()).unwrap().contains("\"inUse\":false"));
+        // From a monitor of before: nothing sent. The file is not gone by, and says so.
+        let there = Changed::new(&disk, 64 * MIB);
+        there.arrive(&Value::Null).unwrap();
+        assert!(there.cut("s").unwrap().since.is_none());
+        assert!(std::fs::read_to_string(there.file()).unwrap().contains("\"inUse\":true"));
+        // Maps of a disk of another size, or of another disk.
+        let sent = Value::Array(vec![with_a_map(&beside("else"), 64 * MIB).carried(), with_a_map(&disk, 128 * MIB).carried()]);
+        let there = Changed::new(&disk, 64 * MIB);
+        there.arrive(&sent).unwrap();
+        assert!(there.cut("s").unwrap().since.is_none());
     }
 
     #[test]
