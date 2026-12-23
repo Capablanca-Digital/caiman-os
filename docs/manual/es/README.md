@@ -1150,7 +1150,7 @@ Lo que todavía no hay: no se puede sacar una copia desde el panel de una máqui
 
 ```bash
 caimanos backup store add copias --nfs 10.0.0.9:/srv/copias
-caimanos backup take web-1 --store copias --note "antes de la subida"
+caimanos backup take web-1 --to copias --note "antes de la subida"
 caimanos backup list
 caimanos backup running                      # lo que se está haciendo, y cuánto lleva
 caimanos backup verify bk-0456c002

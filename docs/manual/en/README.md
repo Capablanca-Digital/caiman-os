@@ -1147,7 +1147,7 @@ What is not there yet: a backup cannot be taken from the panel of a machine, onl
 
 ```bash
 caimanos backup store add copias --nfs 10.0.0.9:/srv/copias
-caimanos backup take web-1 --store copias --note "before the upgrade"
+caimanos backup take web-1 --to copias --note "before the upgrade"
 caimanos backup list
 caimanos backup running                      # what is being done, and how far
 caimanos backup verify bk-0456c002
