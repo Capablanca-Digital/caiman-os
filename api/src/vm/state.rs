@@ -283,6 +283,8 @@ impl VmState {
             .with_context(|| format!("opening disk {path}"))?;
         if file.metadata()?.len() < wanted {
             file.set_len(wanted).with_context(|| format!("growing disk {path} to {gib} GiB"))?;
+            // What was noted of it as written was of a smaller disk.
+            crate::changed::forget(std::path::Path::new(path));
         }
         Ok(())
     }

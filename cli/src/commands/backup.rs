@@ -29,7 +29,7 @@ const ONE: &[Column] = &[
 const PLANS: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
 const PLAN: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
 const OUTCOMES: &[Column] = &[("machine", &["name"]), ("last time", &["outcome"])];
-const DISKS: &[Column] = &[("disk", &["id"]), ("size", &["size"]), ("pieces", &["chunks"]), ("new", &["newChunks"])];
+const DISKS: &[Column] = &[("disk", &["id"]), ("size", &["size"]), ("pieces", &["chunks"]), ("new", &["newChunks"]), ("unwritten taken from", &["since"])];
 const RUNNING: &[Column] = &[("id", &["id"]), ("what", &["what"]), ("machine", &["machine"]), ("backup", &["backup"]), ("store", &["store"]), ("node", &["node"]), ("done", &["gone"]), ("since", &["since"]), ("by", &["by"])];
 const STORES: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("from", &["from"]), ("ready here", &["ready"]), ("backups", &["backups"]), ("size", &["size"]), ("free", &["free"]), ("why not", &["reason"])];
 
@@ -51,6 +51,11 @@ pub enum Backup {
         /// A line to remember it by.
         #[arg(long)]
         note: Option<String>,
+        /// Read every disk whole, whatever was noted as written since
+        /// the backup before. Slower, and the same backup: for when the
+        /// notes are in doubt.
+        #[arg(long)]
+        whole: bool,
     },
     /// The backups there are, the newest first.
     #[command(visible_alias = "ls")]
@@ -430,18 +435,28 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             let now = run.api.put(&format!("/api/backups/{id}"), Some(json!({ "protected": false }))).await?;
             run.out.say(format!("The backup {id} of {} is protected no longer.", now["machineName"].as_str().unwrap_or("its machine")));
         }
-        Backup::Take { vm, to, note } => {
+        Backup::Take { vm, to, note, whole } => {
             let found = super::vm::find(run, &vm).await?;
             let (id, name) = (found["id"].as_str().unwrap_or(&vm).to_string(), found["name"].as_str().unwrap_or(&vm).to_string());
             let mut body = json!({});
             if let Some(to) = to { body["store"] = json!(to); }
             if let Some(note) = note { body["note"] = json!(note); }
+            if whole { body["whole"] = json!(true); }
             let made = run.api.post_long(&format!("/api/vms/{id}/backups"), Some(body)).await?;
             let b = for_people(&made);
             let how = match (made["running"] == json!(true), made["stoppedMs"].as_u64()) {
                 (true, Some(ms)) => format!(" It ran meanwhile, and was stopped for {ms} ms."),
                 (true, None) => " It was paused, and still is.".to_string(),
                 _ => String::new(),
+            };
+            let by_notes = made["disks"].as_array().is_some_and(|d| d.iter().any(|d| d["since"].is_string()));
+            let how = match (by_notes, made["compared"].as_u64(), made["missed"].as_u64().unwrap_or(0)) {
+                (true, _, _) => format!(" Only what was written since the backup before was read: {}.{how}", b["read"].as_str().unwrap_or("")),
+                (false, Some(_), missed) if missed > 0 => format!(
+                    " Its disks were read whole, and {missed} piece(s) had been written without being noted: the backup is whole, and from now on the backups of {name} to this store read its disks whole. This is a fault of Caimanos: report it.{how}"
+                ),
+                (false, Some(pieces), _) => format!(" Its disks were read whole, and the {pieces} piece(s) noted as not written were as the backup before has them.{how}"),
+                _ => how,
             };
             run.out.say(format!(
                 "Backed up {name} to the store {}: {} in {} disk(s), {} added to the store, in {} s. It is {}.{how}",

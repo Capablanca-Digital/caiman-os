@@ -213,6 +213,12 @@ impl Changed {
         if said["version"] != 1 || said["inUse"] != false || said["bytes"] != self.bytes || said["piece"] != PIECE {
             return None;
         }
+        // A file put in the disk's place (a snapshot put back, a backup
+        // restored over it) is another file, and what was noted of the
+        // one before says nothing of it.
+        if said["ino"] != json!(self.ino()) {
+            return None;
+        }
         let words = self.live[0].0.len();
         said["maps"]
             .as_array()?
@@ -346,7 +352,13 @@ impl Changed {
                 _ => Ok(()),
             };
         }
-        write_whole(&path, &json!({ "version": 1, "inUse": false, "bytes": self.bytes, "piece": PIECE, "maps": maps }))
+        write_whole(&path, &json!({ "version": 1, "inUse": false, "bytes": self.bytes, "piece": PIECE, "ino": self.ino(), "maps": maps }))
+    }
+
+    /// Which file the disk is, as its file system numbers it.
+    fn ino(&self) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&self.disk).ok().map(|m| m.ino())
     }
 }
 
@@ -636,6 +648,29 @@ mod tests {
         changed.leave(true).unwrap();
         let text = std::fs::read_to_string(changed.file()).unwrap();
         std::fs::write(changed.file(), &text[..text.len() - 9]).unwrap();
+        let next = Changed::new(&disk, 64 * MIB);
+        next.begin().unwrap();
+        assert!(next.cut("s").unwrap().since.is_none());
+    }
+
+    #[test]
+    fn a_file_put_in_the_disks_place_is_not_the_disk_that_was_noted() {
+        let disk = beside("replaced");
+        std::fs::write(&disk, b"as it was").unwrap();
+        let changed = with_a_map(&disk, 64 * MIB);
+        changed.seal();
+        changed.leave(true).unwrap();
+        // The same file is gone by.
+        let same = Changed::new(&disk, 64 * MIB);
+        same.begin().unwrap();
+        assert!(same.cut("s").unwrap().since.is_some());
+        same.back("s");
+        same.seal();
+        same.leave(true).unwrap();
+        // Another file with its name is not.
+        let other = format!("{disk}.other");
+        std::fs::write(&other, b"put back").unwrap();
+        std::fs::rename(&other, &disk).unwrap();
         let next = Changed::new(&disk, 64 * MIB);
         next.begin().unwrap();
         assert!(next.cut("s").unwrap().since.is_none());

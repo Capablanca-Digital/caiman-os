@@ -536,6 +536,8 @@ pub fn revert_with(state: &mut VmState, asked: &str, memory_to: Option<&Path>) -
     }
     for kept in &snapshot.disks {
         std::fs::rename(beside(&kept.path), &kept.path).with_context(|| format!("putting {} in place", kept.path))?;
+        // What was noted as written since a backup was of the disk before.
+        crate::changed::forget(Path::new(&kept.path));
     }
     // Last: memory with disks that are not its own must never be there.
     if let (Some(from), Some(to)) = (&memory_beside, memory_to) {

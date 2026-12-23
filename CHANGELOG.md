@@ -9,6 +9,31 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Backups read only what changed
+
+A backup now asks the machine's monitor which pieces were written since
+the backup before to the same store, reads those, and takes the others
+from that backup's list: `Only what was written since the backup before
+was read: 240 MiB of 40 GiB`. A running machine is asked while it is
+held for its disks to be copied; a stopped one left the note beside each
+disk when it shut down, and a backup of a stopped machine leaves it
+counting from itself. Whenever the note is not certainly good the disks
+are read whole, as before: the first backup to a store, after a killed
+monitor or a lost node, after a snapshot put back, a backup restored
+over the machine or a disk grown (the note is thrown away, and it also
+names the file it is of, so another file in the disk's place is never
+taken for it), when the backup before is gone, for a machine started
+before this version, and for disks on a LUN.
+
+Every seventh backup in a row reads whole and holds the pieces noted as
+not written against the backup before; `caimanos backup take VM --whole`
+does it when asked. A piece found written without having been noted
+leaves an event of level error and turns the notes off for that machine
+and store. `backup show` names, for each disk, the backup its unwritten
+pieces come from. Not yet: the notes of a machine moved while running
+do not travel with it (it reads whole once), and Havana does not show
+any of this.
+
 ### The monitor notes which pieces of a disk are written
 
 First piece of backups that read only what changed. `caiman-vmm` keeps,
@@ -20,8 +45,7 @@ how it ended (`changed keep STORE BACKUP`, `changed back STORE`);
 `changed status` shows the maps. They are left beside the disk
 (`<disk>.changed`) only when the machine ends in good order: while it
 runs the file says "in use", so after a kill or a power cut there is no
-map and the next backup reads the disk whole. **Nothing uses the maps
-yet:** backups still read every disk whole. A disk on a LUN has no map.
+map and the next backup reads the disk whole. A disk on a LUN has no map.
 
 ### The `bts/` crate is gone
 
