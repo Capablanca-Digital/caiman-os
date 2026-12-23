@@ -921,7 +921,11 @@ fn copy_and_hand_over(
         since = now;
     };
     *stopped = true;
-    let state = machine.state()?;
+    let mut state = machine.state()?;
+    // What was written to each disk since its last backup goes with the
+    // machine: nothing more is written here unless the move fails, and
+    // then this monitor still has it all.
+    state["changed"] = crate::changed::carried();
     step("halt and state");
     join(&mut left, &mem.changed(vm)?);
     step("ask what changed");
