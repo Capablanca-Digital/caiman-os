@@ -27,7 +27,9 @@ const ago = (at) => {
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']]
 const daysWord = (days) => (!days?.length ? 'Every day' : DAYS.filter(([key]) => days.includes(key)).map(([, word]) => word).join(', '))
 const keepsWord = (keep) => [['last', 'last'], ['daily', 'days'], ['weekly', 'weeks'], ['monthly', 'months']].filter(([key]) => keep?.[key] > 0).map(([key, word]) => `${keep[key]} ${word}`).join(', ')
-const WHAT = { backup: 'Backing up', restore: 'Restoring', verify: 'Reading again', clean: 'Cleaning' }
+const WHAT = { backup: 'Backing up', restore: 'Restoring', verify: 'Reading again', clean: 'Cleaning', copy: 'Copying to another store' }
+// The same backup can be in more than one store: each call says which.
+const at = (b) => `?store=${encodeURIComponent(b.storeId)}`
 const pctOf = (job) => (job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0)
 
 function Veil({ busy, onClose, children }) {
@@ -120,8 +122,8 @@ function Restore({ backup, onDone, onClose }) {
   const { busy, error, run } = useAsk(onDone)
   const submit = (e) => {
     e.preventDefault()
-    if (how === 'new') run(() => call('POST', `/api/backups/${backup.id}/restore`, { name: name.trim(), node: node || undefined }), `Restored as ${name.trim()}: it is starting`)
-    else run(() => call('POST', `/api/backups/${backup.id}/restore-over`, disk ? { disk } : {}), `Put ${backup.machineName} back as it was on ${when(backup.takenAt)}. It is stopped`)
+    if (how === 'new') run(() => call('POST', `/api/backups/${backup.id}/restore`, { name: name.trim(), node: node || undefined, from: backup.storeId }), `Restored as ${name.trim()}: it is starting`)
+    else run(() => call('POST', `/api/backups/${backup.id}/restore-over`, disk ? { disk, from: backup.storeId } : { from: backup.storeId }), `Put ${backup.machineName} back as it was on ${when(backup.takenAt)}. It is stopped`)
   }
   return (
     <Veil busy={busy} onClose={onClose}>
@@ -423,7 +425,7 @@ export default function Backups() {
               <thead><tr><th>Machine</th><th>Taken</th><th>Read</th><th>Added</th><th>Store</th><th>By</th><th><span className="st-sr">Actions</span></th></tr></thead>
               <tbody>
                 {shown.map(b => (
-                  <tr key={b.id}>
+                  <tr key={b.id + b.storeId}>
                     <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
@@ -432,8 +434,8 @@ export default function Backups() {
                     <td>{b.plan ? <>Plan {planName(b.plan) || 'that is gone'}</> : (b.by || '—')}{b.note && !b.plan && <small>{b.note}</small>}</td>
                     <td className="st-acts">
                       {operator && <button className="st-btn primary" onClick={() => setAsking({ restore: b })}>Restore</button>}
-                      {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
-                      {admin && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('PUT', `/api/backups/${b.id}`, { protected: !b.protected }), b.protected ? 'Protected no longer' : `Protected: no plan deletes it, and nobody does until that is taken off`)}>{b.protected ? 'Unprotect' : 'Protect'}</button>}
+                      {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify${at(b)}`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
+                      {admin && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('PUT', `/api/backups/${b.id}${at(b)}`, { protected: !b.protected }), b.protected ? 'Protected no longer' : `Protected: no plan deletes it, and nobody does until that is taken off`)}>{b.protected ? 'Unprotect' : 'Protect'}</button>}
                       {admin && <button className="st-btn danger" disabled={b.protected} title={b.protected ? 'Protected: take that off first' : undefined} onClick={() => setAsking({ remove: b })}>Delete</button>}
                     </td>
                   </tr>
@@ -531,7 +533,7 @@ export default function Backups() {
       {asking?.restore && <Restore backup={asking.restore} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.remove && (
         <Sure title={`Delete this backup of ${asking.remove.machineName}?`} word="Delete" doing="Deleting" onDone={done} onClose={() => setAsking(null)}
-          work={() => call('DELETE', `/api/backups/${asking.remove.id}`)} said={`Deleted the backup of ${asking.remove.machineName}`}>
+          work={() => call('DELETE', `/api/backups/${asking.remove.id}${at(asking.remove)}`)} said={`Deleted the backup of ${asking.remove.machineName}`}>
           <p>Taken {when(asking.remove.takenAt)}, {size(asking.remove.bytes)}. The other backups stay whole. The room it took comes back when its store is cleaned.</p>
         </Sure>
       )}

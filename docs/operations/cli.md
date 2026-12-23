@@ -854,6 +854,43 @@ caimanos backup store clean copias
 - One node takes two backups at a time at most, as each reads a disk
   whole; a third is refused until one ends.
 
+### A second copy in another store
+
+```
+caimanos backup store add fuera --nfs 192.168.50.9:/volume1/caimanos
+caimanos backup copy bk-1a2b3c4d --to fuera
+caimanos backup list --store fuera
+caimanos backup verify bk-1a2b3c4d --from fuera
+caimanos backup restore bk-1a2b3c4d --as web-back --from fuera
+caimanos backup delete bk-1a2b3c4d --from copias
+```
+
+- `copy` takes a backup that is in one store to another, where it is the
+  same backup under the same id. The machine is not touched: nothing of
+  its disks is read again, and it is not stopped.
+- Only the pieces the other store does not have are sent, so the second
+  backup of a machine to a store far away sends what changed. Each piece
+  is held to what it was when the backup was taken as it leaves; one
+  that is gone or changed stops the copy, and nothing of the backup
+  shows in the other store.
+- The backup shows there when all of it has arrived. Stopped half way,
+  what arrived stays, and asking again sends the rest. `backup running`
+  says how far it has gone, in pieces, and `backup cancel` calls it off.
+- A backup that is in two stores is named with its store: `--from STORE`
+  on `show`, `verify`, `restore`, `delete`, `protect` and `unprotect`.
+  Without it those are refused, saying which stores it is in. Deleting
+  it from one leaves the other whole.
+- Protection, and the plan a backup belongs to, are said store by store:
+  the copy starts unprotected and belongs to no plan. `show` says which
+  store it was copied from.
+- If the cluster is lost, the other store is a store of backups like any
+  other: add it to a new cluster and restore from it.
+- Whoever runs machines may copy; deleting stays the administrator's.
+
+Not yet: a plan that copies by itself, a date until which a backup
+cannot be deleted, and a place to keep backups that refuses to delete
+them even to the cluster.
+
 ### Plans
 
 A plan takes backups by itself and says how many are kept.

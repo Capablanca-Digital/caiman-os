@@ -127,6 +127,26 @@ pub struct Backup {
     /// are read whole.
     #[serde(default)]
     pub notes_off: bool,
+    /// The store this one was copied from, by its name then, and when:
+    /// none for a backup taken of the machine's disks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_at: Option<DateTime<Utc>>,
+}
+
+/// What copying a backup to another store took.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Copied {
+    /// The pieces the backup is made of, and those the other store did
+    /// not have yet: only they were sent.
+    pub chunks: u64,
+    pub sent_chunks: u64,
+    /// What was sent, as the disks hold it, and what it added there, packed.
+    pub sent_bytes: u64,
+    pub stored_bytes: u64,
+    pub seconds: f64,
 }
 
 /// What cleaning a store found, and took away unless it was only asked.
@@ -543,6 +563,8 @@ impl Repo {
                 compared,
                 missed,
                 notes_off: notes_off || missed > 0,
+                copied_from: None,
+                copied_at: None,
             };
             write_whole(&building.join("machine.json"), serde_json::to_string_pretty(&of.machine)?.as_bytes())?;
             write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&backup)?.as_bytes())?;
@@ -805,6 +827,75 @@ impl Repo {
             let _ = std::fs::remove_file(to);
         }
         done.with_context(|| format!("writing the disk {disk_id} out to {}", to.display()))
+    }
+
+    /// Copy a backup of this store to the store `to`, where it is the
+    /// same backup, under the same id. Only the pieces `to` does not
+    /// have are sent, each held to its name as it leaves and kept there
+    /// as any piece is; the backup shows there when all of it has
+    /// arrived, and not before. Stopped half way, what arrived stays,
+    /// and asking again sends the rest. `from` is this store's name.
+    pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, going: &Going) -> Result<(Backup, Copied)> {
+        let began = std::time::Instant::now();
+        if to.find(&backup.id).is_some() {
+            return Err(Refusal::Invalid(format!("the backup {} is in that store already", backup.id)).into());
+        }
+        // Neither store is cleaned meanwhile.
+        let (_here, _there) = (self.hold(false)?, to.hold(false)?);
+        let mut lists = Vec::new();
+        for disk in &backup.disks {
+            let (_, pieces) = self.listed(dir, disk)?;
+            lists.push(pieces);
+        }
+        let names: BTreeSet<&String> = lists.iter().flatten().flatten().collect();
+        going.more(names.len() as u64);
+        let mut copied = Copied { chunks: names.len() as u64, ..Copied::default() };
+        let mut buf = Vec::with_capacity(CHUNK as usize);
+        for name in names {
+            going.step(1)?;
+            if to.chunk_path(name).is_file() {
+                continue;
+            }
+            match self.piece(name, &mut buf) {
+                Ok(()) => {}
+                Err(Wrong::Missing) => bail!("the piece {name} is not in the store the backup is copied from: nothing of the backup shows in the other"),
+                Err(Wrong::Damaged) => bail!("the piece {name} does not hold what it did when the backup was taken: nothing of the backup shows in the other store"),
+            }
+            copied.stored_bytes += to.keep(name, &buf)?;
+            copied.sent_chunks += 1;
+            copied.sent_bytes += buf.len() as u64;
+        }
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let home = to.dir_of_machine(&backup.machine_id);
+        let building = home.join(format!(".{}.building", backup.id));
+        let _ = std::fs::remove_dir_all(&building);
+        std::fs::create_dir_all(&building).with_context(|| format!("creating {}", building.display()))?;
+        let built = (|| -> Result<Backup> {
+            for disk in &backup.disks {
+                let list = format!("{}.idx", disk.id);
+                write_whole(&building.join(&list), &std::fs::read(dir.join(&list)).with_context(|| format!("reading the list of pieces of the disk {}", disk.id))?)?;
+            }
+            write_whole(&building.join("machine.json"), &std::fs::read(dir.join("machine.json")).context("reading what the machine was")?)?;
+            // What a plan keeps and what is protected is said store by store.
+            let there = Backup { plan: None, protected: false, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
+            write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&there)?.as_bytes())?;
+            sync_dir(&building);
+            // Every piece is there now, as it was written: seen again
+            // before the backup is given its name.
+            for name in lists.iter().flatten().flatten() {
+                if !to.chunk_path(name).is_file() {
+                    bail!("the piece {name} did not stay in the store it was copied to");
+                }
+            }
+            std::fs::rename(&building, home.join(&name)).context("giving the backup its name")?;
+            sync_dir(&home);
+            Ok(there)
+        })();
+        if built.is_err() {
+            let _ = std::fs::remove_dir_all(&building);
+        }
+        copied.seconds = (began.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        Ok((built?, copied))
     }
 
     /// Take a backup out of the list. Its pieces stay: others may be
@@ -1074,6 +1165,70 @@ mod tests {
         assert!(after.read_bytes > CHUNK);
         assert!(!crate::changed::file_of(&boot).exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_backup_copied_to_another_store_sends_only_what_is_missing_there_and_comes_back_whole() {
+        let dir = scratch("copy");
+        let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
+        for repo in [&near, &far] {
+            std::fs::create_dir_all(repo.root()).unwrap();
+            Repo::begin(repo.root()).unwrap();
+        }
+        let boot = dir.join("boot.img");
+        disk(&boot, 21, 1);
+        let going = Going::default();
+        let first = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
+        let (_, at) = near.find(&first.id).unwrap();
+        let (there, copied) = near.copy_to(&first, &at, &far, "near", &going).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks), (3, 3), "five MiB of noise are two pieces, and the end is one");
+        assert_eq!((there.id.as_str(), there.copied_from.as_deref(), there.protected), (first.id.as_str(), Some("near"), false));
+        assert!(far.verify(&there, &far.find(&first.id).unwrap().1, &going).unwrap().whole());
+        // It is there once.
+        assert!(near.copy_to(&first, &at, &far, "near", &going).is_err());
+
+        // A second backup with one piece changed: one piece is sent.
+        std::fs::File::options().write(true).open(&boot).unwrap().write_all_at(b"changed", 100).unwrap();
+        let second = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
+        let (_, at) = near.find(&second.id).unwrap();
+        let (there, copied) = near.copy_to(&second, &at, &far, "near", &going).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks), (3, 1));
+        // The store it came from can go: what is in the other is the disk.
+        std::fs::remove_dir_all(near.root()).unwrap();
+        let back = dir.join("back.img");
+        far.restore_disk(&there, &far.find(&second.id).unwrap().1, "boot", &back, &going).unwrap();
+        assert_eq!(std::fs::read(&back).unwrap(), std::fs::read(&boot).unwrap());
+        assert_eq!(far.list(Some("vm-1")).len(), 2);
+    }
+
+    #[test]
+    fn a_backup_with_a_piece_gone_or_changed_is_not_copied_and_asking_again_sends_the_rest() {
+        let dir = scratch("copy-bad");
+        let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
+        for repo in [&near, &far] {
+            std::fs::create_dir_all(repo.root()).unwrap();
+            Repo::begin(repo.root()).unwrap();
+        }
+        let boot = dir.join("boot.img");
+        disk(&boot, 21, 2);
+        let going = Going::default();
+        let backup = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
+        let (_, at) = near.find(&backup.id).unwrap();
+        // The last piece by name is put away: those before it arrive, the backup does not.
+        let (_, pieces) = near.listed(&at, &backup.disks[0]).unwrap();
+        let last = pieces.iter().flatten().max().unwrap().clone();
+        let (kept, away) = (near.chunk_path(&last), dir.join("away"));
+        std::fs::rename(&kept, &away).unwrap();
+        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &going).unwrap_err()).contains("is not in the store"));
+        assert!(far.find(&backup.id).is_none() && far.list(None).is_empty());
+        assert_eq!(files_under(&far.root().join("backups")), 0, "nothing half made is left");
+        // Changed instead of gone: the same.
+        std::fs::write(&kept, b"not a piece").unwrap();
+        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &going).unwrap_err()).contains("does not hold what it did"));
+        // Back as it was: only what had not arrived is sent.
+        std::fs::rename(&away, &kept).unwrap();
+        let (_, copied) = near.copy_to(&backup, &at, &far, "near", &going).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks), (3, 1));
     }
 
     #[test]

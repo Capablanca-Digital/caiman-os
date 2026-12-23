@@ -511,7 +511,7 @@ fn going_here() -> Vec<Value> {
         .iter()
         .map(|job| {
             // A reading again counts pieces; the others count bytes.
-            let unit = if job.what == "verify" { "pieces" } else { "bytes" };
+            let unit = if job.what == "verify" || job.what == "copy" { "pieces" } else { "bytes" };
             json!({
                 "id": job.id, "what": job.what, "machine": job.machine, "backup": job.backup, "store": job.store, "node": node,
                 "startedAt": job.began, "by": job.by, "done": job.going.done.load(Relaxed), "total": job.going.total.load(Relaxed), "unit": unit,
@@ -1016,29 +1016,107 @@ pub async fn list(Query(q): Query<ListQuery>) -> Response {
     Json(json!({ "backups": all.into_iter().map(|(_, b)| b).collect::<Vec<_>>(), "unread": unread })).into_response()
 }
 
-/// The backup called `id`, wherever it is.
-async fn found(id: &str) -> Result<(Backup, PathBuf, Repo, Entry)> {
-    let mut unread = Vec::new();
-    for entry in entered().await {
+/// Which store, where a backup is in more than one.
+#[derive(Debug, Default, Deserialize)]
+pub struct Where {
+    #[serde(default)]
+    pub store: Option<String>,
+}
+
+/// The backup called `id`: in the store called `store`, or wherever it
+/// is. One that is in more than one store is not guessed at.
+async fn found(id: &str, store: Option<&str>) -> Result<(Backup, PathBuf, Repo, Entry)> {
+    let stores = match store.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(asked) => vec![called(Some(asked)).await?],
+        None => entered().await,
+    };
+    let named = store.is_some();
+    let (mut unread, mut here) = (Vec::new(), Vec::new());
+    for entry in stores {
         match ready(&entry).await {
             Ok(repo) => {
                 let (looked, id) = (repo.clone(), id.to_string());
                 if let Some((backup, dir)) = off(move || Ok(looked.find(&id))).await? {
-                    return Ok((backup, dir, repo, entry));
+                    here.push((backup, dir, repo, entry));
                 }
             }
+            Err(e) if named => return Err(e),
             Err(_) => unread.push(entry.name),
         }
     }
-    Err(match unread.is_empty() {
-        true => Refusal::Invalid(format!("there is no backup {id}; see them with: caimanos backup list")).into(),
-        false => Refusal::NotNow(format!("there is no backup {id} in the stores this node can read, and it cannot read {} now", unread.join(", "))).into(),
+    if here.len() > 1 {
+        let names: Vec<&str> = here.iter().map(|(.., entry)| entry.name.as_str()).collect();
+        return Err(Refusal::Invalid(format!("the backup {id} is in the stores {}: say which (--from NAME)", names.join(" and "))).into());
+    }
+    if let Some(one) = here.pop() {
+        return Ok(one);
+    }
+    Err(match (named, unread.is_empty()) {
+        (true, _) => Refusal::Invalid(format!("there is no backup {id} in the store {}; see them with: caimanos backup list", store.unwrap_or_default().trim())).into(),
+        (false, true) => Refusal::Invalid(format!("there is no backup {id}; see them with: caimanos backup list")).into(),
+        (false, false) => Refusal::NotNow(format!("there is no backup {id} in the stores this node can read, and it cannot read {} now", unread.join(", "))).into(),
     })
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CopyRequest {
+    /// The store it is copied to, by name or id.
+    pub to: String,
+    /// The store it is copied from, where it is in more than one.
+    #[serde(default)]
+    pub from: Option<String>,
+}
+
+/// `POST /api/backups/:id/copy`: the same backup in another store too.
+/// Only the pieces that store does not have are sent. It answers when
+/// all of it is there.
+pub async fn copy(UrlPath(id): UrlPath<String>, Json(req): Json<CopyRequest>) -> Response {
+    let work = crate::events::spawn_for_who_asked(async move {
+        let (backup, dir, repo, entry) = found(&id, req.from.as_deref()).await?;
+        let to = called(Some(req.to.trim())).await?;
+        if to.id == entry.id {
+            return Err(Refusal::Invalid(format!("the backup {} is in the store {} already: give another store to copy it to", backup.id, entry.name)).into());
+        }
+        let there = ready(&to).await?;
+        let _held = hold(&format!("{}>{}", backup.id, to.id), &to.id)
+            .ok_or_else(|| -> anyhow::Error { Refusal::NotNow(format!("the backup {} is being copied to the store {} on this node already: wait for it to end", backup.id, to.name)).into() })?;
+        let job = begin("copy", &backup.machine_name, Some(&backup.id), &to.name);
+        let going = job.going();
+        let (sent, from) = (backup.clone(), entry.name.clone());
+        let done = off(move || repo.copy_to(&sent, &dir, &there, &from, &going)).await;
+        drop(job);
+        let about = (backup.machine_id.as_str(), backup.machine_name.as_str());
+        let when = backup.taken_at.format("%Y-%m-%d %H:%M UTC");
+        match done {
+            Ok((copy, copied)) => {
+                note(
+                    Level::Info,
+                    Some(about),
+                    format!("Its backup of {when} in the store {} was copied to the store {}: {} of its {} pieces were sent, {}, in {} s.", entry.name, to.name, copied.sent_chunks, copied.chunks, size(copied.sent_bytes), copied.seconds),
+                );
+                let mut answer = serde_json::to_value(&copied)?;
+                answer["backup"] = shown(&copy, &to);
+                answer["from"] = json!(entry.name);
+                Ok::<Value, anyhow::Error>(answer)
+            }
+            Err(e) => {
+                if !matches!(e.downcast_ref::<Refusal>(), Some(Refusal::Invalid(_))) {
+                    note(Level::Warn, Some(about), format!("Its backup of {when} in the store {} was not copied to the store {}: {e:#}. What had arrived stays, and asking again sends the rest.", entry.name, to.name));
+                }
+                Err(e)
+            }
+        }
+    });
+    match work.await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("copying the backup ended badly: {e}") }))).into_response(),
+    }
+}
+
 /// `GET /api/backups/:id`.
-pub async fn show(UrlPath(id): UrlPath<String>) -> Response {
-    match found(&id).await {
+pub async fn show(UrlPath(id): UrlPath<String>, Query(at): Query<Where>) -> Response {
+    match found(&id, at.store.as_deref()).await {
         Ok((backup, _, _, entry)) => Json(shown(&backup, &entry)).into_response(),
         Err(e) => refused(e),
     }
@@ -1046,9 +1124,9 @@ pub async fn show(UrlPath(id): UrlPath<String>) -> Response {
 
 /// `POST /api/backups/:id/verify`: read every piece of it again. It
 /// answers when all were read.
-pub async fn verify(UrlPath(id): UrlPath<String>) -> Response {
+pub async fn verify(UrlPath(id): UrlPath<String>, Query(at): Query<Where>) -> Response {
     let work = crate::events::spawn_for_who_asked(async move {
-        let (backup, dir, repo, entry) = found(&id).await?;
+        let (backup, dir, repo, entry) = found(&id, at.store.as_deref()).await?;
         let read = backup.clone();
         let job = begin("verify", &backup.machine_name, Some(&backup.id), &entry.name);
         let going = job.going();
@@ -1086,8 +1164,8 @@ pub async fn verify(UrlPath(id): UrlPath<String>) -> Response {
 
 /// `DELETE /api/backups/:id`: out of the list for good. The room its
 /// pieces take comes back when the store is cleaned.
-pub async fn delete(UrlPath(id): UrlPath<String>) -> Response {
-    let (backup, dir, repo, entry) = match found(&id).await {
+pub async fn delete(UrlPath(id): UrlPath<String>, Query(at): Query<Where>) -> Response {
+    let (backup, dir, repo, entry) = match found(&id, at.store.as_deref()).await {
         Ok(found) => found,
         Err(e) => return refused(e),
     };
@@ -1115,8 +1193,8 @@ pub struct ProtectRequest {
 
 /// `PUT /api/backups/:id`: protect a backup, or take that off. A
 /// protected one is deleted by no plan and by nobody.
-pub async fn protect(UrlPath(id): UrlPath<String>, Json(req): Json<ProtectRequest>) -> Response {
-    let (backup, dir, repo, entry) = match found(&id).await {
+pub async fn protect(UrlPath(id): UrlPath<String>, Query(at): Query<Where>, Json(req): Json<ProtectRequest>) -> Response {
+    let (backup, dir, repo, entry) = match found(&id, at.store.as_deref()).await {
         Ok(found) => found,
         Err(e) => return refused(e),
     };
@@ -1195,6 +1273,10 @@ pub struct RestoreRequest {
     /// The node that makes it. This one when nothing is said.
     #[serde(default)]
     pub node: Option<String>,
+    /// The store of backups it is read from, where the backup is in
+    /// more than one.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
 /// `POST /api/backups/:id/restore`: a new machine, made of what the
@@ -1237,7 +1319,7 @@ pub async fn restore_over(UrlPath(id): UrlPath<String>, body: Option<Json<Restor
         return invalid("a backup is put back over the machine it was taken of, where that machine is: a name, a store or a node go with a new machine");
     }
     // Where the machine is: only its node has its disks to hand.
-    let machine = match found(&id).await {
+    let machine = match found(&id, req.from.as_deref()).await {
         Ok((backup, ..)) => backup.machine_id,
         Err(e) => return refused(e),
     };
@@ -1291,7 +1373,7 @@ fn staging(home: Option<&Path>, backup: &str) -> PathBuf {
 async fn over_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
     let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
     let not_now = |why: String| -> anyhow::Error { Refusal::NotNow(why).into() };
-    let (backup, dir, repo, entry) = found(id).await?;
+    let (backup, dir, repo, entry) = found(id, req.from.as_deref()).await?;
     let (vm, name) = (backup.machine_id.clone(), backup.machine_name.clone());
     crate::on_this_node(&vm, None).await?;
     let s = VmState::load(&vm).map_err(|_| invalid(format!("{name}, the machine the backup was taken of, is not there any more: restore it as a new machine, with a name")))?;
@@ -1428,7 +1510,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
     if name.is_empty() {
         return Err(invalid("a restored machine is given a name: the one the backup was taken of is not touched".into()));
     }
-    let (backup, dir, repo, entry) = found(id).await?;
+    let (backup, dir, repo, entry) = found(id, req.from.as_deref()).await?;
     let _held = hold(&backup.id, &entry.id).ok_or_else(|| -> anyhow::Error { Refusal::NotNow(format!("the backup {} is being restored on this node already: wait for it to end", backup.id)).into() })?;
     let machine = {
         let (repo, dir) = (repo.clone(), dir.clone());
