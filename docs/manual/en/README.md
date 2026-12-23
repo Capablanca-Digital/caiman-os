@@ -1114,7 +1114,16 @@ At the top, four cards: how many backups there are and of how many machines (**B
 
 The page has three tabs.
 
-**Backups** lists every backup, the newest first: the machine, when it was taken, the size of its disks, how much it added to the store and in how long, the store and who took it, a person or a plan. Each backup stands alone: any of them can be deleted without harm to the others, because what two backups have in common is kept once. The field above finds by machine, note or id. **Back up a machine** takes one now: choose the machine, the store and, if you like, a note. A stopped machine is taken as it is. A running one is held for a moment, where its store shares blocks between files, and what is kept is its disks at that moment, as after a power cut; elsewhere it is refused and says why.
+**Backups** lists every backup, the newest first: the machine, when it was taken, how much of its disks was read, how much it added to the store and in how long, the store and who took it, a person or a plan. Each backup stands alone: any of them can be deleted without harm to the others, because what two backups have in common is kept once. The field above finds by machine, note or id. **Back up a machine** takes one now: choose the machine, the store and, if you like, a note. A stopped machine is taken as it is. A running one is held for a moment, where its store shares blocks between files, and what is kept is its disks at that moment, as after a power cut; elsewhere it is refused and says why.
+
+The first backup of a machine to a store reads its disks whole. Those after it read only the pieces written since, which the machine's monitor notes as it runs, and take the rest from the backup before; each backup still stands alone. **Read** says how each one went:
+
+- **written only**: it read what was written since the backup before, of disks of the size it gives.
+- **whole**: it read every disk. That is so for the first backup, after the machine's monitor was killed or its node lost power, after a snapshot was put back, a backup was restored over the machine or a disk was grown, and for disks on a LUN.
+- **whole · N checked**, in green: one backup in seven reads the disks whole and holds every piece noted as not written against the backup before. None had changed.
+- **whole · N not noted**, in red: that check found pieces written without a note. The backup is right, because it read everything, and a notice at the top of the page says that the backups of that machine to that store read whole from then on.
+
+In **Back up a machine**, the box **Read every disk whole** asks for that check now.
 
 On each row:
 
