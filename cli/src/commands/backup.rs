@@ -16,6 +16,7 @@ const ONE: &[Column] = &[
     ("by", &["by"]),
     ("on node", &["node"]),
     ("store", &["store"]),
+    ("copied from", &["copiedFrom"]),
     ("processors", &["cpus"]),
     ("memory MiB", &["memMib"]),
     ("size", &["size"]),
@@ -67,9 +68,34 @@ pub enum Backup {
         store: Option<String>,
     },
     /// One backup, and its disks.
-    Show { id: String },
+    Show {
+        id: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Read every piece of a backup again, to know it can be restored.
-    Verify { id: String },
+    Verify {
+        id: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
+    /// Copy a backup to another store of backups, where it is the same
+    /// backup under the same id: a second one somewhere else, taken
+    /// without reading the machine's disks again. Only the pieces that
+    /// store does not have yet are sent, each held to what it was when
+    /// the backup was taken. It waits until all of it is there; stopped
+    /// half way, asking again sends the rest.
+    Copy {
+        id: String,
+        /// The store of backups it is copied to.
+        #[arg(long, value_name = "STORE")]
+        to: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Make a new machine of a backup (--as NAME), and start it, as any
     /// new machine is: the machine it was taken of is not touched, and if
     /// that one is running with an address set inside it, the two will
@@ -94,6 +120,9 @@ pub enum Backup {
         /// The node that makes it.
         #[arg(long)]
         node: Option<String>,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
     },
     /// The backups, restores and readings again that are going on now,
     /// on every node, and how far each has gone.
@@ -106,12 +135,27 @@ pub enum Backup {
     /// back when its store is cleaned: `backup store clean`, or by itself
     /// after a plan is carried out.
     #[command(alias = "remove")]
-    Delete { id: String },
+    Delete {
+        id: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Protect a backup: no plan deletes it, and nobody does until
     /// `backup unprotect`.
-    Protect { id: String },
+    Protect {
+        id: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Take the protection off a backup.
-    Unprotect { id: String },
+    Unprotect {
+        id: String,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Backups that are taken by themselves, and how many are kept.
     #[command(subcommand)]
     Plan(Plan),
@@ -262,6 +306,11 @@ fn taken(at: &Value) -> String {
         Some(at) if at.len() >= 16 => format!("{} UTC", at[..16].replace('T', " ")),
         _ => String::new(),
     }
+}
+
+/// `?store=NAME` when a store was named.
+fn in_store(from: &Option<String>) -> String {
+    from.as_deref().map(|store| format!("?store={}", store.replace(' ', "%20"))).unwrap_or_default()
 }
 
 fn for_people(b: &Value) -> Value {
@@ -427,12 +476,12 @@ async fn plan(run: &mut Run, command: Plan) -> Done {
 pub async fn run(run: &mut Run, command: Backup) -> Done {
     match command {
         Backup::Plan(command) => return plan(run, command).await,
-        Backup::Protect { id } => {
-            let now = run.api.put(&format!("/api/backups/{id}"), Some(json!({ "protected": true }))).await?;
+        Backup::Protect { id, from } => {
+            let now = run.api.put(&format!("/api/backups/{id}{}", in_store(&from)), Some(json!({ "protected": true }))).await?;
             run.out.say(format!("The backup {id} of {} is protected: no plan deletes it, and nobody does until `caimanos backup unprotect {id}`.", now["machineName"].as_str().unwrap_or("its machine")));
         }
-        Backup::Unprotect { id } => {
-            let now = run.api.put(&format!("/api/backups/{id}"), Some(json!({ "protected": false }))).await?;
+        Backup::Unprotect { id, from } => {
+            let now = run.api.put(&format!("/api/backups/{id}{}", in_store(&from)), Some(json!({ "protected": false }))).await?;
             run.out.say(format!("The backup {id} of {} is protected no longer.", now["machineName"].as_str().unwrap_or("its machine")));
         }
         Backup::Take { vm, to, note, whole } => {
@@ -499,8 +548,26 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 run.out.say(format!("NOT READ: the store {}: {}.", unread["store"].as_str().unwrap_or("?"), unread["reason"].as_str().unwrap_or("it did not say why")));
             }
         }
-        Backup::Show { id } => {
-            let found = run.api.get(&format!("/api/backups/{id}")).await?;
+        Backup::Copy { id, to, from } => {
+            let mut body = json!({ "to": to });
+            if let Some(from) = from { body["from"] = json!(from); }
+            let done = run.api.post_long(&format!("/api/backups/{id}/copy"), Some(body)).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&done);
+            }
+            run.out.say(format!(
+                "Copied the backup {id} of {} from the store {} to the store {}: {} of its {} pieces were sent, {}, in {} s. It is the same backup in both.",
+                done["backup"]["machineName"].as_str().unwrap_or("its machine"),
+                done["from"].as_str().unwrap_or("?"),
+                done["backup"]["store"].as_str().unwrap_or(&to),
+                done["sentChunks"],
+                done["chunks"],
+                size(done["sentBytes"].as_u64().unwrap_or(0)),
+                done["seconds"].as_f64().unwrap_or(0.0)
+            ));
+        }
+        Backup::Show { id, from } => {
+            let found = run.api.get(&format!("/api/backups/{id}{}", in_store(&from))).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&found);
                 return Ok(());
@@ -520,8 +587,8 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 .unwrap_or_default();
             run.out.rows(&found["disks"], &disks, DISKS);
         }
-        Backup::Verify { id } => {
-            let read = run.api.post_long(&format!("/api/backups/{id}/verify"), None).await?;
+        Backup::Verify { id, from } => {
+            let read = run.api.post_long(&format!("/api/backups/{id}/verify{}", in_store(&from)), None).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&read);
             }
@@ -538,8 +605,8 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 )));
             }
         }
-        Backup::Restore { id, over: true, disk, .. } => {
-            let found = run.api.get(&format!("/api/backups/{id}")).await?;
+        Backup::Restore { id, over: true, disk, from, .. } => {
+            let found = run.api.get(&format!("/api/backups/{id}{}", in_store(&from))).await?;
             let b = for_people(&found);
             let machine = b["machineName"].as_str().unwrap_or("its machine").to_string();
             let which = match &disk {
@@ -549,6 +616,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             run.confirm(&format!("{which} will be put back as it was {}. What was written there since is lost. This cannot be undone.", b["taken"].as_str().unwrap_or("when the backup was taken")), &machine)?;
             let mut body = json!({});
             if let Some(disk) = disk { body["disk"] = json!(disk); }
+            if let Some(from) = from { body["from"] = json!(from); }
             let done = run.api.post_long(&format!("/api/backups/{id}/restore-over"), Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&done);
@@ -575,7 +643,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             }
             run.out.say(format!("Called off {job}: the {} of {} on {}. Nothing of it is kept.", said["what"].as_str().unwrap_or("work"), said["machine"].as_str().unwrap_or("its machine"), said["node"].as_str().unwrap_or("its node")));
         }
-        Backup::Restore { id, name, store, node, disk, .. } => {
+        Backup::Restore { id, name, store, node, disk, from, .. } => {
             if disk.is_some() {
                 return Err(Fail::usage("One disk alone is put back over the machine the backup was taken of: say --over, without --as."));
             }
@@ -583,6 +651,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             let mut body = json!({ "name": name });
             if let Some(store) = store { body["storage"] = json!(store); }
             if let Some(node) = node { body["node"] = json!(node); }
+            if let Some(from) = from { body["from"] = json!(from); }
             let made = run.api.post_long(&format!("/api/backups/{id}/restore"), Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&made);
@@ -594,14 +663,14 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 made["node"].as_str().or(made["nodeName"].as_str()).unwrap_or("this node")
             ));
         }
-        Backup::Delete { id } => {
-            let found = run.api.get(&format!("/api/backups/{id}")).await?;
+        Backup::Delete { id, from } => {
+            let found = run.api.get(&format!("/api/backups/{id}{}", in_store(&from))).await?;
             let b = for_people(&found);
             run.confirm(
-                &format!("The backup {id} of {}, taken {}, will be deleted. This cannot be undone.", b["machineName"].as_str().unwrap_or("its machine"), b["taken"].as_str().unwrap_or("")),
+                &format!("The backup {id} of {}, taken {}, will be deleted from the store {}. This cannot be undone.", b["machineName"].as_str().unwrap_or("its machine"), b["taken"].as_str().unwrap_or(""), b["store"].as_str().unwrap_or("it is in")),
                 &id,
             )?;
-            run.api.delete(&format!("/api/backups/{id}")).await?;
+            run.api.delete(&format!("/api/backups/{id}{}", in_store(&from))).await?;
             run.out.say(format!("Deleted the backup {id}. The room it took comes back when its store is cleaned: by itself after a plan is carried out, or with `caimanos backup store clean`."));
         }
         Backup::Store(Store::List) => {

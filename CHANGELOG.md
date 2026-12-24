@@ -9,6 +9,28 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A backup can be copied to a second store
+
+`caimanos backup copy BACKUP --to STORE` takes a backup that is in one
+store of backups to another, where it is the same backup under the same
+id. The machine is not touched. Only the pieces the other store does
+not have are sent, each held to what it was when the backup was taken;
+the backup shows there when all of it has arrived, and a copy stopped
+half way goes on from where it was when asked again. A backup that is
+in two stores is named with its store (`--from STORE` on `show`,
+`verify`, `restore`, `delete`, `protect`, `unprotect`); Havana does so
+by itself. This is the first piece of keeping backups somewhere else:
+plans that copy by themselves, a date until which a backup cannot be
+deleted, and a vault that refuses to delete come after.
+
+### A store of backups whose server is gone is let go of
+
+A store of backups taken off the cluster while its server no longer served it
+stayed mounted on the node for good: the node could not look at it, took it
+for not mounted, and wrote every twenty seconds that the directory was busy.
+The node now asks the kernel's table of mounts as well, and lets go by force
+of what the server will not answer for.
+
 ### Havana says how each backup read the disks
 
 In Backups, the column Size gives way to Read: how much was read and of

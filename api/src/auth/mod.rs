@@ -562,7 +562,7 @@ fn is_the_operator_s(path: &str) -> bool {
     // watch does it. The rules stay the administrator's.
     // A backup is read again, or made a new machine of, by whoever runs
     // machines. Where backups go, and deleting one, stay the administrator's.
-    let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && !rest.starts_with("plans") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.starts_with("running/")));
+    let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && !rest.starts_with("plans") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.ends_with("/copy") || rest.starts_with("running/")));
     under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
 }
 
@@ -757,6 +757,7 @@ mod tests {
             (&post, "/api/vms/vm-1/backups"),
             (&post, "/api/backups/bk-1/verify"),
             (&post, "/api/backups/bk-1/restore"),
+            (&post, "/api/backups/bk-1/copy"),
             (&delete, "/api/backups/running/job-1"),
         ];
         let administrator: &[(&Method, &str)] = &[
