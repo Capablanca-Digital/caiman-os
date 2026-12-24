@@ -786,6 +786,7 @@ mod tests {
             (&put, "/api/drs"),
             (&post, "/api/drs/apply"),
             (&post, "/api/images/debian-12.img/share"),
+            (&post, "/api/backups/bk-1/lock"),
             (&put, "/api/cluster/address"),
             (&put, "/api/auth/admin-password"),
             (&post, "/api/cluster/init"),

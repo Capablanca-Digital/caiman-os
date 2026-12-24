@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use tracing::{info, warn};
 
 use crate::alerts::{keep, kept};
-use crate::backup_repo::{Backup, Going, Of, Repo, Source};
+use crate::backup_repo::{Backup, Going, Of, Repo, Source, There};
 use crate::events::{note, Level};
 use crate::registry::{self, Refusal};
 use crate::vm::runner::{CloneDisk, CreateVmRequest};
@@ -306,6 +306,7 @@ fn shown(backup: &Backup, entry: &Entry) -> Value {
     let mut shown = serde_json::to_value(backup).unwrap_or(json!({}));
     shown["store"] = json!(entry.name);
     shown["storeId"] = json!(entry.id);
+    shown["locked"] = json!(backup.locked(Utc::now()).is_some());
     shown
 }
 
@@ -1079,9 +1080,20 @@ pub struct CopyRequest {
 /// Only the pieces that store does not have are sent. It answers when
 /// all of it is there.
 pub async fn copy(UrlPath(id): UrlPath<String>, Json(req): Json<CopyRequest>) -> Response {
-    let work = crate::events::spawn_for_who_asked(async move {
-        let (backup, dir, repo, entry) = found(&id, req.from.as_deref()).await?;
-        let to = called(Some(req.to.trim())).await?;
+    let work = crate::events::spawn_for_who_asked(async move { copied(&id, req.from.as_deref(), req.to.trim(), There::default()).await });
+    match work.await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("copying the backup ended badly: {e}") }))).into_response(),
+    }
+}
+
+/// Copy the backup `id` to the store `to`, on this node, and say so in
+/// the events. `given` is what the copy is given there.
+pub(crate) async fn copied(id: &str, from: Option<&str>, to: &str, given: There) -> Result<Value> {
+    {
+        let (backup, dir, repo, entry) = found(id, from).await?;
+        let to = called(Some(to)).await?;
         if to.id == entry.id {
             return Err(Refusal::Invalid(format!("the backup {} is in the store {} already: give another store to copy it to", backup.id, entry.name)).into());
         }
@@ -1091,7 +1103,7 @@ pub async fn copy(UrlPath(id): UrlPath<String>, Json(req): Json<CopyRequest>) ->
         let job = begin("copy", &backup.machine_name, Some(&backup.id), &to.name);
         let going = job.going();
         let (sent, from) = (backup.clone(), entry.name.clone());
-        let done = off(move || repo.copy_to(&sent, &dir, &there, &from, &going)).await;
+        let done = off(move || repo.copy_to(&sent, &dir, &there, &from, &given, &going)).await;
         drop(job);
         let about = (backup.machine_id.as_str(), backup.machine_name.as_str());
         let when = backup.taken_at.format("%Y-%m-%d %H:%M UTC");
@@ -1114,11 +1126,6 @@ pub async fn copy(UrlPath(id): UrlPath<String>, Json(req): Json<CopyRequest>) ->
                 Err(e)
             }
         }
-    });
-    match work.await {
-        Ok(Ok(answer)) => Json(answer).into_response(),
-        Ok(Err(e)) => refused(e),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("copying the backup ended badly: {e}") }))).into_response(),
     }
 }
 
@@ -1206,6 +1213,9 @@ pub async fn protect(UrlPath(id): UrlPath<String>, Query(at): Query<Where>, Json
         Ok(found) => found,
         Err(e) => return refused(e),
     };
+    if let (false, Some(until)) = (req.protected, backup.locked(Utc::now()).filter(|_| backup.protected)) {
+        return not_now(format!("the backup {} is locked until {}: it stays protected until then", backup.id, until.format("%Y-%m-%d %H:%M UTC")));
+    }
     let changed = match off(move || repo.protect(&dir, req.protected)).await {
         Ok(changed) => changed,
         Err(e) => return refused(e),
@@ -1214,6 +1224,44 @@ pub async fn protect(UrlPath(id): UrlPath<String>, Query(at): Query<Where>, Json
         let what = if changed.protected { "is protected now: no plan deletes it, and nobody does until that is taken off" } else { "is protected no longer" };
         note(Level::Info, Some((&backup.machine_id, &backup.machine_name)), format!("Its backup of {} in the store {} {what}.", backup.taken_at.format("%Y-%m-%d %H:%M UTC"), entry.name));
     }
+    Json(shown(&changed, &entry)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LockRequest {
+    pub days: u32,
+}
+
+/// The most days a lock is asked for at once: ten years.
+pub(crate) const LOCK_AT_MOST_DAYS: u32 = 3650;
+
+/// `POST /api/backups/:id/lock`: nobody deletes it from here for that
+/// many days from now, whatever their role and whatever a plan keeps. A
+/// lock is made longer and never shorter, and there is nothing that
+/// takes it off.
+pub async fn lock(UrlPath(id): UrlPath<String>, Query(at): Query<Where>, Json(req): Json<LockRequest>) -> Response {
+    if req.days == 0 || req.days > LOCK_AT_MOST_DAYS {
+        return refused(Refusal::Invalid(format!("a backup is locked for 1 to {LOCK_AT_MOST_DAYS} days")).into());
+    }
+    let (backup, dir, repo, entry) = match found(&id, at.store.as_deref()).await {
+        Ok(found) => found,
+        Err(e) => return refused(e),
+    };
+    let until = Utc::now() + chrono::Duration::days(req.days as i64);
+    let changed = match off(move || repo.lock(&dir, until)).await {
+        Ok(changed) => changed,
+        Err(e) => return refused(e),
+    };
+    note(
+        Level::Info,
+        Some((&backup.machine_id, &backup.machine_name)),
+        format!(
+            "Its backup of {} in the store {} is locked until {}: nobody deletes it from Caimanos before, and that cannot be taken back.",
+            backup.taken_at.format("%Y-%m-%d %H:%M UTC"),
+            entry.name,
+            until.format("%Y-%m-%d %H:%M UTC")
+        ),
+    );
     Json(shown(&changed, &entry)).into_response()
 }
 

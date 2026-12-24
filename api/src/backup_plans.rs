@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::alerts::{keep, kept};
-use crate::backup_repo::Backup;
+use crate::backup_repo::{Backup, There};
 use crate::backups::{self, TakeRequest};
 use crate::events::{note, Level};
 use crate::registry::Refusal;
@@ -47,6 +47,9 @@ const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 /// is left for its next time.
 const LATE_AT_MOST_HOURS: i64 = 12;
 /// What cleaning by itself leaves alone: pieces newer than this.
+/// For how many days a plan locks the copies it sends to its second
+/// store, when it is not said.
+const LOCK_DAYS_AWAY: u32 = 14;
 const SETTLED: Duration = Duration::from_secs(24 * 3600);
 
 /// How many of a plan's backups of one machine are kept: the newest
@@ -88,6 +91,18 @@ pub struct Plan {
     pub days: Vec<String>,
     #[serde(default)]
     pub keep: Keep,
+    /// A second store, by its id: each backup the plan takes is copied
+    /// there once it is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_to: Option<String>,
+    /// What is kept in that second store; what `keep` says when not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_there: Option<Keep>,
+    /// For how many days each backup is locked: its copy in the second
+    /// store when the plan has one, and the backup itself when not. With
+    /// a second store and nothing said it is `LOCK_DAYS_AWAY`; 0 is no lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_days: Option<u32>,
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     /// When it was last changed: a time that had passed by then is not
@@ -108,6 +123,10 @@ struct Ran {
     /// The names those machines had.
     #[serde(default)]
     names: BTreeMap<String, String>,
+    /// Machine id to `done` or `failed: why`, for the copy to the plan's
+    /// second store.
+    #[serde(default)]
+    away: BTreeMap<String, String>,
     #[serde(default)]
     finished: Option<DateTime<Utc>>,
 }
@@ -122,6 +141,10 @@ pub struct Asked {
     at: Option<String>,
     days: Option<Vec<String>>,
     keep: Option<Keep>,
+    /// A store's name or id; an empty one takes the second store off.
+    also_to: Option<String>,
+    keep_there: Option<Keep>,
+    lock_days: Option<u32>,
     enabled: Option<bool>,
 }
 
@@ -204,6 +227,38 @@ fn checked(mut plan: Plan, asked: Asked, stores: &[(String, String)], others: &[
     }
     if [last, daily, weekly, monthly].iter().any(|n| *n > 1000) {
         return Err("a plan keeps at most 1000 of each kind".into());
+    }
+    if let Some(also) = asked.also_to {
+        plan.also_to = match also.trim() {
+            "" => None,
+            also => Some(stores.iter().find(|(id, name)| id == also || name == also).map(|s| s.0.clone()).ok_or_else(|| format!("there is no store of backups called {also}"))?),
+        };
+    }
+    if plan.also_to.as_deref() == Some(plan.store.as_str()) {
+        return Err("the second store of a plan is another one than its first".into());
+    }
+    if let Some(there) = asked.keep_there {
+        plan.keep_there = Some(there);
+    }
+    if plan.also_to.is_none() {
+        if asked.keep_there.is_some() {
+            return Err("what is kept there is said of a plan with a second store (--also-to STORE)".into());
+        }
+        plan.keep_there = None;
+    }
+    if let Some(Keep { last, daily, weekly, monthly }) = plan.keep_there {
+        if last + daily + weekly + monthly == 0 {
+            return Err("a plan keeps something in its second store too: say how many of the last, or of how many days, weeks or months".into());
+        }
+        if [last, daily, weekly, monthly].iter().any(|n| *n > 1000) {
+            return Err("a plan keeps at most 1000 of each kind".into());
+        }
+    }
+    if let Some(days) = asked.lock_days {
+        if days > backups::LOCK_AT_MOST_DAYS {
+            return Err(format!("a plan locks its backups for at most {} days", backups::LOCK_AT_MOST_DAYS));
+        }
+        plan.lock_days = Some(days);
     }
     if let Some(enabled) = asked.enabled {
         plan.enabled = enabled;
@@ -326,6 +381,12 @@ async fn write_down(plan: &Plan, mine: &Ran) {
             }
         }
         both.names.extend(theirs.names);
+        for (machine, outcome) in theirs.away {
+            let ours = both.away.entry(machine).or_insert_with(|| outcome.clone());
+            if outcome == "done" {
+                *ours = outcome;
+            }
+        }
     }
     keep(&format!("{SLOT}{}", plan.id), serde_json::to_value(&both).ok()).await;
     keep(&format!("{RAN}{}", plan.id), serde_json::to_value(&both).ok()).await;
@@ -376,27 +437,98 @@ async fn carry_out(plan: Plan, slot: Option<DateTime<Utc>>) {
         done.names.insert(id.clone(), name.clone());
         write_down(&plan, &done).await;
         if taken {
-            thin(&plan, &id, &name).await;
+            if let (None, Some(days), Some(backup)) = (&plan.also_to, plan.lock_days.filter(|d| *d > 0), said["id"].as_str()) {
+                lock_here(&plan, backup, days).await;
+            }
+            // Sent away before the older ones are deleted here: what is
+            // owed to the second store is still here to be sent.
+            if plan.also_to.is_some() {
+                let sent = send_away(&plan, &id, &name).await;
+                done.away.insert(id.clone(), sent);
+                write_down(&plan, &done).await;
+            }
+            thin(&plan, &plan.store, plan.keep, &id, &name).await;
+            if let Some(there) = &plan.also_to {
+                thin(&plan, there, plan.keep_there.unwrap_or(plan.keep), &id, &name).await;
+            }
         }
     }
-    let cleaned = clean(&plan).await;
+    let mut cleaned = clean(&plan.store).await;
+    if let Some(there) = &plan.also_to {
+        cleaned.push_str(&clean(there).await);
+    }
     done.finished = Some(Utc::now());
     write_down(&plan, &done).await;
     let count = |what: &str| done.machines.values().filter(|o| o.starts_with(what)).count();
     let (taken, skipped, failed) = (count("done"), count("skipped"), count("failed"));
-    let level = if failed > 0 { Level::Error } else if skipped > 0 { Level::Warn } else { Level::Info };
-    note(level, None, format!("The plan {} was carried out: {taken} machine(s) backed up, {skipped} passed over, {failed} failed.{cleaned}", plan.name));
+    let not_sent = done.away.values().filter(|o| o.starts_with("failed")).count();
+    let level = if failed + not_sent > 0 { Level::Error } else if skipped > 0 { Level::Warn } else { Level::Info };
+    let away = match plan.also_to {
+        Some(_) => format!(" Copied to its second store: {} of them, {not_sent} not.", done.away.len() - not_sent),
+        None => String::new(),
+    };
+    note(level, None, format!("The plan {} was carried out: {taken} machine(s) backed up, {skipped} passed over, {failed} failed.{away}{cleaned}", plan.name));
 }
 
-/// Delete the backups of this plan of one machine that it no longer keeps.
-async fn thin(plan: &Plan, id: &str, name: &str) {
+/// Lock the backup the plan has just taken, in its own store.
+async fn lock_here(plan: &Plan, backup: &str, days: u32) {
     let Ok(repo) = backups::repo_of(&plan.store).await else { return };
-    let (keep, plan_id, machine) = (plan.keep, plan.id.clone(), id.to_string());
+    let (backup, until) = (backup.to_string(), Utc::now() + chrono::Duration::days(days as i64));
+    let locked = tokio::task::spawn_blocking(move || repo.find(&backup).map(|(_, dir)| repo.lock(&dir, until).is_ok())).await;
+    if !matches!(locked, Ok(Some(true))) {
+        note(Level::Warn, None, format!("The plan {} could not lock the backup it has just taken for {days} days.", plan.name));
+    }
+}
+
+/// Copy to the plan's second store the backups of one machine that it
+/// owes it: the one just taken, and those before it that did not get
+/// there. `done`, or `failed: why`.
+async fn send_away(plan: &Plan, id: &str, name: &str) -> String {
+    let Some(there) = plan.also_to.clone() else { return "done".into() };
+    let (near, far) = match (backups::repo_of(&plan.store).await, backups::repo_of(&there).await) {
+        (Ok(near), Ok(far)) => (near, far),
+        (Err(e), _) | (_, Err(e)) => {
+            note(Level::Error, Some((id, name)), format!("The plan {} backed it up and could not copy the backup to its second store: {e:#}.", plan.name));
+            return format!("failed: {e:#}");
+        }
+    };
+    let (plan_id, machine) = (plan.id.clone(), id.to_string());
+    let owed = tokio::task::spawn_blocking(move || {
+        let mine = |b: &Backup| b.plan.as_deref() == Some(plan_id.as_str());
+        let there: Vec<Backup> = far.list(Some(&machine)).into_iter().filter(mine).collect();
+        // Those older than the newest that got there are not sent after
+        // it: what is kept there may have let them go already.
+        let newest = there.iter().map(|b| b.taken_at).max();
+        let mut owed: Vec<Backup> = near.list(Some(&machine)).into_iter().filter(mine).filter(|b| newest.is_none_or(|n| b.taken_at > n) && !there.iter().any(|t| t.id == b.id)).collect();
+        owed.sort_by_key(|b| b.taken_at);
+        owed
+    })
+    .await
+    .unwrap_or_default();
+    let days = plan.lock_days.unwrap_or(LOCK_DAYS_AWAY);
+    for backup in owed {
+        // Counted from when it was taken, so that one sent late is not
+        // kept longer than the others.
+        let given = There { plan: Some(plan.id.clone()), locked_until: (days > 0).then(|| backup.taken_at + chrono::Duration::days(days as i64)) };
+        if let Err(e) = backups::copied(&backup.id, Some(&plan.store), &there, given).await {
+            // The event that says why is written by the copy itself.
+            return format!("failed: {e:#}");
+        }
+    }
+    "done".into()
+}
+
+/// Delete the backups of this plan of one machine, in one of its stores,
+/// that it no longer keeps there. A locked one waits for its day.
+async fn thin(plan: &Plan, store: &str, keep: Keep, id: &str, name: &str) {
+    let Ok(repo) = backups::repo_of(store).await else { return };
+    let (plan_id, machine) = (plan.id.clone(), id.to_string());
     let gone = tokio::task::spawn_blocking(move || {
         let (mine, protected): (Vec<Backup>, Vec<Backup>) = repo.list(Some(&machine)).into_iter().filter(|b| b.plan.as_deref() == Some(&plan_id)).partition(|b| !b.protected);
         let stay = keeps(&mine.iter().map(|b| (b.id.clone(), b.taken_at)).collect::<Vec<_>>(), keep);
         let mut gone = 0;
-        for backup in mine.iter().filter(|b| !stay.contains(&b.id)) {
+        let now = Utc::now();
+        for backup in mine.iter().filter(|b| !stay.contains(&b.id) && b.locked(now).is_none()) {
             if repo.find(&backup.id).is_some_and(|(_, dir)| repo.delete(&dir).is_ok()) {
                 gone += 1;
             }
@@ -411,11 +543,11 @@ async fn thin(plan: &Plan, id: &str, name: &str) {
     }
 }
 
-/// Clean the plan's store; a sentence for the event that says so, or nothing.
-async fn clean(plan: &Plan) -> String {
-    let Ok(repo) = backups::repo_of(&plan.store).await else { return String::new() };
+/// Clean one of the plan's stores; a sentence for the event that says so, or nothing.
+async fn clean(store: &str) -> String {
+    let Ok(repo) = backups::repo_of(store).await else { return String::new() };
     match tokio::task::spawn_blocking(move || repo.clean(SETTLED, false, &Default::default())).await {
-        Ok(Ok(found)) if found.pieces > 0 => format!(" Cleaning its store gave back {} MiB.", found.bytes >> 20),
+        Ok(Ok(found)) if found.pieces > 0 => format!(" Cleaning a store of it gave back {} MiB.", found.bytes >> 20),
         _ => String::new(),
     }
 }
@@ -441,11 +573,14 @@ pub async fn run() {
 pub(crate) type Ages = HashMap<String, (String, Option<f64>)>;
 
 /// For the alerts: every machine of a plan that is on, by its id, with
-/// its name and for how many days it has had no backup. Looked at again
+/// its name and for how many days it has had no backup; with `away`, no
+/// backup in the second store of a plan that has one. Looked at again
 /// every few minutes, as it reads the stores.
-pub(crate) async fn ages() -> Ages {
-    static LAST: Mutex<Option<(std::time::Instant, Ages)>> = Mutex::new(None);
-    if let Some((at, found)) = LAST.lock().unwrap().as_ref() {
+pub(crate) async fn ages(away: bool) -> Ages {
+    static NEAR: Mutex<Option<(std::time::Instant, Ages)>> = Mutex::new(None);
+    static AWAY: Mutex<Option<(std::time::Instant, Ages)>> = Mutex::new(None);
+    let last = if away { &AWAY } else { &NEAR };
+    if let Some((at, found)) = last.lock().unwrap().as_ref() {
         if at.elapsed() < Duration::from_secs(300) {
             return found.clone();
         }
@@ -453,7 +588,13 @@ pub(crate) async fn ages() -> Ages {
     let now = Utc::now();
     let mut found = Ages::new();
     for plan in plans().await.into_iter().filter(|p| p.enabled) {
-        let newest: Option<HashMap<String, DateTime<Utc>>> = match backups::repo_of(&plan.store).await {
+        // Away, only the plans with a second store are asked, and of it.
+        let store = match (away, &plan.also_to) {
+            (false, _) => plan.store.clone(),
+            (true, Some(there)) => there.clone(),
+            (true, None) => continue,
+        };
+        let newest: Option<HashMap<String, DateTime<Utc>>> = match backups::repo_of(&store).await {
             Ok(repo) => tokio::task::spawn_blocking(move || {
                 let mut newest = HashMap::new();
                 for backup in repo.list(None) {
@@ -477,7 +618,7 @@ pub(crate) async fn ages() -> Ages {
             };
         }
     }
-    *LAST.lock().unwrap() = Some((std::time::Instant::now(), found.clone()));
+    *last.lock().unwrap() = Some((std::time::Instant::now(), found.clone()));
     found
 }
 
@@ -486,12 +627,18 @@ pub(crate) async fn ages() -> Ages {
 async fn shown(plan: &Plan, stores: &[(String, String)]) -> Value {
     let mut shown = serde_json::to_value(plan).unwrap_or(json!({}));
     shown["storeName"] = json!(stores.iter().find(|s| s.0 == plan.store).map(|s| s.1.as_str()));
+    if let Some(there) = &plan.also_to {
+        shown["alsoToName"] = json!(stores.iter().find(|s| s.0 == *there).map(|s| s.1.as_str()));
+        shown["keepThere"] = json!(plan.keep_there.unwrap_or(plan.keep));
+        shown["lockDays"] = json!(plan.lock_days.unwrap_or(LOCK_DAYS_AWAY));
+    }
     shown["next"] = json!(plan.enabled.then(|| next(plan, Utc::now())).flatten());
     shown["carryingOut"] = json!(CARRYING.lock().unwrap().contains(&plan.id));
     let last = ran(RAN, &plan.id).await;
     let count = |what: &str| last.machines.values().filter(|o| o.starts_with(what)).count();
     shown["last"] = json!({ "for": last.slot, "finished": last.finished, "done": count("done"), "skipped": count("skipped"), "failed": count("failed"),
-        "machines": last.machines.iter().map(|(id, outcome)| json!({ "id": id, "name": last.names.get(id).unwrap_or(id), "outcome": outcome })).collect::<Vec<_>>() });
+        "sentAway": last.away.values().filter(|o| *o == "done").count(), "notSentAway": last.away.values().filter(|o| *o != "done").count(),
+        "machines": last.machines.iter().map(|(id, outcome)| json!({ "id": id, "name": last.names.get(id).unwrap_or(id), "outcome": outcome, "away": last.away.get(id) })).collect::<Vec<_>>() });
     shown
 }
 
@@ -520,6 +667,9 @@ pub async fn add(Json(asked): Json<Asked>) -> Response {
         at: String::new(),
         days: Vec::new(),
         keep: Keep::default(),
+        also_to: None,
+        keep_there: None,
+        lock_days: None,
         enabled: true,
         created_at: now,
         changed_at: now,
@@ -600,7 +750,7 @@ mod tests {
     }
 
     fn plan() -> Plan {
-        Plan { id: "bp-1".into(), name: "nightly".into(), machines: "all".into(), store: "bs-1".into(), at: "02:30".into(), days: Vec::new(), keep: Keep::default(), enabled: true, created_at: at("2026-12-01T00:00:00Z"), changed_at: at("2026-12-01T00:00:00Z") }
+        Plan { id: "bp-1".into(), name: "nightly".into(), machines: "all".into(), store: "bs-1".into(), at: "02:30".into(), days: Vec::new(), keep: Keep::default(), also_to: None, keep_there: None, lock_days: None, enabled: true, created_at: at("2026-12-01T00:00:00Z"), changed_at: at("2026-12-01T00:00:00Z") }
     }
 
     #[test]
@@ -668,6 +818,28 @@ mod tests {
         // Changing one thing leaves the rest.
         let changed = checked(made.clone(), ask(r#"{"enabled":false,"keep":{"last":5}}"#), &stores, &[]).unwrap();
         assert_eq!((changed.enabled, changed.keep, changed.at.as_str()), (false, Keep { last: 5, daily: 0, weekly: 0, monthly: 0 }, "02:30"));
+    }
+
+    #[test]
+    fn a_plan_takes_a_second_store_that_is_another_one_and_what_it_keeps_there() {
+        let stores = [("bs-1".to_string(), "near".to_string()), ("bs-2".to_string(), "far".to_string())];
+        let ask = |text: &str| serde_json::from_str::<Asked>(text).unwrap();
+        let plain = checked(plan(), ask("{}"), &stores, &[]).unwrap();
+        assert_eq!((plain.also_to, plain.keep_there, plain.lock_days), (None, None, None));
+        let away = checked(plan(), ask(r#"{"alsoTo":"far","keepThere":{"daily":30,"monthly":12},"lockDays":21}"#), &stores, &[]).unwrap();
+        assert_eq!((away.also_to.as_deref(), away.keep_there, away.lock_days), (Some("bs-2"), Some(Keep { last: 0, daily: 30, weekly: 0, monthly: 12 }), Some(21)));
+        // Its own store, one there is not, keeping nothing there, and
+        // what is kept there with nowhere to keep it.
+        assert!(checked(plan(), ask(r#"{"alsoTo":"near"}"#), &stores, &[]).unwrap_err().contains("another one"));
+        assert!(checked(plan(), ask(r#"{"alsoTo":"moon"}"#), &stores, &[]).unwrap_err().contains("no store of backups called moon"));
+        assert!(checked(plan(), ask(r#"{"alsoTo":"far","keepThere":{}}"#), &stores, &[]).unwrap_err().contains("second store too"));
+        assert!(checked(plan(), ask(r#"{"keepThere":{"daily":3}}"#), &stores, &[]).unwrap_err().contains("--also-to"));
+        assert!(checked(plan(), ask(r#"{"lockDays":4000}"#), &stores, &[]).is_err());
+        // Taken off, what was kept there goes with it; the lock stays the plan's.
+        let off = checked(away.clone(), ask(r#"{"alsoTo":""}"#), &stores, &[]).unwrap();
+        assert_eq!((off.also_to, off.keep_there, off.lock_days), (None, None, Some(21)));
+        // Moving the first store onto the second is refused too.
+        assert!(checked(away, ask(r#"{"store":"far"}"#), &stores, &[]).is_err());
     }
 
     #[test]

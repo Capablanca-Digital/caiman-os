@@ -944,6 +944,51 @@ cleans a store and keeps the plans. An operator takes, verifies and
 restores backups as new machines, and calls off what is going on. A
 read-only account sees them.
 
+### A plan with a second store
+
+```
+caimanos backup plan add nightly --machines all --at 02:30 --to near \
+    --also-to far --keep-there daily=30,monthly=12 --lock-days 14
+caimanos backup plan edit nightly --also-to none
+```
+
+- With `--also-to STORE`, each backup the plan takes is copied to that
+  store as soon as it is taken, as `backup copy` does: only the pieces
+  that store lacks. The leader of the cluster does it. A backup that did
+  not get there is sent with the next one of that machine; an event says
+  so, and `backup plan show` says, machine by machine, whether the last
+  one got there.
+- `--keep-there` says what the second store keeps, as
+  `last=N,daily=N,weekly=N,monthly=N` with those that are wanted; what
+  the first keeps when it is not said. The usual is few near and many
+  far. Each store is thinned and cleaned by its own count.
+- The rule of alerts `vm-backup-away` raises one for a machine that a
+  plan with a second store covers and that has had no backup there for
+  more than two days. Others are added with
+  `caimanos alert rule add --on vms --measure backup-away --above DAYS`.
+
+### A lock
+
+```
+caimanos backup lock bk-1a2b3c4d --days 30
+caimanos backup lock bk-1a2b3c4d --days 30 --from far
+```
+
+- A locked backup is deleted by nobody from Caimanos until its day,
+  whatever their role, and by no plan whatever it keeps; if it is
+  protected it stays so. `backup show` says until when.
+- A lock is made longer and never shorter, and nothing takes it off. Only
+  an administrator locks.
+- A plan locks by itself with `--lock-days N`: the copy in its second
+  store, for N days from when the backup was taken, or the backup itself
+  in a plan with one store. A plan with a second store locks for 14 days
+  when nothing is said; `--lock-days 0` is no lock. A backup the plan
+  would keep no longer waits for its day and goes with the next run.
+- It holds against Caimanos: a mistake, a plan set wrong, an
+  administrator's account in other hands. It does not hold against
+  whoever is root on a node or on the server of the store, who can still
+  remove the files.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password
