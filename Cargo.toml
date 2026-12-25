@@ -12,6 +12,7 @@ members = [
     "mcp",
     "bridge",
     "cluster",
+    "vault",
 ]
 
 [workspace.package]

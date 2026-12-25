@@ -44,6 +44,8 @@ jobs:
             pkg: caiman-storage
           - crate: cli
             pkg: caiman
+          - crate: vault
+            pkg: caiman-vault
 
     steps:
       - uses: actions/checkout@v4

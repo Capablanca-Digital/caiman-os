@@ -9,6 +9,23 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A vault: backups kept where the cluster cannot delete them
+
+`caiman-vault` is a program of its own for a machine apart from the
+cluster. A cluster copies backups to it and reads them back, over HTTPS
+with the vault's certificate known by its fingerprint and a token for each
+cluster, and that is all it can ask: the vault has no request that deletes
+a backup, writes over one or keeps one for less. Each backup is kept until
+the day of its lock by the vault's own clock, 14 days at the least, and
+then the vault lets go of it by itself. What it keeps is marked immutable
+on disk.
+
+In the cluster it is one more store of backups: `caimanos backup store add
+NAME --vault https://ADDRESS:PORT --fingerprint F --token-file FILE`, and
+then `backup copy --to`, `--also-to` on a plan, `backup verify`, `backup
+restore` and `backup lock` with it. `backup delete`, `protect` and `store
+clean` are refused there, and a backup is not taken straight to it.
+
 ### A plan can keep a second copy elsewhere, and a backup can be locked
 
 A plan of backups takes a second store: `caimanos backup plan add ...

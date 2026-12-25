@@ -331,13 +331,26 @@ pub enum Store {
     #[command(visible_alias = "ls")]
     List,
     /// Add a store of backups: a directory an NFS server exports, empty or
-    /// one that was a store of backups before. Not one where machines keep
-    /// their disks.
+    /// one that was a store of backups before (--nfs), or a vault on a
+    /// machine of its own (--vault, with --fingerprint and --token-file).
+    /// Not a store where machines keep their disks.
     Add {
         name: String,
         /// Where it is: SERVER:/EXPORT.
-        #[arg(long, value_name = "SERVER:/EXPORT")]
-        nfs: String,
+        #[arg(long, value_name = "SERVER:/EXPORT", required_unless_present = "vault", conflicts_with = "vault")]
+        nfs: Option<String>,
+        /// A vault (caiman-vault) instead: https://ADDRESS:PORT. Backups
+        /// are copied to it and nothing in Caimanos deletes from it.
+        #[arg(long, value_name = "https://ADDRESS:PORT", requires_all = ["fingerprint", "token_file"])]
+        vault: Option<String>,
+        /// The fingerprint of the vault's certificate, as `caiman-vault
+        /// fingerprint` prints it there.
+        #[arg(long, value_name = "SHA256", requires = "vault")]
+        fingerprint: Option<String>,
+        /// A file with this cluster's token on the vault, as `caiman-vault
+        /// token add` printed it there. The token is not shown again.
+        #[arg(long, value_name = "FILE", requires = "vault")]
+        token_file: Option<std::path::PathBuf>,
         /// What it is mounted with, if not vers=4.2,hard,noatime.
         #[arg(long)]
         options: Option<String>,
@@ -412,7 +425,10 @@ fn job_for_people(job: &Value) -> Value {
 
 fn store_for_people(s: &Value) -> Value {
     let mut s = s.clone();
-    s["from"] = json!(format!("{}:{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or("")));
+    s["from"] = match s["url"].as_str() {
+        Some(url) => json!(format!("vault {url}")),
+        None => json!(format!("{}:{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or(""))),
+    };
     s["ready"] = json!(if s["available"] == json!(true) { "yes" } else { "NO" });
     for (key, shown) in [("totalBytes", "size"), ("freeBytes", "free")] {
         if let Some(bytes) = s[key].as_u64() {
@@ -434,7 +450,7 @@ fn plan_for_people(p: &Value) -> Value {
     if p["alsoToName"].is_string() || p["alsoTo"].is_string() {
         let keep = &p["keepThere"];
         let kept: Vec<String> = [("last", "last"), ("daily", "days"), ("weekly", "weeks"), ("monthly", "months")].into_iter().filter_map(|(key, word)| keep[key].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {word}"))).collect();
-        p["keepsThere"] = json!(kept.join(", "));
+        p["keepsThere"] = json!(if p["alsoToVault"] == json!(true) { "each until its lock's day".to_string() } else { kept.join(", ") });
     }
     p["locks"] = json!(match p["lockDays"].as_u64() {
         Some(0) | None => "no lock".to_string(),
@@ -458,6 +474,12 @@ fn plan_for_people(p: &Value) -> Value {
 
 /// What a plan does with its second store and its lock, for a sentence.
 fn away_words(p: &Value) -> String {
+    if let (Some(there), true) = (p["alsoToName"].as_str(), p["alsoToVault"] == json!(true)) {
+        return format!(
+            " Each backup is copied to the vault {there} too, which keeps each copy for {} from when it was taken, or for its own least time if that is longer, and then lets go of it by itself.",
+            p["locks"].as_str().filter(|_| p["lockDays"].as_u64().unwrap_or(0) > 0).unwrap_or("its own least time")
+        );
+    }
     match (p["alsoToName"].as_str(), p["lockDays"].as_u64().unwrap_or(0)) {
         (Some(there), 0) => format!(" Each backup is copied to the store {there} too, which keeps {}, with no lock.", p["keepsThere"].as_str().unwrap_or("")),
         (Some(there), _) => format!(" Each backup is copied to the store {there} too, which keeps {}; each copy there is locked for {} from when it was taken.", p["keepsThere"].as_str().unwrap_or(""), p["locks"].as_str().unwrap_or("")),
@@ -781,7 +803,23 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 run.out.rows(&answer["stores"], &rows, STORES);
             }
         }
-        Backup::Store(Store::Add { name, nfs, options }) => {
+        Backup::Store(Store::Add { name, vault: Some(url), fingerprint, token_file, .. }) => {
+            let file = token_file.unwrap_or_default();
+            let token = std::fs::read_to_string(&file).map_err(|e| Fail::usage(format!("The token file {} could not be read: {e}.", file.display())))?;
+            let body = json!({ "name": name, "vault": { "url": url, "fingerprint": fingerprint.unwrap_or_default(), "token": token.trim() } });
+            let made = run.api.post("/api/backups/stores", Some(body)).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&made);
+            }
+            let holds = made["backups"].as_u64().unwrap_or(0);
+            run.out.say(format!(
+                "Added the vault at {url} as the store of backups {name}. It keeps each backup for {} days at the least, and nothing in Caimanos deletes from it.{} Copy to it with `caimanos backup copy ID --to {name}`, or give it to a plan with --also-to {name}.",
+                made["minLockDays"],
+                if holds > 0 { format!(" It holds {holds} backup(s) of this cluster already.") } else { String::new() }
+            ));
+        }
+        Backup::Store(Store::Add { name, nfs, options, .. }) => {
+            let nfs = nfs.unwrap_or_default();
             let Some((server, export)) = nfs.split_once(":/").map(|(s, e)| (s.to_string(), format!("/{e}"))) else {
                 return Err(Fail::usage("Say where it is as SERVER:/EXPORT, such as 10.0.0.5:/srv/backups."));
             };
