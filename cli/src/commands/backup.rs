@@ -26,10 +26,11 @@ const ONE: &[Column] = &[
     ("note", &["note"]),
     ("plan", &["plan"]),
     ("protected", &["kept"]),
+    ("locked until", &["lockedTo"]),
 ];
-const PLANS: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
-const PLAN: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
-const OUTCOMES: &[Column] = &[("machine", &["name"]), ("last time", &["outcome"])];
+const PLANS: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("also to", &["alsoToName"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
+const PLAN: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("machines", &["machines"]), ("at UTC", &["at"]), ("days", &["on"]), ("keeps", &["keeps"]), ("store", &["storeName"]), ("also to", &["alsoToName"]), ("keeps there", &["keepsThere"]), ("locks for", &["locks"]), ("state", &["state"]), ("next", &["comes"]), ("last time", &["was"])];
+const OUTCOMES: &[Column] = &[("machine", &["name"]), ("last time", &["outcome"]), ("to the second store", &["away"])];
 const DISKS: &[Column] = &[("disk", &["id"]), ("size", &["size"]), ("pieces", &["chunks"]), ("new", &["newChunks"]), ("unwritten taken from", &["since"])];
 const RUNNING: &[Column] = &[("id", &["id"]), ("what", &["what"]), ("machine", &["machine"]), ("backup", &["backup"]), ("store", &["store"]), ("node", &["node"]), ("done", &["gone"]), ("since", &["since"]), ("by", &["by"])];
 const STORES: &[Column] = &[("id", &["id"]), ("name", &["name"]), ("from", &["from"]), ("ready here", &["ready"]), ("backups", &["backups"]), ("size", &["size"]), ("free", &["free"]), ("why not", &["reason"])];
@@ -149,6 +150,18 @@ pub enum Backup {
         #[arg(long, value_name = "STORE")]
         from: Option<String>,
     },
+    /// Lock a backup: nobody deletes it from Caimanos for that many days
+    /// from now, whatever their role and whatever a plan keeps. A lock is
+    /// made longer and never shorter, and nothing takes it off. It holds
+    /// against Caimanos, not against whoever is root where the store is.
+    Lock {
+        id: String,
+        #[arg(long, value_name = "N")]
+        days: u32,
+        /// The store of backups it is in, where it is in more than one.
+        #[arg(long, value_name = "STORE")]
+        from: Option<String>,
+    },
     /// Take the protection off a backup.
     Unprotect {
         id: String,
@@ -178,6 +191,46 @@ pub struct Keeps {
     /// The same for months. 6 if nothing is said.
     #[arg(long, value_name = "N")]
     keep_monthly: Option<u32>,
+}
+
+/// A second store for a plan, what is kept there and the lock.
+#[derive(clap::Args)]
+pub struct Away {
+    /// A second store of backups: each backup of the plan is copied there
+    /// once it is taken. `none` takes it off a plan that had one.
+    #[arg(long, value_name = "STORE")]
+    also_to: Option<String>,
+    /// What is kept in the second store, when it is not what is kept in
+    /// the first: last=N,daily=N,weekly=N,monthly=N, those that are wanted.
+    #[arg(long, value_name = "WHAT")]
+    keep_there: Option<String>,
+    /// Lock each backup for N days from when it is taken: its copy in the
+    /// second store, or the backup itself in a plan without one. 14 if
+    /// nothing is said and there is a second store; 0 for no lock.
+    #[arg(long, value_name = "N")]
+    lock_days: Option<u32>,
+}
+
+impl Away {
+    fn put_in(&self, body: &mut Value) -> Result<(), Fail> {
+        if let Some(also) = &self.also_to {
+            body["alsoTo"] = json!(if also == "none" { "" } else { also.as_str() });
+        }
+        if let Some(said) = &self.keep_there {
+            let mut keep = json!({ "last": 0, "daily": 0, "weekly": 0, "monthly": 0 });
+            for part in said.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                match part.split_once('=').and_then(|(key, n)| Some((key.trim(), n.trim().parse::<u32>().ok()?))) {
+                    Some((key @ ("last" | "daily" | "weekly" | "monthly"), n)) => keep[key] = json!(n),
+                    _ => return Err(Fail::usage(format!("--keep-there is said as last=N,daily=N,weekly=N,monthly=N, and {part:?} is not one of those."))),
+                }
+            }
+            body["keepThere"] = keep;
+        }
+        if let Some(days) = self.lock_days {
+            body["lockDays"] = json!(days);
+        }
+        Ok(())
+    }
 }
 
 impl Keeps {
@@ -223,6 +276,8 @@ pub enum Plan {
         to: Option<String>,
         #[command(flatten)]
         keeps: Keeps,
+        #[command(flatten)]
+        away: Away,
     },
     /// Change a plan: what is not said stays as it was.
     Edit {
@@ -240,6 +295,8 @@ pub enum Plan {
         to: Option<String>,
         #[command(flatten)]
         keeps: Keeps,
+        #[command(flatten)]
+        away: Away,
     },
     /// Switch a plan on again.
     Enable { plan: String },
@@ -320,7 +377,15 @@ fn for_people(b: &Value) -> Value {
         b[shown] = json!(size(b[key].as_u64().unwrap_or(0)));
     }
     b["diskCount"] = json!(b["disks"].as_array().map(Vec::len).unwrap_or(0));
-    b["kept"] = json!(if b["protected"] == json!(true) { "protected" } else { "" });
+    b["kept"] = json!(match (b["protected"] == json!(true), b["locked"] == json!(true)) {
+        (true, true) => "protected, locked",
+        (true, false) => "protected",
+        (false, true) => "locked",
+        _ => "",
+    });
+    if b["lockedUntil"].is_string() {
+        b["lockedTo"] = json!(format!("{}{}", taken(&b["lockedUntil"]), if b["locked"] == json!(true) { "" } else { " (over)" }));
+    }
     b
 }
 
@@ -366,6 +431,16 @@ fn plan_for_people(p: &Value) -> Value {
     let keep = &p["keep"];
     let kept: Vec<String> = [("last", "last"), ("daily", "days"), ("weekly", "weeks"), ("monthly", "months")].into_iter().filter_map(|(key, word)| keep[key].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {word}"))).collect();
     p["keeps"] = json!(kept.join(", "));
+    if p["alsoToName"].is_string() || p["alsoTo"].is_string() {
+        let keep = &p["keepThere"];
+        let kept: Vec<String> = [("last", "last"), ("daily", "days"), ("weekly", "weeks"), ("monthly", "months")].into_iter().filter_map(|(key, word)| keep[key].as_u64().filter(|n| *n > 0).map(|n| format!("{n} {word}"))).collect();
+        p["keepsThere"] = json!(kept.join(", "));
+    }
+    p["locks"] = json!(match p["lockDays"].as_u64() {
+        Some(0) | None => "no lock".to_string(),
+        Some(1) => "1 day".to_string(),
+        Some(days) => format!("{days} days"),
+    });
     p["state"] = json!(match (p["carryingOut"] == json!(true), p["enabled"] == json!(true)) {
         (true, _) => "running now",
         (_, true) => "on",
@@ -379,6 +454,16 @@ fn plan_for_people(p: &Value) -> Value {
         _ => "never".to_string(),
     });
     p
+}
+
+/// What a plan does with its second store and its lock, for a sentence.
+fn away_words(p: &Value) -> String {
+    match (p["alsoToName"].as_str(), p["lockDays"].as_u64().unwrap_or(0)) {
+        (Some(there), 0) => format!(" Each backup is copied to the store {there} too, which keeps {}, with no lock.", p["keepsThere"].as_str().unwrap_or("")),
+        (Some(there), _) => format!(" Each backup is copied to the store {there} too, which keeps {}; each copy there is locked for {} from when it was taken.", p["keepsThere"].as_str().unwrap_or(""), p["locks"].as_str().unwrap_or("")),
+        (None, 0) => String::new(),
+        (None, _) => format!(" Each backup is locked for {} from when it is taken.", p["locks"].as_str().unwrap_or("")),
+    }
 }
 
 async fn plan_called(run: &mut Run, asked: &str) -> Result<Value, Fail> {
@@ -409,22 +494,23 @@ async fn plan(run: &mut Run, command: Plan) -> Done {
                 run.out.rows(&json!(outcomes), &outcomes, OUTCOMES);
             }
         }
-        Plan::Add { name, machines, at, days, to, keeps } => {
+        Plan::Add { name, machines, at, days, to, keeps, away } => {
             let mut body = json!({ "name": name, "machines": machines, "at": at });
             if !days.is_empty() { body["days"] = json!(days); }
             if let Some(to) = to { body["store"] = json!(to); }
             if let Some(keep) = keeps.over(&json!({})) { body["keep"] = keep; }
+            away.put_in(&mut body)?;
             let made = run.api.post("/api/backups/plans", Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&made);
             }
             let p = plan_for_people(&made);
             run.out.say(format!(
-                "The plan {} is added: {} at {} UTC, {}, to the store {}. It keeps {}. It comes next at {}.",
-                p["name"].as_str().unwrap_or(""), p["machines"].as_str().unwrap_or(""), p["at"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or(""), p["storeName"].as_str().unwrap_or(""), p["keeps"].as_str().unwrap_or(""), p["comes"].as_str().unwrap_or("")
+                "The plan {} is added: {} at {} UTC, {}, to the store {}. It keeps {}.{} It comes next at {}.",
+                p["name"].as_str().unwrap_or(""), p["machines"].as_str().unwrap_or(""), p["at"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or(""), p["storeName"].as_str().unwrap_or(""), p["keeps"].as_str().unwrap_or(""), away_words(&p), p["comes"].as_str().unwrap_or("")
             ));
         }
-        Plan::Edit { plan, name, machines, at, days, to, keeps } => {
+        Plan::Edit { plan, name, machines, at, days, to, keeps, away } => {
             let was = plan_called(run, &plan).await?;
             let mut body = json!({});
             if let Some(name) = name { body["name"] = json!(name); }
@@ -433,8 +519,9 @@ async fn plan(run: &mut Run, command: Plan) -> Done {
             if days.iter().any(|d| d == "every") { body["days"] = json!([]); } else if !days.is_empty() { body["days"] = json!(days); }
             if let Some(to) = to { body["store"] = json!(to); }
             if let Some(keep) = keeps.over(&was["keep"]) { body["keep"] = keep; }
+            away.put_in(&mut body)?;
             if body.as_object().is_some_and(|b| b.is_empty()) {
-                return Err(Fail::usage("Say what to change: --name, --machines, --at, --days, --to or one of --keep-last, --keep-daily, --keep-weekly, --keep-monthly."));
+                return Err(Fail::usage("Say what to change: --name, --machines, --at, --days, --to, --also-to, --keep-there, --lock-days or one of --keep-last, --keep-daily, --keep-weekly, --keep-monthly."));
             }
             let now = run.api.put(&format!("/api/backups/plans/{}", was["id"].as_str().unwrap_or(&plan)), Some(body)).await?;
             if run.out.format != Format::Table {
@@ -442,8 +529,8 @@ async fn plan(run: &mut Run, command: Plan) -> Done {
             }
             let p = plan_for_people(&now);
             run.out.say(format!(
-                "The plan {} is changed: {} at {} UTC, {}, to the store {}. It keeps {}.",
-                p["name"].as_str().unwrap_or(""), p["machines"].as_str().unwrap_or(""), p["at"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or(""), p["storeName"].as_str().unwrap_or(""), p["keeps"].as_str().unwrap_or("")
+                "The plan {} is changed: {} at {} UTC, {}, to the store {}. It keeps {}.{}",
+                p["name"].as_str().unwrap_or(""), p["machines"].as_str().unwrap_or(""), p["at"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or(""), p["storeName"].as_str().unwrap_or(""), p["keeps"].as_str().unwrap_or(""), away_words(&p)
             ));
         }
         Plan::Enable { plan } => {
@@ -479,6 +566,18 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
         Backup::Protect { id, from } => {
             let now = run.api.put(&format!("/api/backups/{id}{}", in_store(&from)), Some(json!({ "protected": true }))).await?;
             run.out.say(format!("The backup {id} of {} is protected: no plan deletes it, and nobody does until `caimanos backup unprotect {id}`.", now["machineName"].as_str().unwrap_or("its machine")));
+        }
+        Backup::Lock { id, days, from } => {
+            let now = run.api.post(&format!("/api/backups/{id}/lock{}", in_store(&from)), Some(json!({ "days": days }))).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&now);
+            }
+            run.out.say(format!(
+                "The backup {id} of {} in the store {} is locked until {}: nobody deletes it from Caimanos before, and that cannot be taken back.",
+                now["machineName"].as_str().unwrap_or("its machine"),
+                now["store"].as_str().unwrap_or(""),
+                taken(&now["lockedUntil"])
+            ));
         }
         Backup::Unprotect { id, from } => {
             let now = run.api.put(&format!("/api/backups/{id}{}", in_store(&from)), Some(json!({ "protected": false }))).await?;

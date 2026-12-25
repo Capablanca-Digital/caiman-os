@@ -133,6 +133,25 @@ pub struct Backup {
     pub copied_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_at: Option<DateTime<Utc>>,
+    /// Until then nobody deletes it from here, whatever their role and
+    /// whatever a plan keeps. It is made later and never sooner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_until: Option<DateTime<Utc>>,
+}
+
+impl Backup {
+    /// Whether it is locked at `now`, and until when.
+    pub fn locked(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.locked_until.filter(|until| *until > now)
+    }
+}
+
+/// What a copy of a backup in another store is given that the one it is
+/// copied from may not have: the plan it is kept by there, and a lock.
+#[derive(Debug, Clone, Default)]
+pub struct There {
+    pub plan: Option<String>,
+    pub locked_until: Option<DateTime<Utc>>,
 }
 
 /// What copying a backup to another store took.
@@ -429,9 +448,33 @@ impl Repo {
 
     /// Mark a backup as protected, or take the mark off.
     pub fn protect(&self, dir: &Path, protected: bool) -> Result<Backup> {
+        self.written_again(dir, |backup| {
+            backup.protected = protected;
+            Ok(())
+        })
+    }
+
+    /// Lock a backup until `until`: later than it was locked, or it is
+    /// refused. A lock is made longer and never shorter.
+    pub fn lock(&self, dir: &Path, until: DateTime<Utc>) -> Result<Backup> {
+        self.written_again(dir, |backup| match backup.locked_until {
+            Some(was) if until < was => Err(Refusal::Invalid(format!(
+                "the backup {} is locked until {}: a lock is made longer, never shorter",
+                backup.id,
+                was.format("%Y-%m-%d %H:%M UTC")
+            ))
+            .into()),
+            _ => {
+                backup.locked_until = Some(until);
+                Ok(())
+            }
+        })
+    }
+
+    fn written_again(&self, dir: &Path, change: impl FnOnce(&mut Backup) -> Result<()>) -> Result<Backup> {
         let meta = dir.join("meta.json");
         let mut backup: Backup = serde_json::from_str(&std::fs::read_to_string(&meta).with_context(|| format!("reading {}", meta.display()))?)?;
-        backup.protected = protected;
+        change(&mut backup)?;
         let tmp = dir.join(".meta.json.new");
         write_whole(&tmp, serde_json::to_string_pretty(&backup)?.as_bytes())?;
         std::fs::rename(&tmp, &meta).with_context(|| format!("writing {}", meta.display()))?;
@@ -560,6 +603,7 @@ impl Repo {
                 seconds: (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 plan: of.plan.clone(),
                 protected: false,
+                locked_until: None,
                 compared,
                 missed,
                 notes_off: notes_off || missed > 0,
@@ -835,7 +879,7 @@ impl Repo {
     /// as any piece is; the backup shows there when all of it has
     /// arrived, and not before. Stopped half way, what arrived stays,
     /// and asking again sends the rest. `from` is this store's name.
-    pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, going: &Going) -> Result<(Backup, Copied)> {
+    pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, given: &There, going: &Going) -> Result<(Backup, Copied)> {
         let began = std::time::Instant::now();
         if to.find(&backup.id).is_some() {
             return Err(Refusal::Invalid(format!("the backup {} is in that store already", backup.id)).into());
@@ -877,7 +921,7 @@ impl Repo {
             }
             write_whole(&building.join("machine.json"), &std::fs::read(dir.join("machine.json")).context("reading what the machine was")?)?;
             // What a plan keeps and what is protected is said store by store.
-            let there = Backup { plan: None, protected: false, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
+            let there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
             write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&there)?.as_bytes())?;
             sync_dir(&building);
             // Every piece is there now, as it was written: seen again
@@ -903,6 +947,13 @@ impl Repo {
     pub fn delete(&self, dir: &Path) -> Result<()> {
         if !dir.starts_with(self.root.join("backups")) {
             bail!("{} is not a backup of this store", dir.display());
+        }
+        // Asked here and not only of who asks: whatever deletes a backup
+        // comes through this.
+        if let Ok(backup) = std::fs::read_to_string(dir.join("meta.json")).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str::<Backup>(&t)?)) {
+            if let Some(until) = backup.locked(Utc::now()) {
+                return Err(Refusal::NotNow(format!("the backup {} is locked until {}: nobody deletes it before", backup.id, until.format("%Y-%m-%d %H:%M UTC"))).into());
+            }
         }
         // Out of the list first, in one step, and then away.
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1180,18 +1231,18 @@ mod tests {
         let going = Going::default();
         let first = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
         let (_, at) = near.find(&first.id).unwrap();
-        let (there, copied) = near.copy_to(&first, &at, &far, "near", &going).unwrap();
+        let (there, copied) = near.copy_to(&first, &at, &far, "near", &There::default(), &going).unwrap();
         assert_eq!((copied.chunks, copied.sent_chunks), (3, 3), "five MiB of noise are two pieces, and the end is one");
         assert_eq!((there.id.as_str(), there.copied_from.as_deref(), there.protected), (first.id.as_str(), Some("near"), false));
         assert!(far.verify(&there, &far.find(&first.id).unwrap().1, &going).unwrap().whole());
         // It is there once.
-        assert!(near.copy_to(&first, &at, &far, "near", &going).is_err());
+        assert!(near.copy_to(&first, &at, &far, "near", &There::default(), &going).is_err());
 
         // A second backup with one piece changed: one piece is sent.
         std::fs::File::options().write(true).open(&boot).unwrap().write_all_at(b"changed", 100).unwrap();
         let second = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
         let (_, at) = near.find(&second.id).unwrap();
-        let (there, copied) = near.copy_to(&second, &at, &far, "near", &going).unwrap();
+        let (there, copied) = near.copy_to(&second, &at, &far, "near", &There::default(), &going).unwrap();
         assert_eq!((copied.chunks, copied.sent_chunks), (3, 1));
         // The store it came from can go: what is in the other is the disk.
         std::fs::remove_dir_all(near.root()).unwrap();
@@ -1199,6 +1250,42 @@ mod tests {
         far.restore_disk(&there, &far.find(&second.id).unwrap().1, "boot", &back, &going).unwrap();
         assert_eq!(std::fs::read(&back).unwrap(), std::fs::read(&boot).unwrap());
         assert_eq!(far.list(Some("vm-1")).len(), 2);
+    }
+
+    #[test]
+    fn a_locked_backup_is_not_deleted_before_its_day_and_a_lock_is_only_made_longer() {
+        let dir = scratch("lock");
+        let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
+        for repo in [&near, &far] {
+            std::fs::create_dir_all(repo.root()).unwrap();
+            Repo::begin(repo.root()).unwrap();
+        }
+        let boot = dir.join("boot.img");
+        disk(&boot, 9, 1);
+        let going = Going::default();
+        let backup = near.take(of("vm-1"), &[Source::read_whole("boot", &boot)], &going).unwrap();
+        let (_, at) = near.find(&backup.id).unwrap();
+        let now = Utc::now();
+        // The copy is given a plan and a lock that the one here has not.
+        let given = There { plan: Some("bp-1".into()), locked_until: Some(now + chrono::Duration::days(14)) };
+        let (there, _) = near.copy_to(&backup, &at, &far, "near", &given, &going).unwrap();
+        assert_eq!((there.plan.as_deref(), there.locked(now).is_some()), (Some("bp-1"), true));
+        assert_eq!((backup.plan.as_deref(), near.find(&backup.id).unwrap().0.locked_until), (None, None));
+        let (_, far_at) = far.find(&backup.id).unwrap();
+        let why = format!("{:#}", far.delete(&far_at).unwrap_err());
+        assert!(why.contains("is locked until"), "{why}");
+        assert!(far.find(&backup.id).is_some(), "it is still in the list");
+        // Longer, yes; shorter, no; and what it said stays.
+        assert!(far.lock(&far_at, now + chrono::Duration::days(30)).is_ok());
+        let why = format!("{:#}", far.lock(&far_at, now + chrono::Duration::days(20)).unwrap_err());
+        assert!(why.contains("never shorter"), "{why}");
+        assert!(far.find(&backup.id).unwrap().0.locked_until.unwrap() > now + chrono::Duration::days(29));
+        // The one here has no lock and goes; one whose day has passed goes too.
+        near.lock(&at, now - chrono::Duration::seconds(1)).unwrap();
+        assert!(near.find(&backup.id).unwrap().0.locked(Utc::now()).is_none());
+        near.delete(&at).unwrap();
+        assert!(near.find(&backup.id).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1219,15 +1306,15 @@ mod tests {
         let last = pieces.iter().flatten().max().unwrap().clone();
         let (kept, away) = (near.chunk_path(&last), dir.join("away"));
         std::fs::rename(&kept, &away).unwrap();
-        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &going).unwrap_err()).contains("is not in the store"));
+        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &There::default(), &going).unwrap_err()).contains("is not in the store"));
         assert!(far.find(&backup.id).is_none() && far.list(None).is_empty());
         assert_eq!(files_under(&far.root().join("backups")), 0, "nothing half made is left");
         // Changed instead of gone: the same.
         std::fs::write(&kept, b"not a piece").unwrap();
-        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &going).unwrap_err()).contains("does not hold what it did"));
+        assert!(format!("{:#}", near.copy_to(&backup, &at, &far, "near", &There::default(), &going).unwrap_err()).contains("does not hold what it did"));
         // Back as it was: only what had not arrived is sent.
         std::fs::rename(&away, &kept).unwrap();
-        let (_, copied) = near.copy_to(&backup, &at, &far, "near", &going).unwrap();
+        let (_, copied) = near.copy_to(&backup, &at, &far, "near", &There::default(), &going).unwrap();
         assert_eq!((copied.chunks, copied.sent_chunks), (3, 1));
     }
 

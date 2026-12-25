@@ -1777,6 +1777,7 @@ async fn main() {
             .route("/api/backups/:id",                get(backups::show).put(backups::protect).delete(backups::delete))
             .route("/api/backups/:id/verify",         post(backups::verify))
             .route("/api/backups/:id/copy",           post(backups::copy))
+            .route("/api/backups/:id/lock",           post(backups::lock))
             .route("/api/backups/:id/restore",        post(backups::restore))
             .route("/api/backups/:id/restore-over",   post(backups::restore_over))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))

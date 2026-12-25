@@ -9,6 +9,22 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A plan can keep a second copy elsewhere, and a backup can be locked
+
+A plan of backups takes a second store: `caimanos backup plan add ...
+--also-to STORE --keep-there daily=30,monthly=12`. Each backup it takes is
+copied there once taken, only the pieces that store lacks, and each store
+keeps its own count. One that did not get there goes with the next, and a
+new rule of alerts, `vm-backup-away`, says of a machine with no backup in
+the second store for more than two days.
+
+A backup can be locked: `caimanos backup lock BACKUP --days N`, or
+`--lock-days N` on a plan, which locks the copies in its second store for
+14 days when nothing is said. Until its day nobody deletes a locked backup
+from Caimanos, an administrator neither, and no plan does. A lock is made
+longer and never shorter. It holds against Caimanos and not against root
+on a node or on the server of the store.
+
 ### A backup can be copied to a second store
 
 `caimanos backup copy BACKUP --to STORE` takes a backup that is in one
