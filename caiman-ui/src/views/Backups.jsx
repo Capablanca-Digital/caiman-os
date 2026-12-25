@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
 import { storageCall as call, STORAGE_CSS } from './Storage.jsx'
 import { draw, ICON, Card, Bar, EDS_CSS, fmtDate } from '../components/eds.jsx'
@@ -30,6 +30,49 @@ const keepsWord = (keep) => [['last', 'last'], ['daily', 'days'], ['weekly', 'we
 const WHAT = { backup: 'Backing up', restore: 'Restoring', verify: 'Reading again', clean: 'Cleaning', copy: 'Copying to another store' }
 // The same backup can be in more than one store: each call says which.
 const at = (b) => `?store=${encodeURIComponent(b.storeId)}`
+const day = (at) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+const isVault = (store) => store?.protocol === 'vault'
+const daysOf = (n) => `${n} ${Number(n) === 1 ? 'day' : 'days'}`
+
+// What else can be done with a row, under one button: what cannot be done
+// right now stays in the list and says why.
+function More({ label, items }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    box.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus()
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
+    const keys = (e) => {
+      if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('.bk-more-open')?.focus() }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+      e.preventDefault()
+      const all = [...box.current.querySelectorAll('[role="menuitem"]:not(:disabled)')]
+      const now = all.indexOf(document.activeElement)
+      all[(now + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus()
+    }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', keys)
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', keys) }
+  }, [open])
+  if (!items.length) return null
+  return (
+    <span className="bk-more" ref={box}>
+      <button type="button" className="st-btn bk-more-open" aria-haspopup="menu" aria-expanded={open} aria-label={label} title="More" onClick={() => setOpen(o => !o)}>{draw(ICON.more, 16)}</button>
+      {open && (
+        <span className="bk-more-list" role="menu">
+          {items.map(item => (
+            <button type="button" key={item.label} role="menuitem" className={item.danger ? 'danger' : ''} disabled={!!item.off} onClick={() => { setOpen(false); item.run() }}>
+              <span>{item.label}</span>
+              <small>{item.off || item.hint}</small>
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  )
+}
+
 const pctOf = (job) => (job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : 0)
 
 function Veil({ busy, onClose, children }) {
@@ -57,8 +100,10 @@ function Ends({ busy, onClose, word, doing, danger, disabled }) {
   )
 }
 
-function Take({ stores, onStarted, onClose }) {
+function Take({ stores: every, onStarted, onClose }) {
   const { vms, showToast } = useApp()
+  // A backup is taken to a store of the cluster, and copied to a vault from there.
+  const stores = every.filter(s => !isVault(s))
   const [vm, setVm] = useState('')
   const [store, setStore] = useState(stores[0]?.name || '')
   const [note, setNote] = useState('')
@@ -181,7 +226,66 @@ function Sure({ title, children, word, doing, work, said, onDone, onClose, dange
   )
 }
 
-function PlanForm({ plan, stores, onDone, onClose }) {
+// The same backup in another store too: only the pieces that store lacks travel.
+function CopyTo({ backup, others, onStarted, onClose }) {
+  const { showToast } = useApp()
+  const [to, setTo] = useState(others[0]?.id || '')
+  const there = others.find(s => s.id === to)
+  const submit = (e) => {
+    e.preventDefault()
+    // It takes as long as sending the pieces: it is left going, and shows above.
+    call('POST', `/api/backups/${backup.id}/copy`, { to, from: backup.storeId })
+      .then(c => showToast(`Copied the backup of ${backup.machineName} to ${there?.name}: ${c?.sentChunks ?? 0} of its ${c?.chunks ?? 0} pieces were sent`))
+      .catch(err => showToast(`The backup of ${backup.machineName} was not copied: ${err.message}`))
+      .finally(onStarted)
+    onStarted(`Copying the backup of ${backup.machineName} to ${there?.name} has begun`)
+  }
+  return (
+    <Veil onClose={onClose}>
+      <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="bk-copy">
+        <h2 id="bk-copy">Copy this backup of {backup.machineName} to another store</h2>
+        <p>Taken {when(backup.takenAt)}, in the store {backup.store}. It stays there, and is the same backup in both, with the same id.</p>
+        <label>To the store
+          <select value={to} onChange={e => setTo(e.target.value)}>{others.map(s => <option key={s.id} value={s.id}>{s.name}{isVault(s) ? ' (vault)' : ''}</option>)}</select>
+        </label>
+        {isVault(there)
+          ? <p className="bk-say">{draw(ICON.lock, 16)}<span><b>{there.name} is a vault.</b> It keeps the copy for {daysOf(there.minLockDays ?? 14)} at the least and then lets go of it by itself. Until then nobody deletes it, from Caimanos or from anywhere else in the cluster.</span></p>
+          : <p>Only the pieces that store lacks are sent, each checked as it leaves. The copy there is of no plan and is not protected: say so there if it should be.</p>}
+        <Ends onClose={onClose} word="Copy it" doing="Copying" disabled={!to} />
+      </form>
+    </Veil>
+  )
+}
+
+// A lock: until its day nobody deletes the backup, and nothing takes the lock off.
+function Lock({ backup, vault, onDone, onClose }) {
+  const [days, setDays] = useState(30)
+  const { busy, error, run } = useAsk(onDone)
+  const until = new Date(Date.now() + (Number(days) || 0) * 86400000)
+  const shorter = backup.lockedUntil && until <= new Date(backup.lockedUntil)
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="bk-lock"
+        onSubmit={e => { e.preventDefault(); run(() => call('POST', `/api/backups/${backup.id}/lock${at(backup)}`, { days: Number(days) }), `The backup of ${backup.machineName} is locked until ${day(until)}`) }}>
+        <h2 id="bk-lock">{backup.locked ? 'Lock for longer' : 'Lock'} this backup of {backup.machineName}?</h2>
+        <p>Taken {when(backup.takenAt)}, in the store {backup.store}.{backup.locked ? ` It is locked until ${day(backup.lockedUntil)}.` : ''}</p>
+        <label>Locked for, in days from now
+          <input type="number" min="1" max="3650" value={days} onChange={e => setDays(e.target.value)} required />
+        </label>
+        {shorter
+          ? <small role="status" className="bk-bad">That ends {day(until)}, before the lock it has: a lock is made longer, never shorter.</small>
+          : <small>Until {day(until)}.</small>}
+        <p className="bk-say">{draw(ICON.lock, 16)}<span>{vault
+          ? <><b>The vault holds it until that day.</b> Nothing in Caimanos deletes from a vault, and this cannot be taken back or made shorter.</>
+          : <><b>Until that day nobody deletes it from Caimanos,</b> an administrator neither, and no plan does. This cannot be taken back or made shorter. It does not hold against whoever is root on a node or on the store's server: a vault does.</>}</span></p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <Ends busy={busy} onClose={onClose} word={backup.locked ? 'Lock for longer' : 'Lock it'} doing="Locking" danger={false} disabled={shorter || !(Number(days) >= 1)} />
+      </form>
+    </Veil>
+  )
+}
+
+function PlanForm({ plan, stores: every, onDone, onClose }) {
   const { nodes, vms } = useApp()
   const editing = !!plan
   const [name, setName] = useState(plan?.name || '')
@@ -191,16 +295,29 @@ function PlanForm({ plan, stores, onDone, onClose }) {
   const [some, setSome] = useState(which0 === 'some' ? plan.machines.split(',') : [])
   const [at, setAt] = useState(plan?.at || '02:30')
   const [days, setDays] = useState(plan?.days || [])
+  // Backups are taken to a store of the cluster; a vault can be the second.
+  const stores = every.filter(s => !isVault(s))
   const [store, setStore] = useState(plan?.store || stores[0]?.id || '')
   const [keep, setKeep] = useState(plan?.keep || { last: 0, daily: 7, weekly: 4, monthly: 6 })
+  const [also, setAlso] = useState(plan?.alsoTo || '')
+  const [keepThere, setKeepThere] = useState(plan?.keepThere || plan?.keep || { last: 0, daily: 30, weekly: 0, monthly: 12 })
+  const [lockDays, setLockDays] = useState(plan?.lockDays ?? 14)
+  const seconds = every.filter(s => s.id !== store)
+  const there = every.find(s => s.id === also && s.id !== store)
+  const nothingThere = there && !isVault(there) && !Object.values(keepThere).some(n => Number(n) > 0)
   const { busy, error, run } = useAsk(onDone)
   const machines = which === 'all' ? 'all' : which === 'node' ? `node:${node}` : some.join(',')
   const nothing = !Object.values(keep).some(n => Number(n) > 0)
-  const ready = name.trim() && at && (which === 'all' || (which === 'node' ? node : some.length)) && !nothing
+  const ready = name.trim() && at && (which === 'all' || (which === 'node' ? node : some.length)) && !nothing && !nothingThere
   const toggle = (list, set, key) => set(list.includes(key) ? list.filter(k => k !== key) : [...list, key])
   const submit = (e) => {
     e.preventDefault()
-    const body = { name: name.trim(), machines, at, days, store, keep: Object.fromEntries(Object.entries(keep).map(([k, v]) => [k, Number(v) || 0])) }
+    const counts = (k) => Object.fromEntries(Object.entries(k).map(([key, v]) => [key, Number(v) || 0]))
+    const body = { name: name.trim(), machines, at, days, store, keep: counts(keep) }
+    // An empty second store takes it off; a vault counts none, and keeps by its lock.
+    if (there || plan?.alsoTo) body.alsoTo = there ? there.id : ''
+    if (there && !isVault(there)) body.keepThere = counts(keepThere)
+    if (there) body.lockDays = Number(lockDays) || 0
     if (editing) run(() => call('PUT', `/api/backups/plans/${plan.id}`, body), `The plan ${body.name} is changed`)
     else run(() => call('POST', '/api/backups/plans', body), `Added the plan ${body.name}`)
   }
@@ -254,6 +371,28 @@ function PlanForm({ plan, stores, onDone, onClose }) {
           </div>
           {nothing ? <small role="status" className="bk-bad">A plan keeps something.</small> : <small>After each backup the plan deletes those of its own that it no longer keeps. Never a protected one, nor one taken by hand.</small>}
         </div>
+        <div className="st-field bk-away"><span>A second copy, somewhere else</span>
+          <select value={there ? also : ''} onChange={e => setAlso(e.target.value)} aria-label="Also copy each backup to">
+            <option value="">No second copy</option>
+            {seconds.map(s => <option key={s.id} value={s.id}>Also copy each backup to {s.name}{isVault(s) ? ' (vault)' : ''}</option>)}
+          </select>
+          {!there && <small>{seconds.length ? 'Each backup stays in one store only: what happens to that store happens to all of them.' : 'There is one store of backups only. Add another, or a vault, in Stores.'}</small>}
+          {there && !isVault(there) && (<>
+            <small>Keep there, of each machine</small>
+            <div className="bk-keep">
+              {[['last', 'the newest'], ['daily', 'one a day, for days'], ['weekly', 'one a week, for weeks'], ['monthly', 'one a month, for months']].map(([key, word]) => (
+                <label key={key}><input type="number" min="0" max="1000" value={keepThere[key]} onChange={e => setKeepThere(k => ({ ...k, [key]: e.target.value }))} aria-label={`${word}, in ${there.name}`} /><span>{word}</span></label>
+              ))}
+            </div>
+            {nothingThere && <small role="status" className="bk-bad">The second store keeps something too.</small>}
+          </>)}
+          {there && (
+            <label className="bk-lockdays"><span>{isVault(there) ? 'The vault keeps each copy for' : 'Lock each copy there for'}</span><input type="number" min="0" max="3650" value={lockDays} onChange={e => setLockDays(e.target.value)} aria-label="Days each copy there is locked for" /><span>days from when it was taken</span></label>
+          )}
+          {there && (isVault(there)
+            ? <small>{there.name} is a vault: it keeps each copy until that day, or for its own {daysOf(there.minLockDays ?? 14)} if that is longer, and then lets go of it by itself. Nothing in the cluster deletes from it before.</small>
+            : <small>{Number(lockDays) > 0 ? 'Until its lock ends nobody deletes a copy there from Caimanos, and the plan waits for that day.' : 'With no lock, the plan deletes there what it no longer keeps, as it does here.'} A copy that does not get there goes with the next one, and a machine with none there for two days raises an alert.</small>)}
+        </div>
         <p>A plan stops no machine: one that cannot be taken as it is, such as a running machine on a store that does not share blocks, is passed over, and an event says why.</p>
         {error && <p className="st-error" role="alert">{error}</p>}
         <Ends busy={busy} onClose={onClose} word={editing ? 'Change the plan' : 'Add the plan'} doing="Writing it" disabled={!ready} />
@@ -263,24 +402,41 @@ function PlanForm({ plan, stores, onDone, onClose }) {
 }
 
 function StoreForm({ onDone, onClose }) {
-  const [form, setForm] = useState({ name: '', server: '', export: '', options: '' })
+  const [kind, setKind] = useState('nfs')
+  const [form, setForm] = useState({ name: '', server: '', export: '', options: '', url: '', fingerprint: '', token: '' })
   const { busy, error, run } = useAsk(onDone)
   const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.value }))
+  const name = form.name.trim()
+  const print = form.fingerprint.trim().toLowerCase().replace(/[:\s]/g, '')
   const submit = (e) => {
     e.preventDefault()
-    run(() => call('POST', '/api/backups/stores', { name: form.name.trim(), server: form.server.trim(), export: form.export.trim(), options: form.options.trim() || undefined }), `Added the store of backups ${form.name.trim()}: every node mounts it within half a minute`)
+    if (kind === 'vault') run(() => call('POST', '/api/backups/stores', { name, vault: { url: form.url.trim(), fingerprint: print, token: form.token.trim() } }), `Added the vault ${name}: backups can be copied to it now`)
+    else run(() => call('POST', '/api/backups/stores', { name, server: form.server.trim(), export: form.export.trim(), options: form.options.trim() || undefined }), `Added the store of backups ${name}: every node mounts it within half a minute`)
   }
   return (
     <Veil busy={busy} onClose={onClose}>
       <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="bk-store">
         <h2 id="bk-store">Add a store of backups</h2>
-        <p>A directory that an NFS server exports, empty or one that was a store of backups before: then it comes back with the backups it holds. Not one where machines keep their disks.</p>
-        <label>Name<input value={form.name} onChange={set('name')} required placeholder="backups" autoComplete="off" spellCheck={false} /></label>
-        <label>Server<input value={form.server} onChange={set('server')} required placeholder="10.0.0.5" autoComplete="off" spellCheck={false} /></label>
-        <label>Export<input value={form.export} onChange={set('export')} required placeholder="/srv/backups" autoComplete="off" spellCheck={false} /></label>
-        <label>Mount options<input value={form.options} onChange={set('options')} placeholder="vers=4.2,hard,noatime" autoComplete="off" spellCheck={false} /></label>
+        <div className="st-seg" role="radiogroup" aria-label="What it is">
+          {[['nfs', 'A directory, over NFS'], ['vault', 'A vault']].map(([key, word]) => <button type="button" key={key} role="radio" aria-checked={kind === key} className={kind === key ? 'on' : ''} disabled={busy} onClick={() => setKind(key)}>{word}</button>)}
+        </div>
+        {kind === 'nfs' ? (<>
+          <p>A directory that an NFS server exports, empty or one that was a store of backups before: then it comes back with the backups it holds. Not one where machines keep their disks.</p>
+          <label>Name<input value={form.name} onChange={set('name')} required placeholder="backups" autoComplete="off" spellCheck={false} /></label>
+          <label>Server<input value={form.server} onChange={set('server')} required placeholder="10.0.0.5" autoComplete="off" spellCheck={false} /></label>
+          <label>Export<input value={form.export} onChange={set('export')} required placeholder="/srv/backups" autoComplete="off" spellCheck={false} /></label>
+          <label>Mount options<input value={form.options} onChange={set('options')} placeholder="vers=4.2,hard,noatime" autoComplete="off" spellCheck={false} /></label>
+        </>) : (<>
+          <p>A machine apart from the cluster that runs <code>caiman-vault</code>. Backups are copied to it and read back from it, and it has no request that deletes one: whatever happens to the cluster, what the vault holds stays until its day.</p>
+          <label>Name<input value={form.name} onChange={set('name')} required placeholder="away" autoComplete="off" spellCheck={false} /></label>
+          <label>Address<input value={form.url} onChange={set('url')} required pattern="https://[^/\s]+" placeholder="https://10.0.0.9:8770" autoComplete="off" spellCheck={false} /></label>
+          <label>Fingerprint of its certificate<input value={form.fingerprint} onChange={set('fingerprint')} required placeholder="what caiman-vault fingerprint prints there" autoComplete="off" spellCheck={false} className="bk-mono" />
+            <small>{print && print.length !== 64 ? `${print.length} of 64 characters` : 'The cluster talks to the vault with this certificate and to nobody else.'}</small></label>
+          <label>Token of this cluster<input type="password" value={form.token} onChange={set('token')} required placeholder="what caiman-vault token add printed there" autoComplete="off" spellCheck={false} />
+            <small>It is kept in the cluster and never shown again, here or in the commands.</small></label>
+        </>)}
         {error && <p className="st-error" role="alert">{error}</p>}
-        <Ends busy={busy} onClose={onClose} word="Add the store" doing="Adding it" />
+        <Ends busy={busy} onClose={onClose} word={kind === 'vault' ? 'Add the vault' : 'Add the store'} doing={kind === 'vault' ? 'Asking the vault' : 'Adding it'} disabled={kind === 'vault' && print.length !== 64} />
       </form>
     </Veil>
   )
@@ -364,6 +520,8 @@ export default function Backups() {
   const free = room.reduce((n, s) => n + s.freeBytes, 0)
   const newest = list[0]
   const noStore = stores && stores.length === 0
+  const storeOf = (id) => (stores || []).find(s => s.id === id)
+  const away = (stores || []).some(isVault) || list.some((b, i) => list.findIndex(x => x.id === b.id) !== i)
 
   return (
     <div className="st al bk">
@@ -414,7 +572,7 @@ export default function Backups() {
         <div className="st-sub bk-sub">
           <input type="search" value={find} onChange={e => setFind(e.target.value)} placeholder="Find by machine, note or id" aria-label="Find a backup by machine, note or id" spellCheck={false} />
           <p>{find.trim() ? `${shown.length} of ${list.length}` : 'The newest first. Each one stands alone: any can be deleted.'}</p>
-          {operator && !noStore && stores && <button className="st-btn primary" onClick={() => setAsking('take')}>Back up a machine</button>}
+          {operator && stores?.some(s => !isVault(s)) && <button className="st-btn primary" onClick={() => setAsking('take')}>Back up a machine</button>}
         </div>
         <section className="st-panel bk-t-backups" aria-label="Backups">
           {backups && list.length === 0 && (
@@ -426,17 +584,28 @@ export default function Backups() {
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id + b.storeId}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
                     <td className="al-num">{size(b.storedBytes)}<small>in {b.seconds < 10 ? Math.round(b.seconds * 10) / 10 : Math.round(b.seconds)} s</small></td>
-                    <td>{b.store}</td>
+                    <td>{b.store}{isVault(storeOf(b.storeId)) && <span className="eds-state bk-kind" style={{ '--s': 'var(--teal)' }}>Vault</span>}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? <small>Also in {too.join(', ')}</small> : b.copiedFrom ? <small>Copied from another store</small> : null })()}</td>
                     <td>{b.plan ? <>Plan {planName(b.plan) || 'that is gone'}</> : (b.by || '—')}{b.note && !b.plan && <small>{b.note}</small>}</td>
                     <td className="st-acts">
                       {operator && <button className="st-btn primary" onClick={() => setAsking({ restore: b })}>Restore</button>}
                       {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify${at(b)}`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
-                      {admin && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('PUT', `/api/backups/${b.id}${at(b)}`, { protected: !b.protected }), b.protected ? 'Protected no longer' : `Protected: no plan deletes it, and nobody does until that is taken off`)}>{b.protected ? 'Unprotect' : 'Protect'}</button>}
-                      {admin && <button className="st-btn danger" disabled={b.protected} title={b.protected ? 'Protected: take that off first' : undefined} onClick={() => setAsking({ remove: b })}>Delete</button>}
+                      <More label={`More for this backup of ${b.machineName}`} items={(() => {
+                        const vault = isVault(storeOf(b.storeId))
+                        const others = (stores || []).filter(x => x.id !== b.storeId && !list.some(y => y.id === b.id && y.storeId === x.id))
+                        const items = []
+                        if (operator) items.push({ label: 'Copy to another store', hint: 'The same backup, in a second place', off: (stores || []).length < 2 ? 'There is one store only' : !others.length ? 'It is in every store already' : '', run: () => setAsking({ copy: b, others }) })
+                        if (admin) {
+                          items.push({ label: b.locked ? 'Lock for longer' : 'Lock', hint: b.locked ? `Locked until ${day(b.lockedUntil)}` : 'Nobody deletes it until a day you say', run: () => setAsking({ lock: b, vault }) })
+                          items.push({ label: b.protected ? 'Unprotect' : 'Protect', hint: b.protected ? 'Plans may delete it again' : 'No plan deletes it, until that is taken off', off: vault ? 'A vault keeps it until its day' : b.protected && b.locked ? 'Locked: it stays protected until that day' : '',
+                            run: () => quietly(b.id, () => call('PUT', `/api/backups/${b.id}${at(b)}`, { protected: !b.protected }), b.protected ? 'Protected no longer' : 'Protected: no plan deletes it, and nobody does until that is taken off') })
+                          items.push({ label: 'Delete', danger: true, off: vault ? 'A vault deletes nothing that is asked of it' : b.locked ? `Locked until ${day(b.lockedUntil)}` : b.protected ? 'Protected: take that off first' : '', run: () => setAsking({ remove: b }) })
+                        }
+                        return items
+                      })()} />
                     </td>
                   </tr>
                 ))}
@@ -449,8 +618,8 @@ export default function Backups() {
 
       {tab === 'plans' && (<>
         <div className="st-sub bk-sub">
-          <p>A plan takes backups by itself and says how many are kept. The leader carries it out, one machine after another, and a machine without a backup for two days raises an alert.</p>
-          {admin && stores?.length > 0 && <button className="st-btn primary" onClick={() => setAsking('plan')}>Add a plan</button>}
+          <p>A plan takes backups by itself and says how many are kept, and can copy each one to a second store or a vault. The leader carries it out, one machine after another, and a machine without a backup for two days raises an alert.</p>
+          {admin && stores?.some(s => !isVault(s)) && <button className="st-btn primary" onClick={() => setAsking('plan')}>Add a plan</button>}
         </div>
         <section className="st-panel bk-t-plans" aria-label="Plans">
           {plans && plans.length === 0 && <p className="al-none">{draw(ICON.restart, 18)}<span><b>There are no plans.</b> Nothing is backed up by itself: every backup is one someone asked for.</span></p>}
@@ -466,11 +635,11 @@ export default function Backups() {
                       <th scope="row">{p.name}<small><code>{p.id}</code></small></th>
                       <td>{p.machines === 'all' ? 'Every machine' : p.machines.startsWith('node:') ? `Those of ${p.machines.slice(5)}` : p.machines.split(',').join(', ')}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>{p.at} UTC<small>{daysWord(p.days)}</small></td>
-                      <td>{keepsWord(p.keep)}</td>
-                      <td>{p.storeName || p.store}</td>
+                      <td>{keepsWord(p.keep)}{p.alsoTo && <small>{p.alsoToVault ? 'There, each until its day' : `There, ${keepsWord(p.keepThere)}`}</small>}</td>
+                      <td>{p.storeName || p.store}{p.alsoTo && <small>{p.alsoToVault ? 'And the vault ' : 'And '}{p.alsoToName || p.alsoTo}{p.lockDays > 0 ? `, locked ${daysOf(p.lockDays)}` : ''}</small>}</td>
                       <td>{p.carryingOut ? <span className="eds-state" style={{ '--s': 'var(--amber)' }}>Running now</span> : <><span className={'st-dot ' + (p.enabled ? 'ok' : 'none')} aria-hidden="true" />{p.enabled ? 'On' : 'Off'}</>}<small>{p.enabled && p.next ? `Next ${when(p.next)}` : ''}</small></td>
                       <td>
-                        {last.finished ? <>{when(last.finished)}<small className={last.failed ? 'bk-bad' : last.skipped ? 'bk-warn' : ''}>{last.done} done{last.skipped ? `, ${last.skipped} passed over` : ''}{last.failed ? `, ${last.failed} failed` : ''}</small></> : 'Never'}
+                        {last.finished ? <>{when(last.finished)}<small className={last.failed ? 'bk-bad' : last.skipped ? 'bk-warn' : ''}>{last.done} done{last.skipped ? `, ${last.skipped} passed over` : ''}{last.failed ? `, ${last.failed} failed` : ''}</small>{p.alsoTo && last.notSentAway > 0 && <small className="bk-bad">{last.notSentAway} not copied to {p.alsoToName || 'the second store'}</small>}</> : 'Never'}
                         {bad.length > 0 && <button type="button" className="bk-whybtn" aria-expanded={why === p.id} onClick={() => setWhy(why === p.id ? '' : p.id)}>{why === p.id ? 'Hide why' : 'See why'}</button>}
                       </td>
                       <td className="st-acts">
@@ -498,7 +667,7 @@ export default function Backups() {
 
       {tab === 'stores' && (<>
         <div className="st-sub bk-sub">
-          <p>Where backups go: a directory of an NFS server, apart from the stores where machines keep their disks, that every node mounts by itself.</p>
+          <p>Where backups go: a directory of an NFS server that every node mounts by itself, apart from the stores where machines keep their disks; or a vault, on a machine of its own, that takes copies and deletes none that is asked of it.</p>
           {admin && <button className="st-btn primary" onClick={() => setAsking('store')}>Add a store</button>}
         </div>
         <section className="st-panel bk-t-stores" aria-label="Stores of backups">
@@ -509,14 +678,16 @@ export default function Backups() {
               <tbody>
                 {stores.map(s => (
                   <tr key={s.id}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.store)}<span>{s.name}<small><code>{s.id}</code></small></span></span></th>
-                    <td><code>{s.server}:{s.export}</code><small>{s.options || 'vers=4.2,hard,noatime'}</small></td>
+                    <th scope="row"><span className="eds-name">{draw(isVault(s) ? ICON.lock : ICON.store)}<span>{s.name}{isVault(s) && <span className="eds-state bk-kept" style={{ '--s': 'var(--teal)' }}>Vault</span>}<small><code>{s.id}</code></small></span></span></th>
+                    <td>{isVault(s)
+                      ? <><code>{s.url}</code><small title={s.fingerprint}>Certificate {String(s.fingerprint || '').slice(0, 8)}…{String(s.fingerprint || '').slice(-8)}</small>{s.available && <small>Keeps each copy {daysOf(s.minLockDays ?? 14)} at the least{s.immutable ? ', marked immutable on its disk' : ', not marked immutable on its disk'}</small>}</>
+                      : <><code>{s.server}:{s.export}</code><small>{s.options || 'vers=4.2,hard,noatime'}</small></>}</td>
                     <td><span className={'st-dot ' + (s.available ? 'ok' : 'bad')} aria-hidden="true" />{s.available ? 'Ready' : 'Not ready'}{!s.available && <small>{s.reason}</small>}</td>
                     <td className="al-num">{s.backups ?? '—'}<small>{s.machines != null ? `of ${s.machines} ${s.machines === 1 ? 'machine' : 'machines'}` : ''}</small></td>
                     <td>{s.totalBytes ? <><Bar pct={((s.totalBytes - s.freeBytes) / s.totalBytes) * 100} color="var(--teal)" /><small>{size(s.freeBytes)} free of {size(s.totalBytes)}</small></> : '—'}</td>
                     <td className="st-acts">
                       {admin && <>
-                        <button className="st-btn" disabled={!s.available} onClick={() => setAsking({ clean: s })}>Clean</button>
+                        {!isVault(s) && <button className="st-btn" disabled={!s.available} onClick={() => setAsking({ clean: s })}>Clean</button>}
                         <button className="st-btn danger" onClick={() => setAsking({ unstore: s })}>Remove</button>
                       </>}
                     </td>
@@ -537,6 +708,8 @@ export default function Backups() {
           <p>Taken {when(asking.remove.takenAt)}, {size(asking.remove.bytes)}. The other backups stay whole. The room it took comes back when its store is cleaned.</p>
         </Sure>
       )}
+      {asking?.copy && <CopyTo backup={asking.copy} others={asking.others} onStarted={done} onClose={() => setAsking(null)} />}
+      {asking?.lock && <Lock backup={asking.lock} vault={asking.vault} onDone={done} onClose={() => setAsking(null)} />}
       {asking === 'plan' && <PlanForm stores={stores} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.plan && <PlanForm plan={asking.plan} stores={stores} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.unplan && (
@@ -550,7 +723,7 @@ export default function Backups() {
       {asking?.unstore && (
         <Sure title={`Remove the store ${asking.unstore.name}?`} word="Remove" doing="Removing" onDone={done} onClose={() => setAsking(null)}
           work={() => call('DELETE', `/api/backups/stores/${asking.unstore.id}`)} said={`Removed the store of backups ${asking.unstore.name}`}>
-          <p>It is taken off the list and the nodes let go of it. What it holds stays on its server, and comes back if it is added again.</p>
+          <p>{isVault(asking.unstore) ? 'It is taken off the list. The vault keeps what it holds until its day, and it shows again if the vault is added again.' : 'It is taken off the list and the nodes let go of it. What it holds stays on its server, and comes back if it is added again.'}</p>
         </Sure>
       )}
     </div>
@@ -558,6 +731,29 @@ export default function Backups() {
 }
 
 const CSS = `
+.bk-more { position: relative; display: inline-block; margin-left: 6px; }
+.bk-more-open { width: 30px; padding: 0 !important; margin-left: 0 !important; display: inline-grid; place-items: center; vertical-align: top; }
+.bk-more-list { position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; width: 264px; display: block; text-align: left; white-space: normal;
+  background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); }
+.bk-more-list button { display: grid; gap: 0; width: 100%; text-align: left; font: inherit; color: var(--text); background: transparent; border: 0; border-radius: 5px; padding: 6px 9px; cursor: pointer; }
+.bk-more-list button span { font-size: 13px; font-weight: 500; }
+.bk-more-list button small { font-size: 12px; color: var(--dim); margin: 0; text-align: left; }
+.bk-more-list button:hover:not(:disabled), .bk-more-list button:focus-visible { background: color-mix(in srgb, var(--green) 12%, transparent); outline: none; }
+.bk-more-list button:focus-visible { box-shadow: inset 0 0 0 2px var(--green); }
+.bk-more-list button.danger span { color: var(--red); }
+.bk-more-list button:disabled { cursor: default; }
+.bk-more-list button:disabled span { opacity: .5; }
+.bk tr:nth-last-child(-n+2):not(:nth-child(-n+3)) .bk-more-list { top: auto; bottom: calc(100% + 4px); }
+@media (max-width: 1280px) { .bk-t-backups .bk-kept { display: flex; width: fit-content; margin: 3px 0 0; } .bk-t-backups .bk-kind { display: flex; width: fit-content; margin: 3px 0 0; } }
+.bk-t-stores td code { overflow-wrap: anywhere; }
+.bk-kind { margin-left: 6px; }
+.bk-say { display: flex; gap: 9px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+.bk-say svg { flex: 0 0 auto; margin-top: 2px; color: var(--amber); }
+.bk-away { border-top: 1px solid var(--line); padding-top: 12px; }
+.bk-away > small { display: block; }
+.bk-lockdays { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; }
+.bk-lockdays input { width: 84px; }
+.bk-mono { font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px; }
 .bk .eds-metric-row small { margin-left: 6px; }
 .bk .st-tabs button em { font-style: normal; font-weight: 500; font-size: 11.5px; margin-left: 7px; padding: 1px 6px; border-radius: 9px; color: var(--dim); background: color-mix(in srgb, var(--dim) 16%, transparent); }
 .bk-sub { align-items: center; gap: 12px; }
