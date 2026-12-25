@@ -1129,8 +1129,21 @@ On each row:
 
 - **Restore** brings it back. **As a new machine** asks for a name and a node, leaves the original alone and starts the new one. **Over the original**, only for an administrator, puts the disks of the backup, all or one, in place of those the machine has now: the machine must be stopped, what it wrote since the backup is lost, and its name has to be typed to go on.
 - **Verify** reads the backup again piece by piece and says whether it is whole; the answer stays under its name while the page is open.
+
+The three dots at the end of the row open the rest. What cannot be done is there too, greyed, with its reason.
+
+![The rest of what a row does](../img/10-copias-mas.jpg)
+
+- **Copy to another store** puts the same backup in a second store of backups, or in a vault. Only the pieces that the other store lacks travel, each is checked as it leaves, and the backup keeps its id. It is left going and shows in **Going on now**. From then on the backup has a row for each store it is in, and each row says where the other is (**Also in**). Restore, verify and delete act on the row they are asked from.
+- **Lock**, only for an administrator, asks for a number of days: until that day nobody deletes the backup from Caimanos, whatever their role, neither by hand nor through a plan, and it cannot be unprotected. A locked backup says **Locked until** and the day beside its name. **Lock for longer** moves the day further; a lock is never shortened nor taken off.
 - **Protect** keeps it from every plan and from **Delete**, until **Unprotect**. A protected backup says so beside its name.
 - **Delete** takes it off the list. Its room comes back when the store is cleaned.
+
+![Copying a backup to a vault](../img/10-copias-copiar.jpg)
+
+A lock in a store over NFS holds against Caimanos: a mistake, a plan set wrong, an administrator's account in other hands. It does not hold against whoever is root on a node or on the server of the store, who can still remove the files. For that there is the vault, further down.
+
+![Locking a backup](../img/10-copias-cerrojo.jpg)
 
 ![Restoring over the original](../img/10-copias-restaurar.jpg)
 
@@ -1140,17 +1153,27 @@ On each row:
 
 Each plan shows its state and when it is next due, and how the last time went: how many were done, passed over and failed, with **See why** for those that were not done. A plan stops no machine: one that cannot be taken as it is is passed over, with an event in Activity. **Run now** carries it out without waiting for its time, **Change** opens it, **Switch off** leaves it there without taking anything, and **Remove** takes it away and leaves its backups, which nothing deletes by itself any more. A machine that a plan covers and that has had no backup for two days raises an alert.
 
+A plan can keep **a second copy, somewhere else**: another store of backups, or a vault. Each backup the plan takes is then copied there as soon as it is taken. If the second place is a store over NFS, the plan says how many it keeps there, which may be more than here, and for how many days each copy there is locked, 14 when nothing is said and 0 for no lock. If it is a vault, only the days are asked: the vault keeps each copy until that day, or for its own least if that is longer, and then lets go of it by itself. A copy that does not get there, because the second place cannot be reached, goes with the next one, and the plan says how many are waiting (**not copied to**). A machine with no copy in the second place for two days raises an alert of its own.
+
 ![A new plan](../img/10-copias-plan-nuevo.jpg)
 
 **Stores** are where backups go: a directory that an NFS server exports, apart from the stores of the machines, which every node mounts by itself. **Add a store** asks for a name, the server and the directory; a directory that was a store before comes back with the backups it holds. Each store shows whether it is ready on this node, how many backups it holds and how full it is. If a store is not ready, its backups are not listed and a notice at the top says so.
 
 ![Stores of backups](../img/10-copias-almacenes.jpg)
 
+A store can also be **a vault**: a machine apart from the cluster that runs the program `caiman-vault` and mounts nothing of the cluster. Backups are copied to it and read back from it, and it has no request that deletes one, writes over one or keeps one for less. It keeps each backup for the days it was started with, 14 if nothing was said, marks the files immutable on its disk and lets go of them by itself when their day comes, by its own clock. A cluster in the wrong hands, with an administrator's account and root on every node, cannot take away what the vault holds. Whoever is root on the vault's own machine still can.
+
+In **Add a store**, **A vault** asks for a name, the address of the vault (`https://` and its port), the fingerprint of its certificate, which `caiman-vault fingerprint` prints on that machine, and the token of this cluster, which `caiman-vault token add` printed there once. The cluster talks to the vault only if it shows that certificate. The token is kept in the cluster and is never shown again.
+
+![Adding a vault](../img/10-copias-boveda.jpg)
+
+A vault's row shows its address, the days it keeps each copy at the least and how full it is, and has no **Clean**: it cleans itself. Backups in a vault say **Vault** beside their name and are locked from the moment they arrive; they can be restored, verified and locked for longer, not deleted nor protected. A backup is not taken straight to a vault: it is taken to a store over NFS and copied, by hand or by a plan. **Remove** takes the vault off the list; what it holds stays there until its day.
+
 **Clean** gives back the room of the backups deleted. It first counts, without touching anything: what it would take away, what some backup still uses, and what it leaves for being newer than a day, which may belong to a backup being taken. Then **Give back** does it. A store is not cleaned while a backup is being taken to it. **Remove** takes the store off the list; what it holds stays on its server.
 
 ![Cleaning a store](../img/10-copias-limpiar.jpg)
 
-What is not there yet: a backup cannot be taken from the panel of a machine, only from this page; a running machine is not taken on a store that does not share blocks nor on a LUN; and there is no copy outside the cluster nor encryption.
+What is not there yet: a backup cannot be taken from the panel of a machine, only from this page; a running machine is not taken on a store that does not share blocks nor on a LUN; a backup is not taken straight to a vault, nor copied to S3; and backups are not encrypted where they are kept (on their way to a vault they travel over HTTPS).
 
 ### Backups with caimanos
 
@@ -1166,6 +1189,10 @@ caimanos backup protect bk-0456c002
 caimanos backup plan add nightly --machines all --to copias --at 02:30
 caimanos backup plan run nightly
 caimanos backup store clean copias --dry-run
+caimanos backup store add away --vault https://10.0.0.9:8770 --fingerprint 3f9a...c1 --token-file /root/vault.token
+caimanos backup copy bk-0456c002 --to away   # the same backup, in a second place
+caimanos backup lock bk-0456c002 --days 30   # nobody deletes it until then
+caimanos backup plan edit nightly --also-to away --lock-days 30
 ```
 
 The rest is in `docs/operations/cli.md`.

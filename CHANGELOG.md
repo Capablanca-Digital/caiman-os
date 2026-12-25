@@ -9,6 +9,26 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana copies backups elsewhere, locks them and knows vaults
+
+- **Backups** in Havana does what `backup copy`, `backup lock` and the
+  plans with a second store did from the command line only. Each row
+  keeps **Restore** and **Verify** in sight and puts the rest under three
+  dots: **Copy to another store**, **Lock** or **Lock for longer** (an
+  administrator), **Protect** and **Delete**. What cannot be done is
+  there greyed, with its reason.
+- A locked backup says **Locked until** and the day, one in a vault says
+  **Vault**, and a backup that is in two stores says on each row where
+  the other is.
+- A plan can be given **a second copy, somewhere else**: for a store over
+  NFS, how many to keep there and for how many days each is locked; for a
+  vault, the days only. The list of plans says where the second copy goes
+  and how many did not get there the last time.
+- **Add a store** takes a vault too: its address, the fingerprint of its
+  certificate and the token of the cluster, which is not shown again. A
+  vault's row has no **Clean**.
+- The manual, in Spanish and English, says all of it, with its captures.
+
 ### A vault: backups kept where the cluster cannot delete them
 
 `caiman-vault` is a program of its own for a machine apart from the

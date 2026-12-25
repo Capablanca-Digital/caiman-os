@@ -1132,8 +1132,21 @@ En cada fila:
 
 - **Restore** la trae de vuelta. **As a new machine** pide un nombre y un nodo, no toca la original y arranca la nueva. **Over the original**, solo para un administrador, pone los discos de la copia, todos o uno, en el lugar de los que la máquina tiene ahora: la máquina tiene que estar apagada, lo que escribió desde la copia se pierde, y hay que escribir su nombre para seguir.
 - **Verify** vuelve a leer la copia trozo a trozo y dice si está entera; la respuesta se queda bajo su nombre mientras la pantalla sigue abierta.
+
+Los tres puntos al final de la fila abren lo demás. Lo que no se puede hacer también está, en gris, con su motivo.
+
+![Lo demás que hace una fila](../img/10-copias-mas.jpg)
+
+- **Copy to another store** pone la misma copia en un segundo almacén de copias, o en una bóveda. Solo viajan los trozos que al otro almacén le faltan, cada uno se comprueba al salir, y la copia conserva su id. Se deja en marcha y se ve en **Going on now**. Desde entonces la copia tiene una fila por cada almacén en el que está, y cada fila dice dónde está la otra (**Also in**). Restaurar, verificar y borrar actúan sobre la fila desde la que se piden.
+- **Lock**, solo para un administrador, pide un número de días: hasta ese día nadie borra la copia desde Caimanos, tenga el papel que tenga, ni a mano ni por un plan, y no se puede desproteger. Una copia con cerrojo dice **Locked until** y el día junto a su nombre. **Lock for longer** lleva el día más lejos; un cerrojo nunca se acorta ni se quita.
 - **Protect** la guarda de todos los planes y de **Delete**, hasta **Unprotect**. Una copia protegida lo dice junto a su nombre.
 - **Delete** la quita de la lista. Su sitio vuelve cuando se limpia el almacén.
+
+![Copiar una copia a una bóveda](../img/10-copias-copiar.jpg)
+
+El cerrojo en un almacén por NFS vale frente a Caimanos: un error, un plan mal puesto, la cuenta de un administrador en otras manos. No vale frente a quien sea root en un nodo o en el servidor del almacén, que puede quitar los ficheros. Para eso está la bóveda, más abajo.
+
+![Poner el cerrojo a una copia](../img/10-copias-cerrojo.jpg)
 
 ![Restaurar sobre la original](../img/10-copias-restaurar.jpg)
 
@@ -1143,17 +1156,27 @@ En cada fila:
 
 Cada plan enseña su estado y cuándo le toca, y cómo fue la última vez: cuántas se hicieron, cuántas se pasaron por alto y cuántas fallaron, con **See why** para las que no se hicieron. Un plan no apaga ninguna máquina: la que no se puede copiar tal como está se pasa por alto, con un suceso en Activity. **Run now** lo lleva a cabo sin esperar a su hora, **Change** lo abre, **Switch off** lo deja ahí sin sacar nada, y **Remove** lo quita y deja sus copias, que ya nada borra por sí solo. Una máquina que un plan cubre y que lleva dos días sin copia levanta una alerta.
 
+Un plan puede guardar **una segunda copia en otro sitio** (**A second copy, somewhere else**): otro almacén de copias, o una bóveda. Cada copia que el plan saca se lleva allí en cuanto está sacada. Si el segundo sitio es un almacén por NFS, el plan dice cuántas conserva allí, que pueden ser más que aquí, y cuántos días lleva cerrojo cada copia de allí, 14 si no se dice nada y 0 para no ponerlo. Si es una bóveda, solo se piden los días: la bóveda guarda cada copia hasta ese día, o durante su propio mínimo si es más largo, y después la suelta ella sola. La copia que no llega, porque el segundo sitio no responde, va con la siguiente, y el plan dice cuántas esperan (**not copied to**). Una máquina que lleva dos días sin copia en el segundo sitio levanta una alerta propia.
+
 ![Un plan nuevo](../img/10-copias-plan-nuevo.jpg)
 
 **Stores** son los sitios adonde van las copias: un directorio que exporta un servidor NFS, aparte de los almacenes de las máquinas, que cada nodo monta por sí solo. **Add a store** pide un nombre, el servidor y el directorio; un directorio que ya fue almacén vuelve con las copias que guarda. Cada almacén enseña si está listo en este nodo, cuántas copias guarda y cuánto está lleno. Si un almacén no está listo, sus copias no se listan y un aviso arriba lo dice.
 
 ![Almacenes de copias](../img/10-copias-almacenes.jpg)
 
+Un almacén puede ser también **una bóveda** (**A vault**): una máquina aparte del cluster que lleva el programa `caiman-vault` y no monta nada del cluster. Las copias se llevan a ella y se leen de ella, y no tiene ninguna petición que borre una, escriba encima de una o la guarde menos tiempo. Guarda cada copia los días con los que se arrancó, 14 si no se dijo nada, marca los ficheros como inmutables en su disco y los suelta ella sola cuando les llega el día, según su propio reloj. Un cluster en malas manos, con la cuenta de un administrador y root en todos los nodos, no puede quitar lo que la bóveda guarda. Quien sea root en la máquina de la bóveda sí puede.
+
+En **Add a store**, **A vault** pide un nombre, la dirección de la bóveda (`https://` y su puerto), la huella de su certificado, que `caiman-vault fingerprint` imprime en esa máquina, y la credencial de este cluster, que `caiman-vault token add` imprimió allí una sola vez. El cluster habla con la bóveda solo si enseña ese certificado. La credencial se guarda en el cluster y no se vuelve a enseñar.
+
+![Dar de alta una bóveda](../img/10-copias-boveda.jpg)
+
+La fila de una bóveda enseña su dirección, los días que guarda cada copia como mínimo y cuánto está llena, y no tiene **Clean**: se limpia sola. Las copias que están en una bóveda dicen **Vault** junto a su nombre y llevan cerrojo desde que llegan; se pueden restaurar, verificar y cerrar por más tiempo, no borrar ni proteger. Una copia no se saca directamente a una bóveda: se saca a un almacén por NFS y se lleva, a mano o por un plan. **Remove** quita la bóveda de la lista; lo que guarda se queda allí hasta su día.
+
 **Clean** devuelve el sitio de las copias borradas. Primero cuenta, sin tocar nada: lo que quitaría, lo que alguna copia usa todavía, y lo que deja por tener menos de un día, que puede ser de una copia que se está sacando. Después **Give back** lo hace. Un almacén no se limpia mientras se saca una copia hacia él. **Remove** quita el almacén de la lista; lo que guarda se queda en su servidor.
 
 ![Limpiar un almacén](../img/10-copias-limpiar.jpg)
 
-Lo que todavía no hay: no se puede sacar una copia desde el panel de una máquina, solo desde esta pantalla; una máquina encendida no se copia en un almacén que no comparte bloques ni en un LUN; y no hay copia fuera del cluster ni cifrado.
+Lo que todavía no hay: no se puede sacar una copia desde el panel de una máquina, solo desde esta pantalla; una máquina encendida no se copia en un almacén que no comparte bloques ni en un LUN; una copia no se saca directamente a una bóveda, ni se lleva a S3; y las copias no van cifradas donde se guardan (de camino a una bóveda viajan por HTTPS).
 
 ### Backups con caimanos
 
@@ -1169,6 +1192,10 @@ caimanos backup protect bk-0456c002
 caimanos backup plan add nightly --machines all --to copias --at 02:30
 caimanos backup plan run nightly
 caimanos backup store clean copias --dry-run
+caimanos backup store add fuera --vault https://10.0.0.9:8770 --fingerprint 3f9a...c1 --token-file /root/vault.token
+caimanos backup copy bk-0456c002 --to fuera  # la misma copia, en un segundo sitio
+caimanos backup lock bk-0456c002 --days 30   # nadie la borra hasta entonces
+caimanos backup plan edit nightly --also-to fuera --lock-days 30
 ```
 
 El resto está en `docs/operations/cli.md`.

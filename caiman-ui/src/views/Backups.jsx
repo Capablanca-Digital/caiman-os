@@ -584,7 +584,7 @@ export default function Backups() {
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id + b.storeId}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small><small className="bk-where">In {b.store}{isVault(storeOf(b.storeId)) ? ', a vault' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
                     <td className="al-num">{size(b.storedBytes)}<small>in {b.seconds < 10 ? Math.round(b.seconds * 10) / 10 : Math.round(b.seconds)} s</small></td>
@@ -632,7 +632,7 @@ export default function Backups() {
                   const bad = (last.machines || []).filter(m => m.outcome !== 'done')
                   return (<Fragment key={p.id}>
                     <tr className={(p.enabled ? '' : 'us-off') + (why === p.id ? ' bk-open' : '')}>
-                      <th scope="row">{p.name}<small><code>{p.id}</code></small></th>
+                      <th scope="row">{p.name}<small><code>{p.id}</code></small><small className="bk-where">To {p.storeName || p.store}{p.alsoTo ? ` and ${p.alsoToVault ? 'the vault ' : ''}${p.alsoToName || p.alsoTo}` : ''}</small></th>
                       <td>{p.machines === 'all' ? 'Every machine' : p.machines.startsWith('node:') ? `Those of ${p.machines.slice(5)}` : p.machines.split(',').join(', ')}</td>
                       <td style={{ whiteSpace: 'nowrap' }}>{p.at} UTC<small>{daysWord(p.days)}</small></td>
                       <td>{keepsWord(p.keep)}{p.alsoTo && <small>{p.alsoToVault ? 'There, each until its day' : `There, ${keepsWord(p.keepThere)}`}</small>}</td>
@@ -747,6 +747,9 @@ const CSS = `
 @media (max-width: 1280px) { .bk-t-backups .bk-kept { display: flex; width: fit-content; margin: 3px 0 0; } .bk-t-backups .bk-kind { display: flex; width: fit-content; margin: 3px 0 0; } }
 .bk-t-stores td code { overflow-wrap: anywhere; }
 .bk-kind { margin-left: 6px; }
+.bk .bk-where { display: none; }
+.bk .eds-metric-row p { white-space: normal; }
+.bk .eds-metric-row small { white-space: nowrap; display: inline-block; line-height: 1.3; }
 .bk-say { display: flex; gap: 9px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
 .bk-say svg { flex: 0 0 auto; margin-top: 2px; color: var(--amber); }
 .bk-away { border-top: 1px solid var(--line); padding-top: 12px; }
@@ -800,6 +803,7 @@ const CSS = `
 .bk-found > div:first-child { border-top: 0; }
 .bk-found dt { color: var(--dim); } .bk-found dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 @media (max-width: 1320px) {
+  .bk .bk-where { display: block; }
   .bk-t-backups th:nth-child(5), .bk-t-backups td:nth-child(5) { display: none; }
   .bk-t-going th:nth-child(4), .bk-t-going td:nth-child(4), .bk-t-going th:nth-child(6), .bk-t-going td:nth-child(6) { display: none; }
   .bk-t-plans th:nth-child(5), .bk-t-plans td:nth-child(5) { display: none; }
