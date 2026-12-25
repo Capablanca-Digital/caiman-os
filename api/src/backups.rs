@@ -42,6 +42,7 @@ use tracing::{info, warn};
 
 use crate::alerts::{keep, kept};
 use crate::backup_repo::{Backup, Going, Of, Repo, Source, There};
+use crate::backup_vault::{self, Far, VaultAt};
 use crate::events::{note, Level};
 use crate::registry::{self, Refusal};
 use crate::vm::runner::{CloneDisk, CreateVmRequest};
@@ -63,13 +64,38 @@ pub struct Entry {
     /// What its directory must hold for a member to use it.
     pub mark: String,
     pub created_at: DateTime<Utc>,
+    /// A vault, on a machine of its own, and not a directory every node
+    /// mounts: `server`, `export` and `options` say nothing then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<VaultAt>,
 }
 
 impl Entry {
     fn source(&self) -> String {
-        format!("{}:{}", self.server, self.export)
+        match &self.vault {
+            Some(vault) => format!("the vault at {}", vault.url),
+            None => format!("{}:{}", self.server, self.export),
+        }
     }
 }
+
+/// The vaults this node has a way to: one for each store, kept for as
+/// long as the store is entered as it was.
+static FAR: Mutex<BTreeMap<String, (VaultAt, Arc<Far>)>> = Mutex::new(BTreeMap::new());
+
+fn far_of(entry: &Entry, at: &VaultAt) -> Result<Arc<Far>> {
+    if let Some((was, far)) = FAR.lock().unwrap().get(&entry.id) {
+        if was == at {
+            return Ok(far.clone());
+        }
+    }
+    let far = Far::to(at)?;
+    FAR.lock().unwrap().insert(entry.id.clone(), (at.clone(), far.clone()));
+    Ok(far)
+}
+
+/// How often a node asks a vault what it holds.
+const FAR_EVERY: Duration = Duration::from_secs(20);
 
 /// Where the stores of backups are mounted.
 fn root() -> PathBuf {
@@ -81,6 +107,11 @@ fn dir_of(id: &str) -> PathBuf {
 }
 
 /// Every store of backups, the oldest first.
+/// Whether the store of this id is a vault.
+pub async fn is_a_vault(id: &str) -> bool {
+    entered().await.iter().any(|s| s.id == id && s.vault.is_some())
+}
+
 pub async fn entered() -> Vec<Entry> {
     let mut all: Vec<Entry> = kept(KEY).await.into_iter().filter_map(|(_, v)| serde_json::from_value(v).ok()).collect();
     all.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
@@ -193,7 +224,15 @@ fn try_for(id: &str, work: impl FnOnce() + Send + 'static) {
 async fn round() {
     let all = entered().await;
     let known: Vec<String> = all.iter().map(|s| s.id.clone()).collect();
-    for entry in all {
+    // What this node kept of a vault that is entered no longer goes: it
+    // is a copy of lists, and the vault has its own.
+    FAR.lock().unwrap().retain(|id, _| known.contains(id));
+    for kept in std::fs::read_dir(backup_vault::root()).into_iter().flatten().flatten() {
+        if !known.contains(&kept.file_name().to_string_lossy().into_owned()) {
+            let _ = std::fs::remove_dir_all(kept.path());
+        }
+    }
+    for entry in all.into_iter().filter(|s| s.vault.is_none()) {
         let id = entry.id.clone();
         try_for(&id, move || {
             let was = FAILED.lock().unwrap().get(&entry.id).cloned();
@@ -262,6 +301,15 @@ fn looked_at(dir: &Path, entry: &Entry) -> std::result::Result<PathBuf, String> 
 /// The store, if this member may use it now: mounted, and holding the
 /// mark it was entered with.
 async fn ready(entry: &Entry) -> Result<Repo> {
+    if let Some(at) = &entry.vault {
+        let far = far_of(entry, at)?;
+        let cache = backup_vault::root().join(&entry.id);
+        far.sync(&cache, FAR_EVERY).await.map_err(|e| match e.downcast_ref::<Refusal>() {
+            Some(_) => e,
+            None => anyhow::anyhow!("asking the vault {} what it holds: {e:#}", entry.name),
+        })?;
+        return Ok(Repo::far(cache, far));
+    }
     let (dir, looked) = (dir_of(&entry.id), entry.clone());
     let look = tokio::task::spawn_blocking(move || looked_at(&dir, &looked));
     let name = &entry.name;
@@ -317,6 +365,40 @@ async fn store_shown(entry: &Entry) -> Value {
         "id": entry.id, "name": entry.name, "protocol": "nfs", "server": entry.server, "export": entry.export, "options": entry.options,
         "path": dir_of(&entry.id), "createdAt": entry.created_at, "node": crate::alerts::this_node(),
     });
+    if let Some(at) = &entry.vault {
+        // The token is never given back.
+        shown["protocol"] = json!("vault");
+        shown["url"] = json!(at.url);
+        shown["fingerprint"] = json!(at.fingerprint);
+        shown["path"] = json!(backup_vault::root().join(&entry.id));
+        let asked = async {
+            let far = far_of(entry, at)?;
+            let hello = far.hello().await?;
+            Ok::<_, anyhow::Error>((hello, ready(entry).await?))
+        };
+        match tokio::time::timeout(Duration::from_secs(25), asked).await {
+            Ok(Ok((hello, repo))) => {
+                let all = tokio::task::spawn_blocking(move || repo.list(None)).await.unwrap_or_default();
+                shown["available"] = json!(true);
+                shown["totalBytes"] = hello["totalBytes"].clone();
+                shown["freeBytes"] = hello["freeBytes"].clone();
+                shown["minLockDays"] = hello["minLockDays"].clone();
+                shown["immutable"] = hello["immutable"].clone();
+                shown["knownAs"] = hello["cluster"].clone();
+                shown["backups"] = json!(all.len());
+                shown["machines"] = json!(all.iter().map(|b| b.machine_id.as_str()).collect::<std::collections::BTreeSet<_>>().len());
+            }
+            Ok(Err(e)) => {
+                shown["available"] = json!(false);
+                shown["reason"] = json!(format!("{e:#}"));
+            }
+            Err(_) => {
+                shown["available"] = json!(false);
+                shown["reason"] = json!("the vault did not answer in 25 s");
+            }
+        }
+        return shown;
+    }
     match ready(entry).await {
         Ok(repo) => {
             let counted = tokio::time::timeout(Duration::from_secs(20), tokio::task::spawn_blocking(move || (crate::stores::space(repo.root()), repo.list(None)))).await;
@@ -350,10 +432,65 @@ pub async fn stores() -> Response {
 #[serde(rename_all = "camelCase")]
 pub struct AddRequest {
     pub name: String,
+    #[serde(default)]
     pub server: String,
+    #[serde(default)]
     pub export: String,
     #[serde(default)]
     pub options: Option<String>,
+    /// A vault instead of a directory to mount: its address, the
+    /// fingerprint of its certificate and this cluster's token there.
+    #[serde(default)]
+    pub vault: Option<VaultAt>,
+}
+
+/// Enter a vault as a store of backups, once it has answered as one to
+/// this cluster's token.
+async fn add_vault(name: String, at: VaultAt) -> Response {
+    let at = VaultAt { url: at.url.trim().trim_end_matches('/').to_string(), fingerprint: at.fingerprint.trim().to_lowercase().replace(':', ""), token: at.token.trim().to_string() };
+    if let Some(why) = backup_vault::refused(&at.url, &at.fingerprint) {
+        return invalid(why);
+    }
+    if at.token.is_empty() || at.token.len() > 200 || at.token.contains(char::is_whitespace) {
+        return invalid("the token is what `caiman-vault token add CLUSTER` printed on the vault's machine, as it is");
+    }
+    let all = entered().await;
+    if all.iter().any(|s| s.name == name) {
+        return invalid(format!("there is a store of backups called {name} already"));
+    }
+    if let Some(same) = all.iter().find(|s| s.vault.as_ref().is_some_and(|v| v.url == at.url)) {
+        return invalid(format!("the vault at {} is the store of backups {} already", at.url, same.name));
+    }
+    if let Some(cluster) = crate::cluster::current().await {
+        if !cluster.status().has_quorum {
+            return refused(Refusal::NoMajority.into());
+        }
+    }
+    let hello = match Far::to(&at) {
+        Ok(far) => far.hello().await,
+        Err(e) => Err(e),
+    };
+    let hello = match hello {
+        Ok(hello) => hello,
+        Err(e) => return refused(e.context(format!("the vault at {} was not added as a store of backups", at.url))),
+    };
+    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), vault: Some(at) };
+    if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
+        return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
+    }
+    info!("backups: {} entered as {} ({})", entry.source(), entry.name, entry.id);
+    note(
+        Level::Info,
+        None,
+        format!(
+            "The vault at {} was added as the store of backups {}. It knows this cluster as {}, and keeps each backup for {} days at the least. Backups are copied to it; nothing in Caimanos deletes from it.",
+            entry.vault.as_ref().map(|v| v.url.as_str()).unwrap_or_default(),
+            entry.name,
+            hello["cluster"].as_str().unwrap_or("?"),
+            hello["minLockDays"]
+        ),
+    );
+    (StatusCode::CREATED, Json(store_shown(&entry).await)).into_response()
 }
 
 /// `POST /api/backups/stores`: this member mounts it first, and only a
@@ -362,6 +499,9 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     let name = req.name.trim().to_string();
     if let Some(why) = crate::volumes::name_refused(&name).map(|w| w.replace("a volume's name", "the name of a store of backups")) {
         return invalid(why);
+    }
+    if let Some(at) = req.vault {
+        return add_vault(name, at).await;
     }
     let (server, export) = (req.server.trim().to_string(), req.export.trim().trim_end_matches('/').to_string());
     if let Some(why) = crate::stores::server_refused(&server).or_else(|| crate::stores::export_refused(&export)) {
@@ -387,7 +527,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
             return invalid(format!("{server}:{export} is the store {}, where machines keep their disks: backups go somewhere else, so that losing one does not lose the other", same.name));
         }
     }
-    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now() };
+    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), vault: None };
     let tried = {
         let entry = entry.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
@@ -410,7 +550,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         Ok(mark) => mark,
         Err(why) => return not_now(format!("{} was not added as a store of backups: {why}", entry.source())),
     };
-    if all.iter().any(|s| s.mark == entry.mark) {
+    if all.iter().any(|s| s.vault.is_none() && s.mark == entry.mark) {
         let dir = dir_of(&entry.id);
         let _ = tokio::task::spawn_blocking(move || unmount(&dir)).await;
         return invalid(format!("{} is a store of backups here already, under another name or address", entry.source()));
@@ -439,7 +579,11 @@ pub async fn remove(UrlPath(asked): UrlPath<String>) -> Response {
     if !keep(&format!("{KEY}{}", entry.id), None).await {
         return not_now("the store of backups could not be taken off the list: the cluster has no majority right now, or this node's disk refused");
     }
-    note(Level::Info, None, format!("The store of backups {} ({}) was removed. Every node unmounts it by itself; the backups on the server stay as they are, and come back if it is added again.", entry.name, entry.source()));
+    let what = match entry.vault {
+        Some(_) => "The vault keeps what it holds until its day, and it comes back if the vault is added again.",
+        None => "Every node unmounts it by itself; the backups on the server stay as they are, and come back if it is added again.",
+    };
+    note(Level::Info, None, format!("The store of backups {} ({}) was removed. {what}", entry.name, entry.source()));
     Json(json!({ "removed": entry.name, "id": entry.id })).into_response()
 }
 
@@ -850,6 +994,9 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
         return Err(Refusal::Invalid("the note of a backup is at most 500 characters".into()).into());
     }
     let entry = called(req.store.as_deref()).await?;
+    if entry.vault.is_some() {
+        return Err(Refusal::Invalid(format!("{} is a vault: a backup is taken to a store of the cluster and copied to the vault from there (caimanos backup copy, or --also-to on a plan)", entry.name)).into());
+    }
     let repo = ready(&entry).await?;
     let busy = || -> anyhow::Error { Refusal::NotNow(format!("something is being done with {} right now, a backup or a snapshot: wait for it to end", s.name)).into() };
     let _held = hold(id, &entry.id).ok_or_else(busy)?;

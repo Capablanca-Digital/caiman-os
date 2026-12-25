@@ -42,3 +42,7 @@ tokio-tungstenite = "0.24"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 # Backups: the pieces of a disk are packed with it.
 zstd = "0.13"
+
+[dev-dependencies]
+# The vault itself, to copy to one in the tests.
+caiman-vault = { path = "../vault" }

@@ -30,7 +30,7 @@
 //! Everything here reads and writes whole disks: call it off the threads
 //! that serve requests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{FileExt, FileTypeExt};
 use std::os::unix::io::AsRawFd;
@@ -331,11 +331,36 @@ fn fresh(prefix: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
+    /// A vault: the pieces are there and are asked for, and under `root`
+    /// is only what this node keeps of the vault's lists.
+    far: Option<std::sync::Arc<crate::backup_vault::Far>>,
+}
+
+/// What is said when a vault is asked for what it does not do.
+fn not_of_a_vault(what: &str) -> anyhow::Error {
+    Refusal::Invalid(format!("{what}: a vault keeps each backup until its day and lets go of it by itself, and has no order to delete, to write over or to keep for less")).into()
 }
 
 impl Repo {
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Repo { root: root.into() }
+        Repo { root: root.into(), far: None }
+    }
+
+    /// A vault, with what this node keeps of its lists under `root`.
+    pub fn far(root: impl Into<PathBuf>, far: std::sync::Arc<crate::backup_vault::Far>) -> Self {
+        Repo { root: root.into(), far: Some(far) }
+    }
+
+    pub fn is_far(&self) -> bool {
+        self.far.is_some()
+    }
+
+    /// Of `names`, the pieces this store does not hold.
+    fn lacking(&self, names: &BTreeSet<&String>) -> Result<BTreeSet<String>> {
+        match &self.far {
+            Some(far) => far.lacking(&names.iter().map(|n| (*n).clone()).collect::<Vec<_>>()),
+            None => Ok(names.iter().filter(|n| !self.chunk_path(n).is_file()).map(|n| (*n).clone()).collect()),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -387,6 +412,11 @@ impl Repo {
     /// Keep one piece. What it added to the store, packed; nothing when
     /// the piece was there already.
     fn keep(&self, name: &str, data: &[u8]) -> Result<u64> {
+        if let Some(far) = &self.far {
+            let packed = zstd::bulk::compress(data, ZSTD_LEVEL).context("packing a piece")?;
+            let bytes = packed.len() as u64;
+            return Ok(if far.keep(name, packed)? { bytes } else { 0 });
+        }
         let path = self.chunk_path(name);
         if path.is_file() {
             return Ok(0);
@@ -409,10 +439,18 @@ impl Repo {
 
     /// One piece as it was: read, unpacked, and held to its name.
     fn piece(&self, name: &str, into: &mut Vec<u8>) -> std::result::Result<(), Wrong> {
-        let packed = match std::fs::read(self.chunk_path(name)) {
-            Ok(packed) => packed,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Wrong::Missing),
-            Err(_) => return Err(Wrong::Damaged),
+        let packed = match &self.far {
+            // A vault that does not answer is not a piece that changed:
+            // it is said as missing, and asking again may find it.
+            Some(far) => match far.chunk(name) {
+                Ok(Some(packed)) => packed,
+                Ok(None) | Err(_) => return Err(Wrong::Missing),
+            },
+            None => match std::fs::read(self.chunk_path(name)) {
+                Ok(packed) => packed,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Wrong::Missing),
+                Err(_) => return Err(Wrong::Damaged),
+            },
         };
         into.clear();
         let mut unpacker = zstd::stream::read::Decoder::new(&packed[..]).map_err(|_| Wrong::Damaged)?;
@@ -448,6 +486,9 @@ impl Repo {
 
     /// Mark a backup as protected, or take the mark off.
     pub fn protect(&self, dir: &Path, protected: bool) -> Result<Backup> {
+        if self.is_far() {
+            return Err(not_of_a_vault("protection is of the stores Caimanos deletes from"));
+        }
         self.written_again(dir, |backup| {
             backup.protected = protected;
             Ok(())
@@ -457,6 +498,14 @@ impl Repo {
     /// Lock a backup until `until`: later than it was locked, or it is
     /// refused. A lock is made longer and never shorter.
     pub fn lock(&self, dir: &Path, until: DateTime<Utc>) -> Result<Backup> {
+        if let Some(far) = &self.far {
+            // The vault's word is what holds: what it answers is written
+            // in what this node keeps of it.
+            let (machine, name) = far_names(dir)?;
+            let kept = far.lock(&machine, &name, until)?;
+            crate::backup_vault::said_here(dir, kept)?;
+            return Ok(serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?);
+        }
         self.written_again(dir, |backup| match backup.locked_until {
             Some(was) if until < was => Err(Refusal::Invalid(format!(
                 "the backup {} is locked until {}: a lock is made longer, never shorter",
@@ -487,6 +536,9 @@ impl Repo {
     /// be of something this node does not see whole yet. With `dry`
     /// nothing is taken away. The store is held alone meanwhile.
     pub fn clean(&self, settled: std::time::Duration, dry: bool, going: &Going) -> Result<Cleaned> {
+        if self.is_far() {
+            return Err(not_of_a_vault("a vault is not cleaned from here"));
+        }
         let began = std::time::Instant::now();
         let _held = self.hold(true)?;
         let old = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age >= settled);
@@ -547,6 +599,9 @@ impl Repo {
     }
 
     pub fn take(&self, of: Of, sources: &[Source], going: &Going) -> Result<Backup> {
+        if self.is_far() {
+            return Err(Refusal::Invalid("a backup is taken to a store of the cluster and copied to a vault from there (caimanos backup copy, or --also-to on a plan)".into()).into());
+        }
         let began = std::time::Instant::now();
         // Not while the store is cleaned: a piece this backup finds there
         // already could be one that is on its way out.
@@ -801,6 +856,24 @@ impl Repo {
 
     /// Read every piece of a backup again and hold it to its name.
     pub fn verify(&self, backup: &Backup, dir: &Path, going: &Going) -> Result<Verified> {
+        if let Some(far) = &self.far {
+            // Read where it is: the vault reads its own pieces again.
+            let (machine, name) = far_names(dir)?;
+            let said = far.verify(&machine, &name)?;
+            let count = |key: &str| said[key].as_u64().unwrap_or(0);
+            let names = |key: &str| said[key].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            going.more(count("chunks"));
+            return Ok(Verified {
+                chunks: count("chunks"),
+                bytes: count("bytes"),
+                missing_count: count("missingCount"),
+                damaged_count: count("damagedCount"),
+                missing: names("missing"),
+                damaged: names("damaged"),
+                seconds: said["seconds"].as_f64().unwrap_or(0.0),
+                ..Verified::default()
+            });
+        }
         let began = std::time::Instant::now();
         going.more(backup.disks.iter().map(|d| d.chunks).sum());
         let mut found = Verified::default();
@@ -895,9 +968,10 @@ impl Repo {
         going.more(names.len() as u64);
         let mut copied = Copied { chunks: names.len() as u64, ..Copied::default() };
         let mut buf = Vec::with_capacity(CHUNK as usize);
+        let lacking = to.lacking(&names)?;
         for name in names {
             going.step(1)?;
-            if to.chunk_path(name).is_file() {
+            if !lacking.contains(name) {
                 continue;
             }
             match self.piece(name, &mut buf) {
@@ -911,6 +985,33 @@ impl Repo {
         }
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let home = to.dir_of_machine(&backup.machine_id);
+        if let Some(far) = &to.far {
+            // The vault takes the backup whole or not at all, once it has
+            // seen that it holds every piece; and it is the vault that
+            // says until when it keeps it.
+            let mut there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
+            let mut files = BTreeMap::new();
+            for disk in &backup.disks {
+                let list = format!("{}.idx", disk.id);
+                files.insert(list.clone(), std::fs::read_to_string(dir.join(&list)).with_context(|| format!("reading the list of pieces of the disk {}", disk.id))?);
+            }
+            files.insert("machine.json".to_string(), std::fs::read_to_string(dir.join("machine.json")).context("reading what the machine was")?);
+            files.insert("meta.json".to_string(), serde_json::to_string_pretty(&there)?);
+            there.locked_until = Some(far.put_backup(&backup.machine_id, &name, &files, given.locked_until)?);
+            // Shown here at once, as the vault has it.
+            let kept = home.join(&name);
+            let written = std::fs::create_dir_all(&kept).map_err(anyhow::Error::from).and_then(|()| {
+                for (file, text) in &files {
+                    write_whole(&kept.join(file), text.as_bytes())?;
+                }
+                write_whole(&kept.join("meta.json"), serde_json::to_string_pretty(&there)?.as_bytes())
+            });
+            if written.is_err() {
+                let _ = std::fs::remove_dir_all(&kept);
+            }
+            copied.seconds = (began.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+            return Ok((there, copied));
+        }
         let building = home.join(format!(".{}.building", backup.id));
         let _ = std::fs::remove_dir_all(&building);
         std::fs::create_dir_all(&building).with_context(|| format!("creating {}", building.display()))?;
@@ -945,6 +1046,9 @@ impl Repo {
     /// Take a backup out of the list. Its pieces stay: others may be
     /// made of them too.
     pub fn delete(&self, dir: &Path) -> Result<()> {
+        if self.is_far() {
+            return Err(not_of_a_vault("a backup in a vault is not deleted from Caimanos"));
+        }
         if !dir.starts_with(self.root.join("backups")) {
             bail!("{} is not a backup of this store", dir.display());
         }
@@ -965,6 +1069,16 @@ impl Repo {
             let _ = std::fs::remove_dir(machine);
         }
         Ok(())
+    }
+}
+
+/// The machine and the backup a directory of what this node keeps of a
+/// vault is of, as the vault names them.
+fn far_names(dir: &Path) -> Result<(String, String)> {
+    let name = |p: Option<&Path>| p.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    match (name(dir.parent()), name(Some(dir))) {
+        (Some(machine), Some(backup)) => Ok((machine, backup)),
+        _ => bail!("{} is not a backup of a vault", dir.display()),
     }
 }
 

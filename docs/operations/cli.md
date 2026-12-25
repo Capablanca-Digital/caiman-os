@@ -989,6 +989,61 @@ caimanos backup lock bk-1a2b3c4d --days 30 --from far
   whoever is root on a node or on the server of the store, who can still
   remove the files.
 
+### A vault
+
+A vault is a store of backups on a machine of its own, kept by the program
+`caiman-vault`. Backups are copied to it and read back from it, and it has
+no request that deletes one, writes over one or keeps one for less: a
+cluster in the wrong hands, with its administrator's account and root on
+every node, cannot take away what the vault holds.
+
+On the vault's machine, which mounts nothing of the cluster (the unit is
+`vault/caiman-vault.service`, and says how it is installed):
+
+```
+caiman-vault fingerprint            # what the cluster knows the vault by
+caiman-vault token add lab          # the token of the cluster "lab", shown once
+caiman-vault list                   # what it holds, and until when
+caiman-vault token remove lab       # that cluster sends no more; what it sent stays
+```
+
+On the cluster, with the token in a file:
+
+```
+caimanos backup store add away --vault https://10.0.0.9:8770 --fingerprint 3f9a...c1 --token-file /root/vault.token
+caimanos backup copy bk-1a2b3c4d --to away
+caimanos backup plan add nightly --machines all --at 02:30 --also-to away --lock-days 30
+caimanos backup verify bk-1a2b3c4d --from away
+caimanos backup restore bk-1a2b3c4d --from away --as web-back
+```
+
+- The cluster talks to the vault over HTTPS and accepts the one
+  certificate whose fingerprint it was given, and no other. The token is
+  kept in the cluster and is not shown again; the vault keeps its SHA-256.
+- A backup is taken to a store of the cluster and copied to the vault,
+  by hand or by a plan (`--also-to`). Only the pieces the vault lacks
+  travel, the vault checks each against its name, and a backup shows
+  there once all of it is there.
+- The vault keeps each backup until the day of its lock, by its own
+  clock, and for `--min-lock-days` (14) at the least whatever the cluster
+  asks. Then it lets go of it by itself, and of the pieces no other
+  backup names a day later. `caimanos backup lock ID --days N --from away`
+  makes it longer. So a plan says `--lock-days` for a vault, and not
+  `--keep-there`; `backup delete`, `protect` and `store clean` are
+  refused there.
+- What it keeps is marked immutable on disk (`chattr +i`), so that an
+  ordinary mistake on the vault's machine does not remove it either.
+  Whoever is root there can still take the mark off: the vault's machine
+  is the one to keep apart, with its own password and nobody's key from
+  the cluster.
+- It takes nothing more with less than `--keep-free-gib` (5) free, and
+  says so to the cluster. There is no limit for each cluster: a stolen
+  token cannot delete, and can fill the disk up to that.
+- Verifying is done by the vault, which reads its own pieces again.
+  Restoring reads the pieces from the vault one by one.
+- `backup store remove` takes the vault off the cluster's list and
+  deletes nothing there.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password

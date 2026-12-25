@@ -173,6 +173,19 @@ fn time_of(at: &str) -> Option<(u32, u32)> {
     (at.len() == 5 && h < 24 && m < 60).then_some((h, m))
 }
 
+/// Why a plan cannot be with the vaults there are, if it cannot.
+async fn refused_by_a_vault(plan: &Plan, says_what_is_kept_there: bool) -> Option<String> {
+    if backups::is_a_vault(&plan.store).await {
+        return Some("the first store of a plan is one of the cluster, where backups are taken: a vault is its second (--also-to)".into());
+    }
+    match &plan.also_to {
+        Some(there) if says_what_is_kept_there && backups::is_a_vault(there).await => {
+            Some("a vault keeps each backup until the day of its lock and lets go of it by itself: say for how long with --lock-days, and not --keep-there".into())
+        }
+        _ => None,
+    }
+}
+
 /// The plan as asked, or why not. `stores` are the stores of backups
 /// there are, (id, name); `others` the names taken.
 fn checked(mut plan: Plan, asked: Asked, stores: &[(String, String)], others: &[String]) -> Result<Plan, String> {
@@ -630,6 +643,8 @@ async fn shown(plan: &Plan, stores: &[(String, String)]) -> Value {
     if let Some(there) = &plan.also_to {
         shown["alsoToName"] = json!(stores.iter().find(|s| s.0 == *there).map(|s| s.1.as_str()));
         shown["keepThere"] = json!(plan.keep_there.unwrap_or(plan.keep));
+        // A vault keeps each until the day of its lock, and counts none.
+        shown["alsoToVault"] = json!(backups::is_a_vault(there).await);
         shown["lockDays"] = json!(plan.lock_days.unwrap_or(LOCK_DAYS_AWAY));
     }
     shown["next"] = json!(plan.enabled.then(|| next(plan, Utc::now())).flatten());
@@ -676,10 +691,14 @@ pub async fn add(Json(asked): Json<Asked>) -> Response {
     };
     let stores = backups::stores_named().await;
     let others: Vec<String> = plans().await.into_iter().map(|p| p.name).collect();
+    let says = asked.keep_there.is_some();
     let plan = match checked(fresh, asked, &stores, &others) {
         Ok(plan) => plan,
         Err(why) => return invalid(why),
     };
+    if let Some(why) = refused_by_a_vault(&plan, says).await {
+        return invalid(why);
+    }
     if !keep(&format!("{KEY}{}", plan.id), serde_json::to_value(&plan).ok()).await {
         return refused(Refusal::NotNow("the plan could not be written down: the cluster has no majority right now, or this node's disk refused".into()).into());
     }
@@ -695,10 +714,14 @@ pub async fn change(UrlPath(id): UrlPath<String>, Json(asked): Json<Asked>) -> R
     };
     let stores = backups::stores_named().await;
     let others: Vec<String> = plans().await.into_iter().filter(|p| p.id != was.id).map(|p| p.name).collect();
+    let says = asked.keep_there.is_some();
     let mut plan = match checked(was.clone(), asked, &stores, &others) {
         Ok(plan) => plan,
         Err(why) => return invalid(why),
     };
+    if let Some(why) = refused_by_a_vault(&plan, says).await {
+        return invalid(why);
+    }
     if plan != was {
         plan.changed_at = Utc::now();
     }

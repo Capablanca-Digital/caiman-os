@@ -26,6 +26,7 @@ mod alerts;
 mod alerts_out;
 mod gpu;
 mod backup_repo;
+mod backup_vault;
 mod changed;
 mod backup_plans;
 mod backups;
