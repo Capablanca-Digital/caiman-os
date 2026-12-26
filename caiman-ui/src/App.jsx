@@ -19,7 +19,7 @@ import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/All
 import Audit from './views/Audit.jsx'
 import Logs from './views/Logs.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
-import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD, fetchFrom, setActiveCluster, setScope, tintOf, labelOf, isMarked } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
 import Login from './views/Login.jsx'
 
@@ -61,15 +61,23 @@ const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activ
 const VIEWS = { audit: Audit, logs: Logs, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts, backup: Backups }
 
 // The search in the top bar: machines, nodes, networks and sections by
-// name. Choosing one goes to it.
+// name. Choosing one goes to it. With more than one cluster signed in to,
+// it looks in all of them from wherever one is, says which cluster each
+// thing is in, and choosing one changes to that cluster first.
 function Search({ wide, go }) {
-  const { vms, nodes } = useApp()
+  const { vms, nodes, everywhere } = useApp()
   const [q, setQ] = useState('')
   const [open, setOpen] = useState(false)
   const [at, setAt] = useState(0)
   const [nets, setNets] = useState([])
+  // With several clusters: the networks of each, by the cluster's id.
+  const [netsOf, setNetsOf] = useState({})
   const box = useRef(null)
   const field = useRef(null)
+  const many = everywhere.length > 1
+  const here = getActiveCluster()
+  const answering = everywhere.filter(e => e.state === 'ok' || e.state === 'no-majority')
+  const unsought = many ? everywhere.filter(e => e.state === 'silent' || e.state === 'expired') : []
 
   useEffect(() => {
     const keys = (e) => {
@@ -83,14 +91,37 @@ function Search({ wide, go }) {
     document.addEventListener('mousedown', away)
     return () => { document.removeEventListener('keydown', keys); document.removeEventListener('mousedown', away) }
   }, [])
-  const asked = () => { setOpen(true); if (!wide) clusterFetch('/api/networks').then(d => setNets(d?.networks || [])).catch(() => {}) }
+  const asked = () => {
+    setOpen(true)
+    if (!many) { if (!wide) clusterFetch('/api/networks').then(d => setNets(d?.networks || [])).catch(() => {}); return }
+    // The lists of machines and nodes of every cluster are kept up to
+    // date already; their networks are asked for when someone searches.
+    answering.forEach(e => fetchFrom(e.cluster, '/api/networks').then(got => { if (got.ok) setNetsOf(n => ({ ...n, [e.cluster.id]: got.data?.networks || [] })) }))
+  }
 
   const word = q.trim().toLowerCase()
   const has = (...texts) => texts.some(t => String(t || '').toLowerCase().includes(word))
+  const vmNote = (v) => [v.ip && v.ip !== '—' ? v.ip : '', v.node && v.node !== '—' ? v.node : ''].filter(Boolean).join(' · ')
+  const netNote = (n) => [n.vlan ? `VLAN ${n.vlan}` : '', n.cidr || ''].filter(Boolean).join(' · ')
+  // Go to a section of a cluster, changing to it when it is not the one shown.
+  const reach = (cluster, view, vm) => () => {
+    if (wide || cluster.id !== here?.id) { setActiveCluster(cluster.id); setScope('one') }
+    go(view)
+    if (vm) jumpTo('vm', vm)
+  }
+  const inOne = () => [
+    ...vms.filter(v => has(v.name, v.id, v.ip)).slice(0, 8).map(v => ({ kind: 'Machine', name: v.name, note: vmNote(v), run: () => { go('vms'); jumpTo('vm', v.id) } })),
+    ...nodes.filter(n => has(n.name, n.addr, n.ip)).slice(0, 5).map(n => ({ kind: 'Node', name: n.name, note: '', run: () => go('nodes') })),
+    ...nets.filter(n => has(n.name, n.cidr)).slice(0, 5).map(n => ({ kind: 'Network', name: n.name, note: netNote(n), run: () => go('networks') })),
+  ]
+  // The cluster one is in comes first; the rest in the order of the list.
+  const inAll = () => [...answering].sort((a, b) => (wide ? 0 : (b.cluster.id === here?.id) - (a.cluster.id === here?.id))).flatMap(e => [
+    ...e.vms.filter(v => has(v.name, v.id, v.ip)).slice(0, 6).map(v => ({ kind: 'Machine', name: v.name, note: vmNote(v), cluster: e.cluster, run: reach(e.cluster, 'vms', v.id) })),
+    ...e.nodes.filter(n => has(n.name, n.addr, n.ip)).slice(0, 4).map(n => ({ kind: 'Node', name: n.name, note: '', cluster: e.cluster, run: reach(e.cluster, 'nodes') })),
+    ...(netsOf[e.cluster.id] || []).filter(n => has(n.name, n.cidr)).slice(0, 4).map(n => ({ kind: 'Network', name: n.name, note: netNote(n), cluster: e.cluster, run: reach(e.cluster, 'networks') })),
+  ])
   const found = !word ? [] : [
-    ...(wide ? [] : vms.filter(v => has(v.name, v.id, v.ip)).slice(0, 8).map(v => ({ kind: 'Machine', name: v.name, note: [v.ip && v.ip !== '—' ? v.ip : '', v.node && v.node !== '—' ? v.node : ''].filter(Boolean).join(' · '), run: () => { go('vms'); jumpTo('vm', v.id) } }))),
-    ...(wide ? [] : nodes.filter(n => has(n.name, n.addr, n.ip)).slice(0, 5).map(n => ({ kind: 'Node', name: n.name, note: '', run: () => go('nodes') }))),
-    ...(wide ? [] : nets.filter(n => has(n.name, n.cidr)).slice(0, 5).map(n => ({ kind: 'Network', name: n.name, note: [n.vlan ? `VLAN ${n.vlan}` : '', n.cidr || ''].filter(Boolean).join(' · '), run: () => go('networks') }))),
+    ...(many ? inAll() : wide ? [] : inOne()),
     ...NAV.filter(n => has(n.label)).map(n => ({ kind: 'Section', name: n.label, note: '', run: () => go(n.id) })),
   ]
   const choose = (item) => { item.run(); setQ(''); setOpen(false); field.current?.blur() }
@@ -105,16 +136,21 @@ function Search({ wide, go }) {
     <div className="sh-search" ref={box}>
       <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2 17 17"/></svg>
       <input ref={field} value={q} onChange={e => { setQ(e.target.value); setAt(0); setOpen(true) }} onFocus={asked} onKeyDown={onKey}
-        placeholder={wide ? 'Search sections' : 'Search machines, nodes, networks'} aria-label="Search" role="combobox" aria-expanded={open && !!word} aria-controls="sh-found" autoComplete="off" spellCheck={false} />
+        placeholder={many ? 'Search every cluster' : wide ? 'Search sections' : 'Search machines, nodes, networks'} aria-label="Search" role="combobox" aria-expanded={open && !!word} aria-controls="sh-found" autoComplete="off" spellCheck={false} />
       {!q && <kbd aria-hidden="true">/</kbd>}
       {open && word && (
-        <div className="sh-found" id="sh-found" role="listbox">
-          {found.length === 0 ? <p>Nothing is called that.</p> : found.map((item, i) => (
-            <button key={item.kind + item.name + i} type="button" role="option" aria-selected={i === at} className={i === at ? 'at' : ''}
+        <div className={'sh-found' + (many ? ' many' : '')} id="sh-found" role="listbox">
+          {found.length === 0 ? <p>Nothing is called that{many ? ' in any cluster' : ''}.</p> : found.map((item, i) => (
+            <button key={item.kind + item.name + (item.cluster?.id || '') + i} type="button" role="option" aria-selected={i === at} className={i === at ? 'at' : ''}
               onMouseEnter={() => setAt(i)} onClick={() => choose(item)}>
-              <em>{item.kind}</em><b>{item.name}</b><span>{item.note}</span>
+              <em>{item.kind}</em><b>{item.name}</b>
+              {many && (item.cluster
+                ? <u><i style={{ background: tintOf(item.cluster) || 'var(--faint)' }} aria-hidden="true" />{item.cluster.name}{labelOf(item.cluster) && ` · ${labelOf(item.cluster)}`}</u>
+                : <u />)}
+              <span>{item.note}</span>
             </button>
           ))}
+          {unsought.length > 0 && <p className="sh-unsought" role="note">Not searched: {unsought.map(e => `${e.cluster.name}${labelOf(e.cluster) ? ` (${labelOf(e.cluster)})` : ''}, ${e.state === 'expired' ? 'its session ended' : 'not answering'}`).join('; ')}.</p>}
         </div>
       )}
     </div>
@@ -193,6 +229,18 @@ function Layout() {
     ? (EVERYWHERE[view] || (() => <PickOne title={current?.label || 'Overview'} view={view} />))
     : (VIEWS[view] || Dashboard)
   const cluster = getActiveCluster()
+  // A cluster's name, label or colour was changed: draw them again.
+  const [, drawAgain] = useState(0)
+  useEffect(() => {
+    const marked = () => drawAgain(n => n + 1)
+    window.addEventListener('caiman:cluster-marked', marked)
+    return () => window.removeEventListener('caiman:cluster-marked', marked)
+  }, [])
+  // The colour and the label of the cluster in sight, at the top of every
+  // page; with all clusters in sight, no colour and their name.
+  const tint = wide ? null : tintOf(cluster)
+  const label = wide ? '' : labelOf(cluster)
+  const marked = wide || isMarked(cluster)
   const who = decodeTokenInfo(cluster?.token || '') || {}
   const name = who.name || 'signed in'
   const seen = lastUpdated ? new Date(lastUpdated) : null
@@ -271,12 +319,17 @@ function Layout() {
       </aside>
 
       <main className="sh-main">
-        <div className="sh-top">
+        <div className={'sh-top' + (tint ? ' tinted' : '')} style={tint ? { '--env': tint } : undefined}>
           <button className="sh-menu" onClick={() => setMenuOpen(o => !o)} aria-label="Sections" aria-expanded={menuOpen}>
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
           </button>
+          {marked && (
+            <p className="sh-env" title={wide ? 'Every cluster this browser is signed in to' : `You are on ${cluster?.name}${label ? `, ${label}` : ''}`}>
+              <i aria-hidden="true" /><b>{wide ? 'All clusters' : cluster?.name}</b>{label && <span>{label}</span>}
+            </p>
+          )}
           <div className="sh-title">
-            <p><span>{wide ? 'All clusters' : cluster?.name}</span>{GROUPS[current?.group] && <span>{GROUPS[current.group]}</span>}</p>
+            <p>{!marked && <span>{wide ? 'All clusters' : cluster?.name}</span>}{GROUPS[current?.group] && <span>{GROUPS[current.group]}</span>}</p>
             <strong>{current?.label || 'Overview'}</strong>
           </div>
           <Search wide={wide} go={go} />
@@ -370,6 +423,7 @@ const SHELL_CSS = `
 .sh-side .cp-row em { color: var(--nav-dim); font-weight: 400; font-size: 12px; }
 .sh-side .cp-row i { background: var(--nav-dim); }
 .sh-side .cp-row i.good { background: var(--green); } .sh-side .cp-row i.bad { background: var(--red); } .sh-side .cp-row i.wait { background: var(--amber); }
+.sh-side .cp-mark { color: var(--nav-dim); } .sh-side .cp-mark:hover { color: var(--nav-strong); }
 .sh-side .cp-forget { color: var(--nav-dim); } .sh-side .cp-forget:hover { color: var(--red); }
 .sh-side .cp-add { color: var(--nav-dim); font-size: 12.5px; }
 .sh-side .cp-add:hover, .sh-side .cp-pick:hover, .sh-side button.cp-row:hover { color: var(--nav-strong); }
@@ -404,6 +458,12 @@ const SHELL_CSS = `
 
 .sh-main { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
 .sh-top { height: 56px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid ${K.line}; background: ${K.panel}; }
+.sh-top.tinted { box-shadow: inset 0 3px 0 var(--env); }
+.sh-env { margin: 0; flex: none; max-width: 280px; display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 11px 0 9px; border-radius: 13px; font-size: 12.5px; white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--env, ${K.faint}) 60%, transparent); background: color-mix(in srgb, var(--env, transparent) 12%, transparent); color: ${K.text}; }
+.sh-env i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--env, ${K.faint}); }
+.sh-env b { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sh-env span { font-weight: 600; color: ${K.dim}; } .sh-env span::before { content: '·'; margin-right: 7px; color: ${K.faint}; }
 .sh-menu { display: none; background: transparent; border: 1px solid ${K.line2}; border-radius: 6px; color: ${K.text}; padding: 5px; cursor: pointer; }
 .sh-title { margin-right: auto; min-width: 0; display: grid; line-height: 1.25; white-space: nowrap; overflow: hidden; }
 .sh-title p { margin: 0; font-size: 11.5px; color: ${K.faint}; overflow: hidden; text-overflow: ellipsis; }
@@ -419,6 +479,11 @@ const SHELL_CSS = `
 .sh-found { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; right: 0; min-width: 320px; max-height: 60vh; overflow-y: auto; background: ${K.panel};
   border: 1px solid ${K.line2}; border-radius: 8px; box-shadow: var(--shadow); padding: 4px; }
 .sh-found p { margin: 0; padding: 8px 10px; color: ${K.dim}; }
+.sh-found.many { min-width: 460px; }
+.sh-found.many button { grid-template-columns: 62px minmax(0, auto) minmax(0, auto) minmax(0, 1fr); }
+.sh-found u { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: ${K.dim}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-found u i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.sh-found p.sh-unsought { border-top: 1px solid ${K.line}; margin-top: 4px; font-size: 12px; }
 .sh-found button { width: 100%; display: grid; grid-template-columns: 62px minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 8px; font: inherit; font-size: 13px; color: ${K.text};
   background: transparent; border: 0; border-radius: 5px; padding: 6px 8px; text-align: left; cursor: pointer; }
 .sh-found button.at { background: color-mix(in srgb, var(--green) 12%, transparent); }
@@ -445,9 +510,11 @@ const SHELL_CSS = `
   .sh-open .sh-side { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.6); }
   .sh-menu { display: inline-flex; }
   .sh-top { padding: 0 12px; gap: 8px; }
-  .sh-title p, .sh-search kbd { display: none; }
+  .sh-title p, .sh-search kbd, .sh-env span { display: none; }
+  .sh-env { max-width: 120px; }
   .sh-search { flex: 1 1 120px; min-width: 90px; }
-  .sh-found { min-width: 0; left: auto; width: min(320px, 90vw); }
+  .sh-found, .sh-found.many { min-width: 0; left: auto; width: min(320px, 90vw); }
+  .sh-found.many { width: min(460px, 94vw); }
 }
 @media (prefers-reduced-motion: reduce) { .sh-side, .sh-toast { transition: none; animation: none; } }
 `

@@ -19,10 +19,34 @@ function newId() {
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function addCluster({ name, url, token, color }) {
+// A colour and a word a person gives a cluster, to tell production from
+// tests at a glance. Both are kept in this browser with the rest of what
+// it knows of the cluster: the cluster itself knows neither, so another
+// browser shows none until someone gives them there too.
+export const TINTS = ['red', 'amber', 'green', 'teal', 'blue', 'purple'];
+export const TINT_WORD = { red: 'Red', amber: 'Amber', green: 'Green', teal: 'Teal', blue: 'Blue', purple: 'Purple' };
+export const LABELS = ['Production', 'Staging', 'Test', 'Lab'];
+export const LABEL_LENGTH = 16;
+// The colour of a cluster as a theme colour, or null when it was given none.
+export function tintOf(cluster) { return TINTS.includes(cluster?.tint) ? `var(--${cluster.tint})` : null; }
+export function labelOf(cluster) { return String(cluster?.label || '').trim().slice(0, LABEL_LENGTH); }
+// Whether a cluster needs telling apart: it was given a colour or a
+// label, or this browser is signed in to more than one.
+export function isMarked(cluster) { return !!cluster && (!!tintOf(cluster) || !!labelOf(cluster) || loadClusters().length > 1); }
+// " on production (Production)", for a question that cannot be undone;
+// nothing when there is one cluster and it was given no colour or label.
+export function whereWords(cluster = getActiveCluster()) {
+  if (!isMarked(cluster)) return '';
+  const label = labelOf(cluster);
+  return ` on ${cluster.name}${label && label.toLowerCase() !== String(cluster.name).toLowerCase() ? ` (${label})` : ''}`;
+}
+
+export function addCluster({ name, url, token, color, tint, label }) {
   const clusters = loadClusters();
   const id = newId();
   const entry = { id, name, url: url.replace(/\/$/, ''), token, color, addedAt: new Date().toISOString() };
+  if (TINTS.includes(tint)) entry.tint = tint;
+  if (labelOf({ label })) entry.label = labelOf({ label });
   saveClusters([...clusters, entry]);
   return entry;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../../store.jsx'
-import { loadClusters, getActiveClusterId, setActiveCluster, removeCluster, addCluster, updateCluster, signIn, setScope } from './ClusterStore.js'
+import { loadClusters, getActiveClusterId, setActiveCluster, removeCluster, addCluster, updateCluster, signIn, setScope, TINTS, TINT_WORD, LABELS, LABEL_LENGTH, tintOf, labelOf } from './ClusterStore.js'
 
 // The clusters this browser is signed in to, in the sidebar: which one the
 // console is showing, how each is, and the way to add another.
@@ -18,6 +18,8 @@ export default function ClusterPanel({ onChoose }) {
   const [active, setActive] = useState(getActiveClusterId)
   // null, 'new', or the cluster to sign in to again.
   const [asking, setAsking] = useState(null)
+  // The cluster whose name, label and colour are being changed.
+  const [marking, setMarking] = useState(null)
 
   useEffect(() => {
     const again = () => { setClusters(loadClusters()); setActive(getActiveClusterId()) }
@@ -54,23 +56,77 @@ export default function ClusterPanel({ onChoose }) {
       {clusters.map(c => {
         const [tone, word] = STATE[stateOf(c)] || STATE.ok
         const on = scope === 'one' && c.id === active
+        const label = labelOf(c)
         return (
           <div key={c.id} className={'cp-row' + (on ? ' on' : '')}>
-            <button type="button" className="cp-pick" onClick={() => choose(c)} aria-current={on ? 'true' : undefined} title={`${c.url} · ${word}`}>
-              <i className={tone} /><span>{c.name}</span>{tone !== 'good' && <em>{word}</em>}
+            <button type="button" className="cp-pick" onClick={() => choose(c)} aria-current={on ? 'true' : undefined} title={`${c.url} · ${label ? `${label} · ` : ''}${word}`}>
+              <i className={tone} />{tintOf(c) && <b className="cp-tint" style={{ background: tintOf(c) }} aria-hidden="true" />}<span>{c.name}</span>{tone !== 'good' && <em>{word}</em>}
+            </button>
+            <button type="button" className="cp-mark" onClick={() => setMarking(c)} aria-label={`Name, label and colour of ${c.name}`} title="Its name, label and colour on this browser">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 13.500l.6-2.700 7.400-7.400 2.100 2.100-7.400 7.400z"/><path d="M9.300 4.600l2.100 2.100"/></svg>
             </button>
             <button type="button" className="cp-forget" onClick={() => forget(c)} aria-label={`Forget ${c.name}`} title="Forget this cluster on this browser">×</button>
           </div>
         )
       })}
       <button type="button" className="cp-add" onClick={() => setAsking('new')}>Connect a cluster</button>
+      {marking && <Mark cluster={marking} onClose={() => setMarking(null)} onDone={() => { setMarking(null); setClusters(loadClusters()); refreshEverywhere(); window.dispatchEvent(new CustomEvent('caiman:cluster-marked')) }} />}
       {asking && <Connect again={asking === 'new' ? null : asking} onClose={() => setAsking(null)} onDone={() => { setAsking(null); setClusters(loadClusters()); refreshEverywhere(); onChoose?.() }} />}
     </div>
   )
 }
 
+// The label and the colour a cluster is told apart by: a word, one of a
+// few or one's own, and one of six colours or none. The colour never
+// stands alone: wherever it shows, the label is written beside it.
+function Marks({ label, tint, onLabel, onTint }) {
+  return (
+    <>
+      <label>Label, to tell it apart
+        <input value={label} onChange={e => onLabel(e.target.value.slice(0, LABEL_LENGTH))} list="cp-labels" maxLength={LABEL_LENGTH} placeholder="Production, Test…" spellCheck={false} />
+        <datalist id="cp-labels">{LABELS.map(l => <option key={l} value={l} />)}</datalist>
+      </label>
+      <fieldset className="cp-tints">
+        <legend>Colour</legend>
+        <label className={!tint ? 'on' : ''}><input type="radio" name="cp-tint" checked={!tint} onChange={() => onTint('')} /><i className="none" aria-hidden="true" /><span>None</span></label>
+        {TINTS.map(t => (
+          <label key={t} className={tint === t ? 'on' : ''}><input type="radio" name="cp-tint" checked={tint === t} onChange={() => onTint(t)} /><i style={{ background: `var(--${t})` }} aria-hidden="true" /><span>{TINT_WORD[t]}</span></label>
+        ))}
+      </fieldset>
+    </>
+  )
+}
+
+// Change what a cluster is shown by on this browser. Nothing is asked of
+// the cluster.
+function Mark({ cluster, onClose, onDone }) {
+  const [form, setForm] = useState({ name: cluster.name || '', label: labelOf(cluster), tint: TINTS.includes(cluster.tint) ? cluster.tint : '' })
+  const save = (e) => {
+    e.preventDefault()
+    updateCluster(cluster.id, { name: form.name.trim() || cluster.name, label: form.label.trim(), tint: form.tint })
+    onDone()
+  }
+  return (
+    <div className="cp-veil" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+      <form className="cp-dialog" onSubmit={save} role="dialog" aria-label={`Name, label and colour of ${cluster.name}`}>
+        <h2>How {cluster.name} is shown</h2>
+        <p>Its label and colour stay in sight at the top of every page, so production is not taken for a test.</p>
+        <label>Name to show it by
+          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} autoFocus />
+        </label>
+        <Marks label={form.label} tint={form.tint} onLabel={label => setForm(f => ({ ...f, label }))} onTint={tint => setForm(f => ({ ...f, tint }))} />
+        <div className="cp-do">
+          <button type="submit" className="cp-go">Save</button>
+          <button type="button" className="cp-no" onClick={onClose}>Cancel</button>
+        </div>
+        <small>Kept in this browser only: the cluster is told nothing, and another browser shows it as it was connected there.</small>
+      </form>
+    </div>
+  )
+}
+
 function Connect({ again, onClose, onDone }) {
-  const [form, setForm] = useState({ name: again?.name || '', url: again?.url || '', username: 'admin', password: '' })
+  const [form, setForm] = useState({ name: again?.name || '', url: again?.url || '', username: 'admin', password: '', label: '', tint: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const set = (key) => (e) => setForm(f => ({ ...f, [key]: e.target.value }))
@@ -90,7 +146,7 @@ function Connect({ again, onClose, onDone }) {
         updateCluster(again.id, { token: signed.token, expired: false, name: form.name.trim() || again.name })
         setActiveCluster(again.id)
       } else {
-        const made = addCluster({ name: form.name.trim() || signed.url.replace(/^https?:\/\//, '').replace(/:\d+$/, ''), url: signed.url, token: signed.token })
+        const made = addCluster({ name: form.name.trim() || signed.url.replace(/^https?:\/\//, '').replace(/:\d+$/, ''), url: signed.url, token: signed.token, label: form.label, tint: form.tint })
         setActiveCluster(made.id)
       }
       setScope('one')
@@ -110,6 +166,7 @@ function Connect({ again, onClose, onDone }) {
         <label>Name to show it by
           <input value={form.name} onChange={set('name')} placeholder="production" />
         </label>
+        {!again && <Marks label={form.label} tint={form.tint} onLabel={label => setForm(f => ({ ...f, label }))} onTint={tint => setForm(f => ({ ...f, tint }))} />}
         <div className="cp-two">
           <label>User
             <input value={form.username} onChange={set('username')} autoComplete="username" spellCheck={false} />
@@ -142,6 +199,17 @@ button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-row i.bad { background: var(--red); }
 .cp-row i.wait { background: var(--amber, #c58a00); }
 .cp-row i.all { border-radius: 2px; background: none; box-shadow: inset 0 0 0 2px currentColor; }
+.cp-tint { width: 4px; height: 16px; border-radius: 2px; flex: none; }
+.cp-mark { background: none; border: 0; color: var(--faint); padding: 5px 3px 5px 6px; cursor: pointer; border-radius: 6px; display: grid; place-items: center; }
+.cp-mark:hover { color: var(--text); }
+.cp-tints { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.cp-tints legend { padding: 0; margin-bottom: 5px; font-size: 12.5px; font-weight: 500; color: var(--dim); }
+.cp-dialog .cp-tints label { flex-direction: row; align-items: center; gap: 6px; padding: 5px 10px 5px 8px; border: 1px solid var(--line2, var(--line)); border-radius: 999px; color: var(--text); cursor: pointer; }
+.cp-dialog .cp-tints label.on { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
+.cp-tints input { position: absolute; opacity: 0; width: 0; height: 0; }
+.cp-tints label:focus-within { outline: 2px solid var(--green); outline-offset: 1px; }
+.cp-tints i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.cp-tints i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .cp-forget { background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; padding: 4px 8px; cursor: pointer; border-radius: 6px; }
 .cp-forget:hover { color: var(--red); }
 .cp-add { margin-top: 2px; background: none; border: 0; color: var(--dim); font: inherit; font-size: 14px; text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }

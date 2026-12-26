@@ -1493,7 +1493,9 @@ caimanos auth token remove copias
 
 ## 14. Several clusters in one console
 
-The same console can show more than one cluster. Press the name of the cluster, at the top of the sidebar, and then **Connect a cluster**.
+The same console can show more than one cluster. Each cluster keeps its own menu, so production and tests are not mixed; what follows is for moving between them without losing track.
+
+Press the name of the cluster, at the top of the sidebar, and then **Connect a cluster**.
 
 ![The Connect a cluster form](../img/13-conectar-cluster.jpg)
 
@@ -1501,9 +1503,41 @@ Type the address of the other cluster (preferably its cluster address, if it has
 
 Press the name of a cluster to switch to it. The **×** in its row makes this browser forget it; the cluster does not change.
 
+### A label and a colour for each cluster
+
+When you connect a cluster you can give it a label (**Label**) and a colour (**Colour**). The label is a word of up to 16 letters: the console offers Production, Staging, Test and Lab, and takes any other. There are six colours, or none.
+
+To set or change them later, press the pencil in the row of the cluster in the sidebar.
+
+![Name, label and colour of a cluster](../img/14-etiqueta-color.jpg)
+
+Once a cluster has a label or a colour, or more than one is connected, the top bar of every page says which one you are on: a strip in the colour of the cluster and, on the left, its name with the label. The colour never stands alone, the label is always written beside it. The questions asked before deleting a machine, and before emptying, restarting, switching off or removing a node, name the cluster too.
+
+The label and the colour are kept in this browser, as the list of clusters is. The cluster does not know them: in another browser they have to be set again.
+
+### Searching every cluster
+
+With more than one cluster connected, the search at the top (the **/** key) looks in all of them at once: machines, nodes and networks. Each result says which cluster it is in, with its colour and label, and those of the cluster you are on come first. When you choose one, the console switches to that cluster and opens the machine, or the nodes or networks section.
+
+![The search with results from two clusters](../img/14-buscador-todos.jpg)
+
+If a cluster does not answer or its session has ended, a line under the results says it was not searched. The list of machines and nodes of each cluster is refreshed every few seconds, so something just created in another cluster can take that long to show.
+
+### All clusters at once
+
 With more than one cluster connected you can choose to see them all at once (**All clusters**). In that mode, Overview, Virtual machines, Nodes and Activity show those of all of them together; what is configured cluster by cluster asks first which one.
 
-*Screenshot pending: the all-clusters views. The lab has a single cluster and this part has not been seen against two real ones.*
+![Overview of all clusters](../img/14-todos-overview.jpg)
+
+**Virtual machines** lists the machines of every cluster with a **Cluster** column. The box above filters by name, cluster, label, node or address. Starting and shutting down are done from there; for anything else, press the name of the machine or **Open**: the console switches to its cluster and opens it.
+
+![Machines of all clusters](../img/14-todas-maquinas.jpg)
+
+**Nodes** is a single table with the nodes of every cluster, sorted by any column and filtered the same way. Above it, a line per cluster says how each one is. Emptying, restarting or removing a node is done inside its cluster.
+
+![Nodes of all clusters](../img/14-todos-nodos.jpg)
+
+*The screenshots in this chapter were taken against two single nodes started on the same machine, not against two clusters of several nodes.*
 
 ### Several clusters with caimanos
 
