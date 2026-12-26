@@ -637,6 +637,11 @@ fn at_the_secure_port(asking: Option<Extension<Asking>>) -> Result<String, Respo
     }
 }
 
+/// Every link of this cluster.
+pub async fn all(cluster: &Cluster) -> Vec<Peer> {
+    peers(cluster).await.into_iter().map(|(_, peer)| peer).collect()
+}
+
 /// The link with the cluster called or identified `said`, if there is one.
 pub async fn linked(cluster: &Cluster, said: &str) -> Option<Peer> {
     found(cluster, said).await.map(|(_, peer)| peer)

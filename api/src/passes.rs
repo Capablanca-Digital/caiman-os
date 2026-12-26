@@ -110,7 +110,7 @@ fn rank(role: &str) -> u8 {
 
 /// The lesser of the role held at home and the role the link grants;
 /// nothing when the link grants nothing.
-fn lesser(at_home: &str, granted: &str) -> Option<&'static str> {
+pub fn lesser(at_home: &str, granted: &str) -> Option<&'static str> {
     match rank(at_home).min(rank(granted)) {
         0 => None,
         1 => Some(auth::ROLE_VIEWER),
@@ -136,7 +136,7 @@ fn failed(status: StatusCode, error: impl Into<String>) -> Response {
 
 /// Why what is asked is not given through a link, if it is not.
 fn not_through_a_link(path: &str) -> Option<&'static str> {
-    if goes_beyond(path) {
+    if goes_beyond(path) || path == "/api/everywhere" || path.starts_with("/api/everywhere/") {
         return Some(SECOND_HAND);
     }
     if !path.starts_with("/api/") {
@@ -168,44 +168,87 @@ pub async fn through(Extension(me): Extension<Claims>, Path((said, rest)): Path<
     if peer.undone.is_some() {
         return failed(StatusCode::FORBIDDEN, format!("{} undid its link with this cluster", peer.called()));
     }
-    let (Some(home), Ok(pair)) = (crate::identity::of(&cluster).await, links::signing_pair(&cluster).await) else {
-        return failed(StatusCode::SERVICE_UNAVAILABLE, "this cluster cannot sign a pass right now");
-    };
-    let now = chrono::Utc::now().timestamp();
-    let pass = Pass { sub: me.sub.clone(), from: home.id, to: peer.id.clone(), role: me.role.clone(), provider: me.provider.clone(), iat: now, exp: now + LIFE_SECS };
-    let Ok(pass) = HeaderValue::from_str(&sealed(&pass, &pair)) else {
-        return failed(StatusCode::INTERNAL_SERVER_ERROR, "the pass could not be written");
-    };
-    let Ok(http) = cluster.http_for(peer.fingerprints()) else {
-        return failed(StatusCode::SERVICE_UNAVAILABLE, "this node cannot call another cluster right now");
-    };
     let (parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, AT_MOST).await else {
         return failed(StatusCode::PAYLOAD_TOO_LARGE, "that is more than is carried to a linked cluster");
     };
-    let query = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let asked = match parts.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    };
+    match carried(&cluster, &peer, &me, parts.method, &asked, parts.headers.get(header::CONTENT_TYPE).cloned(), body, PATIENCE).await {
+        Ok(Answer { status, kind, body }) => {
+            // Here a 401 means the session with this cluster is no good,
+            // and the console leaves on it. That one's is another matter.
+            let status = if status == StatusCode::UNAUTHORIZED { StatusCode::FORBIDDEN } else { status };
+            let mut back = (status, body).into_response();
+            if let Some(kind) = kind {
+                back.headers_mut().insert(header::CONTENT_TYPE, kind);
+            }
+            back
+        }
+        Err(Unanswered::Here(why)) => failed(StatusCode::SERVICE_UNAVAILABLE, why),
+        Err(Unanswered::There) => failed(StatusCode::BAD_GATEWAY, format!("{} does not answer: none of its nodes was reached", peer.called())),
+    }
+}
+
+/// What a linked cluster answered.
+pub struct Answer {
+    pub status: StatusCode,
+    pub kind: Option<HeaderValue>,
+    pub body: axum::body::Bytes,
+}
+
+/// Why there is no answer: this cluster could not ask, or that one was
+/// not reached.
+pub enum Unanswered {
+    Here(&'static str),
+    There,
+}
+
+/// Ask the linked cluster `peer` for `asked` (a path of its API, with its
+/// query) on behalf of `me`, with a pass signed now. Each of its nodes is
+/// tried in turn; the first that answers, answers.
+#[allow(clippy::too_many_arguments)]
+pub async fn carried(
+    cluster: &caiman_cluster::Cluster,
+    peer: &links::Peer,
+    me: &Claims,
+    method: axum::http::Method,
+    asked: &str,
+    kind: Option<HeaderValue>,
+    body: axum::body::Bytes,
+    patience: Duration,
+) -> Result<Answer, Unanswered> {
+    let (Some(home), Ok(pair)) = (crate::identity::of(cluster).await, links::signing_pair(cluster).await) else {
+        return Err(Unanswered::Here("this cluster cannot sign a pass right now"));
+    };
+    let now = chrono::Utc::now().timestamp();
+    let pass = Pass { sub: me.sub.clone(), from: home.id, to: peer.id.clone(), role: me.role.clone(), provider: me.provider.clone(), iat: now, exp: now + LIFE_SECS };
+    let Ok(pass) = HeaderValue::from_str(&sealed(&pass, &pair)) else {
+        return Err(Unanswered::Here("the pass could not be written"));
+    };
+    let Ok(http) = cluster.http_for(peer.fingerprints()) else {
+        return Err(Unanswered::Here("this node cannot call another cluster right now"));
+    };
     for end in &peer.ends {
-        let mut ask = http.request(parts.method.clone(), format!("https://{}{FOR_PEERS}{path}{query}", end.at)).timeout(PATIENCE).header(HEADER, pass.clone());
-        if let Some(kind) = parts.headers.get(header::CONTENT_TYPE) {
+        let mut ask = http.request(method.clone(), format!("https://{}{FOR_PEERS}{asked}", end.at)).timeout(patience).header(HEADER, pass.clone());
+        if let Some(kind) = &kind {
             ask = ask.header(header::CONTENT_TYPE, kind);
         }
         // A node that is not there is known in seconds; one that is there
         // is given the time a slow answer takes.
-        let sent = match tokio::time::timeout(CONNECTING, reachable(&end.at)).await {
+        let sent = match tokio::time::timeout(CONNECTING.min(patience), reachable(&end.at)).await {
             Ok(true) => ask.body(body.clone()).send().await,
             _ => continue,
         };
         let Ok(answer) = sent else { continue };
         let status = answer.status();
         let kind = answer.headers().get(header::CONTENT_TYPE).cloned();
-        let Ok(bytes) = answer.bytes().await else { continue };
-        let mut back = (status, bytes).into_response();
-        if let Some(kind) = kind {
-            back.headers_mut().insert(header::CONTENT_TYPE, kind);
-        }
-        return back;
+        let Ok(body) = answer.bytes().await else { continue };
+        return Ok(Answer { status, kind, body });
     }
-    failed(StatusCode::BAD_GATEWAY, format!("{} does not answer: none of its nodes was reached", peer.called()))
+    Err(Unanswered::There)
 }
 
 async fn reachable(at: &str) -> bool {
@@ -214,7 +257,7 @@ async fn reachable(at: &str) -> bool {
 
 // ---- there, for a person of a linked cluster ----------------------------------------------
 
-fn inside() -> &'static OnceLock<Router> {
+pub fn inside() -> &'static OnceLock<Router> {
     static INSIDE: OnceLock<Router> = OnceLock::new();
     &INSIDE
 }
@@ -366,6 +409,7 @@ mod tests {
         assert!(goes_beyond("/api/at/lisboa/api/vms") && !goes_beyond("/api/attic"));
         assert_eq!(not_through_a_link("/api/vms"), None);
         assert_eq!(not_through_a_link("/api/at/roma/api/vms"), Some(SECOND_HAND));
+        assert_eq!(not_through_a_link("/api/everywhere/vms"), Some(SECOND_HAND));
         for kept in ["/api/users", "/api/users/ana", "/api/auth/tokens", "/api/auth/sources", "/api/auth/password", "/api/auth/admin-password", "/api/cluster/token", "/api/links", "/api/links/invitation"] {
             assert_eq!(not_through_a_link(kept), Some(KEPT_FROM), "{kept}");
         }

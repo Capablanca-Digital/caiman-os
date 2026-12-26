@@ -35,6 +35,7 @@ mod backups;
 mod auth;
 mod cluster;
 mod identity;
+mod everywhere;
 mod links;
 mod passes;
 mod dhcp;
@@ -1803,6 +1804,9 @@ async fn main() {
             .route("/api/links",                      get(links::list).post(links::make))
             .route("/api/links/invitation",           post(links::invite))
             .route("/api/links/:cluster",             axum::routing::put(links::grant).delete(links::undo))
+            // This cluster and the linked ones, in one answer.
+            .route("/api/everywhere/clusters",        get(everywhere::clusters))
+            .route("/api/everywhere/:what",           get(everywhere::list))
             // Something of a linked cluster, asked through this one.
             .route("/api/at/:cluster/*rest",          axum::routing::any(passes::through))
             .route("/api/networks",                   get(networks::list).post(networks::create))
