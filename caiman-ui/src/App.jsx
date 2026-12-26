@@ -16,7 +16,8 @@ import Backups from './views/Backups.jsx'
 import Alerts, { LEVEL, lasting, nowWord, MARK_CSS } from './views/Alerts.jsx'
 import { draw, ICON } from './components/eds.jsx'
 import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
-import Planned, { PLANNED } from './views/Planned.jsx'
+import Audit from './views/Audit.jsx'
+import Logs from './views/Logs.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
 import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
@@ -33,10 +34,11 @@ const NAV = [
   { id: 'alerts',    label: 'Alerts', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2L2 17h16L10 2z"/><path d="M10 8v4M10 14h0"/></svg> },
   { id: 'backup',    label: 'Backups', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2a8 8 0 100 16A8 8 0 0010 2z"/><path d="M10 6v4l-3 3"/><path d="M6 2.5A8 8 0 012.5 6"/></svg> },
   { id: 'activity',  label: 'Activity', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M2 10h3.5l2-5 3.5 10 2.5-7 1.5 2H18"/></svg> },
+  { id: 'logs',      label: 'Logs', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
   { id: 'topo',      label: 'Topology', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
   { id: 'import',    label: 'Import', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
   { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
-  { id: 'logs', planned: true,      label: 'Logs and audit', group: 'planned', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M4 5h12M4 9h8M4 13h6M4 17h10"/></svg> },
+  { id: 'audit',     label: 'Audit', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2.5l6 2.2v4.6c0 3.8-2.5 6.6-6 8.2-3.5-1.6-6-4.4-6-8.2V4.7z"/><path d="M7.3 10l1.9 1.9 3.5-3.8"/></svg> },
 ]
 
 const GROUPS = {
@@ -44,7 +46,6 @@ const GROUPS = {
   compute:  'Compute',
   ops:      'Operations',
   access:   'Access',
-  planned:  'Planned',
 }
 
 const K = {
@@ -57,7 +58,7 @@ function currentTheme() { return document.documentElement.getAttribute('data-the
 // With every cluster on screen at once: what can be shown together is,
 // and what is set up cluster by cluster asks which.
 const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
-const VIEWS = { import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts, backup: Backups }
+const VIEWS = { audit: Audit, logs: Logs, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts, backup: Backups }
 
 // The search in the top bar: machines, nodes, networks and sections by
 // name. Choosing one goes to it.
@@ -90,7 +91,7 @@ function Search({ wide, go }) {
     ...(wide ? [] : vms.filter(v => has(v.name, v.id, v.ip)).slice(0, 8).map(v => ({ kind: 'Machine', name: v.name, note: [v.ip && v.ip !== '—' ? v.ip : '', v.node && v.node !== '—' ? v.node : ''].filter(Boolean).join(' · '), run: () => { go('vms'); jumpTo('vm', v.id) } }))),
     ...(wide ? [] : nodes.filter(n => has(n.name, n.addr, n.ip)).slice(0, 5).map(n => ({ kind: 'Node', name: n.name, note: '', run: () => go('nodes') }))),
     ...(wide ? [] : nets.filter(n => has(n.name, n.cidr)).slice(0, 5).map(n => ({ kind: 'Network', name: n.name, note: [n.vlan ? `VLAN ${n.vlan}` : '', n.cidr || ''].filter(Boolean).join(' · '), run: () => go('networks') }))),
-    ...NAV.filter(n => !n.planned && has(n.label)).map(n => ({ kind: 'Section', name: n.label, note: '', run: () => go(n.id) })),
+    ...NAV.filter(n => has(n.label)).map(n => ({ kind: 'Section', name: n.label, note: '', run: () => go(n.id) })),
   ]
   const choose = (item) => { item.run(); setQ(''); setOpen(false); field.current?.blur() }
   const onKey = (e) => {
@@ -189,8 +190,8 @@ function Layout() {
   const current = NAV.find(n => n.id === view)
   const wide = scope === 'all'
   const ActiveView = wide
-    ? (EVERYWHERE[view] || (PLANNED[view] ? () => <Planned id={view} /> : () => <PickOne title={current?.label || 'Overview'} view={view} />))
-    : (VIEWS[view] || (PLANNED[view] ? () => <Planned id={view} /> : Dashboard))
+    ? (EVERYWHERE[view] || (() => <PickOne title={current?.label || 'Overview'} view={view} />))
+    : (VIEWS[view] || Dashboard)
   const cluster = getActiveCluster()
   const who = decodeTokenInfo(cluster?.token || '') || {}
   const name = who.name || 'signed in'
@@ -240,7 +241,7 @@ function Layout() {
               {GROUPS[group] && <h4><span>{GROUPS[group]}</span></h4>}
               {items.map(item => (
                 <button key={item.id} onClick={() => go(item.id)} title={folded ? item.label : undefined}
-                  className={'sh-item' + (view === item.id ? ' on' : '') + (item.planned ? ' sample' : '')}
+                  className={'sh-item' + (view === item.id ? ' on' : '')}
                   aria-current={view === item.id ? 'page' : undefined}>
                   {item.icon}
                   <span>{item.label}</span>
@@ -364,9 +365,6 @@ const SHELL_CSS = `
 .sh-bell-list button.seen { opacity: .7; }
 .sh-bell-list button.all { justify-content: center; font-weight: 600; color: var(--green); border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; margin-top: 4px; }
 .sh-menu:focus-visible { outline: 2px solid ${K.green}; outline-offset: 1px; }
-.sh-nav .sh-item.sample { height: 28px; font-size: 12.5px; font-weight: 400; color: var(--nav-dim); }
-.sh-nav .sh-item.sample svg { width: 15px; height: 15px; opacity: .8; }
-.sh-nav .sh-item.sample.on { color: var(--nav-strong); background: var(--nav-hover); border-color: transparent; }
 .sh-side .cp-row { color: var(--nav-text); font-size: 13px; }
 .sh-side .cp-row.on { background: var(--nav-hover); border-color: var(--nav-line); color: var(--nav-strong); font-weight: 600; }
 .sh-side .cp-row em { color: var(--nav-dim); font-weight: 400; font-size: 12px; }
@@ -397,13 +395,12 @@ const SHELL_CSS = `
 /* Folded: the icons only. */
 .sh-folded .sh-brand { justify-content: center; flex-direction: column; height: auto; gap: 6px; padding: 11px 0 8px; }
 .sh-folded .sh-brand p, .sh-folded .sh-cl b, .sh-folded .sh-cl span, .sh-folded .sh-cl svg, .sh-folded .sh-nav .sh-item span, .sh-folded .sh-nav .sh-item em,
-.sh-folded .sh-user > span, .sh-folded .sh-user svg, .sh-folded .sh-nav .sh-item.sample { display: none; }
+.sh-folded .sh-user > span, .sh-folded .sh-user svg { display: none; }
 .sh-folded .sh-cl, .sh-folded .sh-nav .sh-item, .sh-folded .sh-user { justify-content: center; padding: 0; }
 .sh-folded .sh-user { background: transparent; border-color: transparent; }
 .sh-folded .sh-nav h4 { padding: 9px 0 8px; }
 .sh-folded .sh-nav h4 span { display: none; }
 .sh-folded .sh-nav h4::after { content: ''; display: block; border-top: 1px solid var(--nav-line); margin: 0 8px; }
-.sh-folded .sh-nav > div:has(.sample) { display: none; }
 
 .sh-main { display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
 .sh-top { height: 56px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid ${K.line}; background: ${K.panel}; }
