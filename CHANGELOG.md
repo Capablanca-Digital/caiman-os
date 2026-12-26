@@ -16,6 +16,14 @@ What follows is on `main` and in no ISO yet.
   token": the command could not join a node. Found on the first two nodes
   installed from the ISO. `caiman-api cluster join` was not affected.
 
+- A node that joined a cluster and was not heard the first time it gave
+  its name never gave it again: it stood in `cluster status` under its
+  address and in `node list` with none. It now says it until it is heard.
+- A node of a cluster no longer gives the machines' bridge an address in
+  the network the node itself is on, where it would answer for the site's
+  gateway: it says to set `CAIMAN_VM_NET`. And the bridge takes the
+  address of the setting when the setting has changed.
+
 ### The ISO is a minimal Debian 12
 
 - The installer ISO is built on Debian 12 with systemd, the system the
