@@ -16,7 +16,9 @@ Nothing on physical hardware or in BIOS mode.
 
 The build measures the ISO and the installed system and fails over 600 MB
 and 1.5 GB. The figures of a build are in the `.size.txt` file beside the
-ISO.
+ISO. The first build, of 26 December 2026, gave an ISO of 189 MB
+and an installed system of 783 MB, of which the kernel and its modules are
+392 MB.
 
 ## Download and verify
 
