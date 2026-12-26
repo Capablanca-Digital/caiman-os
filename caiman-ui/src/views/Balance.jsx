@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, isAdministrator } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Evening the nodes out: how full each node is by what its machines were
@@ -46,7 +46,7 @@ export default function Balance() {
   const [got, setGot] = useState(null)
   const [busy, setBusy] = useState('')
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
 
   const ask = async () => { const d = await clusterFetch('/api/drs'); if (d) setGot(d) }
   useEffect(() => {

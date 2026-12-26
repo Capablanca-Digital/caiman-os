@@ -19,6 +19,7 @@ export function doorOf(via) {
   if (via === 'node') return 'Root on the node'
   if (via === 'user') return 'Own password'
   if (via === 'token') return 'Program token'
+  if (via === 'link') return 'A linked cluster'
   if (via === 'anonymous') return 'Open to look'
   if (via.startsWith('source:')) return `Directory ${via.slice(7)}`
   return via

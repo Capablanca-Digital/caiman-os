@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, isAdministrator } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Networks a virtual machine can be put on, besides its node's own behind
@@ -15,7 +15,7 @@ export default function Networks() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
 
   const ask = async () => {
     const d = await clusterFetch('/api/networks'); if (d) setGot(d)

@@ -60,13 +60,13 @@ export default function ClusterPanel({ onChoose }) {
         const label = labelOf(c)
         return (
           <div key={c.id} className={'cp-row' + (on ? ' on' : '')}>
-            <button type="button" className="cp-pick" onClick={() => choose(c)} aria-current={on ? 'true' : undefined} title={`${c.url} · ${label ? `${label} · ` : ''}${word}`}>
-              <i className={tone} />{tintOf(c) && <b className="cp-tint" style={{ background: tintOf(c) }} aria-hidden="true" />}<span>{c.name}</span>{tone !== 'good' && <em>{word}</em>}
+            <button type="button" className="cp-pick" onClick={() => choose(c)} aria-current={on ? 'true' : undefined} title={`${c.via ? `Linked with ${clusters.find(x => x.id === c.via)?.name || 'a cluster signed in to'}: reached through it, with the role that link grants` : c.url} · ${label ? `${label} · ` : ''}${word}`}>
+              <i className={tone} />{c.via && <svg className="cp-linked" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-label="Linked"><path d="M6.700 9.300l2.600-2.600"/><path d="M7.300 4.700l1-1a2.300 2.300 0 013.200 3.200l-1 1"/><path d="M8.700 11.300l-1 1a2.300 2.300 0 01-3.200-3.200l1-1"/></svg>}{tintOf(c) && <b className="cp-tint" style={{ background: tintOf(c) }} aria-hidden="true" />}<span>{c.name}</span>{tone !== 'good' && <em>{word}</em>}
             </button>
             <button type="button" className="cp-mark" onClick={() => setMarking(c)} aria-label={`Name, label and colour of ${c.name}`} title="Its name, label and colour on this browser">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 13.500l.6-2.700 7.400-7.400 2.100 2.100-7.400 7.400z"/><path d="M9.300 4.600l2.100 2.100"/></svg>
             </button>
-            <button type="button" className="cp-forget" onClick={() => forget(c)} aria-label={`Forget ${c.name}`} title="Forget this cluster on this browser">×</button>
+            {!c.via && <button type="button" className="cp-forget" onClick={() => forget(c)} aria-label={`Forget ${c.name}`} title="Forget this cluster on this browser">×</button>}
           </div>
         )
       })}
@@ -241,6 +241,7 @@ button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-tints:disabled label { opacity: .55; cursor: default; }
 .cp-tints i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .cp-forget { background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; padding: 4px 8px; cursor: pointer; border-radius: 6px; }
+.cp-linked { color: var(--dim); flex: none; }
 .cp-forget:hover { color: var(--red); }
 .cp-add { margin-top: 2px; background: none; border: 0; color: var(--dim); font: inherit; font-size: 14px; text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
 .cp-add::before { content: '+'; display: inline-block; width: 18px; }

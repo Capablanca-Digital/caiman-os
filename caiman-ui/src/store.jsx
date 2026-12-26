@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext, useRef } from 'react'
-import { getActiveCluster, loadClusters, saveClusters, signOut, fetchFrom, getScope, markExpired, learn } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, loadClusters, saveClusters, signOut, fetchFrom, getScope, markExpired, learn, syncLinked, entryOf, updateCluster } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
 export function useApp() { return useContext(AppContext) }
@@ -160,6 +160,8 @@ export function AppProvider({ children }) {
   const [lastUpdated, setLastUpdated] = useState(null)
   const [unreachable, setUnreachable] = useState(false)
   const retry = useRef(null)
+  // What each cluster last answered, for when one stops answering.
+  const lastSaid = useRef({})
   // Who is in the cluster and who leads; null on a node that is in none.
   const [membership, setMembership] = useState(null)
   const [snapshots, setSnaps]     = useState(INITIAL_SNAPSHOTS)
@@ -188,7 +190,9 @@ export function AppProvider({ children }) {
 
   // ── Auto-refresh JWT token before expiry ───────────────────────────────
   const refreshToken = async () => {
-    const cluster = getActiveCluster()
+    // A linked cluster has no session of its own: the one it is reached
+    // through has it.
+    const cluster = entryOf(getActiveCluster())
     if (!cluster) return
     try {
       const res = await fetch(`${cluster.url}/auth/refresh`, {
@@ -197,8 +201,7 @@ export function AppProvider({ children }) {
       })
       if (res.ok) {
         const data = await res.json()
-        const clusters = loadClusters()
-        saveClusters(clusters.map(c => c.id === cluster.id ? { ...c, token: data.token } : c))
+        updateCluster(cluster.id, { token: data.token })
       }
     } catch {}
   }
@@ -255,6 +258,12 @@ export function AppProvider({ children }) {
   // What one says, or that it does not answer, takes nothing from the
   // others. Asked only when there is more than one.
   const fetchEverywhere = async () => {
+    // First, which clusters are linked with those signed in to: they are
+    // shown with them, with no session of their own.
+    await Promise.all(loadClusters().filter(c => !c.via && c.token).map(async c => {
+      const got = await fetchFrom(c, '/api/everywhere/clusters')
+      if (got.ok && Array.isArray(got.data?.clusters)) syncLinked(c.id, got.data.clusters)
+    }))
     const saved = loadClusters()
     if (saved.length < 2) { setEverywhere([]); return }
     const asked = await Promise.all(saved.map(async asked => {
@@ -265,16 +274,23 @@ export function AppProvider({ children }) {
         fetchFrom(cluster, '/api/cluster/members'), fetchFrom(cluster, '/api/events?limit=20'),
       ])
       if (nodesGot.status === 401 || vmsGot.status === 401) { markExpired(cluster.id); return { cluster: { ...cluster, token: '', expired: true }, state: 'expired', nodes: [], vms: [], events: [], members: null } }
-      if (!nodesGot.ok && !vmsGot.ok) return { cluster, state: 'silent', nodes: [], vms: [], events: [], members: null }
+      if (!nodesGot.ok && !vmsGot.ok) {
+        // What it last said stays in sight, marked with its hour.
+        const last = lastSaid.current[cluster.id]
+        if (last) return { ...last.said, cluster: { ...cluster, staleAt: last.at }, state: 'silent' }
+        return { cluster, state: 'silent', nodes: [], vms: [], events: [], members: null }
+      }
       const members = membersGot.data?.clustered ? membersGot.data.status : null
       cluster = learn(cluster.id, membersGot.data?.cluster) || cluster
       const quorum = !members || (members.hasQuorum ?? members.has_quorum) !== false
-      return {
+      const said = {
         cluster, state: quorum ? 'ok' : 'no-majority', members,
         nodes: Array.isArray(nodesGot.data) ? nodesGot.data.map(normalizeNode) : [],
         vms: Array.isArray(vmsGot.data) ? vmsGot.data.map(normalizeVm) : [],
         events: eventsGot.data?.events || [],
       }
+      lastSaid.current[cluster.id] = { at: Date.now(), said }
+      return said
     }))
     setEverywhere(asked)
   }
