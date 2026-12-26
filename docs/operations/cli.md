@@ -572,6 +572,20 @@ managed by signing in to it; the console of a machine; and a cluster
 linked with that one but not with yours. `caimanos ping` and `auth login`
 always speak to the cluster you connect to.
 
+**This cluster and the linked ones together.**
+
+    caimanos everywhere clusters
+    caimanos everywhere vms
+    caimanos everywhere nodes
+
+The cluster you are signed in to asks every cluster linked with it at
+once and answers with all of them, each row saying which cluster it is
+of. A cluster is waited for four seconds. One that does not answer is
+listed with what it last said and the time it said it, and the command
+says so under the list; one that grants you nothing is named and nothing
+of it is listed. These are asked of your own cluster: `--cluster` with
+`everywhere` is refused.
+
 **The cluster's address**, the one to connect to from outside:
 
     caimanos cluster address show

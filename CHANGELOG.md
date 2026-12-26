@@ -41,7 +41,27 @@ What follows is on `main` and in no ISO yet.
 - Never through a link: users, tokens, sign-in sources, passwords, the
   join token and the links of the other cluster; a machine's console; a
   cluster linked with that one and not with yours.
-- Havana does not use this yet.
+
+### This cluster and the linked ones, in one list
+
+- `/api/everywhere/clusters`, `/vms`, `/nodes` and `/events` answer for
+  this cluster and for every cluster linked with it, each with what its
+  link lets you see. They are asked at once and a cluster is waited for
+  four seconds: one that does not answer delays nobody, and what it last
+  said is given with the time it said it. `caimanos everywhere clusters`,
+  `everywhere vms`, `everywhere nodes`.
+- In Havana the clusters linked with the one you signed in to appear by
+  themselves in the list of clusters, with that one session. All
+  clusters counts them, and each opens like any other: its machines,
+  nodes, networks, rules, stores, backups and alerts, with the lesser of
+  the two roles. They leave the list when the link is undone or stops
+  granting.
+- Not from there: the users, tokens, sign-in sources and links of a
+  linked cluster, which its pages say are managed by signing in to it,
+  and typing in a machine's console, which is read only.
+- What a node last heard from a linked cluster is kept in its memory,
+  not in the cluster: a node that has not asked yet has nothing to show
+  of a cluster that is silent.
 
 ### A cluster knows who it is: an identifier and a name
 

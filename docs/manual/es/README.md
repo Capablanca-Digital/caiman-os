@@ -1575,7 +1575,7 @@ Si ninguno de los nodos del otro cluster contesta, la fila lo dice, con la últi
 Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
-- **Lo que se concede vale hoy desde la línea de órdenes.** Con `caimanos --cluster lisboa …` una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Hacerlo desde esta consola, las listas conjuntas que sirve el propio cluster y mover máquinas de uno a otro llegan con versiones posteriores.
+- **Lo que se concede vale en la consola y en la línea de órdenes.** Una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Mover máquinas de un cluster a otro llega con versiones posteriores.
 - Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
 
 Con caimanos:
@@ -1586,6 +1586,34 @@ caimanos link add INVITACIÓN --grant operator  # en el otro
 caimanos link list
 caimanos link grant lisboa admin
 caimanos link remove lisboa
+```
+
+### Los clusters enlazados, sin conectarse a ellos
+
+Al entrar en un cluster, los que están enlazados con él y te conceden algo aparecen solos en la lista de clusters, con el icono del enlace. No hay que conectarse a ellos ni entrar otra vez: vale la sesión del cluster en el que entraste, y el navegador solo necesita alcanzar ese.
+
+![Un cluster enlazado en la lista de clusters](../img/14-conjuntas-lista.jpg)
+
+**All clusters** los cuenta como a los demás. Debajo del nombre dice con qué cluster está enlazado.
+
+![All clusters con un cluster enlazado](../img/14-conjuntas-todos.jpg)
+
+Al abrirlo, todas las secciones funcionan como en cualquier cluster, con el papel que te toca allí (lo dice al pie, junto a tu nombre). Dos cosas no se hacen desde aquí: **Users and roles** y **Links** del cluster enlazado dicen que se gestionan entrando en él, y la consola de una máquina se lee pero no se escribe en ella.
+
+![Dentro del cluster enlazado, la página Links](../img/14-conjuntas-dentro.jpg)
+
+Si el cluster enlazado deja de contestar, las listas no esperan por él: enseñan lo último que dijo, atenuado, con la hora, y sin botones.
+
+![Un cluster enlazado que no contesta, con lo último que dijo](../img/14-conjuntas-callado.jpg)
+
+Cuando el otro cluster deshace el enlace o deja de concederte nada, desaparece de la lista.
+
+Con caimanos, las mismas listas:
+
+```bash
+caimanos everywhere clusters
+caimanos everywhere vms
+caimanos everywhere nodes
 ```
 
 *Las capturas de este apartado están tomadas contra un cluster de tres nodos y otro de uno arrancados en la misma máquina.*
