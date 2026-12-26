@@ -597,7 +597,8 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     // Who the users are is the administrator's to see, and the join token
     // is the cluster's secret.
     // The audit says who did what, and from where: an administrator reads it.
-    if path == "/api/audit" || path.starts_with("/api/audit/") {
+    // And what the services of a node said: paths and the node's own trouble are in it.
+    if path == "/api/audit" || path.starts_with("/api/audit/") || path == "/api/logs" {
         return false;
     }
     if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") || path.starts_with("/api/auth/tokens") {
@@ -750,6 +751,7 @@ mod tests {
         // The audit is the administrator's to read, and nobody's to change.
         for role in [ROLE_OPERATOR, ROLE_VIEWER, "auditor"] {
             assert!(!is_allowed(role, &Method::GET, "/api/audit") && !is_allowed(role, &Method::GET, "/api/audit/verify"), "{role}");
+            assert!(!is_allowed(role, &Method::GET, "/api/logs"), "{role}");
         }
         assert!(is_allowed(ROLE_ADMIN, &Method::GET, "/api/audit"));
         assert!(!is_allowed("auditor", &Method::POST, "/api/vms"));

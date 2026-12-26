@@ -546,7 +546,7 @@ pub struct Wanted {
 }
 
 /// A time as it is asked for, at `now`.
-fn when(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+pub(crate) fn when(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let text = text.trim();
     if let Ok(at) = DateTime::parse_from_rfc3339(text) {
         return Some(at.with_timezone(&Utc));

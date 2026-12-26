@@ -100,6 +100,8 @@ pub enum Command {
     /// Who asked for what, and how it ended: every change, every sign-in, every refusal.
     #[command(subcommand)]
     Audit(commands::audit::Audit),
+    /// What the services of a node said: the API, the kernel, the monitor of a machine.
+    Logs(commands::logs::Logs),
     /// Logging in, and your own password.
     #[command(subcommand)]
     Auth(commands::auth::Auth),
@@ -177,6 +179,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Alert(c) => commands::alert::run(&mut run, c).await,
         Command::Gpu(c) => commands::gpu::run(&mut run, c).await,
         Command::Audit(c) => commands::audit::run(&mut run, c).await,
+        Command::Logs(c) => commands::logs::run(&mut run, c).await,
         Command::Backup(c) => commands::backup::run(&mut run, c).await,
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,

@@ -47,6 +47,7 @@ mod snapshots;
 mod snapshots_lun;
 mod volumes;
 mod space;
+mod logs;
 mod lvm;
 mod pr;
 mod san;
@@ -1770,6 +1771,7 @@ async fn main() {
             .route("/api/gpus",                       get(gpu::list))
             .route("/api/audit",                      get(audit::list))
             .route("/api/audit/verify",               get(audit::check))
+            .route("/api/logs",                       get(logs::list))
             .route("/api/vms/:id/backups",            post(backups::take))
             .route("/api/backups",                    get(backups::list))
             .route("/api/backups/stores",             get(backups::stores).post(backups::add))
@@ -1839,6 +1841,7 @@ async fn main() {
             .route("/cluster/gpus", get(gpu::for_peers))
             .route("/cluster/audit", get(audit::for_peers))
             .route("/cluster/audit/verify", get(audit::check_for_peers))
+            .route("/cluster/logs", get(logs::for_peers))
             .route("/cluster/usage/:key", get(usage_history::for_peers).delete(usage_history::forget_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))

@@ -632,6 +632,36 @@ it was done, refused or failed, and why. Only an administrator reads it.
 - `export` writes every entry asked for, oldest first, as CSV or JSON, and
   ends with an error if a node did not answer.
 
+## Logs
+
+What the services of a node said, read without signing in to the node.
+Only an administrator reads it.
+
+    caimanos logs                          # the API of the node that is asked, last 100 lines
+    caimanos logs --node nodo-2 -n 500
+    caimanos logs --level warn --since 1h
+    caimanos logs --find "heartbeat failed"
+    caimanos logs --kernel --node nodo-3   # what that node's kernel said: KVM, disks, the network
+    caimanos logs --vm web-1               # the monitor of a machine
+    caimanos logs --node nodo-2 --follow   # and go on showing them; Ctrl-C stops
+
+- Three things can be read: the API (`caiman-api`, from the node's
+  journal), the kernel (`--kernel`, from the journal too) and the monitor
+  of one machine (`--vm`). Each node reads its own; whichever node is
+  asked passes the question on. A node that is off cannot be read.
+- The monitor of a machine is read on the node that runs it, or ran it
+  last. It starts a new file each time the machine starts, so what it
+  said before the last start is not there. What the machine itself
+  prints is its console: `caimanos vm log`.
+- `--level` keeps that level and the ones above it. A line with no level
+  of its own is kept: what a monitor says as it dies has none.
+- How far back the API and the kernel go is what the node's journal
+  keeps, which is the node's to set (`journald.conf`).
+- With `-o json` the answer has a `cursor`; `after=CURSOR` on
+  `GET /api/logs` gives only what came later.
+- Not read here: the vault of backups, which runs on a machine that is
+  not a node; its own journal is on that machine.
+
 ## Alerts
 
 An alert is a rule that holds right now for one node, one machine or one

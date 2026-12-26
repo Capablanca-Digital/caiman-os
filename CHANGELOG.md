@@ -9,6 +9,19 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The logs of the nodes, read from anywhere
+
+- `GET /api/logs` reads what a service of a node said: the API and the
+  kernel, from the node's journal, and the monitor of one machine, from
+  its file. Whichever node is asked passes the question on to the node
+  it is about, or to the one that has the machine. Narrowed by level,
+  words and time; `after` gives only what came later, for following.
+  An administrator's.
+- `caimanos logs`, with `--node`, `--kernel`, `--vm`, `--level`, `--find`,
+  `--since` and `--follow`.
+- Not there yet: the screen in Havana. The vault of backups is not read:
+  it runs on a machine that is not a node.
+
 ### An audit: who asked for what, and how it ended
 
 - Every request that changes something, every sign-in and every refusal
