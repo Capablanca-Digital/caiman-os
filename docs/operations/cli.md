@@ -532,6 +532,28 @@ name, the same for everyone who opens it:
 
 Anyone signed in reads them; only an administrator changes them.
 
+**Links with other clusters.** Two clusters are linked by an invitation:
+an administrator of one asks for it and an administrator of the other
+presents it. An invitation works once and for an hour. Each side says
+what it lets the people of the other do here, `none`, `viewer`,
+`operator` or `admin`, and changes it when it likes.
+
+    caimanos link invite --grant viewer      # on one cluster: prints the invitation
+    caimanos link add INVITATION --grant operator    # on the other
+    caimanos link list
+    caimanos link grant lisboa admin
+    caimanos link remove lisboa
+
+`link list` asks each linked cluster how it is at that moment: answering,
+answering without a majority, not answering, or undone on the other
+side. Either side undoes a link; the other sees it cut and nothing passes
+between the two until they link again. Both clusters must have their
+members talking over TLS (`cluster secure show`). Only an administrator
+uses these, and a token made for a program cannot.
+
+What a grant lets people do arrives with a later version. Today a link is
+made, kept current as nodes come and go, shown and undone.
+
 **The cluster's address**, the one to connect to from outside:
 
     caimanos cluster address show
