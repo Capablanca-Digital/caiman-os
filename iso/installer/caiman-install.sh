@@ -111,11 +111,44 @@ done
 unset PASSWORD2
 
 say "   Remote root login over SSH works with a key only."
-ask "SSH public key for root (optional, one line):"; read -r SSH_KEY
-if [[ -n $SSH_KEY && ! $SSH_KEY =~ ^(ssh-|ecdsa-|sk-) ]]; then
-    warn "that does not look like a public key; ignoring it"
+say "   Paste the public key, or give an address to fetch it from"
+say "   (http://… or https://…, a file with the key in it)."
+# A paste comes through terminals and serial lines that wrap it in marks of
+# their own (a bracketed paste starts with ESC [ 200 ~) or end it with a
+# carriage return: the key is what stands from its type on, cleaned of those.
+key_in() {
+    local text=$1
+    text=$(printf '%s' "$text" | sed -e 's/\x1b\[[0-9;?]*[~A-Za-z]//g' | tr -d '\000-\037\177')
+    [[ $text =~ ((ssh-(ed25519|rsa|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]]+[^[:space:]]+)?) ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+SSH_KEY=""
+while :; do
+    ask "SSH public key for root (Enter for none):"; read -r answer
+    answer=$(printf '%s' "$answer" | sed -e 's/\x1b\[[0-9;?]*[~A-Za-z]//g' | tr -d '\000-\037\177')
+    answer=${answer#"${answer%%[![:space:]]*}"}
+    if [[ -z $answer ]]; then
+        warn "no key: nobody will be able to come in over SSH until one is put in /root/.ssh/authorized_keys"
+        ask "Go on without a key? [y/N]:"; read -r sure
+        [[ $sure =~ ^[Yy] ]] && break
+        continue
+    fi
+    if [[ $answer =~ ^https?:// ]]; then
+        fetched=$(curl -fsSL --max-time 15 "$answer" 2>/dev/null | head -n 5) || fetched=""
+        [[ -n $fetched ]] || { warn "nothing came from $answer (the network of the installer is the one a DHCP server gives it, if any)"; continue; }
+        answer=$(printf '%s' "$fetched" | grep -m1 -E '(ssh-|ecdsa-|sk-)' || true)
+    fi
+    if SSH_KEY=$(key_in "$answer"); then
+        if printf '%s\n' "$SSH_KEY" | ssh-keygen -l -f /dev/stdin >/dev/null 2>&1; then
+            ok "key taken: $(printf '%s\n' "$SSH_KEY" | ssh-keygen -l -f /dev/stdin)"
+            break
+        fi
+        warn "what arrived is not a whole public key (${#SSH_KEY} characters): a long line can be cut on a serial console"
+    else
+        warn "that does not look like a public key (${#answer} characters arrived, beginning \"${answer:0:16}\")"
+    fi
     SSH_KEY=""
-fi
+done
 
 # ---------------------------------------------------------------------------
 step "Network"
@@ -284,6 +317,10 @@ if [[ -n $SSH_KEY ]]; then
     install -d -m 700 "$TARGET/root/.ssh"
     printf '%s\n' "$SSH_KEY" > "$TARGET/root/.ssh/authorized_keys"
     chmod 600 "$TARGET/root/.ssh/authorized_keys"
+    chown -R 0:0 "$TARGET/root/.ssh"
+    chmod go-w "$TARGET/root"
+    ssh-keygen -l -f "$TARGET/root/.ssh/authorized_keys" >/dev/null 2>&1 \
+        || fail "the SSH key was not written whole to /root/.ssh/authorized_keys"
 fi
 ok "administrator credentials set"
 
