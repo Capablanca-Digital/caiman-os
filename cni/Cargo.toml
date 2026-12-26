@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-cni"
-version     = "1.0.0"
+version.workspace = true
 edition     = "2021"
 description = "Caimanos — CNI plugin"
 license     = "Apache-2.0"

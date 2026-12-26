@@ -1,6 +1,6 @@
 [package]
 name        = "caiman"
-version     = "1.5.0"
+version.workspace = true
 edition     = "2021"
 description = "Caimanos command line: everything the API does, for people and for other programs"
 license     = "Apache-2.0"

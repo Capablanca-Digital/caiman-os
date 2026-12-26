@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-gpu"
-version     = "1.0.0"
+version.workspace = true
 edition     = "2021"
 description = "Caimanos — GPU passthrough, MIG, and vGPU management"
 license     = "Apache-2.0"

@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### One version number
+
+- Every program of Caimanos carries the same version, written once in
+  the workspace: 1.5.0. Before this the API said 1.3.0, the command line
+  1.5.0 and the monitor 0.6.0. `caimanos ping` shows the version of the
+  node that answers and of the command line.
+- A guest sees the new number where the monitor's version shows: the
+  SMBIOS tables and the firmware revision of the emulated NVMe disk.
+
 ### Havana shows the key of backups and the encrypted stores
 
 - **Backups › Stores** has a panel for the cluster's key of backups:

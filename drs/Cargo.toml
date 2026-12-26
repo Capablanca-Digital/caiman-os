@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-drs"
-version     = "1.0.0"
+version.workspace = true
 edition     = "2021"
 description = "caiman DRS — Distributed Resource Scheduler with auto-balancing and live migration"
 license     = "Apache-2.0"

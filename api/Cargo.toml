@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-api"
-version     = "1.3.0"
+version.workspace = true
 edition     = "2021"
 description = "Caimanos — REST API + WebSocket"
 license     = "Apache-2.0"
