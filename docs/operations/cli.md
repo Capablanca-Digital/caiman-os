@@ -516,6 +516,22 @@ address the other nodes will reach it at:
     # on the node that joins
     caimanos cluster join --addr 10.0.0.2:8765 --token <the token>
 
+**Who the cluster is.** Every cluster has an identifier, `cl-` and
+sixteen digits, drawn once and never changed, and the name its
+administrators give it: letters, digits, `.`, `_` and `-`, at most forty.
+`cluster init` takes it with `--name`, or it is given later. A cluster
+founded by an earlier version is given its identifier by its
+leader, within seconds of running this one, and has no name until it is
+given one. The label and the colour are what the console shows beside the
+name, the same for everyone who opens it:
+
+    caimanos cluster identity
+    caimanos cluster name madrid
+    caimanos cluster mark --label Production --colour red
+    caimanos cluster mark --label "" --colour none
+
+Anyone signed in reads them; only an administrator changes them.
+
 **The cluster's address**, the one to connect to from outside:
 
     caimanos cluster address show

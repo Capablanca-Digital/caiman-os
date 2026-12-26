@@ -257,6 +257,9 @@ fn refused(e: anyhow::Error) -> Failure {
 pub struct InitRequest {
     /// How the other nodes will reach this one.
     addr: String,
+    /// What the cluster is called. It can be given, or changed, later.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// Found a cluster with this node as its only member.
@@ -266,12 +269,25 @@ pub async fn init(Json(req): Json<InitRequest>) -> Result<Json<Value>, Failure> 
             bail!("this node is already in a cluster");
         }
         let addr = checked_addr(&req.addr)?;
+        let name = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => Some(crate::identity::checked_name(name).map_err(|why| anyhow::anyhow!(why))?),
+            None => None,
+        };
         let secret = new_secret()?;
         write_private(&secret_file(), &secret)?;
         write_private(&addr_file(), &addr)?;
         let cluster = start(&addr, &secret).await?;
         cluster.found().await?;
         info!("cluster: founded by node {} at {addr}", cluster.id());
+        // Who the cluster is, from its first moment. If this fails the
+        // leader gives the identifier a little later, without the name.
+        let identity = match crate::identity::give(&cluster, name).await {
+            Ok(identity) => Some(identity),
+            Err(e) => {
+                warn!("cluster: founded, but it could not be given its identifier yet: {e:#}");
+                None
+            }
+        };
         // A new cluster talks over its secure port from the start. It can
         // as soon as its one member has said where that is, which takes a
         // moment; a node that cannot open the port founds a cluster that
@@ -286,7 +302,13 @@ pub async fn init(Json(req): Json<InitRequest>) -> Result<Json<Value>, Failure> 
         }
         let secure = token.is_some();
         let token = token.map(|t| t.to_string()).unwrap_or_else(|| token_for(&secret, &addr));
-        Ok(json!({ "id": cluster.id(), "addr": addr, "joinToken": token, "secure": secure }))
+        Ok(json!({
+            "id": cluster.id(),
+            "addr": addr,
+            "joinToken": token,
+            "secure": secure,
+            "cluster": identity.as_ref().map(|i| json!({ "id": i.id, "name": i.name })),
+        }))
     };
     run.await.map(Json).map_err(refused)
 }
@@ -430,7 +452,12 @@ pub async fn members() -> Json<Value> {
             }
         }
     }
-    Json(json!({ "clustered": true, "status": status }))
+    let identity = crate::identity::of(&cluster).await;
+    Json(json!({
+        "clustered": true,
+        "status": status,
+        "cluster": identity.map(|i| json!({ "id": i.id, "name": i.name, "label": i.label, "tint": i.tint })),
+    }))
 }
 
 fn local_node() -> Value {
@@ -533,9 +560,13 @@ pub async fn command(args: &[String]) -> Result<()> {
 
     match args.first().map(String::as_str) {
         Some("init") => {
-            let addr = option("--addr").context("usage: caiman-api cluster init --addr http://THIS-NODE:8765")?;
-            let made = call(http.post(format!("{api}/api/cluster/init")).json(&json!({ "addr": addr }))).await?;
-            println!("Cluster founded. This node is member {}.", made["id"]);
+            let addr = option("--addr").context("usage: caiman-api cluster init --addr http://THIS-NODE:8765 [--name NAME]")?;
+            let made = call(http.post(format!("{api}/api/cluster/init")).json(&json!({ "addr": addr, "name": option("--name") }))).await?;
+            match (made["cluster"]["name"].as_str(), made["cluster"]["id"].as_str()) {
+                (Some(name), Some(id)) => println!("Cluster {name} founded ({id}). This node is member {}.", made["id"]),
+                (None, Some(id)) => println!("Cluster founded ({id}). This node is member {}.", made["id"]),
+                _ => println!("Cluster founded. This node is member {}.", made["id"]),
+            }
             if made["secure"] == json!(true) {
                 println!("Its members talk only over TLS, each known by its own key.");
                 println!("To add a node, run on it, within the hour (the token is good once;\n`caiman-api cluster token` gives another):\n");

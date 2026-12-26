@@ -1513,7 +1513,9 @@ To set or change them later, press the pencil in the row of the cluster in the s
 
 Once a cluster has a label or a colour, or more than one is connected, the top bar of every page says which one you are on: a strip in the colour of the cluster and, on the left, its name with the label. The colour never stands alone, the label is always written beside it. The questions asked before deleting a machine, and before emptying, restarting, switching off or removing a node, name the cluster too.
 
-The label and the colour are kept in this browser, as the list of clusters is. The cluster does not know them: in another browser they have to be set again.
+The name, the label and the colour are the cluster's. When an administrator changes them with the pencil they are kept in the cluster itself, and anyone who opens it sees the same, from any browser; the dialog says so, and shows the cluster's identifier, which never changes. A cluster's name is made of letters, digits, dot, hyphen and underscore, with no spaces. Someone who is not an administrator sees what the cluster has set and cannot change it; what the cluster does not have yet they can set for themselves, and it is kept in their browser only.
+
+A cluster on an earlier version of Caimanos keeps none of this: there the name, the label and the colour stay in the browser, and in another one they have to be set again. The same goes for a node that is in no cluster.
 
 ### Searching every cluster
 
