@@ -1496,7 +1496,9 @@ caimanos auth token remove copias
 
 ## 14. Varios clusters en la misma consola
 
-La misma consola puede mostrar más de un cluster. Pulsa el nombre del cluster, arriba en la barra lateral, y después **Connect a cluster**.
+La misma consola puede mostrar más de un cluster. Cada cluster conserva su propio menú, de modo que producción y pruebas no se mezclan; lo que sigue sirve para moverse entre ellos sin perderse.
+
+Pulsa el nombre del cluster, arriba en la barra lateral, y después **Connect a cluster**.
 
 ![Formulario Connect a cluster](../img/13-conectar-cluster.jpg)
 
@@ -1504,9 +1506,41 @@ Escribe la dirección del otro cluster (mejor su dirección de cluster, si la ti
 
 Pulsa el nombre de un cluster para pasar a él. La **×** de su fila hace que este navegador lo olvide; el cluster no cambia.
 
+### Etiqueta y color de cada cluster
+
+Al conectar un cluster puedes darle una etiqueta (**Label**) y un color (**Colour**). La etiqueta es una palabra de hasta 16 letras: la consola propone Production, Staging, Test y Lab, y admite cualquier otra. Hay seis colores, o ninguno.
+
+Para ponerlos o cambiarlos después, pulsa el lápiz de la fila del cluster en la barra lateral.
+
+![Nombre, etiqueta y color de un cluster](../img/14-etiqueta-color.jpg)
+
+Desde que un cluster tiene etiqueta o color, o hay más de uno conectado, la barra de arriba de todas las páginas dice en cuál estás: una franja del color del cluster y, a la izquierda, su nombre con la etiqueta. El color nunca va solo, siempre con la etiqueta escrita. Las preguntas de borrar una máquina y de vaciar, reiniciar, apagar o sacar un nodo nombran también el cluster.
+
+La etiqueta y el color se guardan en este navegador, igual que la lista de clusters. El cluster no los conoce: en otro navegador hay que ponerlos de nuevo.
+
+### Buscar en todos los clusters
+
+Con más de un cluster conectado, el buscador de arriba (tecla **/**) mira en todos a la vez: máquinas, nodos y redes. Cada resultado dice de qué cluster es, con su color y su etiqueta, y salen primero los del cluster en el que estás. Al elegir uno, la consola pasa a ese cluster y abre la máquina, o la sección de nodos o de redes.
+
+![El buscador con resultados de dos clusters](../img/14-buscador-todos.jpg)
+
+Si un cluster no contesta o su sesión ha terminado, una línea al pie de los resultados dice que en ese no se ha buscado. La lista de máquinas y nodos de cada cluster se refresca cada pocos segundos, así que algo recién creado en otro cluster puede tardar ese tiempo en aparecer.
+
+### Todos los clusters a la vez
+
 Con más de un cluster conectado se puede elegir verlos todos a la vez (**All clusters**). En ese modo, Overview, Virtual machines, Nodes y Activity muestran juntos los de todos; lo que se configura cluster a cluster pregunta antes cuál.
 
-*Pendiente de captura: las vistas de todos los clusters. El laboratorio tiene un solo cluster y esta parte no se ha visto contra dos reales.*
+![Overview de todos los clusters](../img/14-todos-overview.jpg)
+
+**Virtual machines** lista las máquinas de todos los clusters con una columna **Cluster**. La caja de encima filtra por nombre, cluster, etiqueta, nodo o dirección. Desde ahí se enciende y se apaga; para todo lo demás, pulsa el nombre de la máquina o **Open**: la consola pasa a su cluster y la abre.
+
+![Máquinas de todos los clusters](../img/14-todas-maquinas.jpg)
+
+**Nodes** es una sola tabla con los nodos de todos los clusters, que se ordena por cualquier columna y se filtra igual. Encima, una línea por cluster dice cómo está cada uno. Vaciar, reiniciar o sacar un nodo se hace dentro de su cluster.
+
+![Nodos de todos los clusters](../img/14-todos-nodos.jpg)
+
+*Las capturas de este capítulo están tomadas contra dos nodos sueltos arrancados en la misma máquina, no contra dos clusters de varios nodos.*
 
 ### Varios clusters con caimanos
 

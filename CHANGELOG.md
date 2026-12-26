@@ -52,6 +52,24 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### Several clusters in Havana: label, colour and a search of all
+
+- A cluster this browser is signed in to takes a **label** (Production,
+  Staging, Test, Lab or one's own) and one of six **colours**, when it is
+  connected or later from the pencil in its row. The top bar of every
+  page shows them, and the questions before deleting a machine or
+  emptying, restarting, switching off or removing a node name the
+  cluster. Both are kept in the browser: the cluster does not know them.
+- With more than one cluster connected, the **search** in the top bar
+  looks in all of them, says which cluster each result is in, and
+  choosing one changes to that cluster and opens the machine. A cluster
+  that does not answer is named as not searched.
+- In **All clusters**, the name of a machine opens that machine in its
+  cluster, and Nodes is one table with a Cluster column that sorts and
+  filters.
+- Seen against two single nodes started on one machine, not against two
+  clusters of several nodes.
+
 ### Audit and Logs in Havana
 
 - **Audit**, under Access: who asked for what, from where, of which

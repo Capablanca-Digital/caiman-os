@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useApp } from '../store.jsx'
-import { fmtDate } from '../components/eds.jsx'
-import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
+import { fmtDate, useSort } from '../components/eds.jsx'
+import { jumpTo } from '../components/jump.js'
+import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate, tintOf, labelOf } from '../components/clusters/ClusterStore.js'
 
 // Every cluster this browser is signed in to, at once. Each is asked for
 // itself: one that does not answer takes nothing from what the others say.
@@ -19,6 +20,18 @@ function open(cluster, setView, view) {
   setActiveCluster(cluster.id)
   setScope('one')
   setView(view)
+}
+
+// Straight to one machine, in the cluster it is in.
+function openVm(cluster, setView, vm) {
+  open(cluster, setView, 'vms')
+  jumpTo('vm', vm.id)
+}
+
+// A cluster by its name, with the colour and the label it was given.
+function Of({ cluster }) {
+  const label = labelOf(cluster)
+  return <div className="ac-of"><i style={{ background: tintOf(cluster) || 'var(--faint)' }} aria-hidden="true" />{cluster.name}{label && <em>{label}</em>}</div>
 }
 
 function ago(at) {
@@ -73,7 +86,7 @@ export function AllOverview() {
               const leader = e.members?.members?.find(m => m.leader)
               return (
                 <tr key={e.cluster.id}>
-                  <td><strong>{e.cluster.name}</strong><span>{e.cluster.url.replace(/^https?:\/\//, '')}</span></td>
+                  <td><Of cluster={e.cluster} /><span>{e.cluster.url.replace(/^https?:\/\//, '')}</span></td>
                   <td><b className={`ac-pill ${tone}`}>{word}</b>{e.members && leader && <span>{e.members.members.length} members</span>}{e.state !== 'expired' && e.state !== 'silent' && !e.members && <span>one node, no cluster</span>}</td>
                   <td className="num">{e.nodes.length || ''}</td>
                   <td className="num">{e.vms.length ? `${e.vms.filter(v => v.status === 'RUNNING').length} of ${e.vms.length} running` : e.state === 'ok' ? 'none' : ''}</td>
@@ -98,7 +111,7 @@ export function AllVms() {
   const [busy, setBusy] = useState('')
   if (!everywhere.length) return <Waiting title="Virtual machines" />
   const rows = everywhere.flatMap(e => e.vms.map(vm => ({ vm, cluster: e.cluster })))
-    .filter(({ vm, cluster }) => !find || `${vm.name} ${cluster.name} ${vm.node} ${vm.ip}`.toLowerCase().includes(find.toLowerCase()))
+    .filter(({ vm, cluster }) => !find || `${vm.name} ${cluster.name} ${labelOf(cluster)} ${vm.node} ${vm.ip}`.toLowerCase().includes(find.toLowerCase()))
     .sort((a, b) => a.vm.name.localeCompare(b.vm.name) || a.cluster.name.localeCompare(b.cluster.name))
   const silent = everywhere.filter(e => e.state === 'silent' || e.state === 'expired')
 
@@ -113,7 +126,7 @@ export function AllVms() {
   return (
     <Shell title="Virtual machines" lead={`${rows.length} in ${everywhere.length} clusters.`}>
       {silent.length > 0 && <p className="ac-warn">Not shown, because {silent.length === 1 ? 'it does' : 'they do'} not answer or the session ended: {silent.map(e => e.cluster.name).join(', ')}.</p>}
-      <input className="ac-find" value={find} onChange={e => setFind(e.target.value)} placeholder="Find by name, cluster, node or address" aria-label="Find a virtual machine" />
+      <input className="ac-find" value={find} onChange={e => setFind(e.target.value)} placeholder="Find by name, cluster, label, node or address" aria-label="Find a virtual machine" />
       <div className="ac-panel">
         <table>
           <thead><tr><th>Name</th><th>Cluster</th><th>State</th><th>Node</th><th>Address</th><th className="num">vCPU</th><th className="num">Memory</th><th /></tr></thead>
@@ -124,8 +137,8 @@ export function AllVms() {
               const mine = busy === `${cluster.id}/${vm.id}`
               return (
                 <tr key={`${cluster.id}/${vm.id}`}>
-                  <td><strong>{vm.name}</strong></td>
-                  <td>{cluster.name}</td>
+                  <td><button type="button" className="ac-link" onClick={() => openVm(cluster, setView, vm)} title={`Open ${vm.name} in ${cluster.name}`}>{vm.name}</button></td>
+                  <td><Of cluster={cluster} /></td>
                   <td><b className={`ac-pill ${tone}`}>{word}</b></td>
                   <td>{vm.node}</td>
                   <td className="mono">{vm.ip}</td>
@@ -134,7 +147,7 @@ export function AllVms() {
                   <td className="ac-acts">
                     {admin && vm.status === 'STOPPED' && <button type="button" className="ac-btn" disabled={!!busy} onClick={() => act(cluster, vm, 'start', 'Started')}>{mine ? 'Starting' : 'Start'}</button>}
                     {admin && vm.status === 'RUNNING' && <button type="button" className="ac-btn" disabled={!!busy} onClick={() => act(cluster, vm, 'stop', 'Asked to shut down')}>{mine ? 'Asking' : 'Shut down'}</button>}
-                    <button type="button" className="ac-btn" onClick={() => open(cluster, setView, 'vms')}>Open its cluster</button>
+                    <button type="button" className="ac-btn" onClick={() => openVm(cluster, setView, vm)}>Open</button>
                   </td>
                 </tr>
               )
@@ -143,51 +156,65 @@ export function AllVms() {
           </tbody>
         </table>
       </div>
-      <p className="ac-note">Starting and shutting down are asked of the cluster the machine is in. For anything else (console, moving, changing, deleting), open its cluster.</p>
+      <p className="ac-note">Starting and shutting down are asked of the cluster the machine is in. For anything else (console, moving, changing, deleting), open the machine: the console changes to its cluster and shows it.</p>
     </Shell>
   )
 }
 
 export function AllNodes() {
   const { everywhere, setView } = useApp()
+  const [find, setFind] = useState('')
+  const standing = (r) => r.gone ? 'Not answering' : r.drain ? (r.drain.state === 'draining' ? 'Emptying' : 'Emptied') : 'Active'
+  const order = useSort('all_nodes', { name: r => r.n.name, cluster: r => r.cluster.name, state: standing, role: r => r.role, cpu: r => r.gone ? null : r.n.cpu, mem: r => r.gone ? null : r.n.mem, vms: r => r.gone ? null : r.n.vms }, 'cluster')
   if (!everywhere.length) return <Waiting title="Nodes" />
+  // Every node of every cluster in one list, each with its cluster.
+  const all = everywhere.flatMap(e => {
+    const leader = e.members?.members?.find(m => m.leader)
+    return e.nodes.map(n => {
+      const member = e.members?.members?.find(m => String(m.id) === String(n.clusterId))
+      return {
+        n, cluster: e.cluster, gone: n.status === 'UNREACHABLE', drain: member?.drain,
+        role: !e.members ? 'On its own' : leader && String(leader.id) === String(n.clusterId) ? 'Leader' : 'Member',
+      }
+    })
+  })
+  const rows = order.rows(all.filter(r => !find || `${r.n.name} ${r.cluster.name} ${labelOf(r.cluster)} ${r.role} ${standing(r)}`.toLowerCase().includes(find.toLowerCase())))
   return (
-    <Shell title="Nodes" lead={`${everywhere.reduce((a, e) => a + e.nodes.length, 0)} in ${everywhere.length} clusters.`}>
-      {everywhere.map(e => {
-        const [tone, word] = STATE[e.state]
-        const leader = e.members?.members?.find(m => m.leader)
-        return (
-          <section key={e.cluster.id} className="ac-group">
-            <h2>{e.cluster.name} <b className={`ac-pill ${tone}`}>{word}</b>
-              {e.state !== 'expired' && <button type="button" className="ac-btn" onClick={() => open(e.cluster, setView, 'nodes')}>Open</button>}</h2>
-            {e.nodes.length === 0 ? <p className="ac-quiet">{e.state === 'expired' ? 'Its session ended: sign in again from the list on the left.' : 'It says nothing right now.'}</p> : (
-              <div className="ac-panel">
-                <table>
-                  <thead><tr><th>Node</th><th>State</th><th>Role</th><th>CPU</th><th>Memory</th><th className="num">VMs</th><th>Up for</th></tr></thead>
-                  <tbody>
-                    {e.nodes.map(n => {
-                      const gone = n.status === 'UNREACHABLE'
-                      const member = e.members?.members?.find(m => String(m.id) === String(n.clusterId))
-                      const drain = member?.drain
-                      return (
-                        <tr key={n.id}>
-                          <td><strong>{n.name}</strong></td>
-                          <td><b className={`ac-pill ${gone ? 'bad' : drain ? 'wait' : 'good'}`}>{gone ? 'Not answering' : drain ? (drain.state === 'draining' ? 'Emptying' : 'Emptied') : 'Active'}</b></td>
-                          <td>{!e.members ? 'On its own' : leader && String(leader.id) === String(n.clusterId) ? 'Leader' : 'Member'}</td>
-                          <td>{gone ? '' : <div className="ac-meter"><div><i style={{ width: `${Math.min(100, n.cpu)}%` }} /></div><em>{Math.round(n.cpu)} % of {n.cores}</em></div>}</td>
-                          <td>{gone ? '' : <div className="ac-meter"><div><i style={{ width: `${Math.min(100, n.mem)}%` }} /></div><em>{n.memUsedGib.toFixed(1)} of {n.ram} GiB</em></div>}</td>
-                          <td className="num">{gone ? '' : n.vms}</td>
-                          <td>{gone ? '' : n.uptime}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        )
-      })}
+    <Shell title="Nodes" lead={`${all.length} in ${everywhere.length} clusters.`}>
+      <div className="ac-each">
+        {everywhere.map(e => {
+          const [tone, word] = STATE[e.state]
+          return (
+            <div key={e.cluster.id}>
+              <Of cluster={e.cluster} /><b className={`ac-pill ${tone}`}>{word}</b>
+              {e.state === 'expired' ? <span>Sign in again from the list on the left</span>
+                : <button type="button" className="ac-btn" onClick={() => open(e.cluster, setView, 'nodes')}>Open</button>}
+            </div>
+          )
+        })}
+      </div>
+      <input className="ac-find" value={find} onChange={e => setFind(e.target.value)} placeholder="Find by name, cluster, label, role or state" aria-label="Find a node" />
+      <div className="ac-panel">
+        <table>
+          <thead><tr>{order.th('name', 'Node')}{order.th('cluster', 'Cluster')}{order.th('state', 'State')}{order.th('role', 'Role')}{order.th('cpu', 'CPU')}{order.th('mem', 'Memory')}{order.th('vms', 'VMs', 'num')}<th>Up for</th></tr></thead>
+          <tbody>
+            {rows.map(({ n, cluster, gone, drain, role }) => (
+              <tr key={`${cluster.id}/${n.id}`}>
+                <td><strong>{n.name}</strong></td>
+                <td><Of cluster={cluster} /></td>
+                <td><b className={`ac-pill ${gone ? 'bad' : drain ? 'wait' : 'good'}`}>{standing({ gone, drain })}</b></td>
+                <td>{role}</td>
+                <td>{gone ? '' : <div className="ac-meter"><div><i style={{ width: `${Math.min(100, n.cpu)}%` }} /></div><em>{Math.round(n.cpu)} % of {n.cores}</em></div>}</td>
+                <td>{gone ? '' : <div className="ac-meter"><div><i style={{ width: `${Math.min(100, n.mem)}%` }} /></div><em>{n.memUsedGib.toFixed(1)} of {n.ram} GiB</em></div>}</td>
+                <td className="num">{gone ? '' : n.vms}</td>
+                <td>{gone ? '' : n.uptime}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={8} className="ac-empty">{find ? 'None matches.' : 'No cluster says which nodes it has right now.'}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <p className="ac-note">Emptying a node, restarting it or taking it out is done inside its cluster: open it from the line above.</p>
     </Shell>
   )
 }
@@ -213,7 +240,7 @@ export function AllActivity() {
             {events.map((ev, i) => (
               <tr key={`${ev.cluster.id}-${ev.at}-${i}`}>
                 <td className="nowrap"><time dateTime={ev.at}>{fmtDate(ev.at)}</time></td>
-                <td><button type="button" className="ac-link" onClick={() => open(ev.cluster, setView, 'activity')}>{ev.cluster.name}</button></td>
+                <td><button type="button" className="ac-link ac-of" onClick={() => open(ev.cluster, setView, 'activity')} title={`Open the activity of ${ev.cluster.name}`}><i style={{ background: tintOf(ev.cluster) || 'var(--faint)' }} aria-hidden="true" />{ev.cluster.name}{labelOf(ev.cluster) && <em>{labelOf(ev.cluster)}</em>}</button></td>
                 <td>{ev.node}</td>
                 <td>{ev.vmName || ''}</td>
                 <td className={'ac-what' + (ev.level !== 'info' ? ' warn' : '')}>{ev.text}</td>
@@ -235,7 +262,7 @@ export function PickOne({ title, view }) {
       <div className="ac-pick">
         {everywhere.filter(e => e.state !== 'expired').map(e => (
           <button key={e.cluster.id} type="button" onClick={() => open(e.cluster, setView, view)}>
-            <strong>{e.cluster.name}</strong>
+            <Of cluster={e.cluster} />
             <span>{e.nodes.length} {e.nodes.length === 1 ? 'node' : 'nodes'}, {e.vms.length} virtual machines</span>
           </button>
         ))}
@@ -281,6 +308,18 @@ const CSS = `
 .ac-btn { font: inherit; font-size: 13px; font-weight: 700; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 3px 12px; cursor: pointer; }
 .ac-btn:hover:not(:disabled) { border-color: var(--green); }
 .ac-btn:disabled { opacity: 0.6; cursor: default; }
+.ac-of { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; min-width: 0; }
+.ac-of i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.ac-of em { font-style: normal; font-weight: 600; font-size: 11.5px; color: var(--dim); border: 1px solid var(--line2, var(--line)); border-radius: 9px; padding: 0 7px; line-height: 17px; }
+.ac td > .ac-of { display: flex; }
+.ac-pick .ac-of { font-size: 15px; }
+.ac-each { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.ac-each > div { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.ac-each span { color: var(--dim); }
+.ac th.eds-sort > button { display: inline-flex; align-items: center; gap: 5px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; background: none; border: 0; border-radius: 3px; padding: 0; margin: 0; cursor: pointer; white-space: nowrap; }
+.ac th.eds-sort > button:hover, .ac th.eds-sort[aria-sort="ascending"] > button, .ac th.eds-sort[aria-sort="descending"] > button { color: var(--text); }
+.ac th.eds-sort svg path { fill: var(--line2); }
+.ac th.eds-sort svg.up .a, .ac th.eds-sort svg.down .b { fill: var(--text); }
 .ac-link { font: inherit; font-weight: 700; color: var(--green); background: none; border: 0; padding: 0; cursor: pointer; }
 .ac-link:hover { text-decoration: underline; }
 .ac button:focus-visible, .ac input:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
