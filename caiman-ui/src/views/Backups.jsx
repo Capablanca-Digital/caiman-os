@@ -266,6 +266,9 @@ function CopyTo({ backup, others, onStarted, onClose }) {
         <label>To the store
           <select value={to} onChange={e => setTo(e.target.value)}>{others.map(s => <option key={s.id} value={s.id}>{s.name}{isVault(s) ? ' (vault)' : ''}</option>)}</select>
         </label>
+        {there?.encrypted && <p className="bk-say bk-sealsay">{draw(ICON.shield, 16)}<span>{backup.encrypted
+          ? <><b>{there.name} is encrypted too.</b> The pieces go as they are, sealed.</>
+          : <><b>{there.name} is encrypted.</b> The backup is sealed on its way. Every piece is read for that, and only those {there.name} lacks are sent.</>}</span></p>}
         {isVault(there)
           ? <p className="bk-say">{draw(ICON.lock, 16)}<span><b>{there.name} is a vault.</b> It keeps the copy for {daysOf(there.minLockDays ?? 14)} at the least and then lets go of it by itself. Until then nobody deletes it, from Caimanos or from anywhere else in the cluster.</span></p>
           : <p>Only the pieces that store lacks are sent, each checked as it leaves. The copy there is of no plan and is not protected: say so there if it should be.</p>}
@@ -323,10 +326,12 @@ function PlanForm({ plan, stores: every, onDone, onClose }) {
   const seconds = every.filter(s => s.id !== store)
   const there = every.find(s => s.id === also && s.id !== store)
   const nothingThere = there && !isVault(there) && !Object.values(keepThere).some(n => Number(n) > 0)
+  // What was sealed is not left in the clear.
+  const unsealing = !!there && !!every.find(s => s.id === store)?.encrypted && !there.encrypted
   const { busy, error, run } = useAsk(onDone)
   const machines = which === 'all' ? 'all' : which === 'node' ? `node:${node}` : some.join(',')
   const nothing = !Object.values(keep).some(n => Number(n) > 0)
-  const ready = name.trim() && at && (which === 'all' || (which === 'node' ? node : some.length)) && !nothing && !nothingThere
+  const ready = name.trim() && at && (which === 'all' || (which === 'node' ? node : some.length)) && !nothing && !nothingThere && !unsealing
   const toggle = (list, set, key) => set(list.includes(key) ? list.filter(k => k !== key) : [...list, key])
   const submit = (e) => {
     e.preventDefault()
@@ -392,8 +397,10 @@ function PlanForm({ plan, stores: every, onDone, onClose }) {
         <div className="st-field bk-away"><span>A second copy, somewhere else</span>
           <select value={there ? also : ''} onChange={e => setAlso(e.target.value)} aria-label="Also copy each backup to">
             <option value="">No second copy</option>
-            {seconds.map(s => <option key={s.id} value={s.id}>Also copy each backup to {s.name}{isVault(s) ? ' (vault)' : ''}</option>)}
+            {seconds.map(s => <option key={s.id} value={s.id}>Also copy each backup to {s.name}{isVault(s) ? ' (vault)' : ''}{s.encrypted ? ', encrypted' : ''}</option>)}
           </select>
+          {unsealing && <small role="status" className="bk-bad">The first store is encrypted and {there.name} is not: what was sealed is not copied into the clear. Choose an encrypted second store, or none.</small>}
+          {there?.encrypted && !unsealing && !every.find(s => s.id === store)?.encrypted && <small>{there.name} is encrypted: each backup is sealed on its way there.</small>}
           {!there && <small>{seconds.length ? 'Each backup stays in one store only: what happens to that store happens to all of them.' : 'There is one store of backups only. Add another, or a vault, in Stores.'}</small>}
           {there && !isVault(there) && (<>
             <small>Keep there, of each machine</small>
@@ -419,7 +426,84 @@ function PlanForm({ plan, stores: every, onDone, onClose }) {
   )
 }
 
-function StoreForm({ onDone, onClose }) {
+// Why a store cannot be made encrypted now, if it cannot.
+const keyNotReady = (key) => (!key?.exists ? 'The cluster has no key of backups yet. Make one and write it out first, in Stores.' : !key.exportedAt ? 'The key of backups was never written out. Write it out first, in Stores: a key that is lost takes every encrypted backup with it.' : '')
+const Sealed = () => <span className="eds-state bk-kind" style={{ '--s': 'var(--green)' }} title="Sealed on the node with the cluster's key of backups before it leaves">Encrypted</span>
+
+// The key written out: asked for a passphrase twice, and handed to the
+// browser as a file. Nothing of it stays in the page.
+function KeyOut({ keyNow, onDone, onClose }) {
+  const [one, setOne] = useState('')
+  const [two, setTwo] = useState('')
+  const [file, setFile] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const id = keyNow.next || keyNow.id
+  const name = `caimanos-backups-key-${id}.json`
+  const short = one.length > 0 && one.length < 12
+  const differ = two.length > 0 && one !== two
+  const save = (text) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000) }
+  const submit = async (e) => {
+    e.preventDefault(); setBusy(true); setError('')
+    try { const out = await call('POST', '/api/backups/key/export', { passphrase: one }); setOne(''); setTwo(''); setFile(out.file); save(out.file) }
+    catch (err) { setError(err.message) }
+    setBusy(false)
+  }
+  if (file) return (
+    <Veil onClose={() => onDone()}>
+      <div className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="bk-keyout">
+        <h2 id="bk-keyout">The key was written out</h2>
+        <p>Your browser saved <code>{name}</code> where it keeps downloads.{keyNow.next ? ` Backups are sealed with ${id} from now on; the key before is kept, and is in that file too.` : ''}</p>
+        <p className="bk-say">{draw(ICON.shield, 16)}<span><b>Keep that file and its passphrase away from the cluster, and not together.</b> The two open every encrypted backup of this cluster, and are the only way back to them if the cluster is lost. Neither is kept anywhere else.{keyNow.older?.length || keyNow.next ? ' This file takes the place of those written before.' : ''}</span></p>
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={() => save(file)}>Save it again</button>
+          <button type="button" className="st-btn primary" onClick={() => onDone('The key of backups was written out')}>Done</button>
+        </div>
+      </div>
+    </Veil>
+  )
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="bk-keyout">
+        <h2 id="bk-keyout">Write the key of backups out</h2>
+        <p>{keyNow.next ? <>The new key <code>{keyNow.next}</code> comes into use when it is written out, and not before. The file holds the key before too.</> : <>The key <code>{keyNow.id}</code>{keyNow.older?.length ? ' and those kept from before go' : ' goes'} to a file sealed with a passphrase, which your browser saves.</>}</p>
+        <label>A passphrase for the file<input type="password" value={one} onChange={e => setOne(e.target.value)} required minLength={12} autoComplete="new-password" autoFocus />
+          <small className={short ? 'bk-bad' : ''}>{short ? `${one.length} of 12 characters at the least` : 'Of 12 characters or more. It is asked for when the file is taken in, and is kept nowhere.'}</small></label>
+        <label>The same again<input type="password" value={two} onChange={e => setTwo(e.target.value)} required autoComplete="new-password" />
+          {differ && <small role="status" className="bk-bad">The two are not the same.</small>}</label>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <Ends busy={busy} onClose={onClose} word="Write it out" doing="Sealing the file" disabled={one.length < 12 || one !== two} />
+      </form>
+    </Veil>
+  )
+}
+
+// A file that was written out, on this cluster or on another, taken in.
+function KeyIn({ onDone, onClose }) {
+  const [text, setText] = useState('')
+  const [named, setNamed] = useState('')
+  const [pass, setPass] = useState('')
+  const { busy, error, run } = useAsk(onDone)
+  const pick = (e) => { const f = e.target.files?.[0]; if (!f) return; setNamed(f.name); f.text().then(setText) }
+  return (
+    <Veil busy={busy} onClose={onClose}>
+      <form className="st-dialog" role="dialog" aria-modal="true" aria-labelledby="bk-keyin"
+        onSubmit={e => { e.preventDefault(); run(() => call('POST', '/api/backups/key/import', { file: text, passphrase: pass }), a => a?.added?.length ? `Took in ${a.added.join(', ')}: what was sealed with ${a.added.length === 1 ? 'it' : 'them'} is read again` : 'The cluster had every key of that file already') }}>
+        <h2 id="bk-keyin">Take in a file of keys</h2>
+        <p>A file that <b>Write it out</b> saved, on this cluster or on the one that was lost. Its keys are added to those the cluster has; a cluster with no key takes the file’s as its own.</p>
+        <label>The file<input type="file" accept=".json,application/json" onChange={pick} required />
+          {named && <small>{named}</small>}</label>
+        <label>The passphrase it was sealed with<input type="password" value={pass} onChange={e => setPass(e.target.value)} required autoComplete="off" /></label>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <Ends busy={busy} onClose={onClose} word="Take it in" doing="Opening it" disabled={!text || !pass} />
+      </form>
+    </Veil>
+  )
+}
+
+function StoreForm({ keyNow, onDone, onClose }) {
+  const [sealed, setSealed] = useState(false)
+  const notReady = keyNotReady(keyNow)
   const [kind, setKind] = useState('nfs')
   const [form, setForm] = useState({ name: '', server: '', export: '', options: '', url: '', fingerprint: '', token: '' })
   const { busy, error, run } = useAsk(onDone)
@@ -428,8 +512,9 @@ function StoreForm({ onDone, onClose }) {
   const print = form.fingerprint.trim().toLowerCase().replace(/[:\s]/g, '')
   const submit = (e) => {
     e.preventDefault()
-    if (kind === 'vault') run(() => call('POST', '/api/backups/stores', { name, vault: { url: form.url.trim(), fingerprint: print, token: form.token.trim() } }), `Added the vault ${name}: backups can be copied to it now`)
-    else run(() => call('POST', '/api/backups/stores', { name, server: form.server.trim(), export: form.export.trim(), options: form.options.trim() || undefined }), `Added the store of backups ${name}: every node mounts it within half a minute`)
+    const encrypted = sealed && !notReady ? true : undefined
+    if (kind === 'vault') run(() => call('POST', '/api/backups/stores', { name, encrypted, vault: { url: form.url.trim(), fingerprint: print, token: form.token.trim() } }), `Added the ${encrypted ? 'encrypted ' : ''}vault ${name}: backups can be copied to it now`)
+    else run(() => call('POST', '/api/backups/stores', { name, encrypted, server: form.server.trim(), export: form.export.trim(), options: form.options.trim() || undefined }), `Added the ${encrypted ? 'encrypted ' : ''}store of backups ${name}: every node mounts it within half a minute`)
   }
   return (
     <Veil busy={busy} onClose={onClose}>
@@ -453,6 +538,14 @@ function StoreForm({ onDone, onClose }) {
           <label>Token of this cluster<input type="password" value={form.token} onChange={set('token')} required placeholder="what caiman-vault token add printed there" autoComplete="off" spellCheck={false} />
             <small>It is kept in the cluster and never shown again, here or in the commands.</small></label>
         </>)}
+        <div className="st-field bk-seal">
+          <label className="st-check bk-check"><input type="checkbox" checked={sealed && !notReady} disabled={!!notReady || busy} onChange={e => setSealed(e.target.checked)} /><span>Encrypted</span></label>
+          {notReady
+            ? <small>{notReady}</small>
+            : <small>{sealed
+              ? <>Every piece, and what is said of each machine, is sealed on the node with the key <code>{keyNow.id}</code> before it leaves: {kind === 'vault' ? 'the vault cannot read it' : 'whoever reads the server’s disk or the wire reads nothing'}. From its first day and for good. Without the key, its backups are lost with the cluster.</>
+              : <>{kind === 'vault' ? 'A vault is the machine kept furthest from you: it is the one that most should be encrypted.' : 'What goes to it can be read by whoever reads the server’s disk.'} This is chosen now and not changed afterwards.</>}</small>}
+        </div>
         {error && <p className="st-error" role="alert">{error}</p>}
         <Ends busy={busy} onClose={onClose} word={kind === 'vault' ? 'Add the vault' : 'Add the store'} doing={kind === 'vault' ? 'Asking the vault' : 'Adding it'} disabled={kind === 'vault' && print.length !== 64} />
       </form>
@@ -495,8 +588,9 @@ function Clean({ store, onDone, onClose }) {
 function useBackups() {
   const [got, setGot] = useState({})
   const load = useCallback(async () => {
-    const [backups, plans, stores, running] = await Promise.all(['/api/backups', '/api/backups/plans', '/api/backups/stores', '/api/backups/running'].map(path => clusterFetch(path).catch(() => null)))
+    const [backups, plans, stores, running, key] = await Promise.all(['/api/backups', '/api/backups/plans', '/api/backups/stores', '/api/backups/running', '/api/backups/key'].map(path => clusterFetch(path).catch(() => null)))
     setGot(was => ({
+      key: key ?? was.key,
       backups: backups?.backups ?? was.backups, unread: backups?.unread ?? [], plans: plans?.plans ?? was.plans, stores: stores?.stores ?? was.stores,
       running: running?.running ?? [], missing: running?.missing ?? [], failed: !backups && !stores,
     }))
@@ -508,7 +602,7 @@ function useBackups() {
 
 export default function Backups() {
   const { showToast, vms } = useApp()
-  const { backups, unread, plans, stores, running, missing, failed, load } = useBackups()
+  const { backups, unread, plans, stores, running, missing, failed, key, load } = useBackups()
   const [tab, setTab] = useState('backups')
   const [find, setFind] = useState('')
   const [asking, setAsking] = useState(null)
@@ -553,6 +647,8 @@ export default function Backups() {
       </div>
 
       {failed && <p className="st-warn" role="alert">The node did not answer about its backups.</p>}
+      {key?.exists && !key.exportedAt && <p className="st-warn" role="status">The key of backups was never written out. If the cluster is lost, so is every encrypted backup. {admin ? 'Write it out in Stores.' : 'An administrator writes it out, in Stores.'}</p>}
+      {list.some(b => b.keyMissing) && <p className="st-warn" role="status">{list.filter(b => b.keyMissing).length === 1 ? 'One backup is' : `${list.filter(b => b.keyMissing).length} backups are`} sealed with a key this cluster does not have ({[...new Set(list.filter(b => b.keyMissing).map(b => b.key))].join(', ')}): listed, and not read until that key is taken in, in Stores.</p>}
       {off.map(b => <p key={b.machineId + b.store} className="st-warn" role="status">What {b.machineName} writes is no longer noted in a way that can be gone by: a backup to {b.store} found a piece written without a note. Its backups there read the disks whole from now on, and are right.</p>)}
       {(unread || []).map(u => <p key={u.store} className="st-warn" role="status">The backups in the store {u.store} are not shown: {u.reason}.</p>)}
       {(missing || []).length > 0 && <p className="st-warn" role="status">{missing.join(', ')} {missing.length === 1 ? 'is' : 'are'} not answering: what {missing.length === 1 ? 'it is' : 'they are'} doing is not here.</p>}
@@ -602,20 +698,22 @@ export default function Backups() {
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id + b.storeId}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small><small className="bk-where">In {b.store}{isVault(storeOf(b.storeId)) ? ', a vault' : ''}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? `, also in ${too.join(' and ')}` : '' })()}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.keyMissing ? <i className="bk-nokey">Sealed, its key is missing</i> : b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small>{b.keyMissing && <small className="bk-bad">Sealed with <code>{b.key}</code>, which this cluster does not have. Take that key in, in Stores, to read it.</small>}<small className="bk-where">In {b.store}{isVault(storeOf(b.storeId)) ? ', a vault' : ''}{b.encrypted ? ', encrypted' : ''}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? `, also in ${too.join(' and ')}` : '' })()}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
                     <td className="al-num">{size(b.storedBytes)}<small>in {b.seconds < 10 ? Math.round(b.seconds * 10) / 10 : Math.round(b.seconds)} s</small></td>
-                    <td>{b.store}{isVault(storeOf(b.storeId)) && <span className="eds-state bk-kind" style={{ '--s': 'var(--teal)' }}>Vault</span>}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? <small>Also in {too.join(', ')}</small> : b.copiedFrom ? <small>Copied from another store</small> : null })()}</td>
+                    <td>{b.store}{isVault(storeOf(b.storeId)) && <span className="eds-state bk-kind" style={{ '--s': 'var(--teal)' }}>Vault</span>}{b.encrypted && <Sealed />}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? <small>Also in {too.join(', ')}</small> : b.copiedFrom ? <small>Copied from another store</small> : null })()}</td>
                     <td>{b.plan ? <>Plan {planName(b.plan) || 'that is gone'}</> : (b.by || '—')}{b.note && !b.plan && <small>{b.note}</small>}</td>
                     <td className="st-acts">
-                      {operator && <button className="st-btn primary" onClick={() => setAsking({ restore: b })}>Restore</button>}
-                      {operator && <button className="st-btn" disabled={busy === b.id} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify${at(b)}`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
+                      {operator && <button className="st-btn primary" disabled={b.keyMissing} title={b.keyMissing ? 'Its key is missing' : undefined} onClick={() => setAsking({ restore: b })}>Restore</button>}
+                      {operator && <button className="st-btn" disabled={busy === b.id || b.keyMissing} title={b.keyMissing ? 'Its key is missing' : undefined} onClick={() => quietly(b.id, () => call('POST', `/api/backups/${b.id}/verify${at(b)}`).then(a => { setRead(r => ({ ...r, [b.id]: { whole: !!a?.whole, at: Date.now(), missing: a?.missingCount || 0, changed: a?.damagedCount || 0 } })); return a }), a => a?.whole ? `The backup of ${b.machineName} is whole: ${a.chunks} pieces read again` : `The backup of ${b.machineName} is DAMAGED: ${a?.missingCount} pieces missing, ${a?.damagedCount} changed`)}>{busy === b.id ? 'Reading' : 'Verify'}</button>}
                       <More label={`More for this backup of ${b.machineName}`} items={(() => {
                         const vault = isVault(storeOf(b.storeId))
-                        const others = (stores || []).filter(x => x.id !== b.storeId && !list.some(y => y.id === b.id && y.storeId === x.id))
+                        const not_in = (stores || []).filter(x => x.id !== b.storeId && !list.some(y => y.id === b.id && y.storeId === x.id))
+                        // What was sealed is not left in the clear.
+                        const others = b.encrypted ? not_in.filter(x => x.encrypted) : not_in
                         const items = []
-                        if (operator) items.push({ label: 'Copy to another store', hint: 'The same backup, in a second place', off: (stores || []).length < 2 ? 'There is one store only' : !others.length ? 'It is in every store already' : '', run: () => setAsking({ copy: b, others }) })
+                        if (operator) items.push({ label: 'Copy to another store', hint: 'The same backup, in a second place', off: b.keyMissing ? 'Its key is missing' : (stores || []).length < 2 ? 'There is one store only' : !not_in.length ? 'It is in every store already' : !others.length ? 'The other stores are not encrypted: what was sealed is not copied into the clear' : '', run: () => setAsking({ copy: b, others }) })
                         if (admin) {
                           items.push({ label: b.locked ? 'Lock for longer' : 'Lock', hint: b.locked ? `Locked until ${day(b.lockedUntil)}` : 'Nobody deletes it until a day you say', run: () => setAsking({ lock: b, vault }) })
                           items.push({ label: b.protected ? 'Unprotect' : 'Protect', hint: b.protected ? 'Plans may delete it again' : 'No plan deletes it, until that is taken off', off: vault ? 'A vault keeps it until its day' : b.protected && b.locked ? 'Locked: it stays protected until that day' : '',
@@ -688,6 +786,27 @@ export default function Backups() {
           <p>Where backups go: a directory of an NFS server that every node mounts by itself, apart from the stores where machines keep their disks; or a vault, on a machine of its own, that takes copies and deletes none that is asked of it.</p>
           {admin && <button className="st-btn primary" onClick={() => setAsking('store')}>Add a store</button>}
         </div>
+        {key && (key.exists || admin) && (
+          <section className="st-panel bk-key" aria-label="The key of backups">
+            <div className="eds-band"><h2>The key of backups</h2><span>What encrypted stores are sealed with</span></div>
+            <div className="bk-keyrow">
+              <span className="bk-keyicon" style={{ '--s': !key.exists ? 'var(--dim)' : key.exportedAt && !key.next ? 'var(--green)' : 'var(--amber)' }}>{draw(ICON.shield, 20)}</span>
+              {key.exists ? (
+                <dl>
+                  <div><dt>In use</dt><dd><code>{key.id}</code><small>Made {when(key.createdAt)}</small></dd></div>
+                  <div><dt>Written out</dt><dd className={key.exportedAt ? '' : 'bk-bad'}>{key.exportedAt ? <>{when(key.exportedAt)}<small>{key.exportedBy ? `By ${key.exportedBy}` : ''}</small></> : <>Never<small>If the cluster is lost, so is every encrypted backup</small></>}</dd></div>
+                  <div><dt>Kept from before</dt><dd>{key.older?.length ? key.older.map(k => <code key={k.id}>{k.id}</code>) : 'None'}<small>{key.older?.length ? 'To open what they sealed' : ''}</small></dd></div>
+                  {key.next && <div><dt>Waits</dt><dd className="bk-warn"><code>{key.next}</code><small>Comes into use when it is written out</small></dd></div>}
+                </dl>
+              ) : <p><b>The cluster has no key of backups.</b> Without one no store can be encrypted. The key is made here, kept in the cluster and never shown; what you keep is a file of it, sealed with a passphrase.</p>}
+              {admin && <div className="st-acts">
+                {key.exists && <button className={'st-btn' + (!key.exportedAt || key.next ? ' primary' : '')} onClick={() => setAsking('keyout')}>Write it out</button>}
+                <button className="st-btn" onClick={() => setAsking('keyin')}>Take in a file</button>
+                {!key.next && <button className={'st-btn' + (key.exists ? '' : ' primary')} onClick={() => setAsking('keynew')}>{key.exists ? 'Make a new key' : 'Make the key'}</button>}
+              </div>}
+            </div>
+          </section>
+        )}
         <section className="st-panel bk-t-stores" aria-label="Stores of backups">
           {noStore && <p className="al-none">{draw(ICON.store, 18)}<span><b>There is no store of backups yet.</b> Nothing can be backed up until there is one.</span></p>}
           {stores?.length > 0 && (
@@ -696,7 +815,7 @@ export default function Backups() {
               <tbody>
                 {stores.map(s => (
                   <tr key={s.id}>
-                    <th scope="row"><span className="eds-name">{draw(isVault(s) ? ICON.lock : ICON.store)}<span>{s.name}{isVault(s) && <span className="eds-state bk-kept" style={{ '--s': 'var(--teal)' }}>Vault</span>}<small><code>{s.id}</code></small></span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(isVault(s) ? ICON.lock : ICON.store)}<span>{s.name}{isVault(s) && <span className="eds-state bk-kept" style={{ '--s': 'var(--teal)' }}>Vault</span>}{s.encrypted && <Sealed />}<small><code>{s.id}</code></small>{s.encrypted && <small className="bk-begun">Begun with the key <code>{s.key}</code></small>}</span></span></th>
                     <td>{isVault(s)
                       ? <><code>{s.url}</code><small title={s.fingerprint}>Certificate {String(s.fingerprint || '').slice(0, 8)}…{String(s.fingerprint || '').slice(-8)}</small>{s.available && <small>Keeps each copy {daysOf(s.minLockDays ?? 14)} at the least{s.immutable ? ', marked immutable on its disk' : ', not marked immutable on its disk'}</small>}</>
                       : <><code>{s.server}:{s.export}</code><small>{s.options || 'vers=4.2,hard,noatime'}</small></>}</td>
@@ -736,7 +855,19 @@ export default function Backups() {
           <p>The backups it took stay, and nothing deletes them by itself any more.</p>
         </Sure>
       )}
-      {asking === 'store' && <StoreForm onDone={done} onClose={() => setAsking(null)} />}
+      {asking === 'store' && <StoreForm keyNow={key} onDone={done} onClose={() => setAsking(null)} />}
+      {asking === 'keyout' && <KeyOut keyNow={key} onDone={done} onClose={() => setAsking(null)} />}
+      {asking === 'keyin' && <KeyIn onDone={done} onClose={() => setAsking(null)} />}
+      {asking === 'keynew' && (
+        <Sure title={key?.exists ? 'Make a new key of backups?' : 'Make the key of backups?'} word={key?.exists ? 'Make a new key' : 'Make the key'} doing="Making it" danger={false} onDone={done} onClose={() => setAsking(null)}
+          work={() => call('POST', '/api/backups/key')} said={key?.exists ? 'A new key was made: it comes into use when it is written out' : 'The key of backups was made: write it out now'}>
+          {key?.exists
+            ? <><p>The new key waits until it is written out. From then on backups are sealed with it; <code>{key.id}</code> is kept, to open what it sealed, and nothing already stored is sealed again.</p>
+              <p className="bk-say">{draw(ICON.shield, 16)}<span><b>The first backup of each machine after the change is read whole and stored whole again,</b> since no piece sealed with the old key is reused. An encrypted store grows by that much until the plans let go of the older backups and it is cleaned.</span></p></>
+            : <><p>It is kept in the cluster and never shown. Next, write it out: no store is made encrypted until that is done once.</p>
+              <p className="bk-say">{draw(ICON.shield, 16)}<span><b>A key that is lost takes every encrypted backup with it.</b> Nobody can open them again, we neither.</span></p></>}
+        </Sure>
+      )}
       {asking?.clean && <Clean store={asking.clean} onDone={done} onClose={() => setAsking(null)} />}
       {asking?.unstore && (
         <Sure title={`Remove the store ${asking.unstore.name}?`} word="Remove" doing="Removing" onDone={done} onClose={() => setAsking(null)}
@@ -764,6 +895,25 @@ const CSS = `
 @media (max-width: 1280px) { .bk-t-backups .bk-kept { display: flex; width: fit-content; margin: 3px 0 0; } .bk-t-backups .bk-kind { display: flex; width: fit-content; margin: 3px 0 0; } }
 .bk-t-stores td code { overflow-wrap: anywhere; }
 .bk-kind { margin-left: 6px; }
+.bk-nokey { font-style: normal; color: var(--dim); }
+.bk-t-backups small.bk-bad { display: block; white-space: normal; max-width: 52ch; font-weight: 400; }
+.bk-t-backups td:nth-child(5) { white-space: normal; min-width: 9ch; }
+.bk-t-backups td:nth-child(5) .bk-kind { white-space: nowrap; }
+.bk-begun { display: block; white-space: normal; }
+@media (max-width: 1280px) { .bk-t-stores .bk-kind, .bk-t-stores .bk-kept { display: flex; width: fit-content; margin: 3px 0 0; } }
+.bk-key .bk-keyrow { display: flex; gap: 16px; align-items: center; padding: 14px 16px; flex-wrap: wrap; }
+.bk-key .bk-keyrow > p { flex: 1 1 320px; margin: 0; max-width: 78ch; }
+.bk-keyicon { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; color: var(--s); background: color-mix(in srgb, var(--s) 14%, transparent); }
+.bk-key dl { flex: 1 1 420px; display: flex; gap: 10px 32px; flex-wrap: wrap; margin: 0; }
+.bk-key dl > div { min-width: 0; }
+.bk-key dt { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin-bottom: 3px; }
+.bk-key dd { margin: 0; display: flex; flex-direction: column; gap: 2px; }
+.bk-key dd small { color: var(--dim); }
+.bk-key dd.bk-bad, .bk-key dd.bk-bad small { color: var(--red); }
+.bk-key .st-acts { flex: none; margin-left: auto; }
+.bk-check { font-weight: 600 !important; cursor: pointer; }
+.bk-seal small { display: block; margin-top: 4px; }
+.bk-sealsay svg { color: var(--green); }
 .bk .bk-where { display: none; }
 .bk .eds-metric-row p { white-space: normal; }
 .bk .eds-metric-row small { white-space: nowrap; display: inline-block; line-height: 1.3; }
