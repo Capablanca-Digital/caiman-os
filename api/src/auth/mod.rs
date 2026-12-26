@@ -49,6 +49,9 @@ pub struct ErrResp { error: String }
 
 /// Whoever holds this role may change anything.
 pub const ROLE_ADMIN: &str = "admin";
+/// How a session says it was given to root on the node itself, at the
+/// door only root may open, and not for a password.
+pub const PROVIDER_OF_THE_NODE: &str = "node";
 /// Runs the machines and their disks; the platform under them is not theirs.
 pub const ROLE_OPERATOR: &str = "operator";
 /// Looks, and changes nothing.
@@ -485,7 +488,7 @@ fn is_admin_name(username: &str) -> bool {
 /// door of the node itself (`local`).
 pub(crate) fn session_of_the_node() -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
     let generation = of_the_cluster().read().unwrap().admin_generation;
-    make_token("admin", ROLE_ADMIN, "local", generation)
+    make_token("admin", ROLE_ADMIN, PROVIDER_OF_THE_NODE, generation)
 }
 
 /// POST /auth/bootstrap -- a token without credentials.
@@ -507,6 +510,21 @@ pub async fn bootstrap_token() -> Result<Json<TokenResponse>, (StatusCode, Json<
 /// The administrator names need the administrator password, a user needs
 /// their own, and a name that is neither gets nothing.
 pub async fn generate_token(
+    from: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
+    Json(req): Json<TokenRequest>,
+) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
+    let who = req.username.clone();
+    let answer = sign_in(Json(req)).await;
+    // Every sign-in is in the audit, and every try that was sent away.
+    let from = from.map(|from| from.0);
+    match &answer {
+        Ok(session) => crate::audit::sign_in(from, &who, verify_token(&session.token).ok().as_ref(), StatusCode::OK, None),
+        Err((status, why)) => crate::audit::sign_in(from, &who, None, *status, Some(&why.error)),
+    }
+    answer
+}
+
+async fn sign_in(
     Json(req): Json<TokenRequest>,
 ) -> Result<Json<TokenResponse>, (StatusCode, Json<ErrResp>)> {
     let wrong = || refuse(StatusCode::UNAUTHORIZED, "Invalid credentials");
@@ -578,6 +596,10 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     }
     // Who the users are is the administrator's to see, and the join token
     // is the cluster's secret.
+    // The audit says who did what, and from where: an administrator reads it.
+    if path == "/api/audit" || path.starts_with("/api/audit/") {
+        return false;
+    }
     if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") || path.starts_with("/api/auth/tokens") {
         return false;
     }
@@ -629,15 +651,19 @@ pub fn session_of(token: &str) -> Option<Claims> {
     users::still_good(&claims, &known.users, known.admin_generation).then_some(claims)
 }
 
+const NO_SESSION: &str = "Missing or invalid token";
+
 // Axum middleware
 pub async fn require_auth(
     mut req: Request<axum::body::Body>,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<ErrResp>)> {
-    let err = || (
-        StatusCode::UNAUTHORIZED,
-        Json(ErrResp { error: "Missing or invalid token".into() }),
-    );
+    // The audit is written here, at the one door every request passes.
+    let asked = crate::audit::Asked::of(&req);
+    let err = || {
+        asked.unknown(NO_SESSION);
+        (StatusCode::UNAUTHORIZED, Json(ErrResp { error: NO_SESSION.into() }))
+    };
     let auth = req
         .headers()
         .get("Authorization")
@@ -646,19 +672,24 @@ pub async fn require_auth(
         .ok_or_else(err)?;
 
     let claims = if tokens::looks_like_one(auth) { tokens::asked_with(auth).await.ok_or_else(err)? } else { session_of(auth).ok_or_else(err)? };
+    // By its name too, which a refusal says as well as a deletion.
+    let asked = asked.named().await;
     if claims.provider == tokens::PROVIDER && tokens::is_kept_from(req.uri().path()) {
+        asked.refused(&claims, tokens::KEPT_FROM);
         return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: tokens::KEPT_FROM.into() })));
     }
     if !is_allowed(&claims.role, req.method(), req.uri().path()) {
+        asked.refused(&claims, refusal_for(&claims.role));
         return Err((
             StatusCode::FORBIDDEN,
             Json(ErrResp { error: refusal_for(&claims.role).into() }),
         ));
     }
     let who = claims.sub.clone();
-    req.extensions_mut().insert(claims);
+    req.extensions_mut().insert(claims.clone());
     // What is noted while this is answered says who asked for it.
-    Ok(crate::events::asked_by(who, next.run(req)).await)
+    let answer = crate::events::asked_by(who, next.run(req)).await;
+    Ok(asked.answered(&claims, answer).await)
 }
 
 #[cfg(test)]
@@ -716,6 +747,11 @@ mod tests {
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports/files"));
         assert!(is_allowed(ROLE_ADMIN, &Method::POST, "/api/imports"));
         // Roles this build does not know read only.
+        // The audit is the administrator's to read, and nobody's to change.
+        for role in [ROLE_OPERATOR, ROLE_VIEWER, "auditor"] {
+            assert!(!is_allowed(role, &Method::GET, "/api/audit") && !is_allowed(role, &Method::GET, "/api/audit/verify"), "{role}");
+        }
+        assert!(is_allowed(ROLE_ADMIN, &Method::GET, "/api/audit"));
         assert!(!is_allowed("auditor", &Method::POST, "/api/vms"));
         assert!(is_allowed("auditor", &Method::GET, "/api/vms"));
         assert!(!is_allowed("auditor", &Method::GET, "/api/vms/vm-1/console"));
