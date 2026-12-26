@@ -1548,11 +1548,15 @@ Cada fila dice:
 | **What was asked** | La petición tal cual (método y ruta), con el nombre de la máquina si la hay. Las entradas y las consolas salen con palabras. Debajo, el motivo cuando se rechazó o falló. |
 | **Ended** | **Done**, **Refused** o **Failed**, con el código de la respuesta. |
 
+![Audit: quién pidió qué, desde dónde y cómo acabó](../img/15-audit.jpg)
+
 Arriba, cuatro tarjetas cuentan las entradas de la lista, las hechas, las rechazadas y las fallidas. La fila de filtros busca por palabras y acota por tiempo (**When**), por persona (**Who**), por resultado (**Ended**) y por nodo. La lista enseña como mucho las 500 más recientes de lo pedido y se refresca sola.
 
 Cada nodo guarda lo suyo durante 365 días. Si un nodo no contesta, un aviso lo nombra: lo que se le pidió a él no está en la lista hasta que vuelva.
 
 **Verify** recorre el registro de cada nodo. Cada línea lleva la huella de la anterior, así que se nota una línea cambiada o líneas quitadas de en medio, y la pantalla dice en qué nodo, fichero y línea se rompe. No se nota que falten líneas del final ni ficheros enteros: quien necesite esa garantía debe sacar copias del registro fuera del nodo.
+
+![Verify dice, nodo por nodo, si el registro se sostiene](../img/15-audit-verificar.jpg)
 
 **Write out CSV** y **Write out JSON** bajan a un fichero lo que los filtros dejan, de la más antigua a la más reciente, hasta 100 000 entradas. Si falta un nodo, el aviso al acabar dice que el fichero no está entero.
 
@@ -1564,9 +1568,13 @@ Está en el grupo **Operations**. Lee lo que dijeron los servicios de un nodo si
 - **Kernel**: el núcleo del nodo.
 - **A machine's monitor**: el programa que lleva una máquina. Se elige la máquina, y lo lee el nodo que la tiene. Lo que imprime la propia máquina es su consola, en Virtual machines.
 
+![Logs: lo que dijo la API de un nodo](../img/15-logs.jpg)
+
 Para API y Kernel se elige el nodo; sin elegir, contesta el nodo al que está conectada la consola. **Level** deja solo lo de ese nivel o más grave, **When** acota por tiempo, **Lines** dice cuántas líneas traer (de 200 a 5000) y el cuadro de búsqueda deja solo las líneas con esas palabras.
 
 **Follow** trae cada dos segundos lo que haya nuevo y lo añade al final; la vista sigue la última línea salvo que subas a leer. **Read again** vuelve a preguntar. **Download** baja a un fichero de texto lo que hay en pantalla.
+
+![El monitor de una máquina, leído en el nodo que la tiene](../img/15-logs-maquina.jpg)
 
 Hasta dónde llega hacia atrás lo decide el diario del propio nodo. El monitor de una máquina empieza fichero nuevo cada vez que la máquina arranca. Un nodo apagado no se puede leer, y la pantalla lo dice.
 
