@@ -958,7 +958,9 @@ impl Repo {
 
     /// Read every piece of a backup again and hold it to its name.
     pub fn verify(&self, backup: &Backup, dir: &Path, going: &Going) -> Result<Verified> {
-        if let Some(far) = &self.far {
+        // In an encrypted vault only the cluster can hold a piece to its
+        // name, so there every piece is fetched and opened here.
+        if let Some(far) = self.far.as_ref().filter(|_| self.key.is_none()) {
             // Read where it is: the vault reads its own pieces again.
             let (machine, name) = far_names(dir)?;
             let said = far.verify(&machine, &name)?;
@@ -1056,9 +1058,15 @@ impl Repo {
     /// and asking again sends the rest. `from` is this store's name.
     pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, given: &There, going: &Going) -> Result<(Backup, Copied)> {
         let began = std::time::Instant::now();
-        if self.key.is_some() || to.key.is_some() {
-            return Err(Refusal::Invalid("copying a backup to or from an encrypted store is not there yet".into()).into());
-        }
+        // Sealed on the way when only the other store is encrypted; as
+        // they are when both are; and never out of an encrypted store
+        // into the clear.
+        let sealing = match (&self.key, &to.key) {
+            (Some(_), None) => return Err(Refusal::Invalid("a backup of an encrypted store is not copied to one that is not: it would leave there, for anyone to read, what was sealed here".into()).into()),
+            (Some(ours), Some(theirs)) if ours.id != theirs.id => return Err(Refusal::Invalid(format!("the two stores are sealed with different keys ({} and {}): a backup is not copied between them", ours.id, theirs.id)).into()),
+            (None, Some(_)) => true,
+            _ => false,
+        };
         if to.find(&backup.id).is_some() {
             return Err(Refusal::Invalid(format!("the backup {} is in that store already", backup.id)).into());
         }
@@ -1073,10 +1081,14 @@ impl Repo {
         going.more(names.len() as u64);
         let mut copied = Copied { chunks: names.len() as u64, ..Copied::default() };
         let mut buf = Vec::with_capacity(CHUNK as usize);
-        let lacking = to.lacking(&names)?;
+        // In an encrypted store a piece is called by another name, which
+        // only its content and the key say: so every piece is read here,
+        // and those the other store has are not sent again.
+        let mut called: BTreeMap<String, String> = BTreeMap::new();
+        let lacking = if sealing { BTreeSet::new() } else { to.lacking(&names)? };
         for name in names {
             going.step(1)?;
-            if !lacking.contains(name) {
+            if !sealing && !lacking.contains(name) {
                 continue;
             }
             match self.piece(name, &mut buf) {
@@ -1084,24 +1096,48 @@ impl Repo {
                 Err(Wrong::Missing) => bail!("the piece {name} is not in the store the backup is copied from: nothing of the backup shows in the other"),
                 Err(Wrong::Damaged) => bail!("the piece {name} does not hold what it did when the backup was taken: nothing of the backup shows in the other store"),
             }
-            copied.stored_bytes += to.keep(name, &buf)?;
-            copied.sent_chunks += 1;
-            copied.sent_bytes += buf.len() as u64;
+            let there = if sealing { to.name_of(&buf) } else { name.clone() };
+            if !sealing || to.lacking(&BTreeSet::from([&there]))?.contains(&there) {
+                copied.stored_bytes += to.keep(&there, &buf)?;
+                copied.sent_chunks += 1;
+                copied.sent_bytes += buf.len() as u64;
+            }
+            if sealing {
+                called.insert(name.clone(), there);
+            }
         }
+        // The files of the backup as the other store keeps them.
+        let mut there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), key: to.key.as_ref().map(|k| k.id.clone()), ..backup.clone() };
+        let mut files = BTreeMap::new();
+        for disk in there.disks.iter_mut() {
+            let list = format!("{}.idx", disk.id);
+            let mut text = std::fs::read_to_string(dir.join(&list)).with_context(|| format!("reading the list of pieces of the disk {}", disk.id))?;
+            if sealing {
+                let mut lines = text.lines();
+                let mut renamed = format!("{}\n", lines.next().unwrap_or_default());
+                for line in lines {
+                    renamed.push_str(called.get(line).map(String::as_str).unwrap_or(line));
+                    renamed.push('\n');
+                }
+                text = renamed;
+                disk.index_sha256 = sha256(text.as_bytes());
+            }
+            files.insert(list, text);
+        }
+        let machine = std::fs::read_to_string(dir.join("machine.json")).context("reading what the machine was")?;
+        let machine = match (&to.key, sealing) {
+            (Some(key), true) => key.seal_words(&format!("{} machine", backup.id), machine.as_bytes())?,
+            _ => machine,
+        };
+        files.insert("machine.json".to_string(), machine);
+        let kept_names: BTreeSet<String> = if sealing { called.values().cloned().collect() } else { lists.iter().flatten().flatten().cloned().collect() };
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let home = to.dir_of_machine(&backup.machine_id);
         if let Some(far) = &to.far {
             // The vault takes the backup whole or not at all, once it has
             // seen that it holds every piece; and it is the vault that
             // says until when it keeps it.
-            let mut there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
-            let mut files = BTreeMap::new();
-            for disk in &backup.disks {
-                let list = format!("{}.idx", disk.id);
-                files.insert(list.clone(), std::fs::read_to_string(dir.join(&list)).with_context(|| format!("reading the list of pieces of the disk {}", disk.id))?);
-            }
-            files.insert("machine.json".to_string(), std::fs::read_to_string(dir.join("machine.json")).context("reading what the machine was")?);
-            files.insert("meta.json".to_string(), serde_json::to_string_pretty(&there)?);
+            files.insert("meta.json".to_string(), to.to_write(&there)?);
             there.locked_until = Some(far.put_backup(&backup.machine_id, &name, &files, given.locked_until)?);
             // Shown here at once, as the vault has it.
             let kept = home.join(&name);
@@ -1109,7 +1145,7 @@ impl Repo {
                 for (file, text) in &files {
                     write_whole(&kept.join(file), text.as_bytes())?;
                 }
-                write_whole(&kept.join("meta.json"), serde_json::to_string_pretty(&there)?.as_bytes())
+                write_whole(&kept.join("meta.json"), to.to_write(&there)?.as_bytes())
             });
             if written.is_err() {
                 let _ = std::fs::remove_dir_all(&kept);
@@ -1121,18 +1157,15 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&building);
         std::fs::create_dir_all(&building).with_context(|| format!("creating {}", building.display()))?;
         let built = (|| -> Result<Backup> {
-            for disk in &backup.disks {
-                let list = format!("{}.idx", disk.id);
-                write_whole(&building.join(&list), &std::fs::read(dir.join(&list)).with_context(|| format!("reading the list of pieces of the disk {}", disk.id))?)?;
+            for (file, text) in &files {
+                write_whole(&building.join(file), text.as_bytes())?;
             }
-            write_whole(&building.join("machine.json"), &std::fs::read(dir.join("machine.json")).context("reading what the machine was")?)?;
             // What a plan keeps and what is protected is said store by store.
-            let there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), ..backup.clone() };
-            write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&there)?.as_bytes())?;
+            write_whole(&building.join("meta.json"), to.to_write(&there)?.as_bytes())?;
             sync_dir(&building);
             // Every piece is there now, as it was written: seen again
             // before the backup is given its name.
-            for name in lists.iter().flatten().flatten() {
+            for name in &kept_names {
                 if !to.chunk_path(name).is_file() {
                     bail!("the piece {name} did not stay in the store it was copied to");
                 }
@@ -1332,7 +1365,7 @@ mod tests {
             assert!(!blind.verify(&told, &dir, &Going::default()).unwrap().whole());
         }
         // And what it says of itself is left sealed as it was by whoever cannot open it.
-        Repo::at(&store).sealed_with(theirs).protect(&dir, false).unwrap();
+        Repo::at(&store).sealed_with(theirs.clone()).protect(&dir, false).unwrap();
         assert_eq!(repo.find(&first.id).unwrap().0.machine_name, "payroll-db");
 
         // A piece changed on the store's disk is found, by the key and without it.
@@ -1344,12 +1377,60 @@ mod tests {
         let (_, second_dir) = repo.find(&second.id).unwrap();
         assert!(!repo.verify(&second, &second_dir, &Going::default()).unwrap().whole() || !repo.verify(&first, &dir, &Going::default()).unwrap().whole());
 
-        // Copying to or from it waits for the next piece of the work.
+        bytes[at] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        // Never out of an encrypted store into one that is not.
         let plain = root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
         Repo::begin(&plain, None).unwrap();
-        assert!(format!("{:#}", repo.copy_to(&first, &dir, &Repo::at(&plain), "sealed", &There::default(), &Going::default()).unwrap_err()).contains("not there yet"));
+        let clear = Repo::at(&plain);
+        assert!(format!("{:#}", repo.copy_to(&first, &dir, &clear, "sealed", &There::default(), &Going::default()).unwrap_err()).contains("is not copied to one that is not"));
         assert!(format!("{:#}", Repo::begin(&plain, Some(&ours)).unwrap_err()).contains("from its first day"));
+        // Nor between stores sealed with different keys.
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        Repo::begin(&other, Some(&theirs)).unwrap();
+        assert!(format!("{:#}", repo.copy_to(&first, &dir, &Repo::at(&other).sealed_with(theirs.clone()), "sealed", &There::default(), &Going::default()).unwrap_err()).contains("different keys"));
+
+        // From one encrypted store to another of the same key the pieces
+        // go as they are: the same names, the same files.
+        let twin = root.join("twin");
+        std::fs::create_dir_all(&twin).unwrap();
+        Repo::begin(&twin, Some(&ours)).unwrap();
+        let twin_repo = Repo::at(&twin).sealed_with(ours.clone());
+        let (there, copied) = repo.copy_to(&first, &dir, &twin_repo, "sealed", &There::default(), &Going::default()).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks, there.machine_name.as_str()), (4, 4, "payroll-db"));
+        for (path, bytes) in all_under(&twin.join("chunks")) {
+            assert_eq!(std::fs::read(store.join(path.strip_prefix(&twin).unwrap())).unwrap(), bytes, "the piece is the same file in both");
+        }
+        let (kept, kept_at) = twin_repo.find(&first.id).unwrap();
+        assert_eq!((kept.note.as_deref(), kept.copied_from.as_deref()), (Some("before the audit"), Some("sealed")));
+        assert!(twin_repo.verify(&kept, &kept_at, &Going::default()).unwrap().whole());
+        assert_eq!(twin_repo.machine_of(&kept_at).unwrap()["sshKey"], "ssh-ed25519 AAAAsecretkey");
+
+        // From a store in the clear to an encrypted one, it is sealed on
+        // the way: pieces under their sealed names, nothing readable, and
+        // those the other store has are not kept twice.
+        let third = clear.take({ let mut o = of("vm-1"); (o.machine_name, o.note, o.machine) = ("payroll-db".into(), Some("before the audit".into()), serde_json::json!({ "name": "payroll-db", "sshKey": "ssh-ed25519 AAAAsecretkey" })); o }, &sources, &Going::default()).unwrap();
+        let (_, third_at) = clear.find(&third.id).unwrap();
+        let before = all_under(&twin.join("chunks")).len();
+        let (there, copied) = clear.copy_to(&third, &third_at, &twin_repo, "plain", &There::default(), &Going::default()).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks), (4, 1), "the disk changed by one piece since the first backup");
+        assert_eq!(all_under(&twin.join("chunks")).len(), before + 1);
+        assert_eq!(there.key.as_deref(), Some(ours.id.as_str()));
+        let (kept, kept_at) = twin_repo.find(&third.id).unwrap();
+        assert_eq!((kept.machine_name.as_str(), kept.note.as_deref()), ("payroll-db", Some("before the audit")));
+        assert_ne!(kept.disks[0].index_sha256, third.disks[0].index_sha256, "the list names the pieces as this store calls them");
+        assert!(twin_repo.verify(&kept, &kept_at, &Going::default()).unwrap().whole());
+        let out = root.join("out3.img");
+        twin_repo.restore_disk(&kept, &kept_at, "boot", &out, &Going::default()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&boot).unwrap());
+        assert_eq!(twin_repo.machine_of(&kept_at).unwrap()["sshKey"], "ssh-ed25519 AAAAsecretkey");
+        for (path, bytes) in all_under(&twin) {
+            for secret in [&b"payroll-db"[..], b"before the audit", b"AAAAsecretkey", b"root:x:0:0"] {
+                assert!(!bytes.windows(secret.len()).any(|w| w == secret), "{} says {:?}", path.display(), String::from_utf8_lossy(secret));
+            }
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

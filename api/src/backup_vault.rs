@@ -179,6 +179,19 @@ impl Far {
         Ok(all.backups)
     }
 
+    /// The keys the backups the vault holds of this cluster are sealed
+    /// with, `None` for those in the clear. The newest twenty are asked.
+    pub async fn sealed_with(&self) -> Result<BTreeSet<Option<String>>> {
+        let mut held = self.list().await?;
+        held.sort_by(|a, b| b.backup.cmp(&a.backup));
+        let mut keys = BTreeSet::new();
+        for kept in held.iter().filter(|k| is_plain(&k.machine) && is_plain(&k.backup)).take(20) {
+            let meta: Value = serde_json::from_str(&self.file(&kept.machine, &kept.backup, "meta.json").await?).unwrap_or_default();
+            keys.insert(meta["key"].as_str().map(str::to_string));
+        }
+        Ok(keys)
+    }
+
     async fn file(&self, machine: &str, backup: &str, file: &str) -> Result<String> {
         Ok(self.ask(self.client.get(format!("{}/v1/backups/{machine}/{backup}/files/{file}", self.url)), Duration::from_secs(120)).await?.text().await?)
     }
@@ -340,6 +353,82 @@ mod tests {
         let home = dir.to_path_buf();
         rt.spawn(async move { caiman_vault::serve_on(home, listener, 14, 0, true, Duration::from_secs(600)).await.unwrap() });
         VaultAt { url, fingerprint, token }
+    }
+
+    #[test]
+    fn an_encrypted_vault_holds_what_it_cannot_read_and_gives_it_back() {
+        use crate::backup_key::Sealing;
+        use crate::backup_repo::{Going, Of, Repo, Source, There};
+        use std::os::unix::fs::FileExt;
+        let dir = std::env::temp_dir().join(format!("caiman-backup-vault-sealed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("near")).unwrap();
+        std::fs::create_dir_all(dir.join("vault")).unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let at = a_vault(&rt, &dir.join("vault"), "lab");
+        let far = { let _on = rt.enter(); Far::to(&at).unwrap() };
+        let key = Arc::new(Sealing::of(&[7; 32]));
+
+        // Taken in a store in the clear, sealed on its way to the vault.
+        let near = Repo::at(dir.join("near"));
+        Repo::begin(near.root(), None).unwrap();
+        let boot = dir.join("boot.img");
+        let file = std::fs::File::create(&boot).unwrap();
+        file.set_len(13 << 20).unwrap();
+        file.write_all_at(&b"root:x:0:0:root:/root:/bin/bash\n".repeat(2000), 4 << 20).unwrap();
+        let of = Of { machine_id: "vm-1".into(), machine_name: "payroll-db".into(), cpus: 2, mem_mib: 1024, by: None, note: Some("before the audit".into()), node: None, plan: None, store: "bs-near".into(), whole: false, running: false, machine: json!({ "name": "payroll-db" }) };
+        let going = Going::default();
+        let first = near.take(of, &[Source::read_whole("boot", &boot)], &going).unwrap();
+        let (_, here) = near.find(&first.id).unwrap();
+        let cache = dir.join("cache");
+        rt.block_on(far.sync(&cache, Duration::ZERO)).unwrap();
+        assert!(rt.block_on(far.sealed_with()).unwrap().is_empty());
+        let away = Repo::far(&cache, far.clone()).sealed_with(key.clone());
+        let (there, copied) = near.copy_to(&first, &here, &away, "near", &There::default(), &going).unwrap();
+        assert_eq!((copied.chunks, copied.sent_chunks, there.key.as_deref()), (1, 1, Some(key.id.as_str())));
+        assert_eq!(rt.block_on(far.sealed_with()).unwrap(), BTreeSet::from([Some(key.id.clone())]), "what the vault holds says which key it wants");
+
+        // Nothing on the vault's disk says the machine, the note or what the disk holds.
+        fn under(dir: &Path, into: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => under(&path, into),
+                    path => into.push((path.clone(), std::fs::read(&path).unwrap_or_default())),
+                }
+            }
+        }
+        let mut held = Vec::new();
+        under(&dir.join("vault").join("clusters"), &mut held);
+        assert!(held.len() >= 4, "{}", held.len());
+        for (path, bytes) in &held {
+            for secret in [&b"payroll-db"[..], b"before the audit", b"root:x:0:0"] {
+                assert!(!bytes.windows(secret.len()).any(|w| w == secret), "{} says {:?}", path.display(), String::from_utf8_lossy(secret));
+            }
+        }
+
+        // From nothing but the vault and the key it comes back; without the key it does not.
+        std::fs::remove_dir_all(&cache).unwrap();
+        rt.block_on(far.sync(&cache, Duration::ZERO)).unwrap();
+        let (kept, kept_at) = away.find(&first.id).unwrap();
+        assert_eq!((kept.machine_name.as_str(), kept.note.as_deref()), ("payroll-db", Some("before the audit")));
+        assert!(away.verify(&kept, &kept_at, &going).unwrap().whole());
+        let out = dir.join("out.img");
+        away.restore_disk(&kept, &kept_at, "boot", &out, &going).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&boot).unwrap());
+        let blind = Repo::far(&cache, far.clone());
+        let (told, _) = blind.find(&first.id).unwrap();
+        assert!(told.machine_name.is_empty() && told.sealed.is_some());
+        let _ = std::fs::remove_file(&out);
+        assert!(blind.restore_disk(&told, &kept_at, "boot", &out, &going).is_err());
+
+        // The vault tells a sealed piece that was changed on its way from one that was not.
+        let (name, packed) = held.iter().find(|(p, _)| p.to_string_lossy().contains("/chunks/")).map(|(p, b)| (p.file_name().unwrap().to_string_lossy().into_owned(), b.clone())).unwrap();
+        let other = format!("{}{}", if name.starts_with('0') { "1" } else { "0" }, &name[1..]);
+        let mut changed = packed.clone();
+        changed[20] ^= 1;
+        assert!(format!("{:#}", far.keep(&other, changed).unwrap_err()).contains("is not that piece"));
+        assert!(far.keep(&other, packed).unwrap(), "whole, it is kept: only the cluster can hold it to its name");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -394,7 +394,7 @@ pub enum Store {
         /// leaves, so whoever reads the server's disk or the wire reads
         /// nothing. From its first day and for good; the key must have
         /// been written out once (`backup key export`).
-        #[arg(long, conflicts_with = "vault")]
+        #[arg(long)]
         encrypted: bool,
     },
     /// Take a store of backups off the list. What it holds stays on its
@@ -468,7 +468,7 @@ fn job_for_people(job: &Value) -> Value {
 fn store_for_people(s: &Value) -> Value {
     let mut s = s.clone();
     s["from"] = match s["url"].as_str() {
-        Some(url) => json!(format!("vault {url}")),
+        Some(url) => json!(format!("vault {url}{}", if s["encrypted"] == json!(true) { ", encrypted" } else { "" })),
         None => json!(format!("{}:{}{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or(""), if s["encrypted"] == json!(true) { ", encrypted" } else { "" })),
     };
     s["ready"] = json!(if s["available"] == json!(true) { "yes" } else { "NO" });
@@ -846,18 +846,21 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 run.out.rows(&answer["stores"], &rows, STORES);
             }
         }
-        Backup::Store(Store::Add { name, vault: Some(url), fingerprint, token_file, .. }) => {
+        Backup::Store(Store::Add { name, vault: Some(url), fingerprint, token_file, encrypted, .. }) => {
             let file = token_file.unwrap_or_default();
             let token = std::fs::read_to_string(&file).map_err(|e| Fail::usage(format!("The token file {} could not be read: {e}.", file.display())))?;
-            let body = json!({ "name": name, "vault": { "url": url, "fingerprint": fingerprint.unwrap_or_default(), "token": token.trim() } });
+            let mut body = json!({ "name": name, "vault": { "url": url, "fingerprint": fingerprint.unwrap_or_default(), "token": token.trim() } });
+            if encrypted { body["encrypted"] = json!(true); }
             let made = run.api.post("/api/backups/stores", Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&made);
             }
             let holds = made["backups"].as_u64().unwrap_or(0);
             run.out.say(format!(
-                "Added the vault at {url} as the store of backups {name}. It keeps each backup for {} days at the least, and nothing in Caimanos deletes from it.{} Copy to it with `caimanos backup copy ID --to {name}`, or give it to a plan with --also-to {name}.",
+                "Added the vault at {url} as the {}store of backups {name}. It keeps each backup for {} days at the least, and nothing in Caimanos deletes from it.{}{} Copy to it with `caimanos backup copy ID --to {name}`, or give it to a plan with --also-to {name}.",
+                if encrypted { "encrypted " } else { "" },
                 made["minLockDays"],
+                if encrypted { format!(" What goes to it is sealed with the key {} before it leaves the cluster: the vault cannot read it, and neither can this cluster without that key.", made["key"].as_str().unwrap_or("?")) } else { String::new() },
                 if holds > 0 { format!(" It holds {holds} backup(s) of this cluster already.") } else { String::new() }
             ));
         }

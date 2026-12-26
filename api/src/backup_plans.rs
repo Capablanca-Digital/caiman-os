@@ -179,8 +179,8 @@ async fn refused_by_a_vault(plan: &Plan, says_what_is_kept_there: bool) -> Optio
         return Some("the first store of a plan is one of the cluster, where backups are taken: a vault is its second (--also-to)".into());
     }
     if let Some(there) = &plan.also_to {
-        if backups::is_encrypted(&plan.store).await || backups::is_encrypted(there).await {
-            return Some("copying a backup to or from an encrypted store is not there yet: a plan with a second store has neither encrypted for now".into());
+        if backups::is_encrypted(&plan.store).await && !backups::is_encrypted(there).await {
+            return Some("a backup of an encrypted store is not copied to one that is not: the second store of this plan is encrypted too, or the first is not".into());
         }
     }
     match &plan.also_to {
