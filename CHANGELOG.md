@@ -19,6 +19,10 @@ What follows is on `main` and in no ISO yet.
 - **Logs**, under Operations: the API, the kernel or a machine's
   monitor on any node, narrowed by level, words and time, with
   **Follow** and **Download**.
+- Asking the logs for warnings no longer brings what systemd says about
+  the unit (started, stopped, left-over processes): those lines now
+  carry the level the journal gave them. Found in the lab, where they
+  filled the list.
 - Both are an administrator's. The **Planned** group is gone from the
   sidebar: nothing is left in it.
 - The manual's chapter 15, in Spanish and English, is now about these

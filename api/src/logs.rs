@@ -182,6 +182,14 @@ fn of_the_journal(entry: &str, kernel: bool) -> Option<(u64, Line)> {
         line = Line { at: None, level: None, text: plain(&message).chars().take(TEXT_AT_MOST).collect() };
         line.level = entry["PRIORITY"].as_str().and_then(|p| p.parse::<u8>().ok()).map(Level::of_priority);
     }
+    // What systemd itself says about the unit (started, stopped, left-over
+    // processes) has no level in the line, but the journal gave it one.
+    // Without it these lines would pass every level asked for and fill a
+    // list of warnings. A line of the service's own with no level keeps
+    // none: what it says as it dies has to stay in sight.
+    if !kernel && line.level.is_none() && entry["_PID"].as_str() == Some("1") {
+        line.level = entry["PRIORITY"].as_str().and_then(|p| p.parse::<u8>().ok()).map(Level::of_priority);
+    }
     // The journal's time is the node's own clock at the moment it was said.
     line.at = taken.or(line.at);
     Some((micros, line))
@@ -438,6 +446,11 @@ mod tests {
         let (_, line) = of_the_journal(&entry(json!("kvm: vcpu 0: requested 27 ns lapic timer period limited to 200000 ns"), 2_000_000, "4"), true).unwrap();
         assert_eq!((line.level, line.at.unwrap().timestamp()), (Some(Level::Warn), 2));
         assert!(line.text.starts_with("kvm: vcpu 0"));
+        // What systemd says about the unit takes the journal's priority;
+        // what the service says with no level keeps none.
+        let said_by = |pid: &str, text: &str| of_the_journal(&json!({ "MESSAGE": text, "__REALTIME_TIMESTAMP": "3000000", "PRIORITY": "6", "_PID": pid }).to_string(), false).unwrap().1.level;
+        assert_eq!(said_by("1", "Started caiman-api.service - Caiman OS API Server."), Some(Level::Info));
+        assert_eq!(said_by("4242", "thread 'main' panicked at src/main.rs:1"), None);
         assert!(of_the_journal("not json", false).is_none());
         assert!(of_the_journal(&json!({ "MESSAGE": null }).to_string(), false).is_none());
     }

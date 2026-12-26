@@ -104,6 +104,7 @@ export default function Logs() {
   else if (!ready) summary = 'Choose a machine.'
   else if (failed) summary = 'It could not be read.'
   else if (!said) summary = 'Asking the node.'
+  else if (asking) summary = `Asking ${said.node} again. A narrow question over a long journal takes a few seconds.`
   else summary = `What ${what} said on ${said.node}. ${lines.length} ${lines.length === 1 ? 'line' : 'lines'}${following ? ', and following' : ''}.`
 
   const download = () => {
@@ -167,7 +168,7 @@ export default function Logs() {
       {source === 'vm' && !onVm && <p className="st-empty">The monitor is the program that runs a machine. What it said is read on the node that runs the machine, or ran it last. What the machine itself prints is its console, in Virtual machines.</p>}
 
       {said && lines.length > 0 && (
-        <div className="lg-box" ref={box} onScroll={scrolled} tabIndex={0} role="log" aria-label={`What ${what} said on ${said.node}`}>
+        <div className={'lg-box' + (asking ? ' old' : '')} aria-busy={asking} ref={box} onScroll={scrolled} tabIndex={0} role="log" aria-label={`What ${what} said on ${said.node}`}>
           {lines.map((l, i) => (
             <div key={i} className={'lg-line ' + (l.level || 'none')}>
               <time>{stamp(l.at)}</time>
@@ -204,6 +205,7 @@ const CSS = `
 .lg-seg button:focus-visible { outline: 2px solid var(--green); outline-offset: -2px; }
 .lg-box { flex: 1 1 auto; min-height: 260px; max-height: calc(100vh - 235px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 0;
   font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 1.55; }
+.lg-box.old { opacity: .45; }
 .lg-box:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 .lg-line { display: grid; grid-template-columns: 152px 48px 1fr; column-gap: 10px; padding: 1px 14px; }
 .lg-line:hover { background: color-mix(in srgb, var(--panel2) 60%, transparent); }
