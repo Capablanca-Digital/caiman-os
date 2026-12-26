@@ -198,10 +198,11 @@ pub fn is_kept_from(path: &str) -> bool {
         || under("/api/auth/password")
         || under("/api/auth/admin-password")
         || under("/api/cluster/token")
+        || under("/api/links")
 }
 
 pub const KEPT_FROM: &str =
-    "A token for a program never manages who comes in: users, tokens, sign-in sources, passwords and the token that joins a node are for a person who has signed in";
+    "A token for a program never manages who comes in: users, tokens, sign-in sources, passwords, the token that joins a node and the links with other clusters are for a person who has signed in";
 
 // ---- keeping them ----------------------------------------------------------------------
 

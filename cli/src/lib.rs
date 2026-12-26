@@ -74,6 +74,9 @@ pub enum Command {
     /// The cluster: members, joining, its address, security, timing.
     #[command(subcommand)]
     Cluster(commands::cluster::Cluster),
+    /// Links with other clusters: invite, link, see, undo
+    #[command(subcommand)]
+    Link(commands::link::Link),
     /// Networks machines can be connected to.
     #[command(subcommand)]
     Network(commands::network::Network),
@@ -188,6 +191,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::San(c) => commands::san::run(&mut run, c).await,
         Command::Node(c) => commands::cluster::node(&mut run, c).await,
         Command::Cluster(c) => commands::cluster::run(&mut run, c).await,
+        Command::Link(l) => commands::link::run(&mut run, l).await,
         Command::Network(c) => commands::network::run(&mut run, c).await,
         Command::Firewall(c) => commands::firewall::run(&mut run, c).await,
         Command::Image(c) => commands::image::run(&mut run, c).await,

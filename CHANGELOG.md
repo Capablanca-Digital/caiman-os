@@ -52,6 +52,25 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### Links between clusters
+
+- Two clusters are linked with an invitation that works once and for an
+  hour: `caimanos link invite` on one, `caimanos link add INVITATION` on
+  the other. Each side keeps what it lets the people of the other do
+  (`none`, `viewer`, `operator`, `admin`; `link grant`), and either undoes
+  the link (`link remove`). `GET|POST /api/links`, `POST
+  /api/links/invitation`, `PUT|DELETE /api/links/:cluster`, for
+  administrators only and not for program tokens.
+- Linked clusters talk over TLS with a key on each side, at the port the
+  members use. A node of another cluster is never taken for a member: it
+  reaches the three `/link/` routes and nothing else.
+- The leader asks each linked cluster every minute, so a link follows the
+  nodes that join and leave. `caimanos link list` and the new Links page
+  of Havana ask at that moment and say which clusters answer, which do
+  not, and which undid the link on their side.
+- A grant gives nobody access yet: that is the next piece. If every node
+  of a cluster is replaced while the other is off, they must link again.
+
 ### A cluster knows who it is: an identifier and a name
 
 - Every cluster has an identifier, `cl-` and sixteen hexadecimal digits,

@@ -601,6 +601,10 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if path == "/api/audit" || path.starts_with("/api/audit/") || path == "/api/logs" {
         return false;
     }
+    // Which clusters this one is linked with, and what each grants.
+    if path == "/api/links" || path.starts_with("/api/links/") {
+        return false;
+    }
     if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") || path.starts_with("/api/auth/tokens") {
         return false;
     }
@@ -812,6 +816,10 @@ mod tests {
             (&post, "/api/san/rescan"),
             (&put, "/api/cluster/timing"),
             (&put, "/api/cluster/identity"),
+            (&post, "/api/links"),
+            (&post, "/api/links/invitation"),
+            (&put, "/api/links/cl-1"),
+            (&delete, "/api/links/cl-1"),
             (&post, "/api/networks"),
             (&delete, "/api/networks/lan"),
             (&post, "/api/firewall/groups"),
