@@ -679,11 +679,14 @@ pub async fn require_auth(
     let claims = if tokens::looks_like_one(auth) { tokens::asked_with(auth).await.ok_or_else(err)? } else { session_of(auth).ok_or_else(err)? };
     // By its name too, which a refusal says as well as a deletion.
     let asked = asked.named().await;
-    if claims.provider == tokens::PROVIDER && tokens::is_kept_from(req.uri().path()) {
+    // What is asked of a linked cluster through this one is judged here
+    // as what it is there; that cluster judges it again.
+    let path = crate::passes::beyond(req.uri().path()).to_string();
+    if claims.provider == tokens::PROVIDER && tokens::is_kept_from(&path) {
         asked.refused(&claims, tokens::KEPT_FROM);
         return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: tokens::KEPT_FROM.into() })));
     }
-    if !is_allowed(&claims.role, req.method(), req.uri().path()) {
+    if !is_allowed(&claims.role, req.method(), &path) {
         asked.refused(&claims, refusal_for(&claims.role));
         return Err((
             StatusCode::FORBIDDEN,

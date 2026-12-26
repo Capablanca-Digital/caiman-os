@@ -11,6 +11,8 @@ pub struct Api {
     /// The token was given by the user or saved by `auth login`, as opposed
     /// to one asked for on the spot.
     own_token: bool,
+    /// A linked cluster to ask, through the one this talks to.
+    beyond: Option<String>,
     http: reqwest::Client,
 }
 
@@ -22,7 +24,21 @@ impl Api {
             .user_agent(concat!("caimanos-cli/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("an HTTP client");
-        Self { base: base.trim_end_matches('/').to_string(), own_token: token.is_some(), token, http }
+        Self { base: base.trim_end_matches('/').to_string(), own_token: token.is_some(), token, beyond: None, http }
+    }
+
+    /// Ask the linked cluster `cluster` from here on: what belongs to the
+    /// API goes to it through the cluster this talks to, which vouches
+    /// for whoever is signed in.
+    pub fn at(&mut self, cluster: String) {
+        self.beyond = Some(cluster);
+    }
+
+    fn url(&self, path: &str) -> String {
+        match &self.beyond {
+            Some(cluster) if path.starts_with("/api/") => format!("{}/api/at/{cluster}{path}", self.base),
+            _ => format!("{}{path}", self.base),
+        }
     }
 
     pub async fn get(&mut self, path: &str) -> Done<Value> {
@@ -111,7 +127,7 @@ impl Api {
 
     async fn call_within(&mut self, method: Method, path: &str, body: Option<Value>, patience: Option<std::time::Duration>) -> Done<Value> {
         let token = self.token().await?;
-        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+        let mut request = self.http.request(method, self.url(path)).bearer_auth(token);
         if let Some(patience) = patience {
             request = request.timeout(patience);
         }

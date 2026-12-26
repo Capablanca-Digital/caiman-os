@@ -36,6 +36,7 @@ mod auth;
 mod cluster;
 mod identity;
 mod links;
+mod passes;
 mod dhcp;
 mod drain;
 mod power;
@@ -1802,6 +1803,8 @@ async fn main() {
             .route("/api/links",                      get(links::list).post(links::make))
             .route("/api/links/invitation",           post(links::invite))
             .route("/api/links/:cluster",             axum::routing::put(links::grant).delete(links::undo))
+            // Something of a linked cluster, asked through this one.
+            .route("/api/at/:cluster/*rest",          axum::routing::any(passes::through))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
             .route("/api/firewall",                   get(firewall::list))
@@ -1840,8 +1843,11 @@ async fn main() {
             .route("/api/import/vm",                      post(import::import_vm))
             .route("/api/imports",                    get(import::local::list_jobs).post(import::local::start))
             .route("/api/imports/files",              get(import::local::list_files))
-            .route("/api/imports/:id",                get(import::local::get_job))
-            .layer(middleware::from_fn(auth::require_auth));
+            .route("/api/imports/:id",                get(import::local::get_job));
+        // The same API attends whoever comes from a linked cluster with a
+        // pass, past the door that asks for a session of this one.
+        passes::serve(protected.clone());
+        let protected = protected.layer(middleware::from_fn(auth::require_auth));
 
         // The members' own routes: guarded by the cluster secret, not by a
         // user's token.
@@ -1894,6 +1900,7 @@ async fn main() {
             .route("/link/make", post(links::make_for_peers))
             .route("/link/hello", post(links::hello_for_peers))
             .route("/link/bye", post(links::bye_for_peers))
+            .route(&format!("{}/*rest", passes::FOR_PEERS), axum::routing::any(passes::for_peers))
             .layer(axum::middleware::from_fn(links::secure_port_only));
 
         // The members' own port serves what members ask of each other,
