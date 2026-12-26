@@ -37,6 +37,66 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### Audit and Logs in Havana
+
+- **Audit**, under Access: who asked for what, from where, of which
+  node, and how it ended, narrowed by words, time, person, outcome and
+  node. **Verify** walks each node's record and says where it breaks,
+  and what verifying cannot show. **Write out CSV** and **JSON** save
+  what the filters leave.
+- **Logs**, under Operations: the API, the kernel or a machine's
+  monitor on any node, narrowed by level, words and time, with
+  **Follow** and **Download**.
+- Asking the logs for warnings no longer brings what systemd says about
+  the unit (started, stopped, left-over processes): those lines now
+  carry the level the journal gave them. Found in the lab, where they
+  filled the list.
+- Both are an administrator's. The **Planned** group is gone from the
+  sidebar: nothing is left in it.
+- The manual's chapter 15, in Spanish and English, is now about these
+  two screens.
+
+### The logs of the nodes, read from anywhere
+
+- `GET /api/logs` reads what a service of a node said: the API and the
+  kernel, from the node's journal, and the monitor of one machine, from
+  its file. Whichever node is asked passes the question on to the node
+  it is about, or to the one that has the machine. Narrowed by level,
+  words and time; `after` gives only what came later, for following.
+  An administrator's.
+- `caimanos logs`, with `--node`, `--kernel`, `--vm`, `--level`, `--find`,
+  `--since` and `--follow`.
+- Not there yet: the screen in Havana. The vault of backups is not read:
+  it runs on a machine that is not a node.
+
+### An audit: who asked for what, and how it ended
+
+- Every request that changes something, every sign-in and every refusal
+  is noted where it comes in: who, with which role, by which door (the
+  administrator's password, root on the node, a user, a directory, a
+  program's token), from which address, on which node, and whether it was
+  done, refused or failed, and why. Opening the console of a machine is
+  noted too. What a request carried is never kept.
+- Each node keeps its own in `/var/lib/caiman/audit/`, one file a month,
+  for 365 days (`CAIMAN_AUDIT_DAYS`). Every line carries the SHA-256 of
+  the one before it.
+- `GET /api/audit` puts the nodes together, narrowed by who, time, outcome
+  and words, and says which node did not answer. `GET /api/audit/verify`
+  has each node walk its chain. Both are an administrator's.
+- `caimanos audit list`, `audit verify` and `audit export` (CSV or JSON).
+- A session given to root at the door of the node now says so: its
+  provider is `node`, no longer `local`.
+- Not there yet: the screen in Havana, and sending it to a syslog server.
+  `verify` does not show lines taken off the end nor whole files removed.
+
+### Havana no longer lists GPU passthrough
+
+- The **GPU passthrough** page is gone from the sidebar of Havana, and
+  from the manual. The inventory stays where it was: `GET /api/gpus` and
+  `caimanos gpu list`.
+- **Overview** no longer says backups are not built: they are, under
+  **Backups**.
+
 ### Havana shows the key of backups and the encrypted stores
 
 - **Backups › Stores** has a panel for the cluster's key of backups:

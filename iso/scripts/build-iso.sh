@@ -245,9 +245,9 @@ ok "kernel $KVER"
 step "Caimanos system files"
 
 install -d "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/caiman" \
-    "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks,imports} \
+    "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks,imports,audit} \
     "$ROOTFS/var/log/caiman"
-chmod 700 "$ROOTFS/etc/caiman"
+chmod 700 "$ROOTFS/etc/caiman" "$ROOTFS/var/lib/caiman/audit"
 for b in "${BINARIES[@]}"; do
     install -m 755 "$BIN_DIR/$b" "$ROOTFS/usr/local/bin/$b"
 done
@@ -292,7 +292,7 @@ done
 # Every tool the API runs has to be there: a node that lacks one fails
 # later and far from here.
 for tool in ip bridge iptables iptables-restore nft conntrack mount.nfs iscsiadm multipath multipathd \
-            sg_persist lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk \
+            sg_persist lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk journalctl \
             mkfs.ext4 mkfs.vfat update-initramfs grub-install agetty chpasswd; do
     in_root sh -c "command -v $tool >/dev/null || [ -x /lib/udev/$tool ]" || die "the system lacks '$tool'"
 done

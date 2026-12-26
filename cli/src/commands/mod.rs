@@ -1,10 +1,12 @@
 pub mod alert;
+pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod cluster;
 pub mod drs;
 pub mod events;
 pub mod image;
+pub mod logs;
 pub mod firewall;
 pub mod gpu;
 pub mod network;

@@ -257,6 +257,11 @@ mount --bind /dev "$TARGET/dev" && mount --bind /dev/pts "$TARGET/dev/pts" \
     && mount -t proc proc "$TARGET/proc" && mount -t sysfs sys "$TARGET/sys" \
     || fail "preparing the target system"
 
+# On a disk the journal is kept across restarts: Logs in the console and
+# "caimanos logs" read it. The live system keeps it in memory only.
+install -d -m 2755 "$TARGET/var/log/journal"
+rm -rf "$TARGET"/var/log/journal/*
+
 # The live system's own name for itself must not follow it to the disk:
 # the node makes its own the first time it starts.
 : > "$TARGET/etc/machine-id"

@@ -94,7 +94,10 @@ fn said_to(uid: Option<u32>, asked: &[u8]) -> (&'static str, String) {
     }
     match uid {
         Some(uid) if is_let_in(uid) => {}
-        _ => return ("403 Forbidden", no("Only root on this node comes in with no password")),
+        _ => {
+            crate::audit::at_the_door_of_the_node(&uid.map(|uid| format!("uid:{uid}")).unwrap_or_else(|| "nobody known".into()), false);
+            return ("403 Forbidden", no("Only root on this node comes in with no password"));
+        }
     }
     match super::session_of_the_node() {
         Ok(session) => {
@@ -112,6 +115,9 @@ fn say_so() {
         return;
     }
     *said = Some(Instant::now());
+    // Each command run on the node asks for a session: in the audit too,
+    // one line says root is at it, and what root changes has its own.
+    crate::audit::at_the_door_of_the_node("root", true);
     events::note(Level::Info, None, "root came in from the node itself, with no password, as admin.".to_string());
 }
 
