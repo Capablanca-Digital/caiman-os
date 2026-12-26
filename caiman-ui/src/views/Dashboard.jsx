@@ -32,7 +32,6 @@ const IN_A_CLUSTER = [
 ]
 const NOT_BUILT = [
   ['Distributed storage', 'Replicated disks without a separate storage server'],
-  ['Backup', 'Copies of a VM kept somewhere else, and brought back from there'],
 ]
 
 function ago(date) {

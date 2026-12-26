@@ -9,6 +9,14 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana no longer lists GPU passthrough
+
+- The **GPU passthrough** page is gone from the sidebar of Havana, and
+  from the manual. The inventory stays where it was: `GET /api/gpus` and
+  `caimanos gpu list`.
+- **Overview** no longer says backups are not built: they are, under
+  **Backups**.
+
 ### Havana shows the key of backups and the encrypted stores
 
 - **Backups › Stores** has a panel for the cluster's key of backups:

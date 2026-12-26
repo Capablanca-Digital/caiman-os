@@ -1526,11 +1526,8 @@ caimanos --profile produccion vm list    # una sola orden contra otro perfil
 
 El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Cada página dice qué está planeado, qué hay hoy en su lugar y dónde está en la hoja de ruta.
 
-![Página Planned de GPU passthrough](../img/14-planeado-gpu.jpg)
-
 | Página | Qué será | Hoy |
 |---|---|---|
-| **GPU passthrough** | Dar una GPU física, o parte de ella, a una máquina. | No disponible. |
 | **Logs and audit** | Un solo sitio donde leer qué pasó y quién lo hizo. | La consola serie de cada máquina, en Virtual machines. Los registros de los servicios están en el nodo. |
 
 ---

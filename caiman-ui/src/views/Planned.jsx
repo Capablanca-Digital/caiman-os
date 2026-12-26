@@ -5,12 +5,6 @@ import { useApp } from '../store.jsx'
 // there is nothing to measure until it is built.
 
 export const PLANNED = {
-  gpu: {
-    name: 'GPU passthrough',
-    what: 'Hand a physical GPU, or a share of one, to a virtual machine.',
-    today: 'Not available. Part of the passthrough code exists and has never run on a GPU.',
-    when: 'Not scheduled yet.',
-  },
   logs: {
     name: 'Logs and audit',
     what: 'One place to read what happened on the platform and who did it.',

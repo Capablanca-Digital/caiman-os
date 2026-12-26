@@ -1523,11 +1523,8 @@ caimanos --profile produccion vm list    # a single command against another prof
 
 The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each page says what is planned, what there is today in its place and where it stands on the roadmap.
 
-![The Planned page for GPU passthrough](../img/14-planeado-gpu.jpg)
-
 | Page | What it will be | Today |
 |---|---|---|
-| **GPU passthrough** | Giving a physical GPU, or part of one, to a machine. | Not available. |
 | **Logs and audit** | One place to read what happened and who did it. | Each machine's serial console, in Virtual machines. The services' logs are on the node. |
 
 ---
