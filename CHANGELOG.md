@@ -9,6 +9,13 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Fixed
+
+- `caimanos cluster join --token` sent the token of the join as the
+  session as well, and the API turned it away with "Missing or invalid
+  token": the command could not join a node. Found on the first two nodes
+  installed from the ISO. `caiman-api cluster join` was not affected.
+
 ### The ISO is a minimal Debian 12
 
 - The installer ISO is built on Debian 12 with systemd, the system the
