@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, keepSession } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, keepSession, whereWords } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 import { AlertMark, useAlertRules, marksFor } from './Alerts.jsx'
@@ -563,7 +563,7 @@ export default function Nodes() {
 
       {asking && (
         <section className="nd-ask" role="dialog" aria-label={`Empty ${bare(rows.find(r => r.member === asking)?.node.name || asking.addr)}`}>
-          <h2>Empty {bare(rows.find(r => r.member?.id === asking.id)?.node.name || asking.addr)}?</h2>
+          <h2>Empty {bare(rows.find(r => r.member?.id === asking.id)?.node.name || asking.addr)}{whereWords()}?</h2>
           <p>Its machines on the shared store move to the other nodes while they keep running, one after another. Machines with their disk on this node stay where they are. Nothing new is put on the node until you put it back in service.</p>
           <div>
             <button type="button" className="nd-go" disabled={busy} onClick={() => tell(asking, 'drain', (plan) => `Emptying: ${plan.toMove} of ${plan.machines} machines are to move, ${plan.stay} stay`)}>{busy ? 'Starting' : 'Empty it'}</button>
@@ -580,7 +580,7 @@ export default function Nodes() {
         // With this one away, whether those that answer are still a majority.
         const answering = membership.members.filter(m => m.voter && m.responding !== false && m.id !== member.id).length
         const alone = answering < needed
-        const title = what === 'restart' ? `Restart ${name}?` : what === 'shutdown' ? `Switch off ${name}?` : `Take ${name} out of the cluster?`
+        const title = what === 'restart' ? `Restart ${name}${whereWords()}?` : what === 'shutdown' ? `Switch off ${name}${whereWords()}?` : `Take ${name} out of the cluster${whereWords().replace(' on ', ' ')}?`
         return (
           <section className="nd-ask nd-care" role="dialog" aria-label={title}>
             <h2>{title}</h2>

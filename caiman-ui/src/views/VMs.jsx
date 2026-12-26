@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { takeJump } from '../components/jump.js'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
@@ -580,7 +580,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
         <p className="vm-note pad">You have read-only access. An operator or an administrator starts, stops or deletes this virtual machine.</p>
       ) : asking === 'delete' ? (
         <div className="vm-confirm" role="alert">
-          <p>Delete <b>{vm.name}</b>? This cannot be undone.</p>
+          <p>Delete <b>{vm.name}</b>{whereWords()}? This cannot be undone.</p>
           <p className="vm-note">{kept.length === 0
             ? 'Its disks are deleted with it.'
             : `Its disks are deleted with it, except ${kept.length === 1 ? 'the volume' : 'the volumes'} ${kept.map(v => v.name).join(', ')}, made apart: ${kept.length === 1 ? 'it is' : 'they are'} detached and kept in Storage.`}{snaps > 0 && ` Its ${snaps === 1 ? 'snapshot is' : `${snaps} snapshots are`} deleted with it too.`}</p>
