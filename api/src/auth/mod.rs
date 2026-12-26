@@ -811,6 +811,7 @@ mod tests {
             (&delete, "/api/san/targets/t-1"),
             (&post, "/api/san/rescan"),
             (&put, "/api/cluster/timing"),
+            (&put, "/api/cluster/identity"),
             (&post, "/api/networks"),
             (&delete, "/api/networks/lan"),
             (&post, "/api/firewall/groups"),

@@ -20,9 +20,9 @@ function newId() {
 }
 
 // A colour and a word a person gives a cluster, to tell production from
-// tests at a glance. Both are kept in this browser with the rest of what
-// it knows of the cluster: the cluster itself knows neither, so another
-// browser shows none until someone gives them there too.
+// tests at a glance. A cluster that knows who it is keeps its name, label
+// and colour itself, the same for everyone (see `learn`); what an older
+// cluster is shown by is kept in this browser alone.
 export const TINTS = ['red', 'amber', 'green', 'teal', 'blue', 'purple'];
 export const TINT_WORD = { red: 'Red', amber: 'Amber', green: 'Green', teal: 'Teal', blue: 'Blue', purple: 'Purple' };
 export const LABELS = ['Production', 'Staging', 'Test', 'Lab'];
@@ -53,6 +53,32 @@ export function addCluster({ name, url, token, color, tint, label }) {
 export function updateCluster(id, patch) {
   saveClusters(loadClusters().map(c => c.id === id ? { ...c, ...patch } : c));
 }
+// What a cluster says of itself, taken into what this browser shows it
+// by. What the cluster has set wins over what was typed here. What it
+// had set and no longer has goes from here too, unless this browser was
+// given something else meanwhile; a name is never taken away. A cluster
+// that says nothing (an older version, or a node in none) changes
+// nothing. Returns the cluster as it is kept now.
+export function learn(id, said) {
+  const kept = loadClusters().find(c => c.id === id);
+  if (!kept || !said || !said.id) return kept;
+  const own = { id: said.id, name: said.name || '', label: labelOf(said), tint: TINTS.includes(said.tint) ? said.tint : '' };
+  const was = kept.own || {};
+  const patch = {};
+  for (const field of ['name', 'label', 'tint']) {
+    if (own[field]) { if (kept[field] !== own[field]) patch[field] = own[field]; }
+    else if (field !== 'name' && was[field] && kept[field] === was[field]) patch[field] = '';
+  }
+  if (['id', 'name', 'label', 'tint'].some(f => was[f] !== own[f])) patch.own = own;
+  if (!Object.keys(patch).length) return kept;
+  updateCluster(id, patch);
+  window.dispatchEvent(new CustomEvent('caiman:cluster-marked'));
+  return { ...kept, ...patch };
+}
+// Whether the cluster keeps its own name: it answered with an identifier.
+export function knowsItself(cluster) { return !!cluster?.own?.id; }
+// As the cluster takes a name: letters, digits, '.', '_' and '-'.
+export const NAME_PATTERN = '[A-Za-z0-9][A-Za-z0-9._\\-]{0,39}';
 // A cluster whose token is no longer taken stays in the list, marked:
 // the others go on, and this one asks to sign in again.
 export function markExpired(id) { updateCluster(id, { token: '', expired: true }); }
