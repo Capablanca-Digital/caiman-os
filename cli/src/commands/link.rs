@@ -137,6 +137,7 @@ pub async fn run(run: &mut Run, command: Link) -> Done {
             run.confirm(&format!("The link with {cluster} will be undone: nothing passes between the two clusters, either way, until they are linked again."), "undo")?;
             let answer = run.api.delete(&format!("/api/links/{cluster}")).await?;
             run.out.say(match answer["told"] == json!(true) {
+                true if answer["undoneThere"] == json!(true) => format!("The link with {cluster} is undone. That cluster had undone it already."),
                 true => format!("The link with {cluster} is undone. That cluster was told."),
                 false => format!("The link with {cluster} is undone here. That cluster did not answer: it finds out the next time it asks."),
             });

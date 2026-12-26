@@ -619,7 +619,7 @@ pub async fn undo(Path(said): Path<String>) -> Response {
             false => format!("An administrator undid the link with {}. That cluster did not answer: it finds out the next time it asks.", peer.called()),
         },
     );
-    Json(json!({ "undone": peer.id, "name": peer.name, "told": told || cut_there })).into_response()
+    Json(json!({ "undone": peer.id, "name": peer.name, "told": told || cut_there, "undoneThere": cut_there })).into_response()
 }
 
 // ---- what another cluster asks, at the secure port ------------------------------------------
