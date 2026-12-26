@@ -1044,6 +1044,56 @@ caimanos backup restore bk-1a2b3c4d --from away --as web-back
 - `backup store remove` takes the vault off the cluster's list and
   deletes nothing there.
 
+### An encrypted store
+
+A store of backups can be encrypted: every piece, and what is said of
+each machine, is sealed on the node before it leaves, with a key that
+only the cluster has. Whoever reads the disk of the NFS server, or the
+wire to it, reads nothing of the machines.
+
+```
+caimanos backup key new                          # the cluster's key of backups; kept in the cluster, never shown
+caimanos backup key export --to /root/backups.key   # asks for a passphrase twice; the file is sealed with it
+caimanos backup key show                         # which key, and when it was last written out
+caimanos backup store add safe --nfs 10.0.0.5:/srv/safe --encrypted
+caimanos backup take web --to safe
+caimanos backup key import /root/backups.key     # on a cluster that has lost the key, or on a new one
+```
+
+- **A key that is lost takes every encrypted backup with it.** Nobody
+  can open them again, we neither. So an encrypted store is refused
+  until the key has been written out once with `backup key export`.
+  Keep that file and its passphrase away from the cluster, and not
+  together: the two open every encrypted backup of this cluster.
+- The passphrase has 12 characters or more. It is asked for at the
+  terminal and kept nowhere; `--passphrase-stdin` reads it from standard
+  input instead. The file is written for its owner alone, and one that
+  is there is not written over.
+- A store is encrypted from its first day and for good: `--encrypted` is
+  said when it is added, and a store that holds backups in the clear is
+  not made encrypted, nor the other way round. Stores added before stay
+  as they are.
+- What is sealed: the content of every disk, the machine's definition
+  (`machine.json`), its name, the note, who took the backup and on which
+  node. What stays readable on the server: the id of the machine and of
+  the backup, the date, sizes, how many pieces and their names (which
+  say nothing of what is in them), the plan, the lock.
+- The same piece is stored once, as in any store: what a second backup
+  adds is still only what changed. Verifying reads every piece again and
+  opens it; a piece that was changed on the server by one bit is said to
+  be changed.
+- A cluster without the key says so of the store ("is encrypted with the
+  key bkk-…, which this cluster does not have") and reads none of its
+  backups until `backup key import`.
+- The key lives in the cluster's own registry, with the rest of what the
+  cluster keeps: whoever is root on a node can read it. Encryption
+  guards the backups where they are stored and on the way there, not
+  against the cluster's own administrators.
+- Not there yet: copying a backup to or from an encrypted store (so a
+  plan with a second store has neither encrypted), an encrypted vault,
+  and changing the key for a new one. Only an administrator makes,
+  writes out or takes in a key.
+
 ## Logging in and profiles
 
     caimanos auth login             # asks for the password

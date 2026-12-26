@@ -64,6 +64,10 @@ pub struct Entry {
     /// What its directory must hold for a member to use it.
     pub mark: String,
     pub created_at: DateTime<Utc>,
+    /// The key its pieces are sealed with, when it is encrypted: so from
+    /// its first day, and for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// A vault, on a machine of its own, and not a directory every node
     /// mounts: `server`, `export` and `options` say nothing then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +108,11 @@ fn root() -> PathBuf {
 
 fn dir_of(id: &str) -> PathBuf {
     root().join(id)
+}
+
+/// Whether the store called or known as `store` is encrypted.
+pub async fn is_encrypted(store: &str) -> bool {
+    entered().await.iter().any(|s| (s.id == store || s.name == store) && s.key.is_some())
 }
 
 /// Every store of backups, the oldest first.
@@ -292,6 +301,7 @@ fn looked_at(dir: &Path, entry: &Entry) -> std::result::Result<PathBuf, String> 
         });
     }
     match Repo::mark_at(dir) {
+        Some(mark) if mark == entry.mark && Repo::key_at(dir) != entry.key => Err(format!("{} does not say it is sealed with the key this store was added with: it was changed", dir.display())),
         Some(mark) if mark == entry.mark => Ok(dir.to_path_buf()),
         Some(_) => Err(format!("{} holds another store of backups than this one: something else is mounted there", dir.display())),
         None => Err(format!("{} does not say it is a store of backups: what is mounted there is not this one", dir.display())),
@@ -314,7 +324,13 @@ async fn ready(entry: &Entry) -> Result<Repo> {
     let look = tokio::task::spawn_blocking(move || looked_at(&dir, &looked));
     let name = &entry.name;
     match tokio::time::timeout(LOOK_LIMIT, look).await {
-        Ok(Ok(Ok(dir))) => Ok(Repo::at(dir)),
+        Ok(Ok(Ok(dir))) => match &entry.key {
+            None => Ok(Repo::at(dir)),
+            Some(id) => match crate::backup_key::called(id).await {
+                Some(key) => Ok(Repo::at(dir).sealed_with(key)),
+                None => Err(Refusal::NotNow(format!("the store of backups {name} is encrypted with the key {id}, which this cluster does not have: take it in with `caimanos backup key import FILE`")).into()),
+            },
+        },
         Ok(Ok(Err(why))) => Err(Refusal::NotNow(format!("the store of backups {name} cannot be used here: {why}")).into()),
         Ok(Err(e)) => Err(anyhow::anyhow!("looking at the store of backups {name}: {e}")),
         Err(_) => Err(Refusal::NotNow(format!("the store of backups {name} cannot be used here: its server did not answer in {} s", LOOK_LIMIT.as_secs())).into()),
@@ -355,6 +371,10 @@ fn shown(backup: &Backup, entry: &Entry) -> Value {
     shown["store"] = json!(entry.name);
     shown["storeId"] = json!(entry.id);
     shown["locked"] = json!(backup.locked(Utc::now()).is_some());
+    shown["encrypted"] = json!(entry.key.is_some());
+    if let Some(all) = shown.as_object_mut() {
+        all.remove("sealed");
+    }
     shown
 }
 
@@ -364,6 +384,7 @@ async fn store_shown(entry: &Entry) -> Value {
     let mut shown = json!({
         "id": entry.id, "name": entry.name, "protocol": "nfs", "server": entry.server, "export": entry.export, "options": entry.options,
         "path": dir_of(&entry.id), "createdAt": entry.created_at, "node": crate::alerts::this_node(),
+        "encrypted": entry.key.is_some(), "key": entry.key,
     });
     if let Some(at) = &entry.vault {
         // The token is never given back.
@@ -442,6 +463,9 @@ pub struct AddRequest {
     /// fingerprint of its certificate and this cluster's token there.
     #[serde(default)]
     pub vault: Option<VaultAt>,
+    /// Encrypted: its pieces are sealed with the cluster's key of backups.
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 /// Enter a vault as a store of backups, once it has answered as one to
@@ -474,7 +498,7 @@ async fn add_vault(name: String, at: VaultAt) -> Response {
         Ok(hello) => hello,
         Err(e) => return refused(e.context(format!("the vault at {} was not added as a store of backups", at.url))),
     };
-    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), vault: Some(at) };
+    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: None, vault: Some(at) };
     if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
         return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
     }
@@ -501,8 +525,20 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         return invalid(why);
     }
     if let Some(at) = req.vault {
+        if req.encrypted {
+            return invalid("an encrypted vault is not there yet: for now a store over NFS is the one that can be encrypted");
+        }
         return add_vault(name, at).await;
     }
+    let key = match req.encrypted {
+        true => {
+            if let Some(why) = crate::backup_key::not_ready().await {
+                return invalid(format!("{name} was not added as an encrypted store of backups: {why}"));
+            }
+            crate::backup_key::current().await
+        }
+        false => None,
+    };
     let (server, export) = (req.server.trim().to_string(), req.export.trim().trim_end_matches('/').to_string());
     if let Some(why) = crate::stores::server_refused(&server).or_else(|| crate::stores::export_refused(&export)) {
         return invalid(why);
@@ -527,7 +563,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
             return invalid(format!("{server}:{export} is the store {}, where machines keep their disks: backups go somewhere else, so that losing one does not lose the other", same.name));
         }
     }
-    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), vault: None };
+    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|k| k.id.clone()), vault: None };
     let tried = {
         let entry = entry.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
@@ -536,7 +572,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
                 if dir.join(crate::shared::MARK).exists() {
                     return Err("it is a store where machines keep their disks".to_string());
                 }
-                Repo::begin(&dir).map_err(|e| format!("{e:#}"))
+                Repo::begin(&dir, key.as_deref()).map_err(|e| format!("{e:#}"))
             });
             if made.is_err() {
                 let _ = unmount(&dir);
@@ -1828,7 +1864,7 @@ mod tests {
         std::fs::create_dir_all(root.join("vm")).unwrap();
         let repo = Repo::at(root.join("store"));
         std::fs::create_dir_all(repo.root()).unwrap();
-        Repo::begin(repo.root()).unwrap();
+        Repo::begin(repo.root(), None).unwrap();
         let (boot, data) = (root.join("vm/disk.img"), root.join("vm/disk-1.img"));
         let noise = |seed: u8| -> Vec<u8> { (0..(6u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8 ^ seed).collect() };
         std::fs::write(&boot, noise(1)).unwrap();
