@@ -1545,11 +1545,15 @@ Each row says:
 | **What was asked** | The request as it was (method and path), with the machine's name when there is one. Sign-ins and consoles are put in words. Under it, the reason when it was refused or failed. |
 | **Ended** | **Done**, **Refused** or **Failed**, with the code of the answer. |
 
+![Audit: who asked for what, from where and how it ended](../img/15-audit.jpg)
+
 At the top, four cards count the entries in the list, those done, those refused and those that failed. The row of filters searches by words and narrows by time (**When**), by person (**Who**), by how it ended (**Ended**) and by node. The list shows at most the newest 500 of what was asked for, and refreshes by itself.
 
 Each node keeps its own for 365 days. If a node does not answer, a notice names it: what was asked of that node is not in the list until it is back.
 
 **Verify** walks the record of each node. Every line carries the fingerprint of the line before it, so a changed line, or lines taken out of the middle, show, and the screen says on which node, file and line it breaks. Lines missing from the end, and whole files removed, do not show: whoever needs that guarantee must keep copies of the record off the node.
+
+![Verify says, node by node, whether the record holds](../img/15-audit-verificar.jpg)
 
 **Write out CSV** and **Write out JSON** save to a file what the filters leave, oldest first, up to 100,000 entries. If a node is missing, the notice at the end says the file is not whole.
 
@@ -1561,9 +1565,13 @@ It is in the **Operations** group. It reads what the services of a node said wit
 - **Kernel**: the node's kernel.
 - **A machine's monitor**: the program that runs a machine. You choose the machine, and the node that has it reads it. What the machine itself prints is its console, in Virtual machines.
 
+![Logs: what the API of a node said](../img/15-logs.jpg)
+
 For API and Kernel you choose the node; with none chosen, the node the console is connected to answers. **Level** leaves only that level and worse, **When** narrows by time, **Lines** says how many lines to bring (200 to 5000) and the search box leaves only the lines with those words.
 
 **Follow** brings what is new every two seconds and adds it at the end; the view stays on the newest line unless you scroll up to read. **Read again** asks anew. **Download** saves what is on screen to a text file.
+
+![A machine's monitor, read on the node that has it](../img/15-logs-maquina.jpg)
 
 How far back it goes is up to the node's own journal. A machine's monitor starts a new file each time the machine starts. A node that is off cannot be read, and the screen says so.
 
