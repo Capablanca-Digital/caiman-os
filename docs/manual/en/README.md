@@ -1541,6 +1541,52 @@ With more than one cluster connected you can choose to see them all at once (**A
 
 *The screenshots in this chapter were taken against two single nodes started on the same machine, not against two clusters of several nodes.*
 
+### Linking two clusters
+
+Connecting several clusters in the console, as seen so far, belongs to your browser: each cluster still knows nothing of the others. **Linking** is something else: two clusters are introduced, each keeps the other's key and from then on they recognise each other. It is done in **Links**, in the Access group, and only an administrator sees it.
+
+![The Links page with one linked cluster](../img/14-enlaces.jpg)
+
+A link is made with an invitation, in two steps:
+
+1. On one of the two clusters press **Invite a cluster**. Choose what the people of the other cluster will be able to do here (**Nothing**, **Read-only**, **Operator** or **Administrator**) and press the button. The console shows the invitation, a long text to copy whole. It works once and for an hour.
+
+![Asking for an invitation](../img/14-enlaces-invitar.jpg)
+
+![The invitation, ready to copy](../img/14-enlaces-invitacion.jpg)
+
+2. On the other cluster press **Link with an invitation**, paste the text, choose what the people of the first will be able to do there and confirm.
+
+![Presenting the invitation on the other cluster](../img/14-enlaces-enlazar.jpg)
+
+From then on each cluster is in the other's list. Each row says how the other cluster is right now (the page asks it every few seconds while it is open), what each side lets the other's people do, through which nodes it is reached and since when they are linked. **Change** changes what this cluster grants; what the other grants is changed only there.
+
+If none of the other cluster's nodes answers, the row says so, with the last time it answered. The link is kept: when it comes back, it answers again.
+
+![A linked cluster that does not answer](../img/14-enlaces-no-contesta.jpg)
+
+**Undo** undoes the link. If the other cluster is up it is told; if not, it finds out when it comes back. On the other side the row is left as undone and a notice above says so: nothing passes between the two until it is undone there as well or they link again with a new invitation.
+
+![The other cluster undid the link](../img/14-enlaces-cortado.jpg)
+
+Three things worth knowing:
+
+- Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
+- **What is granted gives nobody access yet.** Today a link is made, kept current as nodes come and go, shown and undone. Entering a cluster with another's account, the joint lists served by the cluster itself and moving machines from one to another arrive with later versions.
+- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
+
+With caimanos:
+
+```bash
+caimanos link invite --grant viewer             # on one cluster: prints the invitation
+caimanos link add INVITATION --grant operator   # on the other
+caimanos link list
+caimanos link grant lisboa admin
+caimanos link remove lisboa
+```
+
+*The screenshots in this section were taken against a cluster of three nodes and another of one started on the same machine.*
+
 ### Several clusters with caimanos
 
 On the command line each cluster is a saved profile, with its API and its session.

@@ -17,6 +17,7 @@ import Alerts, { LEVEL, lasting, nowWord, MARK_CSS } from './views/Alerts.jsx'
 import { draw, ICON } from './components/eds.jsx'
 import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
 import Audit from './views/Audit.jsx'
+import Links from './views/Links.jsx'
 import Logs from './views/Logs.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
 import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD, fetchFrom, setActiveCluster, setScope, tintOf, labelOf, isMarked } from './components/clusters/ClusterStore.js'
@@ -38,6 +39,7 @@ const NAV = [
   { id: 'topo',      label: 'Topology', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="10" cy="4" r="2"/><circle cx="4" cy="16" r="2"/><circle cx="16" cy="16" r="2"/><path d="M10 6v4M10 10l-4.5 5M10 10l4.5 5"/></svg> },
   { id: 'import',    label: 'Import', group: 'ops', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2v12M6 10l4 4 4-4"/><path d="M3 16h14"/></svg> },
   { id: 'users',     label: 'Users and roles', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><circle cx="7" cy="6" r="3"/><circle cx="14" cy="8" r="2.5"/><path d="M1 17c0-3.31 2.69-6 6-6s6 2.69 6 6"/><path d="M16 13c1.66 0 3 1.34 3 3"/></svg> },
+  { id: 'links',     label: 'Links', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M8.5 11.5a3.2 3.2 0 0 0 4.5 0l3-3a3.2 3.2 0 0 0-4.5-4.5l-1 1"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.5 0l-3 3a3.2 3.2 0 0 0 4.5 4.5l1-1"/></svg> },
   { id: 'audit',     label: 'Audit', group: 'access', icon: <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="18" height="18"><path d="M10 2.5l6 2.2v4.6c0 3.8-2.5 6.6-6 8.2-3.5-1.6-6-4.4-6-8.2V4.7z"/><path d="M7.3 10l1.9 1.9 3.5-3.8"/></svg> },
 ]
 
@@ -58,7 +60,7 @@ function currentTheme() { return document.documentElement.getAttribute('data-the
 // With every cluster on screen at once: what can be shown together is,
 // and what is set up cluster by cluster asks which.
 const EVERYWHERE = { dashboard: AllOverview, vms: AllVms, nodes: AllNodes, activity: AllActivity }
-const VIEWS = { audit: Audit, logs: Logs, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts, backup: Backups }
+const VIEWS = { links: Links, audit: Audit, logs: Logs, import: Import, dashboard: Dashboard, vms: VMs, nodes: Nodes, activity: Activity, networks: Networks, storage: Storage, drs: Balance, topo: Topology, users: Users, firewall: Firewall, alerts: Alerts, backup: Backups }
 
 // The search in the top bar: machines, nodes, networks and sections by
 // name. Choosing one goes to it. With more than one cluster signed in to,

@@ -35,6 +35,7 @@ mod backups;
 mod auth;
 mod cluster;
 mod identity;
+mod links;
 mod dhcp;
 mod drain;
 mod power;
@@ -1676,6 +1677,8 @@ async fn main() {
         tokio::spawn(timing::run());
         // A cluster founded before clusters had an identifier gets one.
         tokio::spawn(identity::run());
+        // And the clusters linked with this one are asked how they are.
+        tokio::spawn(links::run());
         tokio::spawn(usage::run());
         // What is too much for too long, said once and until it is over.
         tokio::spawn(alerts::run());
@@ -1796,6 +1799,9 @@ async fn main() {
             .route("/api/backups/:id/restore-over",   post(backups::restore_over))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
             .route("/api/cluster/identity",           get(identity::get).put(identity::put))
+            .route("/api/links",                      get(links::list).post(links::make))
+            .route("/api/links/invitation",           post(links::invite))
+            .route("/api/links/:cluster",             axum::routing::put(links::grant).delete(links::undo))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
             .route("/api/firewall",                   get(firewall::list))
@@ -1881,14 +1887,24 @@ async fn main() {
             .route("/cluster/firewall/own/:id", get(firewall::own_for_peers))
             .layer(middleware::from_fn(events::asked_through_a_member));
 
-        // The members' own port serves what members ask of each other and
-        // nothing else.
-        cluster::serve_members(peers.clone());
+        // What a cluster linked with this one asks of it. Each decides,
+        // by the key the caller showed, whether to answer; none is given
+        // the cluster's secret, so nothing here passes for a member's call.
+        let linked = Router::new()
+            .route("/link/make", post(links::make_for_peers))
+            .route("/link/hello", post(links::hello_for_peers))
+            .route("/link/bye", post(links::bye_for_peers))
+            .layer(axum::middleware::from_fn(links::secure_port_only));
+
+        // The members' own port serves what members ask of each other,
+        // what linked clusters ask, and nothing else.
+        cluster::serve_members(peers.clone().merge(linked.clone()));
 
         let app = Router::new()
             .merge(public)
             .merge(protected)
             .merge(peers)
+            .merge(linked)
             // Whatever is not the API is Havana, the console.
             .fallback(ui::serve)
             .layer(cors)
