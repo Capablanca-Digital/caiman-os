@@ -1544,6 +1544,52 @@ Con más de un cluster conectado se puede elegir verlos todos a la vez (**All cl
 
 *Las capturas de este capítulo están tomadas contra dos nodos sueltos arrancados en la misma máquina, no contra dos clusters de varios nodos.*
 
+### Enlazar dos clusters
+
+Conectar varios clusters en la consola, como se ha visto hasta aquí, es cosa de tu navegador: cada cluster sigue sin saber nada de los otros. **Enlazar** es otra cosa: dos clusters se presentan, se guardan la llave del otro y a partir de ahí se reconocen. Se hace en **Links**, en el grupo Access, y solo lo ve un administrador.
+
+![La página Links con un cluster enlazado](../img/14-enlaces.jpg)
+
+Se enlaza con una invitación, en dos pasos:
+
+1. En uno de los dos clusters pulsa **Invite a cluster**. Elige qué podrá hacer aquí la gente del otro cluster (**Nothing**, **Read-only**, **Operator** o **Administrator**) y pulsa el botón. La consola enseña la invitación, un texto largo que se copia entero. Vale una sola vez y durante una hora.
+
+![Pedir una invitación](../img/14-enlaces-invitar.jpg)
+
+![La invitación, lista para copiar](../img/14-enlaces-invitacion.jpg)
+
+2. En el otro cluster pulsa **Link with an invitation**, pega el texto, elige qué podrá hacer allí la gente del primero y confirma.
+
+![Presentar la invitación en el otro cluster](../img/14-enlaces-enlazar.jpg)
+
+Desde ese momento los dos clusters salen en la lista del otro. Cada fila dice cómo está el otro cluster ahora mismo (la página se lo pregunta cada pocos segundos mientras está abierta), qué deja cada lado a la gente del otro, por qué nodos se le alcanza y desde cuándo están enlazados. **Change** cambia lo que este cluster concede; lo que concede el otro solo se cambia allí.
+
+Si ninguno de los nodos del otro cluster contesta, la fila lo dice, con la última vez que contestó. El enlace se conserva: cuando vuelva, vuelve a contestar.
+
+![Un cluster enlazado que no contesta](../img/14-enlaces-no-contesta.jpg)
+
+**Undo** deshace el enlace. Si el otro cluster está encendido se le avisa; si no, se entera al volver. En el otro lado la fila queda como deshecha y un aviso lo dice arriba: ya no pasa nada entre los dos hasta que se deshaga también allí o se enlacen de nuevo con otra invitación.
+
+![El otro cluster deshizo el enlace](../img/14-enlaces-cortado.jpg)
+
+Tres cosas que conviene saber:
+
+- Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
+- **Lo que se concede todavía no da acceso a nadie.** Hoy el enlace se hace, se mantiene al día cuando entran y salen nodos, se enseña y se deshace. Entrar en un cluster con la cuenta de otro, las listas conjuntas que sirve el propio cluster y mover máquinas de uno a otro llegan con versiones posteriores.
+- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
+
+Con caimanos:
+
+```bash
+caimanos link invite --grant viewer            # en un cluster: escribe la invitación
+caimanos link add INVITACIÓN --grant operator  # en el otro
+caimanos link list
+caimanos link grant lisboa admin
+caimanos link remove lisboa
+```
+
+*Las capturas de este apartado están tomadas contra un cluster de tres nodos y otro de uno arrancados en la misma máquina.*
+
 ### Varios clusters con caimanos
 
 En la línea de órdenes cada cluster es un perfil guardado, con su API y su sesión.
