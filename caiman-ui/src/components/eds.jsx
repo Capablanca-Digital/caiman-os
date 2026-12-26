@@ -28,6 +28,7 @@ export const ICON = {
   pulse: <path d="M2 10h3.500l2-5 3.5 10 2.5-5H18"/>,
   alert: <><path d="M10 3 2.5 16h15z"/><path d="M10 8v4M10 14h.01"/></>,
   user: <><circle cx="10" cy="7" r="3"/><path d="M4 17c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.5"/></>,
+  lock: <><rect x="4.5" y="9" width="11" height="8" rx="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9M10 12.3v1.6"/></>,
   more: <><circle cx="5" cy="10" r=".9" fill="currentColor"/><circle cx="10" cy="10" r=".9" fill="currentColor"/><circle cx="15" cy="10" r=".9" fill="currentColor"/></>,
 }
 
