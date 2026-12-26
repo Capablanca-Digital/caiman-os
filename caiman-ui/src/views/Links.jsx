@@ -285,7 +285,9 @@ export default function Links() {
 const CSS = `
 .lk .st-head { gap: 8px; }
 .lk-hid { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.lk-state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.lk-state { display: inline-flex; align-items: baseline; gap: 7px; }
+.lk-state .st-dot { flex: none; }
+.lk td.st-acts { white-space: nowrap; }
 .lk-state .st-dot { margin: 0; }
 .lk-under { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; font-weight: 400; }
 .lk tr.lk-cut th, .lk tr.lk-cut td { color: var(--dim); }
@@ -294,9 +296,12 @@ const CSS = `
 .lk-say { color: var(--dim); font-size: 13px; line-height: 1.5; margin: 0; }
 .lk-say code { font-size: 12px; }
 .lk-grants { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
-.st-dialog .lk-grants label { display: grid; grid-template-columns: 16px 120px 1fr; align-items: baseline; gap: 8px; padding: 8px 10px; border: 1px solid var(--line2, var(--line)); border-radius: 8px; cursor: pointer; color: var(--text); }
+.st-dialog .lk-grants label { display: grid !important; grid-template-columns: 16px 120px 1fr; align-items: baseline; flex-direction: unset; gap: 8px; padding: 8px 10px; border: 1px solid var(--line2, var(--line)); border-radius: 8px; cursor: pointer; color: var(--text); }
 .st-dialog .lk-grants label.on { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
-.lk-grants input { margin: 0; align-self: center; accent-color: var(--green); }
+.st-dialog .lk-grants input { margin: 0; align-self: center; accent-color: var(--green); width: 16px; height: 16px; padding: 0; border: 0; }
+.st-dialog .lk-grants label > * { grid-column: auto; }
+@media (max-width: 900px) { .st-dialog .lk-grants label > span { grid-column: 2; } }
+.lk .st-panel table { min-width: 720px; }
 .lk-grants span { color: var(--dim); font-size: 12.5px; }
 .lk-dialog textarea { font: inherit; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 8px 10px; resize: vertical; word-break: break-all; }
 .lk-dialog textarea:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
@@ -306,6 +311,6 @@ const CSS = `
 .lk-first { text-align: left; max-width: 76ch; }
 .lk-first p, .lk-first ol { margin: 0 0 10px; line-height: 1.55; }
 .lk-first ol { padding-left: 20px; }
-.lk-foot { color: var(--dim); font-size: 12.5px; max-width: 100ch; margin-top: 14px; line-height: 1.5; }
-@media (max-width: 900px) { .lk .st-head { flex-wrap: wrap; } .st-dialog .lk-grants label { grid-template-columns: 16px 1fr; } .lk-grants span { grid-column: 2; } }
+.lk-foot { color: var(--dim); font-size: 12.5px; max-width: 100ch; margin: 18px 0 0 !important; line-height: 1.5; }
+@media (max-width: 900px) { .lk .st-head { flex-wrap: wrap; } .st-dialog .lk-grants label { grid-template-columns: 16px 1fr; } }
 `
