@@ -308,6 +308,14 @@ fn looked_at(dir: &Path, entry: &Entry) -> std::result::Result<PathBuf, String> 
     }
 }
 
+/// What an encrypted store that was begun with the key `id` is used
+/// with: the key new backups are sealed with and those before it, if
+/// the cluster has that one among them.
+async fn sealing_for(id: &str) -> Option<(std::sync::Arc<crate::backup_key::Sealing>, Vec<std::sync::Arc<crate::backup_key::Sealing>>)> {
+    let (key, older) = crate::backup_key::ring().await?;
+    (key.id == id || older.iter().any(|k| k.id == id)).then_some((key, older))
+}
+
 /// The store, if this member may use it now: mounted, and holding the
 /// mark it was entered with.
 async fn ready(entry: &Entry) -> Result<Repo> {
@@ -320,8 +328,8 @@ async fn ready(entry: &Entry) -> Result<Repo> {
         })?;
         return match &entry.key {
             None => Ok(Repo::far(cache, far)),
-            Some(id) => match crate::backup_key::called(id).await {
-                Some(key) => Ok(Repo::far(cache, far).sealed_with(key)),
+            Some(id) => match sealing_for(id).await {
+                Some((key, older)) => Ok(Repo::far(cache, far).sealed_with(key).opening(older)),
                 None => Err(Refusal::NotNow(format!("the store of backups {} is encrypted with the key {id}, which this cluster does not have: take it in with `caimanos backup key import FILE`", entry.name)).into()),
             },
         };
@@ -332,8 +340,8 @@ async fn ready(entry: &Entry) -> Result<Repo> {
     match tokio::time::timeout(LOOK_LIMIT, look).await {
         Ok(Ok(Ok(dir))) => match &entry.key {
             None => Ok(Repo::at(dir)),
-            Some(id) => match crate::backup_key::called(id).await {
-                Some(key) => Ok(Repo::at(dir).sealed_with(key)),
+            Some(id) => match sealing_for(id).await {
+                Some((key, older)) => Ok(Repo::at(dir).sealed_with(key).opening(older)),
                 None => Err(Refusal::NotNow(format!("the store of backups {name} is encrypted with the key {id}, which this cluster does not have: take it in with `caimanos backup key import FILE`")).into()),
             },
         },
@@ -378,6 +386,8 @@ fn shown(backup: &Backup, entry: &Entry) -> Value {
     shown["storeId"] = json!(entry.id);
     shown["locked"] = json!(backup.locked(Utc::now()).is_some());
     shown["encrypted"] = json!(entry.key.is_some());
+    // Sealed with a key the cluster does not have: told of, and not read.
+    shown["keyMissing"] = json!(backup.sealed.is_some());
     if let Some(all) = shown.as_object_mut() {
         all.remove("sealed");
     }
@@ -476,7 +486,7 @@ pub struct AddRequest {
 
 /// Enter a vault as a store of backups, once it has answered as one to
 /// this cluster's token.
-async fn add_vault(name: String, at: VaultAt, key: Option<std::sync::Arc<crate::backup_key::Sealing>>) -> Response {
+async fn add_vault(name: String, at: VaultAt, key: Option<(std::sync::Arc<crate::backup_key::Sealing>, Vec<std::sync::Arc<crate::backup_key::Sealing>>)>) -> Response {
     let at = VaultAt { url: at.url.trim().trim_end_matches('/').to_string(), fingerprint: at.fingerprint.trim().to_lowercase().replace(':', ""), token: at.token.trim().to_string() };
     if let Some(why) = backup_vault::refused(&at.url, &at.fingerprint) {
         return invalid(why);
@@ -511,13 +521,13 @@ async fn add_vault(name: String, at: VaultAt, key: Option<std::sync::Arc<crate::
     };
     let wrong = match &key {
         Some(_) if sealed_with.contains(&None) => Some("the vault holds backups of this cluster that are not encrypted: a store is encrypted from its first day, so add it without --encrypted, or give this cluster another name in another vault".to_string()),
-        Some(key) => sealed_with.iter().flatten().find(|id| **id != key.id).map(|id| format!("the vault holds backups of this cluster sealed with the key {id}, which is not the key of this cluster: take that key in first with `caimanos backup key import FILE`")),
+        Some((key, older)) => sealed_with.iter().flatten().find(|id| **id != key.id && !older.iter().any(|k| k.id == **id)).map(|id| format!("the vault holds backups of this cluster sealed with the key {id}, which is not a key of this cluster: take that key in first with `caimanos backup key import FILE`")),
         None => sealed_with.iter().flatten().next().map(|_| "the vault holds encrypted backups of this cluster: add it with --encrypted".to_string()),
     };
     if let Some(why) = wrong {
         return invalid(format!("the vault at {} was not added as a store of backups: {why}", at.url));
     }
-    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|k| k.id.clone()), vault: Some(at) };
+    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: Some(at) };
     if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
         return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
     }
@@ -548,7 +558,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
             if let Some(why) = crate::backup_key::not_ready().await {
                 return invalid(format!("{name} was not added as an encrypted store of backups: {why}"));
             }
-            crate::backup_key::current().await
+            crate::backup_key::ring().await
         }
         false => None,
     };
@@ -579,16 +589,19 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
             return invalid(format!("{server}:{export} is the store {}, where machines keep their disks: backups go somewhere else, so that losing one does not lose the other", same.name));
         }
     }
-    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|k| k.id.clone()), vault: None };
+    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: None };
     let tried = {
         let entry = entry.clone();
-        tokio::task::spawn_blocking(move || -> std::result::Result<String, String> {
+        tokio::task::spawn_blocking(move || -> std::result::Result<(String, Option<String>), String> {
             let dir = dir_of(&entry.id);
             let made = mount(&entry).and_then(|()| {
                 if dir.join(crate::shared::MARK).exists() {
                     return Err("it is a store where machines keep their disks".to_string());
                 }
-                Repo::begin(&dir, key.as_deref()).map_err(|e| format!("{e:#}"))
+                // A store that was begun with a key the cluster had before
+                // is its own, and stays called by that key.
+                let older: Vec<String> = key.iter().flat_map(|(_, older)| older.iter().map(|k| k.id.clone())).collect();
+                Repo::begin_knowing(&dir, key.as_ref().map(|(k, _)| &**k), &older).map(|mark| (mark, Repo::key_at(&dir))).map_err(|e| format!("{e:#}"))
             });
             if made.is_err() {
                 let _ = unmount(&dir);
@@ -598,8 +611,8 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         .await
         .unwrap_or_else(|e| Err(e.to_string()))
     };
-    entry.mark = match tried {
-        Ok(mark) => mark,
+    (entry.mark, entry.key) = match tried {
+        Ok(found) => found,
         Err(why) => return not_now(format!("{} was not added as a store of backups: {why}", entry.source())),
     };
     if all.iter().any(|s| s.vault.is_none() && s.mark == entry.mark) {

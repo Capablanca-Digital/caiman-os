@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The key of backups can be changed, and comes back after the cluster is lost
+
+- `caimanos backup key new` on a cluster that has a key makes a new one.
+  It comes into use when it is written out with `backup key export`, and
+  not before; the one before is kept to open what it sealed, and the
+  file holds both. The first backup of each machine after the change is
+  read and stored whole.
+- An encrypted store holds backups of several keys, each with its own.
+  One whose key is missing is listed as such and says which key it
+  wants, instead of being told as damaged.
+- A new cluster that takes the keys in (`backup key import`) adds the
+  stores and vaults of the lost one again with `--encrypted`, whichever
+  of its keys they were begun with.
+
 ### Encrypted backups are copied, planned and kept in a vault
 
 - `backup copy` to an encrypted store seals the backup on the way when

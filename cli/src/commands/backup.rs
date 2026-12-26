@@ -184,7 +184,10 @@ pub enum Backup {
 pub enum Key {
     /// Make the cluster's key of backups. It is kept in the cluster and
     /// never shown. Write it out next, with `backup key export`: a key
-    /// that is lost takes every encrypted backup with it.
+    /// that is lost takes every encrypted backup with it. On a cluster
+    /// that has one already, make a new one to take its place: it does
+    /// once it is written out, and the one before is kept to open what
+    /// it sealed.
     New,
     /// Whether the cluster has a key of backups, and when it was last
     /// written out. Never the key itself.
@@ -432,6 +435,9 @@ fn for_people(b: &Value) -> Value {
         b[shown] = json!(size(b[key].as_u64().unwrap_or(0)));
     }
     b["diskCount"] = json!(b["disks"].as_array().map(Vec::len).unwrap_or(0));
+    if b["keyMissing"] == json!(true) {
+        b["machineName"] = json!(format!("(sealed, {} missing)", b["key"].as_str().unwrap_or("its key")));
+    }
     b["kept"] = json!(match (b["protected"] == json!(true), b["locked"] == json!(true)) {
         (true, true) => "protected, locked",
         (true, false) => "protected",
@@ -938,7 +944,10 @@ fn key_said(key: &Value) -> String {
         Some(at) => format!("It was last written out {}{}.", taken(&json!(at)), key["exportedBy"].as_str().map(|by| format!(" by {by}")).unwrap_or_default()),
         None => "It was NEVER written out: if the cluster is lost, so is every encrypted backup. Write it out with: caimanos backup key export --to FILE".into(),
     };
-    format!("The cluster's key of backups is {}, made {}. {out}", key["id"].as_str().unwrap_or("?"), taken(&key["createdAt"]))
+    let older: Vec<&str> = key["older"].as_array().map(|a| a.iter().filter_map(|k| k["id"].as_str()).collect()).unwrap_or_default();
+    let kept = if older.is_empty() { String::new() } else { format!(" It keeps {} too, to open what was sealed before.", older.join(", ")) };
+    let waits = key["next"].as_str().map(|next| format!(" A new key, {next}, waits to be written out: it takes the place of this one when it is (caimanos backup key export --to FILE).")).unwrap_or_default();
+    format!("The cluster's key of backups is {}, made {}. {out}{kept}{waits}", key["id"].as_str().unwrap_or("?"), taken(&key["createdAt"]))
 }
 
 async fn key(run: &mut Run, command: Key) -> Done {
@@ -948,10 +957,16 @@ async fn key(run: &mut Run, command: Key) -> Done {
             if run.out.format != Format::Table {
                 run.out.whatever(&made);
             }
-            run.out.say(format!(
-                "Made the cluster's key of backups, {}. It is kept in the cluster and never shown. Write it out now with `caimanos backup key export --to FILE`, and keep that file and its passphrase away from the cluster: a key that is lost takes every encrypted backup with it.",
-                made["id"].as_str().unwrap_or("?")
-            ));
+            run.out.say(match made["next"].as_str() {
+                Some(next) => format!(
+                    "Made a new key of backups, {next}. It is not in use yet: backups are sealed with {} until the new one is written out with `caimanos backup key export --to FILE`. From then on they are sealed with {next}; the one before is kept, to open what it sealed. The file written then holds both, and takes the place of any file written before.",
+                    made["id"].as_str().unwrap_or("?")
+                ),
+                None => format!(
+                    "Made the cluster's key of backups, {}. It is kept in the cluster and never shown. Write it out now with `caimanos backup key export --to FILE`, and keep that file and its passphrase away from the cluster: a key that is lost takes every encrypted backup with it.",
+                    made["id"].as_str().unwrap_or("?")
+                ),
+            });
         }
         Key::Show => {
             let key = run.api.get("/api/backups/key").await?;
