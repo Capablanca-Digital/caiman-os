@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Encrypted backups are copied, planned and kept in a vault
+
+- `backup copy` to an encrypted store seals the backup on the way when
+  it comes from a store in the clear, and sends the pieces as they are
+  when it comes from another encrypted store. From an encrypted store
+  to one that is not it is refused: what was sealed is not left in the
+  clear. Plans with a second store follow the same rule.
+- `backup store add NAME --vault ... --encrypted`: the vault keeps
+  pieces it cannot read. `caiman-vault` tells that a sealed piece is as
+  it was written and refuses one that is not; verifying an encrypted
+  vault is done by the cluster, piece by piece. Vaults of an earlier
+  version refuse sealed pieces and must be updated first.
+- Still not there: changing the key, and Havana.
+
 ### A store of backups can be encrypted
 
 - `caimanos backup store add NAME --nfs SERVER:/EXPORT --encrypted`

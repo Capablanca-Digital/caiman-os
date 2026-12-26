@@ -1089,10 +1089,28 @@ caimanos backup key import /root/backups.key     # on a cluster that has lost th
   cluster keeps: whoever is root on a node can read it. Encryption
   guards the backups where they are stored and on the way there, not
   against the cluster's own administrators.
-- Not there yet: copying a backup to or from an encrypted store (so a
-  plan with a second store has neither encrypted), an encrypted vault,
-  and changing the key for a new one. Only an administrator makes,
-  writes out or takes in a key.
+- Copying follows one rule: what was sealed is never left in the clear.
+  From a store in the clear to an encrypted one the backup is sealed on
+  the way; every piece is read for that, since its sealed name is told
+  only by its content and the key, and those the other store has are
+  not sent. Between two encrypted stores the pieces go as they are.
+  From an encrypted store to one that is not, `backup copy` is refused,
+  and so is a plan whose first store is encrypted and whose second is
+  not.
+- A vault can be encrypted too, and is the one that most should be: it
+  is the machine kept furthest from you.
+  `caimanos backup store add away --vault URL --fingerprint F --token-file FILE --encrypted`.
+  The vault then holds pieces it cannot read; it still tells that each
+  is as it was written, and refuses one that is not. That a piece is
+  the one its name says, only the cluster can tell: so
+  `backup verify --from away` fetches every piece of an encrypted vault
+  and opens it here, which takes longer than in a vault in the clear,
+  where the vault reads its own. A vault needs `caiman-vault` of this
+  version or later to take sealed pieces; an older one refuses them.
+- A vault that holds encrypted backups of the cluster is added again
+  with `--encrypted`, and one that holds them in the clear without it.
+- Not there yet: changing the key for a new one. Only an administrator
+  makes, writes out or takes in a key.
 
 ## Logging in and profiles
 

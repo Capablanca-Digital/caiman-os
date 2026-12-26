@@ -125,6 +125,25 @@ pub fn sha256(data: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref())
 }
 
+/// How the file of a sealed piece begins: one of an encrypted store,
+/// which the vault cannot open and does not need to.
+const SEALED: &[u8] = b"CMNSEAL1";
+
+/// What a piece holds, unpacked, if the file is the piece it is named
+/// as. A piece in the clear is unpacked and held to its name. A sealed
+/// one ends with the SHA-256 of all that comes before, which says that
+/// it is as it was written; that it is the piece of that name, only the
+/// cluster that has the key can tell, and does when it reads it.
+fn held(name: &str, packed: &[u8]) -> Option<u64> {
+    if packed.starts_with(SEALED) {
+        let at = packed.len().checked_sub(32).filter(|at| *at >= SEALED.len() + 16)?;
+        return (ring::digest::digest(&ring::digest::SHA256, &packed[..at]).as_ref() == &packed[at..]).then_some(packed.len() as u64);
+    }
+    let mut whole = Vec::new();
+    let unpacked = zstd::stream::read::Decoder::new(packed).and_then(|mut unpacker| (&mut unpacker).take(CHUNK + 1).read_to_end(&mut whole));
+    (unpacked.is_ok() && whole.len() as u64 <= CHUNK && sha256(&whole) == name).then_some(whole.len() as u64)
+}
+
 fn is_a_piece(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -264,9 +283,7 @@ impl Vault {
         if path.is_file() {
             return Ok(false);
         }
-        let mut whole = Vec::new();
-        let unpacked = zstd::stream::read::Decoder::new(packed).and_then(|mut unpacker| (&mut unpacker).take(CHUNK + 1).read_to_end(&mut whole));
-        if unpacked.is_err() || whole.len() as u64 > CHUNK || sha256(&whole) != name {
+        if held(name, packed).is_none() {
             return Err(Wrong::Bad(format!("what was sent as the piece {name} is not that piece")));
         }
         let (_, free) = self.room();
@@ -427,7 +444,6 @@ impl Vault {
                     continue;
                 }
                 found.chunks += 1;
-                let mut whole = Vec::new();
                 let read = std::fs::read(self.chunk_path(cluster, name));
                 let Ok(packed) = read else {
                     found.missing_count += 1;
@@ -436,14 +452,14 @@ impl Vault {
                     }
                     continue;
                 };
-                let unpacked = zstd::stream::read::Decoder::new(&packed[..]).and_then(|mut unpacker| (&mut unpacker).take(CHUNK + 1).read_to_end(&mut whole));
-                if unpacked.is_err() || whole.len() as u64 > CHUNK || sha256(&whole) != name {
-                    found.damaged_count += 1;
-                    if found.damaged.len() < 20 {
-                        found.damaged.push(name.to_string());
+                match held(name, &packed) {
+                    Some(bytes) => found.bytes += bytes,
+                    None => {
+                        found.damaged_count += 1;
+                        if found.damaged.len() < 20 {
+                            found.damaged.push(name.to_string());
+                        }
                     }
-                } else {
-                    found.bytes += whole.len() as u64;
                 }
             }
         }

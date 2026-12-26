@@ -318,7 +318,13 @@ async fn ready(entry: &Entry) -> Result<Repo> {
             Some(_) => e,
             None => anyhow::anyhow!("asking the vault {} what it holds: {e:#}", entry.name),
         })?;
-        return Ok(Repo::far(cache, far));
+        return match &entry.key {
+            None => Ok(Repo::far(cache, far)),
+            Some(id) => match crate::backup_key::called(id).await {
+                Some(key) => Ok(Repo::far(cache, far).sealed_with(key)),
+                None => Err(Refusal::NotNow(format!("the store of backups {} is encrypted with the key {id}, which this cluster does not have: take it in with `caimanos backup key import FILE`", entry.name)).into()),
+            },
+        };
     }
     let (dir, looked) = (dir_of(&entry.id), entry.clone());
     let look = tokio::task::spawn_blocking(move || looked_at(&dir, &looked));
@@ -470,7 +476,7 @@ pub struct AddRequest {
 
 /// Enter a vault as a store of backups, once it has answered as one to
 /// this cluster's token.
-async fn add_vault(name: String, at: VaultAt) -> Response {
+async fn add_vault(name: String, at: VaultAt, key: Option<std::sync::Arc<crate::backup_key::Sealing>>) -> Response {
     let at = VaultAt { url: at.url.trim().trim_end_matches('/').to_string(), fingerprint: at.fingerprint.trim().to_lowercase().replace(':', ""), token: at.token.trim().to_string() };
     if let Some(why) = backup_vault::refused(&at.url, &at.fingerprint) {
         return invalid(why);
@@ -491,14 +497,27 @@ async fn add_vault(name: String, at: VaultAt) -> Response {
         }
     }
     let hello = match Far::to(&at) {
-        Ok(far) => far.hello().await,
+        Ok(far) => match far.hello().await {
+            // A vault is encrypted from its first day, as any store: what
+            // it holds of this cluster already says which it is.
+            Ok(hello) => far.sealed_with().await.map(|held| (hello, held)),
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     };
-    let hello = match hello {
+    let (hello, sealed_with) = match hello {
         Ok(hello) => hello,
         Err(e) => return refused(e.context(format!("the vault at {} was not added as a store of backups", at.url))),
     };
-    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: None, vault: Some(at) };
+    let wrong = match &key {
+        Some(_) if sealed_with.contains(&None) => Some("the vault holds backups of this cluster that are not encrypted: a store is encrypted from its first day, so add it without --encrypted, or give this cluster another name in another vault".to_string()),
+        Some(key) => sealed_with.iter().flatten().find(|id| **id != key.id).map(|id| format!("the vault holds backups of this cluster sealed with the key {id}, which is not the key of this cluster: take that key in first with `caimanos backup key import FILE`")),
+        None => sealed_with.iter().flatten().next().map(|_| "the vault holds encrypted backups of this cluster: add it with --encrypted".to_string()),
+    };
+    if let Some(why) = wrong {
+        return invalid(format!("the vault at {} was not added as a store of backups: {why}", at.url));
+    }
+    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|k| k.id.clone()), vault: Some(at) };
     if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
         return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
     }
@@ -524,12 +543,6 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
     if let Some(why) = crate::volumes::name_refused(&name).map(|w| w.replace("a volume's name", "the name of a store of backups")) {
         return invalid(why);
     }
-    if let Some(at) = req.vault {
-        if req.encrypted {
-            return invalid("an encrypted vault is not there yet: for now a store over NFS is the one that can be encrypted");
-        }
-        return add_vault(name, at).await;
-    }
     let key = match req.encrypted {
         true => {
             if let Some(why) = crate::backup_key::not_ready().await {
@@ -539,6 +552,9 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         }
         false => None,
     };
+    if let Some(at) = req.vault {
+        return add_vault(name, at, key).await;
+    }
     let (server, export) = (req.server.trim().to_string(), req.export.trim().trim_end_matches('/').to_string());
     if let Some(why) = crate::stores::server_refused(&server).or_else(|| crate::stores::export_refused(&export)) {
         return invalid(why);
