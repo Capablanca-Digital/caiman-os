@@ -210,18 +210,21 @@ pub async fn run() {
                 }
                 let me = cluster.id();
                 if !named && cluster.status().has_quorum {
+                    let mut said = true;
                     let name = sysinfo::System::host_name().unwrap_or_default();
                     if !name.is_empty() && cluster.get(&name_key(me)).await.and_then(|v| v.as_str().map(str::to_string)).as_deref() != Some(&name) {
-                        let _ = cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await;
+                        // A node that has just joined may not be heard yet:
+                        // what is not written is tried again the next time.
+                        said &= cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await.is_ok();
                     }
                     // And what it has, for whoever decides where machines go.
                     if let Some(has) = crate::placement::of_this_node() {
                         let key = crate::placement::capacity_key(me);
                         if cluster.get(&key).await != Some(json!(has)) {
-                            let _ = cluster.write(Command::Put { key, value: json!(has) }).await;
+                            said &= cluster.write(Command::Put { key, value: json!(has) }).await.is_ok();
                         }
                     }
-                    named = true;
+                    named = said;
                 }
                 if let Some(next) = setting.next {
                     // This node applies the careful times as of the line
