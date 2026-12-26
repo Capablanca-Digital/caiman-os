@@ -1575,7 +1575,7 @@ Si ninguno de los nodos del otro cluster contesta, la fila lo dice, con la últi
 Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
-- **Lo que se concede todavía no da acceso a nadie.** Hoy el enlace se hace, se mantiene al día cuando entran y salen nodos, se enseña y se deshace. Entrar en un cluster con la cuenta de otro, las listas conjuntas que sirve el propio cluster y mover máquinas de uno a otro llegan con versiones posteriores.
+- **Lo que se concede vale hoy desde la línea de órdenes.** Con `caimanos --cluster lisboa …` una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Hacerlo desde esta consola, las listas conjuntas que sirve el propio cluster y mover máquinas de uno a otro llegan con versiones posteriores.
 - Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
 
 Con caimanos:
@@ -1729,6 +1729,7 @@ caimanos --api http://10.100.0.250:8765 vm list
 | `--api URL` | La API con la que hablar. También en `CAIMANOS_API`. |
 | `--token TOKEN` | Un token en lugar de la sesión guardada. Mejor en `CAIMANOS_TOKEN`, que no queda a la vista. |
 | `--profile NOMBRE` | El perfil guardado que se usa. |
+| `--cluster NOMBRE` | Un cluster enlazado al que preguntar, a través de aquel con el que hablas. |
 | `-o table`, `json`, `yaml`, `value` | Cómo se enseña la respuesta. `table` es para leer; las demás, para programas. |
 | `-c COLUMNA` | Solo esas columnas. |
 | `-y` | No pregunta antes de borrar o cambiar. Hace falta en un guion. |

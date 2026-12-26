@@ -38,6 +38,11 @@ pub struct Common {
     /// The saved profile to use (see `config`).
     #[arg(long, global = true, env = "CAIMANOS_PROFILE", value_name = "NAME")]
     pub profile: Option<String>,
+    /// A linked cluster to ask instead, through the one this talks to:
+    /// by name or identifier (see `link list`). What you may do there is
+    /// the lesser of your role here and what that cluster grants.
+    #[arg(long = "cluster", global = true, env = "CAIMANOS_CLUSTER", value_name = "NAME")]
+    pub at_cluster: Option<String>,
     /// How to show the answer.
     #[arg(short, long, global = true, value_enum, default_value = "table", value_name = "FORMAT")]
     pub output: Format,
@@ -168,6 +173,9 @@ pub async fn run(cli: Cli) -> (String, Done) {
         profile: profile_name,
         settings,
     };
+    if let Some(cluster) = cli.common.at_cluster.clone().filter(|c| !c.is_empty()) {
+        run.api.at(cluster);
+    }
     let done = match cli.command {
         Command::Vm(c) => commands::vm::run(&mut run, c).await,
         Command::Volume(c) => commands::volume::run(&mut run, c).await,

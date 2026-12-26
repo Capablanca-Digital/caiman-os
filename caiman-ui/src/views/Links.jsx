@@ -59,7 +59,7 @@ function Invite({ own, onClose }) {
             <p className="lk-say">The invitation is good once, for an hour. An administrator of the other cluster presents it there, under Links, with “Link with an invitation”.</p>
             <div className="st-field"><span>What {own} lets that cluster’s people do here</span>
               <Grants value={grant} onChange={setGrant} name="lk-inv-grant" />
-              <small>It can be changed at any time. What a grant lets people do arrives with a later version: for now it is kept and shown.</small>
+              <small>It can be changed at any time. Whoever asks from there is attended with the lesser of their role there and this one. Nobody from there manages who comes in here.</small>
             </div>
             {error && <p className="st-error" role="alert">{error}</p>}
             <div className="st-ends">
@@ -272,7 +272,7 @@ export default function Links() {
         </div>
       )}
 
-      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. What a grant lets people do, the joint lists and moving machines between clusters arrive with later versions: today a link is made, kept current as nodes come and go, shown and undone.</p>}
+      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. A person signed in to one cluster asks the other through their own, which vouches for them for five minutes at a time: with caimanos --cluster today, and from this console with a later version, as the joint lists and moving machines between clusters.</p>}
 
       {asking?.what === 'invite' && <Invite own={own} onClose={() => setAsking(null)} />}
       {asking?.what === 'present' && <Present own={own} onClose={() => setAsking(null)} onDone={(l) => done(`Linked with ${nameOf(l)}`)} />}

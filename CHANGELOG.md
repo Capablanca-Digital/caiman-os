@@ -25,8 +25,23 @@ What follows is on `main` and in no ISO yet.
   nodes that join and leave. `caimanos link list` and the new Links page
   of Havana ask at that moment and say which clusters answer, which do
   not, and which undid the link on their side.
-- A grant gives nobody access yet: that is the next piece. If every node
-  of a cluster is replaced while the other is off, they must link again.
+- If every node of a cluster is replaced while the other is off, they
+  must link again.
+
+### Asking a linked cluster with the account of your own
+
+- `caimanos --cluster NAME …`, and `/api/at/NAME/…` in the API, ask a
+  linked cluster through the one you are signed in to. Your cluster
+  vouches for you with a pass signed with its own key (Ed25519), good for
+  five minutes and for that cluster alone. No user, password or token is
+  copied from one cluster to the other.
+- The cluster that receives it attends you with the lesser of your role
+  at home and what its link grants; with a grant of `none`, nothing. Its
+  audit and its events name you with your cluster, `madrid/ana`.
+- Never through a link: users, tokens, sign-in sources, passwords, the
+  join token and the links of the other cluster; a machine's console; a
+  cluster linked with that one and not with yours.
+- Havana does not use this yet.
 
 ### A cluster knows who it is: an identifier and a name
 

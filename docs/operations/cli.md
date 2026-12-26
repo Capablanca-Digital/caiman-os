@@ -551,8 +551,26 @@ between the two until they link again. Both clusters must have their
 members talking over TLS (`cluster secure show`). Only an administrator
 uses these, and a token made for a program cannot.
 
-What a grant lets people do arrives with a later version. Today a link is
-made, kept current as nodes come and go, shown and undone.
+**Asking a linked cluster.** With `--cluster NAME` any command goes to a
+linked cluster through the one you are signed in to:
+
+    caimanos --cluster lisboa vm list
+    caimanos --cluster lisboa vm stop web-1
+    caimanos --cluster lisboa auth whoami
+
+Your own cluster vouches for you with a pass it signs, good for five
+minutes and for that cluster alone; no user, password or token is copied.
+There you are `madrid/ana`, and its audit and events say so. What you may
+do is the lesser of your role at home and what that cluster grants: an
+operator at home is never an administrator there, and with a grant of
+`none` nothing is answered. A token for a program goes through the same
+way, with its own role.
+
+Not through a link, whatever the roles: the users, tokens, sign-in
+sources, passwords, join token and links of that cluster, which are
+managed by signing in to it; the console of a machine; and a cluster
+linked with that one but not with yours. `caimanos ping` and `auth login`
+always speak to the cluster you connect to.
 
 **The cluster's address**, the one to connect to from outside:
 

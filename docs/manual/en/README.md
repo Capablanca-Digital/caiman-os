@@ -1572,7 +1572,7 @@ If none of the other cluster's nodes answers, the row says so, with the last tim
 Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
-- **What is granted gives nobody access yet.** Today a link is made, kept current as nodes come and go, shown and undone. Entering a cluster with another's account, the joint lists served by the cluster itself and moving machines from one to another arrive with later versions.
+- **What is granted counts today from the command line.** With `caimanos --cluster lisboa …` a person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Doing this from this console, the joint lists served by the cluster itself and moving machines from one to another arrive with later versions.
 - If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
 
 With caimanos:
@@ -1726,6 +1726,7 @@ caimanos --api http://10.100.0.250:8765 vm list
 | `--api URL` | The API to talk to. Also in `CAIMANOS_API`. |
 | `--token TOKEN` | A token instead of the saved session. Better in `CAIMANOS_TOKEN`, which is not left in view. |
 | `--profile NAME` | The saved profile to use. |
+| `--cluster NAME` | A linked cluster to ask, through the one you talk to. |
 | `-o table`, `json`, `yaml`, `value` | How the answer is shown. `table` is for reading; the others, for programs. |
 | `-c COLUMN` | Only those columns. |
 | `-y` | Does not ask before deleting or changing. Needed in a script. |

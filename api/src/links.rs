@@ -112,11 +112,11 @@ pub struct Peer {
 }
 
 impl Peer {
-    fn called(&self) -> String {
+    pub fn called(&self) -> String {
         self.name.clone().unwrap_or_else(|| self.id.clone())
     }
 
-    fn fingerprints(&self) -> BTreeSet<String> {
+    pub fn fingerprints(&self) -> BTreeSet<String> {
         self.ends.iter().map(|e| e.fingerprint.clone()).collect()
     }
 }
@@ -182,12 +182,18 @@ fn host_of(addr: &str) -> &str {
 async fn public_key(cluster: &Cluster) -> anyhow::Result<String> {
     use base64::Engine;
     use ring::signature::KeyPair;
+    Ok(base64::engine::general_purpose::STANDARD.encode(signing_pair(cluster).await?.public_key().as_ref()))
+}
+
+/// The key this cluster signs passes with, made the first time it is
+/// asked for and kept in the record.
+pub async fn signing_pair(cluster: &Cluster) -> anyhow::Result<ring::signature::Ed25519KeyPair> {
+    use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD;
     for _ in 0..2 {
         if let Some(kept) = cluster.get(SIGNING_KEY).await.and_then(|v| v["pkcs8"].as_str().map(str::to_string)) {
             let pkcs8 = b64.decode(kept).map_err(|_| anyhow::anyhow!("the key this cluster signs with cannot be read"))?;
-            let pair = ring::signature::Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| anyhow::anyhow!("the key this cluster signs with cannot be read"))?;
-            return Ok(b64.encode(pair.public_key().as_ref()));
+            return ring::signature::Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| anyhow::anyhow!("the key this cluster signs with cannot be read"));
         }
         let made = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| anyhow::anyhow!("no randomness"))?;
         // Only where there is none: of two nodes that make one at once,
@@ -287,7 +293,7 @@ struct HelloBack {
 }
 
 /// What a cluster answers one it has no link with.
-const NO_LINK: &str = "this cluster has no link with the one that asks";
+pub const NO_LINK: &str = "this cluster has no link with the one that asks";
 
 /// Ask a linked cluster how it is, at each of its nodes in turn until one
 /// answers, and take what it says of itself into the link.
@@ -629,6 +635,16 @@ fn at_the_secure_port(asking: Option<Extension<Asking>>) -> Result<String, Respo
         Some(Extension(Asking(fingerprint))) => Ok(fingerprint),
         None => Err(failed(StatusCode::FORBIDDEN, "asked for at the secure port only")),
     }
+}
+
+/// The link with the cluster called or identified `said`, if there is one.
+pub async fn linked(cluster: &Cluster, said: &str) -> Option<Peer> {
+    found(cluster, said).await.map(|(_, peer)| peer)
+}
+
+/// The link with the cluster one of whose nodes shows the key `fingerprint`.
+pub async fn linked_by_key(cluster: &Cluster, fingerprint: &str) -> Option<Peer> {
+    peer_of(cluster, fingerprint).await.map(|(_, peer)| peer)
 }
 
 /// Put before the routes of linked clusters: whoever asks elsewhere than at
