@@ -137,6 +137,13 @@ pub struct Backup {
     /// whatever a plan keeps. It is made later and never sooner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_until: Option<DateTime<Utc>>,
+    /// In an encrypted store: the key it is sealed with, and on disk the
+    /// machine's name, the note and who took it, sealed. `sealed` is
+    /// still there once read only when this cluster has not that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
 }
 
 impl Backup {
@@ -334,6 +341,18 @@ pub struct Repo {
     /// A vault: the pieces are there and are asked for, and under `root`
     /// is only what this node keeps of the vault's lists.
     far: Option<std::sync::Arc<crate::backup_vault::Far>>,
+    /// An encrypted store, and the key its pieces are named and sealed with.
+    key: Option<std::sync::Arc<crate::backup_key::Sealing>>,
+}
+
+/// What a backup in an encrypted store says of its machine, sealed.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Words {
+    machine_name: String,
+    by: Option<String>,
+    note: Option<String>,
+    node: Option<String>,
 }
 
 /// What is said when a vault is asked for what it does not do.
@@ -343,12 +362,62 @@ fn not_of_a_vault(what: &str) -> anyhow::Error {
 
 impl Repo {
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Repo { root: root.into(), far: None }
+        Repo { root: root.into(), far: None, key: None }
     }
 
     /// A vault, with what this node keeps of its lists under `root`.
     pub fn far(root: impl Into<PathBuf>, far: std::sync::Arc<crate::backup_vault::Far>) -> Self {
-        Repo { root: root.into(), far: Some(far) }
+        Repo { root: root.into(), far: Some(far), key: None }
+    }
+
+    /// The same store, encrypted: its pieces are named and sealed with `key`.
+    pub fn sealed_with(mut self, key: std::sync::Arc<crate::backup_key::Sealing>) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// The name of a piece that holds `data`: its SHA-256, or in an
+    /// encrypted store what only the key gives.
+    fn name_of(&self, data: &[u8]) -> String {
+        match &self.key {
+            Some(key) => key.name(data),
+            None => sha256(data),
+        }
+    }
+
+    /// A piece packed, as its file is in this store.
+    fn packed(&self, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+        let packed = zstd::bulk::compress(data, ZSTD_LEVEL).context("packing a piece")?;
+        Ok(match &self.key {
+            Some(key) => key.seal(name, &packed),
+            None => packed,
+        })
+    }
+
+    /// The backup as its `meta.json` says it here: in an encrypted store
+    /// the machine's name, the note and who took it are sealed.
+    fn to_write(&self, backup: &Backup) -> Result<String> {
+        // What could not be opened here stays sealed as it is.
+        let Some(key) = self.key.as_ref().filter(|_| backup.sealed.is_none()) else { return Ok(serde_json::to_string_pretty(backup)?) };
+        let mut said = backup.clone();
+        let words = Words { machine_name: std::mem::take(&mut said.machine_name), by: said.by.take(), note: said.note.take(), node: said.node.take() };
+        said.sealed = Some(key.seal_words(&said.id, &serde_json::to_vec(&words)?)?);
+        said.key = Some(key.id.clone());
+        Ok(serde_json::to_string_pretty(&said)?)
+    }
+
+    /// The backup that a `meta.json` of this store says, with what was
+    /// sealed opened. Without its key the backup is still told of, with
+    /// no name.
+    fn as_read(&self, text: &str) -> Option<Backup> {
+        let mut backup: Backup = serde_json::from_str(text).ok()?;
+        if let (Some(sealed), Some(key)) = (backup.sealed.as_ref(), self.key.as_ref()) {
+            if let Some(words) = key.open_words(&backup.id, sealed).and_then(|w| serde_json::from_slice::<Words>(&w).ok()) {
+                (backup.machine_name, backup.by, backup.note, backup.node) = (words.machine_name, words.by, words.note, words.node);
+                backup.sealed = None;
+            }
+        }
+        Some(backup)
     }
 
     pub fn is_far(&self) -> bool {
@@ -377,8 +446,15 @@ impl Repo {
     /// Make `dir` a store of backups, or take it for the one it already
     /// is: its mark. A directory that holds anything else is refused, so
     /// that backups are never mixed with what someone keeps there.
-    pub fn begin(dir: &Path) -> Result<String> {
+    pub fn begin(dir: &Path, key: Option<&crate::backup_key::Sealing>) -> Result<String> {
         if let Some(mark) = Self::mark_at(dir) {
+            match (Self::key_at(dir), key) {
+                (None, None) => {}
+                (Some(theirs), Some(key)) if theirs == key.id => {}
+                (Some(theirs), Some(_)) => bail!("it is an encrypted store of backups sealed with the key {theirs}, which is not the key of this cluster: take that key in first with `caimanos backup key import FILE`"),
+                (Some(_), None) => bail!("it is an encrypted store of backups: add it with --encrypted"),
+                (None, Some(_)) => bail!("it is a store of backups that is not encrypted, and holds backups as they are: a store is encrypted from its first day, so give an empty directory"),
+            }
             return Ok(mark);
         }
         let holds: Vec<String> = std::fs::read_dir(dir)
@@ -392,7 +468,12 @@ impl Repo {
             bail!("it holds {} and is not a store of backups: give an empty directory, or one that was a store of backups before", holds.join(", "));
         }
         let mark = uuid::Uuid::new_v4().to_string();
-        let said = serde_json::json!({ "what": "A store of backups of Caimanos machines.", "format": FORMAT, "mark": mark, "chunkBytes": CHUNK, "since": Utc::now() });
+        let mut said = serde_json::json!({ "what": "A store of backups of Caimanos machines.", "format": FORMAT, "mark": mark, "chunkBytes": CHUNK, "since": Utc::now() });
+        if let Some(key) = key {
+            said["encrypted"] = Value::Bool(true);
+            said["key"] = Value::String(key.id.clone());
+            said["what"] = Value::String("An encrypted store of backups of Caimanos machines. Its pieces open only with the key of the cluster that made it.".into());
+        }
         std::fs::create_dir_all(dir.join("chunks"))?;
         std::fs::create_dir_all(dir.join("backups"))?;
         let tmp = dir.join(format!(".{MARKER}.{}", std::process::id()));
@@ -405,6 +486,12 @@ impl Repo {
         Ok(mark)
     }
 
+    /// The key the store at `dir` says it is sealed with, if it is encrypted.
+    pub fn key_at(dir: &Path) -> Option<String> {
+        let said: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(MARKER)).ok()?).ok()?;
+        said.get("key").and_then(Value::as_str).map(str::to_string)
+    }
+
     fn chunk_path(&self, name: &str) -> PathBuf {
         self.root.join("chunks").join(&name[..2]).join(&name[2..4]).join(name)
     }
@@ -413,7 +500,7 @@ impl Repo {
     /// the piece was there already.
     fn keep(&self, name: &str, data: &[u8]) -> Result<u64> {
         if let Some(far) = &self.far {
-            let packed = zstd::bulk::compress(data, ZSTD_LEVEL).context("packing a piece")?;
+            let packed = self.packed(name, data)?;
             let bytes = packed.len() as u64;
             return Ok(if far.keep(name, packed)? { bytes } else { 0 });
         }
@@ -423,7 +510,7 @@ impl Repo {
         }
         let dir = path.parent().expect("a piece is in a directory");
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let packed = zstd::bulk::compress(data, ZSTD_LEVEL).context("packing a piece")?;
+        let packed = self.packed(name, data)?;
         let tmp = dir.join(format!(".{name}.{}", fresh("w")));
         let written = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -452,10 +539,14 @@ impl Repo {
                 Err(_) => return Err(Wrong::Damaged),
             },
         };
+        let packed = match &self.key {
+            Some(key) => key.open(name, &packed).ok_or(Wrong::Damaged)?,
+            None => packed,
+        };
         into.clear();
         let mut unpacker = zstd::stream::read::Decoder::new(&packed[..]).map_err(|_| Wrong::Damaged)?;
         // Never more than a piece: a file that unpacks to more is not one.
-        if (&mut unpacker).take(CHUNK + 1).read_to_end(into).is_err() || into.len() as u64 > CHUNK || sha256(into) != name {
+        if (&mut unpacker).take(CHUNK + 1).read_to_end(into).is_err() || into.len() as u64 > CHUNK || self.name_of(into) != name {
             return Err(Wrong::Damaged);
         }
         Ok(())
@@ -522,10 +613,10 @@ impl Repo {
 
     fn written_again(&self, dir: &Path, change: impl FnOnce(&mut Backup) -> Result<()>) -> Result<Backup> {
         let meta = dir.join("meta.json");
-        let mut backup: Backup = serde_json::from_str(&std::fs::read_to_string(&meta).with_context(|| format!("reading {}", meta.display()))?)?;
+        let mut backup = self.as_read(&std::fs::read_to_string(&meta).with_context(|| format!("reading {}", meta.display()))?).ok_or_else(|| anyhow::anyhow!("{} is not what a backup says of itself", meta.display()))?;
         change(&mut backup)?;
         let tmp = dir.join(".meta.json.new");
-        write_whole(&tmp, serde_json::to_string_pretty(&backup)?.as_bytes())?;
+        write_whole(&tmp, self.to_write(&backup)?.as_bytes())?;
         std::fs::rename(&tmp, &meta).with_context(|| format!("writing {}", meta.display()))?;
         sync_dir(dir);
         Ok(backup)
@@ -664,9 +755,16 @@ impl Repo {
                 notes_off: notes_off || missed > 0,
                 copied_from: None,
                 copied_at: None,
+                key: self.key.as_ref().map(|k| k.id.clone()),
+                sealed: None,
             };
-            write_whole(&building.join("machine.json"), serde_json::to_string_pretty(&of.machine)?.as_bytes())?;
-            write_whole(&building.join("meta.json"), serde_json::to_string_pretty(&backup)?.as_bytes())?;
+            let machine = serde_json::to_string_pretty(&of.machine)?;
+            let machine = match &self.key {
+                Some(key) => key.seal_words(&format!("{id} machine"), machine.as_bytes())?,
+                None => machine,
+            };
+            write_whole(&building.join("machine.json"), machine.as_bytes())?;
+            write_whole(&building.join("meta.json"), self.to_write(&backup)?.as_bytes())?;
             sync_dir(&building);
             let named = home.join(format!("{}-{id}", taken_at.format("%Y%m%dT%H%M%SZ")));
             std::fs::rename(&building, &named).context("giving the backup its name")?;
@@ -742,7 +840,7 @@ impl Repo {
                 if piece.iter().all(|b| *b == 0) {
                     None
                 } else {
-                    let name = sha256(piece);
+                    let name = self.name_of(piece);
                     let added = self.keep(&name, piece)?;
                     chunks += 1;
                     if added > 0 {
@@ -791,7 +889,7 @@ impl Repo {
                 if dir.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
-                if let Some(backup) = std::fs::read_to_string(dir.path().join("meta.json")).ok().and_then(|t| serde_json::from_str::<Backup>(&t).ok()) {
+                if let Some(backup) = std::fs::read_to_string(dir.path().join("meta.json")).ok().and_then(|t| self.as_read(&t)) {
                     all.push(backup);
                 }
             }
@@ -813,7 +911,7 @@ impl Repo {
                 if name.starts_with('.') || !name.ends_with(&ending) {
                     continue;
                 }
-                let backup: Backup = serde_json::from_str(&std::fs::read_to_string(dir.path().join("meta.json")).ok()?).ok()?;
+                let backup = self.as_read(&std::fs::read_to_string(dir.path().join("meta.json")).ok()?)?;
                 return (backup.id == id).then(|| (backup, dir.path()));
             }
         }
@@ -822,7 +920,11 @@ impl Repo {
 
     /// The machine as the backup has it.
     pub fn machine_of(&self, dir: &Path) -> Result<Value> {
-        Ok(serde_json::from_str(&std::fs::read_to_string(dir.join("machine.json")).context("reading the machine the backup is of")?)?)
+        let text = std::fs::read_to_string(dir.join("machine.json")).context("reading the machine the backup is of")?;
+        let Some(key) = &self.key else { return Ok(serde_json::from_str(&text)?) };
+        let id = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.rfind("-bk-").map(|at| &n[at + 1..])).unwrap_or_default();
+        let opened = key.open_words(&format!("{id} machine"), &text).ok_or_else(|| anyhow::anyhow!("what the backup says of its machine does not open with the key of this cluster"))?;
+        Ok(serde_json::from_slice(&opened)?)
     }
 
     /// A disk's pieces in order, `None` for one of zeros, and its size.
@@ -954,6 +1056,9 @@ impl Repo {
     /// and asking again sends the rest. `from` is this store's name.
     pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, given: &There, going: &Going) -> Result<(Backup, Copied)> {
         let began = std::time::Instant::now();
+        if self.key.is_some() || to.key.is_some() {
+            return Err(Refusal::Invalid("copying a backup to or from an encrypted store is not there yet".into()).into());
+        }
         if to.find(&backup.id).is_some() {
             return Err(Refusal::Invalid(format!("the backup {} is in that store already", backup.id)).into());
         }
@@ -1151,13 +1256,110 @@ mod tests {
         std::fs::read_dir(dir).map(|d| d.flatten().map(|e| if e.path().is_dir() { files_under(&e.path()) } else { 1 }).sum()).unwrap_or(0)
     }
 
+    /// Every file under `dir`, read whole.
+    fn all_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            match entry.path().is_dir() {
+                true => all.extend(all_under(&entry.path())),
+                false => all.push((entry.path(), std::fs::read(entry.path()).unwrap())),
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn in_an_encrypted_store_nothing_of_the_machine_is_to_be_read_and_it_comes_back_with_the_key_only() {
+        use crate::backup_key::Sealing;
+        let root = scratch("sealed");
+        let store = root.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let (ours, theirs) = (std::sync::Arc::new(Sealing::of(&[3; 32])), std::sync::Arc::new(Sealing::of(&[4; 32])));
+        let mark = Repo::begin(&store, Some(&ours)).unwrap();
+        assert_eq!(Repo::key_at(&store).as_deref(), Some(ours.id.as_str()));
+        assert_eq!(Repo::begin(&store, Some(&ours)).unwrap(), mark, "taken for the one it is, with its key");
+        assert!(format!("{:#}", Repo::begin(&store, None).unwrap_err()).contains("--encrypted"), "not as a store that is not encrypted");
+        assert!(format!("{:#}", Repo::begin(&store, Some(&theirs)).unwrap_err()).contains("not the key of this cluster"), "nor with another key");
+        let repo = Repo::at(&store).sealed_with(ours.clone());
+
+        // A disk that holds a line anyone would know, in a piece that packs to almost nothing.
+        let boot = root.join("disk.img");
+        disk(&boot, 21, 0);
+        let known = b"root:x:0:0:root:/root:/bin/bash\n".repeat(1000);
+        std::fs::OpenOptions::new().write(true).open(&boot).unwrap().write_all_at(&known, 8 << 20).unwrap();
+        let sources = [Source::read_whole("boot", boot.clone())];
+        let mut of_it = of("vm-1");
+        (of_it.machine_name, of_it.note, of_it.machine) = ("payroll-db".into(), Some("before the audit".into()), serde_json::json!({ "name": "payroll-db", "sshKey": "ssh-ed25519 AAAAsecretkey" }));
+        let first = repo.take(of_it, &sources, &Going::default()).unwrap();
+        assert_eq!((first.machine_name.as_str(), first.key.as_deref()), ("payroll-db", Some(ours.id.as_str())));
+
+        // Nothing under the store says the machine's name, the note, its key, or what its disk holds.
+        let piece = std::fs::read(&boot).unwrap()[8 << 20..12 << 20].to_vec();
+        let (plain_name, packed) = (sha256(&piece), zstd::bulk::compress(&piece, ZSTD_LEVEL).unwrap());
+        for (path, bytes) in all_under(&store) {
+            for secret in [&b"payroll-db"[..], b"before the audit", b"AAAAsecretkey", b"root:x:0:0", &packed[..]] {
+                assert!(!bytes.windows(secret.len()).any(|w| w == secret), "{} says {:?}", path.display(), String::from_utf8_lossy(&secret[..secret.len().min(20)]));
+            }
+            assert!(!path.to_string_lossy().contains(&plain_name), "a piece is not called by the SHA-256 of what it holds");
+        }
+        for (path, bytes) in all_under(&store.join("chunks")) {
+            assert!(crate::backup_key::whole(&bytes), "{} is told whole without the key", path.display());
+        }
+
+        // It comes back as it went in, is found and listed by name, and verifies.
+        let (found, dir) = repo.find(&first.id).unwrap();
+        assert_eq!((found.machine_name.as_str(), found.note.as_deref(), found.by.as_deref()), ("payroll-db", Some("before the audit"), Some("admin")));
+        assert_eq!(repo.machine_of(&dir).unwrap()["sshKey"], "ssh-ed25519 AAAAsecretkey");
+        let out = root.join("out.img");
+        repo.restore_disk(&first, &dir, "boot", &out, &Going::default()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&boot).unwrap());
+        assert!(repo.verify(&first, &dir, &Going::default()).unwrap().whole());
+
+        // A second backup adds only what changed, and protecting one keeps its name.
+        std::fs::OpenOptions::new().write(true).open(&boot).unwrap().write_all_at(b"X", (4 << 20) + 9).unwrap();
+        let second = repo.take(of("vm-1"), &sources, &Going::default()).unwrap();
+        assert_eq!((second.disks[0].chunks, second.disks[0].new_chunks), (4, 1));
+        assert_eq!(repo.protect(&dir, true).unwrap().machine_name, "payroll-db");
+        let again = repo.list(Some("vm-1")).into_iter().find(|b| b.id == first.id).unwrap();
+        assert!(again.protected && again.machine_name == "payroll-db" && again.sealed.is_none());
+
+        // Without the key, or with another: it is told of with no name, and nothing of it opens.
+        for blind in [Repo::at(&store), Repo::at(&store).sealed_with(theirs.clone())] {
+            let (told, dir) = blind.find(&first.id).unwrap();
+            assert!(told.machine_name.is_empty() && told.note.is_none() && told.sealed.is_some() && told.taken_at == first.taken_at);
+            let _ = std::fs::remove_file(&out);
+            assert!(blind.restore_disk(&told, &dir, "boot", &out, &Going::default()).is_err());
+            assert!(!blind.verify(&told, &dir, &Going::default()).unwrap().whole());
+        }
+        // And what it says of itself is left sealed as it was by whoever cannot open it.
+        Repo::at(&store).sealed_with(theirs).protect(&dir, false).unwrap();
+        assert_eq!(repo.find(&first.id).unwrap().0.machine_name, "payroll-db");
+
+        // A piece changed on the store's disk is found, by the key and without it.
+        let (path, mut bytes) = all_under(&store.join("chunks")).remove(0);
+        let at = bytes.len() / 2;
+        bytes[at] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(!crate::backup_key::whole(&bytes));
+        let (_, second_dir) = repo.find(&second.id).unwrap();
+        assert!(!repo.verify(&second, &second_dir, &Going::default()).unwrap().whole() || !repo.verify(&first, &dir, &Going::default()).unwrap().whole());
+
+        // Copying to or from it waits for the next piece of the work.
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        Repo::begin(&plain, None).unwrap();
+        assert!(format!("{:#}", repo.copy_to(&first, &dir, &Repo::at(&plain), "sealed", &There::default(), &Going::default()).unwrap_err()).contains("not there yet"));
+        assert!(format!("{:#}", Repo::begin(&plain, Some(&ours)).unwrap_err()).contains("from its first day"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_disk_comes_back_as_it_went_in_and_a_second_backup_adds_only_what_changed() {
         let root = scratch("round");
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        let mark = Repo::begin(&store).unwrap();
-        assert_eq!(Repo::begin(&store).unwrap(), mark, "a store is taken for the one it is");
+        let mark = Repo::begin(&store, None).unwrap();
+        assert_eq!(Repo::begin(&store, None).unwrap(), mark, "a store is taken for the one it is");
         let repo = Repo::at(&store);
         // 21 MiB and 7 bytes short of it: the last piece is not a whole one.
         let boot = root.join("disk.img");
@@ -1227,7 +1429,7 @@ mod tests {
         let root = scratch("noted");
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        Repo::begin(&store).unwrap();
+        Repo::begin(&store, None).unwrap();
         let repo = Repo::at(&store);
         let (boot, out) = (root.join("disk.img"), root.join("out.img"));
         disk(&boot, 21, 0);
@@ -1277,7 +1479,7 @@ mod tests {
         let root = scratch("run");
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        Repo::begin(&store).unwrap();
+        Repo::begin(&store, None).unwrap();
         let repo = Repo::at(&store);
         let (boot, out) = (root.join("disk.img"), root.join("out.img"));
         disk(&boot, 21, 0);
@@ -1307,7 +1509,7 @@ mod tests {
         let root = scratch("missed");
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        Repo::begin(&store).unwrap();
+        Repo::begin(&store, None).unwrap();
         let repo = Repo::at(&store);
         let (boot, out) = (root.join("disk.img"), root.join("out.img"));
         disk(&boot, 21, 0);
@@ -1338,7 +1540,7 @@ mod tests {
         let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
         for repo in [&near, &far] {
             std::fs::create_dir_all(repo.root()).unwrap();
-            Repo::begin(repo.root()).unwrap();
+            Repo::begin(repo.root(), None).unwrap();
         }
         let boot = dir.join("boot.img");
         disk(&boot, 21, 1);
@@ -1372,7 +1574,7 @@ mod tests {
         let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
         for repo in [&near, &far] {
             std::fs::create_dir_all(repo.root()).unwrap();
-            Repo::begin(repo.root()).unwrap();
+            Repo::begin(repo.root(), None).unwrap();
         }
         let boot = dir.join("boot.img");
         disk(&boot, 9, 1);
@@ -1408,7 +1610,7 @@ mod tests {
         let (near, far) = (Repo::at(dir.join("near")), Repo::at(dir.join("far")));
         for repo in [&near, &far] {
             std::fs::create_dir_all(repo.root()).unwrap();
-            Repo::begin(repo.root()).unwrap();
+            Repo::begin(repo.root(), None).unwrap();
         }
         let boot = dir.join("boot.img");
         disk(&boot, 21, 2);
@@ -1437,7 +1639,7 @@ mod tests {
         let root = scratch("off");
         let repo = Repo::at(root.join("store"));
         std::fs::create_dir_all(repo.root()).unwrap();
-        Repo::begin(repo.root()).unwrap();
+        Repo::begin(repo.root(), None).unwrap();
         let boot = root.join("boot.img");
         disk(&boot, 12, 9);
         let sources = [Source::read_whole("boot", boot)];
@@ -1466,7 +1668,7 @@ mod tests {
         let root = scratch("clean");
         let repo = Repo::at(root.join("store"));
         std::fs::create_dir_all(repo.root()).unwrap();
-        Repo::begin(repo.root()).unwrap();
+        Repo::begin(repo.root(), None).unwrap();
         let boot = root.join("boot.img");
         let sources = [Source::read_whole("boot", boot.clone())];
         disk(&boot, 16, 1);
@@ -1515,7 +1717,7 @@ mod tests {
         let root = scratch("verify");
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        Repo::begin(&store).unwrap();
+        Repo::begin(&store, None).unwrap();
         let repo = Repo::at(&store);
         let boot = root.join("disk.img");
         disk(&boot, 12, 3);
@@ -1551,12 +1753,12 @@ mod tests {
         let other = root.join("other");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("disk.img"), b"a machine's").unwrap();
-        assert!(Repo::begin(&other).is_err());
+        assert!(Repo::begin(&other, None).is_err());
         assert!(!other.join(MARKER).exists());
 
         let store = root.join("store");
         std::fs::create_dir_all(&store).unwrap();
-        Repo::begin(&store).unwrap();
+        Repo::begin(&store, None).unwrap();
         let repo = Repo::at(&store);
         let boot = root.join("disk.img");
         disk(&boot, 8, 1);

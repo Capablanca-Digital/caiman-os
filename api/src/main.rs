@@ -29,6 +29,7 @@ mod backup_repo;
 mod backup_vault;
 mod changed;
 mod backup_plans;
+mod backup_key;
 mod backups;
 mod auth;
 mod cluster;
@@ -1773,6 +1774,9 @@ async fn main() {
             .route("/api/backups/plans",              get(backup_plans::list).post(backup_plans::add))
             .route("/api/backups/plans/:id",          axum::routing::put(backup_plans::change).delete(backup_plans::remove))
             .route("/api/backups/plans/:id/run",      post(backup_plans::run_now))
+            .route("/api/backups/key",                get(backup_key::show).post(backup_key::make))
+            .route("/api/backups/key/export",         post(backup_key::export))
+            .route("/api/backups/key/import",         post(backup_key::import))
             .route("/api/backups/running",            get(backups::going))
             .route("/api/backups/running/:id",        delete(backups::call_off))
             .route("/api/backups/:id",                get(backups::show).put(backups::protect).delete(backups::delete))

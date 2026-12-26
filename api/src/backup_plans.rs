@@ -178,6 +178,11 @@ async fn refused_by_a_vault(plan: &Plan, says_what_is_kept_there: bool) -> Optio
     if backups::is_a_vault(&plan.store).await {
         return Some("the first store of a plan is one of the cluster, where backups are taken: a vault is its second (--also-to)".into());
     }
+    if let Some(there) = &plan.also_to {
+        if backups::is_encrypted(&plan.store).await || backups::is_encrypted(there).await {
+            return Some("copying a backup to or from an encrypted store is not there yet: a plan with a second store has neither encrypted for now".into());
+        }
+    }
     match &plan.also_to {
         Some(there) if says_what_is_kept_there && backups::is_a_vault(there).await => {
             Some("a vault keeps each backup until the day of its lock and lets go of it by itself: say for how long with --lock-days, and not --keep-there".into())

@@ -357,7 +357,7 @@ mod tests {
         assert_eq!((hello["cluster"].as_str(), hello["minLockDays"].as_i64()), (Some("lab"), Some(14)));
 
         let near = Repo::at(dir.join("near"));
-        Repo::begin(near.root()).unwrap();
+        Repo::begin(near.root(), None).unwrap();
         let boot = dir.join("boot.img");
         let file = std::fs::File::create(&boot).unwrap();
         file.set_len(21 << 20).unwrap();

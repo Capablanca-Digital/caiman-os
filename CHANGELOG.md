@@ -9,6 +9,26 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A store of backups can be encrypted
+
+- `caimanos backup store add NAME --nfs SERVER:/EXPORT --encrypted`
+  makes a store whose pieces, machine definitions, machine names and
+  notes are sealed on the node before they leave it (AES-256-GCM, with
+  what the API already carried: no new dependency). The server's disk
+  and the wire show ids, dates and sizes, and nothing of the machines.
+  Pieces are still stored once, so a second backup adds what changed.
+- The cluster has one key of backups: `caimanos backup key new`, `show`,
+  `export --to FILE` (sealed with a passphrase asked for at the
+  terminal) and `import FILE`. An encrypted store is refused until the
+  key has been written out once: a key that is lost takes every
+  encrypted backup with it.
+- A cluster without the key says which key the store wants, and reads
+  its backups again once the file is taken in.
+- Not there yet: copying a backup to or from an encrypted store, plans
+  with a second store when either is encrypted, an encrypted vault,
+  changing the key, and Havana, which cannot add an encrypted store
+  nor says which one is.
+
 ### Havana copies backups elsewhere, locks them and knows vaults
 
 - **Backups** in Havana does what `backup copy`, `backup lock` and the

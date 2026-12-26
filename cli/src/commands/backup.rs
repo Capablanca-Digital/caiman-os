@@ -175,6 +175,41 @@ pub enum Backup {
     /// Where backups go.
     #[command(subcommand)]
     Store(Store),
+    /// The key that the backups in an encrypted store are sealed with.
+    #[command(subcommand)]
+    Key(Key),
+}
+
+#[derive(Subcommand)]
+pub enum Key {
+    /// Make the cluster's key of backups. It is kept in the cluster and
+    /// never shown. Write it out next, with `backup key export`: a key
+    /// that is lost takes every encrypted backup with it.
+    New,
+    /// Whether the cluster has a key of backups, and when it was last
+    /// written out. Never the key itself.
+    Show,
+    /// Write the key out to a file sealed with a passphrase, to be kept
+    /// away from the cluster. The passphrase is asked for twice at the
+    /// terminal. That file and its passphrase open every encrypted backup
+    /// of this cluster, and are the only way back to them if the cluster
+    /// is lost.
+    Export {
+        /// The file to write. One that is there is not written over.
+        #[arg(long, value_name = "FILE")]
+        to: std::path::PathBuf,
+        /// Read the passphrase from standard input, once.
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// Give the cluster the keys of a file that `backup key export`
+    /// wrote, on this cluster or on another. The passphrase is asked for.
+    Import {
+        file: std::path::PathBuf,
+        /// Read the passphrase from standard input.
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -354,6 +389,13 @@ pub enum Store {
         /// What it is mounted with, if not vers=4.2,hard,noatime.
         #[arg(long)]
         options: Option<String>,
+        /// Encrypted: every piece and what is said of each machine is
+        /// sealed on the node with the cluster's key of backups before it
+        /// leaves, so whoever reads the server's disk or the wire reads
+        /// nothing. From its first day and for good; the key must have
+        /// been written out once (`backup key export`).
+        #[arg(long, conflicts_with = "vault")]
+        encrypted: bool,
     },
     /// Take a store of backups off the list. What it holds stays on its
     /// server, and comes back if it is added again.
@@ -427,7 +469,7 @@ fn store_for_people(s: &Value) -> Value {
     let mut s = s.clone();
     s["from"] = match s["url"].as_str() {
         Some(url) => json!(format!("vault {url}")),
-        None => json!(format!("{}:{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or(""))),
+        None => json!(format!("{}:{}{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or(""), if s["encrypted"] == json!(true) { ", encrypted" } else { "" })),
     };
     s["ready"] = json!(if s["available"] == json!(true) { "yes" } else { "NO" });
     for (key, shown) in [("totalBytes", "size"), ("freeBytes", "free")] {
@@ -794,6 +836,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             run.api.delete(&format!("/api/backups/{id}{}", in_store(&from))).await?;
             run.out.say(format!("Deleted the backup {id}. The room it took comes back when its store is cleaned: by itself after a plan is carried out, or with `caimanos backup store clean`."));
         }
+        Backup::Key(command) => return key(run, command).await,
         Backup::Store(Store::List) => {
             let answer = run.api.get("/api/backups/stores").await?;
             let rows: Vec<Value> = answer["stores"].as_array().map(|all| all.iter().map(store_for_people).collect()).unwrap_or_default();
@@ -818,21 +861,24 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
                 if holds > 0 { format!(" It holds {holds} backup(s) of this cluster already.") } else { String::new() }
             ));
         }
-        Backup::Store(Store::Add { name, nfs, options, .. }) => {
+        Backup::Store(Store::Add { name, nfs, options, encrypted, .. }) => {
             let nfs = nfs.unwrap_or_default();
             let Some((server, export)) = nfs.split_once(":/").map(|(s, e)| (s.to_string(), format!("/{e}"))) else {
                 return Err(Fail::usage("Say where it is as SERVER:/EXPORT, such as 10.0.0.5:/srv/backups."));
             };
             let mut body = json!({ "name": name, "server": server, "export": export });
             if let Some(options) = options { body["options"] = json!(options); }
+            if encrypted { body["encrypted"] = json!(true); }
             let made = run.api.post("/api/backups/stores", Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&made);
             }
             let holds = made["backups"].as_u64().unwrap_or(0);
             run.out.say(format!(
-                "Added the store of backups {name} ({server}:{export}). Every node mounts it by itself within half a minute.{}",
-                if holds > 0 { format!(" It was one before, and holds {holds} backup(s).") } else { String::new() }
+                "Added the {}store of backups {name} ({server}:{export}). Every node mounts it by itself within half a minute.{}{}",
+                if encrypted { "encrypted " } else { "" },
+                if holds > 0 { format!(" It was one before, and holds {holds} backup(s).") } else { String::new() },
+                if encrypted { format!(" What goes to it is sealed with the key {}: without that key, written out and kept away from the cluster, its backups are lost with the cluster.", made["key"].as_str().unwrap_or("?")) } else { String::new() }
             ));
         }
         Backup::Store(Store::Clean { name, dry_run, older_than }) => {
@@ -878,4 +924,77 @@ mod tests {
         let s = store_for_people(&json!({ "server": "10.0.0.5", "export": "/srv/b", "available": false }));
         assert_eq!((s["from"].as_str(), s["ready"].as_str()), (Some("10.0.0.5:/srv/b"), Some("NO")));
     }
+}
+
+/// What the cluster says of its key of backups, for people.
+fn key_said(key: &Value) -> String {
+    if key["exists"] != json!(true) {
+        return "The cluster has no key of backups. Make one with: caimanos backup key new".into();
+    }
+    let out = match key["exportedAt"].as_str() {
+        Some(at) => format!("It was last written out {}{}.", taken(&json!(at)), key["exportedBy"].as_str().map(|by| format!(" by {by}")).unwrap_or_default()),
+        None => "It was NEVER written out: if the cluster is lost, so is every encrypted backup. Write it out with: caimanos backup key export --to FILE".into(),
+    };
+    format!("The cluster's key of backups is {}, made {}. {out}", key["id"].as_str().unwrap_or("?"), taken(&key["createdAt"]))
+}
+
+async fn key(run: &mut Run, command: Key) -> Done {
+    match command {
+        Key::New => {
+            let made = run.api.post("/api/backups/key", None).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&made);
+            }
+            run.out.say(format!(
+                "Made the cluster's key of backups, {}. It is kept in the cluster and never shown. Write it out now with `caimanos backup key export --to FILE`, and keep that file and its passphrase away from the cluster: a key that is lost takes every encrypted backup with it.",
+                made["id"].as_str().unwrap_or("?")
+            ));
+        }
+        Key::Show => {
+            let key = run.api.get("/api/backups/key").await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&key);
+            }
+            run.out.say(key_said(&key));
+        }
+        Key::Export { to, passphrase_stdin } => {
+            if to.exists() {
+                return Err(Fail::usage(format!("{} is there already, and is not written over: give another name.", to.display())));
+            }
+            let passphrase = super::auth::secret("A passphrase for the file, of 12 characters or more: ", passphrase_stdin)?;
+            if !passphrase_stdin && super::auth::secret("The same again: ", false)? != passphrase {
+                return Err(Fail::usage("The two were not the same. Nothing was written."));
+            }
+            let out = run.api.post("/api/backups/key/export", Some(json!({ "passphrase": passphrase }))).await?;
+            let file = out["file"].as_str().ok_or_else(|| Fail::usage("The cluster gave no file."))?;
+            {
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut made = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to).map_err(|e| Fail::usage(format!("{} could not be written: {e}.", to.display())))?;
+                made.write_all(file.as_bytes()).and_then(|()| made.sync_all()).map_err(|e| Fail::usage(format!("{} could not be written: {e}.", to.display())))?;
+            }
+            if run.out.format != Format::Table {
+                run.out.whatever(&out["key"]);
+            }
+            run.out.say(format!(
+                "Wrote the key of backups {} to {}, sealed with the passphrase. Keep that file and the passphrase away from the cluster, and not together: the two open every encrypted backup of this cluster, and are the only way back to them if the cluster is lost. Neither is kept anywhere else.",
+                out["key"]["id"].as_str().unwrap_or("?"),
+                to.display()
+            ));
+        }
+        Key::Import { file, passphrase_stdin } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| Fail::usage(format!("{} could not be read: {e}.", file.display())))?;
+            let passphrase = super::auth::secret("The passphrase the file was sealed with: ", passphrase_stdin)?;
+            let out = run.api.post("/api/backups/key/import", Some(json!({ "file": text, "passphrase": passphrase }))).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&out);
+            }
+            let added: Vec<&str> = out["added"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            run.out.say(match added.is_empty() {
+                true => format!("The cluster had every key of that file already. {}", key_said(&out["key"])),
+                false => format!("Took in {} from {}. {}", added.join(", "), file.display(), key_said(&out["key"])),
+            });
+        }
+    }
+    Ok(())
 }
