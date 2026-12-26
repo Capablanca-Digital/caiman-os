@@ -134,9 +134,15 @@ fn secure_url(addr: &str, port: u16) -> String {
 #[derive(Clone, Copy, Debug)]
 pub struct FromMember;
 
+/// Where the routes of linked clusters live. Served at the secure port to
+/// any node that shows a key, member or not, always as [`Asking`].
+pub const LINK_ROUTES: &str = "/link/";
+
 /// A request over the secure port from a node that is not a member: it
 /// showed a certificate with this fingerprint and proved it holds the key.
-/// All it may do is ask to join.
+/// All it may do is ask to join, or ask for what is under `/link/`: the
+/// routes of clusters linked to this one, which decide for themselves, by
+/// the fingerprint, whether to answer.
 #[derive(Clone, Debug)]
 pub struct Asking(pub String);
 
@@ -473,6 +479,33 @@ impl Cluster {
         self.inner.way.http.clone()
     }
 
+    /// A client to call nodes that are not members with: those of another
+    /// cluster, known by `fingerprints` and by nothing else. It carries
+    /// this node's certificate, which is how the other side knows who
+    /// calls.
+    pub fn http_for(&self, fingerprints: BTreeSet<String>) -> Result<reqwest::Client> {
+        let only = crate::tls::Trusted::default();
+        only.set(fingerprints);
+        reqwest::Client::builder()
+            .use_preconfigured_tls(self.inner.identity.client(&only)?)
+            .build()
+            .context("the client for calling another cluster")
+    }
+
+    /// Where each member listens for its secure port, and by which key it
+    /// is known there: what another cluster needs to reach this one.
+    pub async fn secure_ends(&self) -> Vec<SecureEnd> {
+        let mut ends = Vec::new();
+        for member in self.status().members {
+            if let Some(end) = self.get(&end_key(member.id)).await.and_then(|v| serde_json::from_value::<SecureEnd>(v).ok()) {
+                if end.addr == member.addr {
+                    ends.push(end);
+                }
+            }
+        }
+        ends
+    }
+
     /// For a connection to a member made by hand, such as a WebSocket.
     pub fn tls_client(&self) -> Result<rustls::ClientConfig> {
         self.inner.identity.client(&self.inner.trusted)
@@ -513,8 +546,16 @@ impl Cluster {
                     // A node that is not a member may ask to join, and that
                     // is all: nothing else of the cluster's is for it.
                     let may_ask = matches!(request.uri().path(), "/cluster/raft/join-hello" | "/cluster/raft/join-add");
-                    request.headers_mut().insert(SECRET_HEADER, secret.clone());
-                    if is_a_member {
+                    // Or what another cluster asks of this one. Those
+                    // routes are never given the cluster's secret, whoever
+                    // calls: nothing asked there can pass for a member's.
+                    let for_a_link = request.uri().path().starts_with(LINK_ROUTES);
+                    request.headers_mut().remove(SECRET_HEADER);
+                    if !for_a_link {
+                        request.headers_mut().insert(SECRET_HEADER, secret.clone());
+                    }
+                    let may_ask = may_ask || for_a_link;
+                    if is_a_member && !for_a_link {
                         request.extensions_mut().insert(FromMember);
                     } else {
                         request.extensions_mut().insert(Asking(who.clone()));
