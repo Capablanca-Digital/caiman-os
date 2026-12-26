@@ -631,6 +631,15 @@ fn at_the_secure_port(asking: Option<Extension<Asking>>) -> Result<String, Respo
     }
 }
 
+/// Put before the routes of linked clusters: whoever asks elsewhere than at
+/// the secure port is refused before anything of what it sent is read.
+pub async fn secure_port_only(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    match request.extensions().get::<Asking>() {
+        Some(_) => next.run(request).await,
+        None => failed(StatusCode::FORBIDDEN, "asked for at the secure port only"),
+    }
+}
+
 const BAD_INVITATION: &str = "that invitation is not good: it was used, it is over an hour old, or it is not from this cluster";
 
 /// `POST /link/make`: a cluster nobody knows yet presents an invitation.

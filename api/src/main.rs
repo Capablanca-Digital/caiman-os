@@ -1893,7 +1893,8 @@ async fn main() {
         let linked = Router::new()
             .route("/link/make", post(links::make_for_peers))
             .route("/link/hello", post(links::hello_for_peers))
-            .route("/link/bye", post(links::bye_for_peers));
+            .route("/link/bye", post(links::bye_for_peers))
+            .layer(axum::middleware::from_fn(links::secure_port_only));
 
         // The members' own port serves what members ask of each other,
         // what linked clusters ask, and nothing else.
