@@ -1516,7 +1516,9 @@ Para ponerlos o cambiarlos después, pulsa el lápiz de la fila del cluster en l
 
 Desde que un cluster tiene etiqueta o color, o hay más de uno conectado, la barra de arriba de todas las páginas dice en cuál estás: una franja del color del cluster y, a la izquierda, su nombre con la etiqueta. El color nunca va solo, siempre con la etiqueta escrita. Las preguntas de borrar una máquina y de vaciar, reiniciar, apagar o sacar un nodo nombran también el cluster.
 
-La etiqueta y el color se guardan en este navegador, igual que la lista de clusters. El cluster no los conoce: en otro navegador hay que ponerlos de nuevo.
+El nombre, la etiqueta y el color son del cluster. Cuando un administrador los cambia con el lápiz se guardan en el propio cluster, y los ve igual cualquier persona que lo abra, desde cualquier navegador; el diálogo lo dice, y enseña el identificador del cluster, que no cambia nunca. El nombre del cluster lleva letras, cifras, punto, guion y guion bajo, sin espacios. Quien no es administrador ve lo que el cluster tiene puesto y no puede cambiarlo; lo que el cluster aún no tiene puede ponerlo para sí, y se guarda solo en su navegador.
+
+Un cluster con una versión anterior de Caimanos no guarda nada de esto: ahí el nombre, la etiqueta y el color siguen en el navegador, y en otro hay que ponerlos de nuevo. Lo mismo pasa con un nodo que no forma parte de ningún cluster.
 
 ### Buscar en todos los clusters
 

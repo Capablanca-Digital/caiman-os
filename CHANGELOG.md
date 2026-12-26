@@ -52,6 +52,26 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### A cluster knows who it is: an identifier and a name
+
+- Every cluster has an identifier, `cl-` and sixteen hexadecimal digits,
+  drawn at random when it is founded and never changed. A cluster founded
+  by an earlier version is given one by its leader, once, within seconds
+  of running this one. It is one entry of the cluster's record, so it is
+  the same on every member and outlives restarts and changes of leader.
+- A cluster has a name, given at `cluster init --name` or later, and the
+  label and colour the console shows with it. `GET /api/cluster/identity`
+  for anyone signed in, `PUT` for administrators; `/api/cluster/members`
+  carries them too. In the CLI: `caimanos cluster identity`, `cluster name
+  NAME` and `cluster mark --label TEXT --colour COLOUR`.
+- Havana shows a cluster by what the cluster says of itself, the same in
+  every browser. An administrator who changes the name, label or colour
+  with the pencil changes them in the cluster. For a cluster on an earlier
+  version, and for a node in no cluster, they stay in the browser as
+  before.
+- This is the first piece of linking clusters to each other; nothing is
+  linked yet.
+
 ### Several clusters in Havana: label, colour and a search of all
 
 - A cluster this browser is signed in to takes a **label** (Production,

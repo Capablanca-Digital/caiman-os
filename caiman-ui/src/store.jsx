@@ -1,5 +1,5 @@
 import { useState, useEffect, createContext, useContext, useRef } from 'react'
-import { getActiveCluster, loadClusters, saveClusters, signOut, fetchFrom, getScope, markExpired } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, loadClusters, saveClusters, signOut, fetchFrom, getScope, markExpired, learn } from './components/clusters/ClusterStore.js'
 
 export const AppContext = createContext(null)
 export function useApp() { return useContext(AppContext) }
@@ -229,6 +229,8 @@ export function AppProvider({ children }) {
     // from another node within seconds, so ask again soon.
     if (silent) { clearTimeout(retry.current); retry.current = setTimeout(fetchClusterData, 1500) }
     if (membersData) setMembership(membersData.clustered ? membersData.status : null)
+    // Its own name, label and colour, when it has them.
+    if (membersData?.cluster) learn(cluster.id, membersData.cluster)
     // /api/nodes lists every member of a cluster; /api/cluster only knows
     // the node that was asked.
     const rawNodes = Array.isArray(nodesData) && nodesData.length ? nodesData : clusterData?.nodes
@@ -255,7 +257,8 @@ export function AppProvider({ children }) {
   const fetchEverywhere = async () => {
     const saved = loadClusters()
     if (saved.length < 2) { setEverywhere([]); return }
-    const asked = await Promise.all(saved.map(async cluster => {
+    const asked = await Promise.all(saved.map(async asked => {
+      let cluster = asked
       if (!cluster.token) return { cluster, state: 'expired', nodes: [], vms: [], events: [], members: null }
       const [nodesGot, vmsGot, membersGot, eventsGot] = await Promise.all([
         fetchFrom(cluster, '/api/nodes'), fetchFrom(cluster, '/api/vms'),
@@ -264,6 +267,7 @@ export function AppProvider({ children }) {
       if (nodesGot.status === 401 || vmsGot.status === 401) { markExpired(cluster.id); return { cluster: { ...cluster, token: '', expired: true }, state: 'expired', nodes: [], vms: [], events: [], members: null } }
       if (!nodesGot.ok && !vmsGot.ok) return { cluster, state: 'silent', nodes: [], vms: [], events: [], members: null }
       const members = membersGot.data?.clustered ? membersGot.data.status : null
+      cluster = learn(cluster.id, membersGot.data?.cluster) || cluster
       const quorum = !members || (members.hasQuorum ?? members.has_quorum) !== false
       return {
         cluster, state: quorum ? 'ok' : 'no-majority', members,

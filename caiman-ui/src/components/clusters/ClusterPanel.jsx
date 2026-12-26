@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp } from '../../store.jsx'
-import { loadClusters, getActiveClusterId, setActiveCluster, removeCluster, addCluster, updateCluster, signIn, setScope, TINTS, TINT_WORD, LABELS, LABEL_LENGTH, tintOf, labelOf } from './ClusterStore.js'
+import { loadClusters, getActiveClusterId, setActiveCluster, removeCluster, addCluster, updateCluster, signIn, setScope, TINTS, TINT_WORD, LABELS, LABEL_LENGTH, tintOf, labelOf, learn, knowsItself, isAdministrator, fetchFrom, NAME_PATTERN } from './ClusterStore.js'
 
 // The clusters this browser is signed in to, in the sidebar: which one the
 // console is showing, how each is, and the way to add another.
@@ -24,7 +24,8 @@ export default function ClusterPanel({ onChoose }) {
   useEffect(() => {
     const again = () => { setClusters(loadClusters()); setActive(getActiveClusterId()) }
     window.addEventListener('caiman:cluster-changed', again)
-    return () => window.removeEventListener('caiman:cluster-changed', again)
+    window.addEventListener('caiman:cluster-marked', again)
+    return () => { window.removeEventListener('caiman:cluster-changed', again); window.removeEventListener('caiman:cluster-marked', again) }
   }, [])
 
   const stateOf = (c) => {
@@ -79,14 +80,15 @@ export default function ClusterPanel({ onChoose }) {
 // The label and the colour a cluster is told apart by: a word, one of a
 // few or one's own, and one of six colours or none. The colour never
 // stands alone: wherever it shows, the label is written beside it.
-function Marks({ label, tint, onLabel, onTint }) {
+// `fixed` names what the cluster itself has set and this person cannot change.
+function Marks({ label, tint, onLabel, onTint, fixed = {} }) {
   return (
     <>
       <label>Label, to tell it apart
-        <input value={label} onChange={e => onLabel(e.target.value.slice(0, LABEL_LENGTH))} list="cp-labels" maxLength={LABEL_LENGTH} placeholder="Production, Test…" spellCheck={false} />
+        <input value={label} onChange={e => onLabel(e.target.value.slice(0, LABEL_LENGTH))} list="cp-labels" maxLength={LABEL_LENGTH} placeholder="Production, Test…" spellCheck={false} disabled={!!fixed.label} />
         <datalist id="cp-labels">{LABELS.map(l => <option key={l} value={l} />)}</datalist>
       </label>
-      <fieldset className="cp-tints">
+      <fieldset className="cp-tints" disabled={!!fixed.tint}>
         <legend>Colour</legend>
         <label className={!tint ? 'on' : ''}><input type="radio" name="cp-tint" checked={!tint} onChange={() => onTint('')} /><i className="none" aria-hidden="true" /><span>None</span></label>
         {TINTS.map(t => (
@@ -97,29 +99,56 @@ function Marks({ label, tint, onLabel, onTint }) {
   )
 }
 
-// Change what a cluster is shown by on this browser. Nothing is asked of
-// the cluster.
+// Change what a cluster is shown by. A cluster that knows who it is
+// keeps its name, label and colour itself, and its administrators change
+// them there, for everyone. Otherwise they are kept in this browser, and
+// nothing is asked of the cluster.
 function Mark({ cluster, onClose, onDone }) {
   const [form, setForm] = useState({ name: cluster.name || '', label: labelOf(cluster), tint: TINTS.includes(cluster.tint) ? cluster.tint : '' })
-  const save = (e) => {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const own = knowsItself(cluster)
+  const there = own && isAdministrator(cluster)
+  // What the cluster has set, a person who is not its administrator sees and cannot change.
+  const fixed = own && !there ? { name: !!cluster.own.name, label: !!cluster.own.label, tint: !!cluster.own.tint } : {}
+  const save = async (e) => {
     e.preventDefault()
-    updateCluster(cluster.id, { name: form.name.trim() || cluster.name, label: form.label.trim(), tint: form.tint })
+    setError('')
+    if (!there) {
+      updateCluster(cluster.id, { name: form.name.trim() || cluster.name, label: form.label.trim(), tint: form.tint })
+      onDone()
+      return
+    }
+    setBusy(true)
+    const got = await fetchFrom(cluster, '/api/cluster/identity', { method: 'PUT', body: JSON.stringify({ name: form.name.trim(), label: form.label.trim(), tint: form.tint || 'none' }) })
+    setBusy(false)
+    if (!got.ok) { setError(got.data?.error ? `${got.data.error[0].toUpperCase()}${got.data.error.slice(1)}.` : `${cluster.name} did not answer. Nothing was changed.`); return }
+    // What this browser had of its own gives way to what the cluster keeps.
+    updateCluster(cluster.id, { label: '', tint: '' })
+    learn(cluster.id, got.data)
     onDone()
   }
   return (
     <div className="cp-veil" onMouseDown={e => e.target === e.currentTarget && onClose()}>
       <form className="cp-dialog" onSubmit={save} role="dialog" aria-label={`Name, label and colour of ${cluster.name}`}>
-        <h2>How {cluster.name} is shown</h2>
+        <h2>{there ? `Name, label and colour of ${cluster.name}` : `How ${cluster.name} is shown`}</h2>
         <p>Its label and colour stay in sight at the top of every page, so production is not taken for a test.</p>
-        <label>Name to show it by
-          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} autoFocus />
+        <label>{there ? 'Name of the cluster' : 'Name to show it by'}
+          <input value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} autoFocus spellCheck={false} disabled={!!fixed.name}
+            {...(there ? { required: true, maxLength: 40, pattern: NAME_PATTERN, title: "Letters, digits, '.', '_' and '-', starting with a letter or a digit" } : {})} />
         </label>
-        <Marks label={form.label} tint={form.tint} onLabel={label => setForm(f => ({ ...f, label }))} onTint={tint => setForm(f => ({ ...f, tint }))} />
+        <Marks label={form.label} tint={form.tint} onLabel={label => setForm(f => ({ ...f, label }))} onTint={tint => setForm(f => ({ ...f, tint }))} fixed={fixed} />
+        {error && <p className="cp-error" role="alert">{error}</p>}
         <div className="cp-do">
-          <button type="submit" className="cp-go">Save</button>
+          <button type="submit" className="cp-go" disabled={busy || (fixed.name && fixed.label && fixed.tint)}>{busy ? 'Saving…' : 'Save'}</button>
           <button type="button" className="cp-no" onClick={onClose}>Cancel</button>
         </div>
-        <small>Kept in this browser only: the cluster is told nothing, and another browser shows it as it was connected there.</small>
+        <small>{there
+          ? 'Kept in the cluster: everyone who opens it sees this name, label and colour, on any browser. Its identifier never changes.'
+          : own
+            ? 'What an administrator of the cluster has set is the same for everyone and cannot be changed here. The rest is kept in this browser only.'
+            : 'Kept in this browser only: the cluster is told nothing, and another browser shows it as it was connected there.'}</small>
+        {own && <small className="cp-id">Identifier: <code>{cluster.own.id}</code></small>}
       </form>
     </div>
   )
@@ -209,6 +238,7 @@ button.cp-row { gap: 10px; padding: 6px 10px; cursor: pointer; }
 .cp-tints input { position: absolute; opacity: 0; width: 0; height: 0; }
 .cp-tints label:focus-within { outline: 2px solid var(--green); outline-offset: 1px; }
 .cp-tints i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.cp-tints:disabled label { opacity: .55; cursor: default; }
 .cp-tints i.none { background: none; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .cp-forget { background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; padding: 4px 8px; cursor: pointer; border-radius: 6px; }
 .cp-forget:hover { color: var(--red); }

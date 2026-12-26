@@ -102,6 +102,28 @@ pub enum Cluster {
         /// The address the other nodes will reach this one at.
         #[arg(long, value_name = "ADDRESS")]
         addr: String,
+        /// What to call the cluster. It can be given, or changed, later
+        /// with `cluster name`.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+    },
+    /// The cluster's identifier, its name, and the label and colour the
+    /// console shows with it.
+    Identity,
+    /// Give the cluster a name, or another one. Letters, digits, '.', '_'
+    /// and '-'.
+    Name {
+        name: String,
+    },
+    /// The label and the colour the console shows with the cluster's
+    /// name, for every person who opens it.
+    Mark {
+        /// What the cluster is for: Production, Test... "" takes it away.
+        #[arg(long, value_name = "TEXT")]
+        label: Option<String>,
+        /// red, amber, green, teal, blue or purple; none takes it away.
+        #[arg(long, value_name = "COLOUR")]
+        colour: Option<String>,
     },
     /// Join this node to a cluster, with a token from one of its members.
     ///
@@ -216,10 +238,51 @@ pub async fn run(run: &mut Run, command: Cluster) -> Done {
             });
             run.out.rows(&answer, &members, MEMBERS);
         }
-        Cluster::Init { addr } => {
-            let made = run.api.post("/api/cluster/init", Some(json!({ "addr": addr }))).await?;
-            run.out.say("This node now leads a cluster of one. For another node to join it:");
+        Cluster::Init { addr, name } => {
+            let made = run.api.post("/api/cluster/init", Some(json!({ "addr": addr, "name": name }))).await?;
+            run.out.say(match made["cluster"]["name"].as_str() {
+                Some(name) => format!("This node now leads {name}, a cluster of one. For another node to join it:"),
+                None => "This node now leads a cluster of one. For another node to join it:".to_string(),
+            });
             show_token(run, &made);
+        }
+        Cluster::Identity => {
+            let answer = run.api.get("/api/cluster/identity").await?;
+            must_be_clustered(&answer)?;
+            if run.out.format == Format::Table {
+                let or = |v: &Value, none: &str| v.as_str().map(str::to_string).unwrap_or_else(|| none.to_string());
+                run.out.say(format!("Name:        {}", or(&answer["name"], "(none yet; give it one with: caimanos cluster name NAME)")));
+                run.out.say(format!("Identifier:  {}", or(&answer["id"], "(not given yet; the leader gives it within seconds)")));
+                run.out.say(format!("Label:       {}", or(&answer["label"], "(none)")));
+                run.out.say(format!("Colour:      {}", or(&answer["tint"], "(none)")));
+            } else {
+                run.out.whatever(&answer);
+            }
+        }
+        Cluster::Name { name } => {
+            let answer = run.api.put("/api/cluster/identity", Some(json!({ "name": name }))).await?;
+            run.out.say(format!("This cluster is called {} now.", answer["name"].as_str().unwrap_or(&name)));
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
+        }
+        Cluster::Mark { label, colour } => {
+            if label.is_none() && colour.is_none() {
+                return Err(Fail::usage("say what to change: --label TEXT, --colour COLOUR, or both"));
+            }
+            let mut ask = json!({});
+            if let Some(label) = label {
+                ask["label"] = json!(label);
+            }
+            if let Some(colour) = colour {
+                ask["tint"] = json!(colour.to_lowercase());
+            }
+            let answer = run.api.put("/api/cluster/identity", Some(ask)).await?;
+            let word = |v: &Value| v.as_str().map(str::to_string).unwrap_or_else(|| "none".to_string());
+            run.out.say(format!("Label: {}. Colour: {}.", word(&answer["label"]), word(&answer["tint"])));
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
         }
         Cluster::Join { addr, token } => {
             let joined = run.api.post("/api/cluster/join", Some(json!({ "addr": addr, "joinToken": token }))).await?;

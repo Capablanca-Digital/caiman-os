@@ -34,6 +34,7 @@ mod backup_key;
 mod backups;
 mod auth;
 mod cluster;
+mod identity;
 mod dhcp;
 mod drain;
 mod power;
@@ -1673,6 +1674,8 @@ async fn main() {
         tokio::spawn(audit::run());
         // The cluster's times, before the guard acts on them.
         tokio::spawn(timing::run());
+        // A cluster founded before clusters had an identifier gets one.
+        tokio::spawn(identity::run());
         tokio::spawn(usage::run());
         // What is too much for too long, said once and until it is over.
         tokio::spawn(alerts::run());
@@ -1792,6 +1795,7 @@ async fn main() {
             .route("/api/backups/:id/restore",        post(backups::restore))
             .route("/api/backups/:id/restore-over",   post(backups::restore_over))
             .route("/api/cluster/timing",             get(timing::get).put(timing::put))
+            .route("/api/cluster/identity",           get(identity::get).put(identity::put))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
             .route("/api/firewall",                   get(firewall::list))
