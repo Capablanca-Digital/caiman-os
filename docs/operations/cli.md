@@ -508,13 +508,13 @@ a node that was off then drops it once it is thirty-one days old.
 address the other nodes will reach it at:
 
     # on the first node
-    caimanos cluster init --addr 10.0.0.1:8765
+    caimanos cluster init --addr http://10.0.0.1:8765
 
     # on a member, for each node that will join: good once, for an hour
     caimanos cluster token
 
     # on the node that joins
-    caimanos cluster join --addr 10.0.0.2:8765 --token <the token>
+    caimanos cluster join --addr http://10.0.0.2:8765 --token <the token>
 
 **The cluster's address**, the one to connect to from outside:
 
