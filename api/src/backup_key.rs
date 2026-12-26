@@ -186,6 +186,11 @@ struct Keys {
     keys: Vec<Key>,
     #[serde(default)]
     current: Option<String>,
+    /// A new key that was made and waits to be written out: it takes the
+    /// place of the current one when it is, and not before, so that
+    /// nothing is ever sealed with a key that is nowhere but here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
     /// When the keys as they are now were last written out, and by whom.
     #[serde(default)]
     exported_at: Option<DateTime<Utc>>,
@@ -213,6 +218,16 @@ pub async fn called(id: &str) -> Option<Arc<Sealing>> {
     all().await.keys.iter().find(|k| k.id == id).and_then(secret_of).map(|s| Arc::new(Sealing::of(&s)))
 }
 
+/// The key new backups are sealed with, and every other the cluster
+/// has, to open what was sealed with them.
+pub async fn ring() -> Option<(Arc<Sealing>, Vec<Arc<Sealing>>)> {
+    let keys = all().await;
+    let now = keys.current.clone()?;
+    let current = keys.keys.iter().find(|k| k.id == now).and_then(secret_of).map(|s| Arc::new(Sealing::of(&s)))?;
+    let older = keys.keys.iter().filter(|k| k.id != now).filter_map(secret_of).map(|s| Arc::new(Sealing::of(&s))).collect();
+    Some((current, older))
+}
+
 /// Why a store cannot be made encrypted now, if it cannot.
 pub async fn not_ready() -> Option<String> {
     let keys = all().await;
@@ -231,7 +246,8 @@ fn shown(keys: &Keys) -> Value {
         "exists": now.is_some(),
         "id": now.map(|k| k.id.clone()),
         "createdAt": now.map(|k| k.created_at),
-        "older": keys.keys.iter().filter(|k| Some(&k.id) != keys.current.as_ref()).map(|k| json!({ "id": k.id, "createdAt": k.created_at })).collect::<Vec<_>>(),
+        "next": keys.next,
+        "older": keys.keys.iter().filter(|k| Some(&k.id) != keys.current.as_ref() && Some(&k.id) != keys.next.as_ref()).map(|k| json!({ "id": k.id, "createdAt": k.created_at })).collect::<Vec<_>>(),
         "exportedAt": keys.exported_at,
         "exportedBy": keys.exported_by,
     })
@@ -251,24 +267,35 @@ pub async fn show() -> Response {
     Json(shown(&all().await)).into_response()
 }
 
-/// `POST /api/backups/key`: the cluster's first key of backups.
+/// `POST /api/backups/key`: the cluster's first key of backups, or a
+/// new one to take the place of the one it has. The new one waits until
+/// it is written out; the one before is kept, to open what it sealed.
 pub async fn make() -> Response {
     let mut keys = all().await;
-    if keys.current.is_some() {
-        return invalid("the cluster has a key of backups already; changing it for a new one is not there yet");
+    if let Some(next) = &keys.next {
+        return invalid(format!("a new key of backups ({next}) was made already and waits to be written out: do it with `caimanos backup key export --to FILE`, and it takes the place of the one before"));
     }
     let secret = match random::<32>() {
         Ok(secret) => secret,
         Err(e) => return refused(e),
     };
     let key = Key { id: id_of(&secret), secret: b64(&secret), created_at: Utc::now() };
-    keys.current = Some(key.id.clone());
+    let said = match &keys.current {
+        None => {
+            keys.current = Some(key.id.clone());
+            (keys.exported_at, keys.exported_by) = (None, None);
+            format!("The cluster has a key of backups now ({}). Write it out with `caimanos backup key export --to FILE` and keep that file and its passphrase away from the cluster: without them, an encrypted backup is lost with the cluster.", key.id)
+        }
+        Some(before) => {
+            keys.next = Some(key.id.clone());
+            format!("A new key of backups was made ({}). It takes the place of {before} once it is written out with `caimanos backup key export --to FILE`; until then backups are sealed with {before} as before.", key.id)
+        }
+    };
     keys.keys.push(key);
-    (keys.exported_at, keys.exported_by) = (None, None);
     if !keep(KEPT, serde_json::to_value(&keys).ok()).await {
         return refused(Refusal::NotNow("the key could not be written down: the cluster has no majority right now, or this node's disk refused".into()).into());
     }
-    note(Level::Warn, None, format!("The cluster has a key of backups now ({}). Write it out with `caimanos backup key export --to FILE` and keep that file and its passphrase away from the cluster: without them, an encrypted backup is lost with the cluster.", keys.current.as_deref().unwrap_or("?")));
+    note(Level::Warn, None, said);
     (StatusCode::CREATED, Json(shown(&keys))).into_response()
 }
 
@@ -290,7 +317,8 @@ fn of_passphrase(passphrase: &str, salt: &[u8], rounds: u32) -> LessSafeKey {
 /// The keys as a file sealed with `passphrase`.
 fn written_out(keys: &Keys, passphrase: &str, rounds: u32) -> Result<String> {
     let (salt, nonce): ([u8; 16], [u8; 12]) = (random()?, random()?);
-    let mut body = serde_json::to_vec(&json!({ "keys": keys.keys, "current": keys.current }))?;
+    // A key that waits is the current one of whoever reads the file.
+    let mut body = serde_json::to_vec(&json!({ "keys": keys.keys, "current": keys.next.as_ref().or(keys.current.as_ref()) }))?;
     of_passphrase(passphrase, &salt, rounds).seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(FILE_WHAT.as_bytes()), &mut body).map_err(|_| anyhow!("sealing the keys"))?;
     Ok(serde_json::to_string_pretty(&json!({
         "what": FILE_WHAT,
@@ -342,10 +370,16 @@ pub async fn export(Json(req): Json<ExportRequest>) -> Response {
     };
     let by = crate::events::asking();
     (keys.exported_at, keys.exported_by) = (Some(Utc::now()), by.clone());
+    // Written out, the key that waited is the one backups are sealed
+    // with from now on.
+    let changed = keys.next.take().map(|next| (keys.current.replace(next.clone()), next));
     if !keep(KEPT, serde_json::to_value(&keys).ok()).await {
         return refused(Refusal::NotNow("that the key was written out could not be written down: the cluster has no majority right now, or this node's disk refused".into()).into());
     }
     note(Level::Info, None, format!("The key of backups was written out{}. That file and its passphrase open every encrypted backup of this cluster: they are kept away from it.", by.map(|b| format!(" by {b}")).unwrap_or_default()));
+    if let Some((before, next)) = changed {
+        note(Level::Warn, None, format!("Backups are sealed with the new key {next} from now on. The one before ({}) is kept, to open what it sealed. The next backup of each machine to an encrypted store is read whole and stored whole again: nothing sealed with the old key is reused.", before.unwrap_or_default()));
+    }
     Json(json!({ "file": file, "key": shown(&keys) })).into_response()
 }
 

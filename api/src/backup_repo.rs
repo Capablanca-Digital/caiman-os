@@ -343,6 +343,8 @@ pub struct Repo {
     far: Option<std::sync::Arc<crate::backup_vault::Far>>,
     /// An encrypted store, and the key its pieces are named and sealed with.
     key: Option<std::sync::Arc<crate::backup_key::Sealing>>,
+    /// The keys before that one, which open what was sealed with them.
+    older: Vec<std::sync::Arc<crate::backup_key::Sealing>>,
 }
 
 /// What a backup in an encrypted store says of its machine, sealed.
@@ -362,18 +364,50 @@ fn not_of_a_vault(what: &str) -> anyhow::Error {
 
 impl Repo {
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Repo { root: root.into(), far: None, key: None }
+        Repo { root: root.into(), far: None, key: None, older: Vec::new() }
     }
 
     /// A vault, with what this node keeps of its lists under `root`.
     pub fn far(root: impl Into<PathBuf>, far: std::sync::Arc<crate::backup_vault::Far>) -> Self {
-        Repo { root: root.into(), far: Some(far), key: None }
+        Repo { root: root.into(), far: Some(far), key: None, older: Vec::new() }
     }
 
     /// The same store, encrypted: its pieces are named and sealed with `key`.
     pub fn sealed_with(mut self, key: std::sync::Arc<crate::backup_key::Sealing>) -> Self {
         self.key = Some(key);
         self
+    }
+
+    /// The same store, which opens too what was sealed with the keys
+    /// the cluster had before.
+    pub fn opening(mut self, older: Vec<std::sync::Arc<crate::backup_key::Sealing>>) -> Self {
+        self.older = older;
+        self
+    }
+
+    /// The key called `id`, of those this store is read with.
+    fn key_called(&self, id: &str) -> Option<&std::sync::Arc<crate::backup_key::Sealing>> {
+        self.key.iter().chain(&self.older).find(|k| k.id == id)
+    }
+
+    /// The key a backup is sealed with: its own if it says one that is
+    /// had, and otherwise the one new backups are sealed with.
+    fn key_of(&self, backup: &Backup) -> Option<&std::sync::Arc<crate::backup_key::Sealing>> {
+        backup.key.as_deref().and_then(|id| self.key_called(id)).or(self.key.as_ref())
+    }
+
+    /// Refused when the backup is sealed with a key that is not had:
+    /// said as that, and not as pieces that changed.
+    fn opened(&self, backup: &Backup) -> Result<()> {
+        match (&backup.sealed, &backup.key) {
+            (Some(_), key) => Err(Refusal::NotNow(format!(
+                "the backup {} is sealed with the key {}, which this cluster does not have: take it in with `caimanos backup key import FILE`",
+                backup.id,
+                key.as_deref().unwrap_or("of another cluster")
+            ))
+            .into()),
+            _ => Ok(()),
+        }
     }
 
     /// The name of a piece that holds `data`: its SHA-256, or in an
@@ -386,9 +420,9 @@ impl Repo {
     }
 
     /// A piece packed, as its file is in this store.
-    fn packed(&self, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+    fn packed(&self, name: &str, data: &[u8], key: Option<&crate::backup_key::Sealing>) -> Result<Vec<u8>> {
         let packed = zstd::bulk::compress(data, ZSTD_LEVEL).context("packing a piece")?;
-        Ok(match &self.key {
+        Ok(match key {
             Some(key) => key.seal(name, &packed),
             None => packed,
         })
@@ -398,7 +432,8 @@ impl Repo {
     /// the machine's name, the note and who took it are sealed.
     fn to_write(&self, backup: &Backup) -> Result<String> {
         // What could not be opened here stays sealed as it is.
-        let Some(key) = self.key.as_ref().filter(|_| backup.sealed.is_none()) else { return Ok(serde_json::to_string_pretty(backup)?) };
+        // And a backup stays with the key its pieces are sealed with.
+        let Some(key) = self.key_of(backup).filter(|_| backup.sealed.is_none()) else { return Ok(serde_json::to_string_pretty(backup)?) };
         let mut said = backup.clone();
         let words = Words { machine_name: std::mem::take(&mut said.machine_name), by: said.by.take(), note: said.note.take(), node: said.node.take() };
         said.sealed = Some(key.seal_words(&said.id, &serde_json::to_vec(&words)?)?);
@@ -411,7 +446,7 @@ impl Repo {
     /// no name.
     fn as_read(&self, text: &str) -> Option<Backup> {
         let mut backup: Backup = serde_json::from_str(text).ok()?;
-        if let (Some(sealed), Some(key)) = (backup.sealed.as_ref(), self.key.as_ref()) {
+        if let (Some(sealed), Some(key)) = (backup.sealed.as_ref(), self.key_of(&backup)) {
             if let Some(words) = key.open_words(&backup.id, sealed).and_then(|w| serde_json::from_slice::<Words>(&w).ok()) {
                 (backup.machine_name, backup.by, backup.note, backup.node) = (words.machine_name, words.by, words.note, words.node);
                 backup.sealed = None;
@@ -446,12 +481,19 @@ impl Repo {
     /// Make `dir` a store of backups, or take it for the one it already
     /// is: its mark. A directory that holds anything else is refused, so
     /// that backups are never mixed with what someone keeps there.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn begin(dir: &Path, key: Option<&crate::backup_key::Sealing>) -> Result<String> {
+        Self::begin_knowing(dir, key, &[])
+    }
+
+    /// As `begin`, by a cluster that has the keys called `older` too: a
+    /// store that was begun with one of them is its own.
+    pub fn begin_knowing(dir: &Path, key: Option<&crate::backup_key::Sealing>, older: &[String]) -> Result<String> {
         if let Some(mark) = Self::mark_at(dir) {
             match (Self::key_at(dir), key) {
                 (None, None) => {}
-                (Some(theirs), Some(key)) if theirs == key.id => {}
-                (Some(theirs), Some(_)) => bail!("it is an encrypted store of backups sealed with the key {theirs}, which is not the key of this cluster: take that key in first with `caimanos backup key import FILE`"),
+                (Some(theirs), Some(key)) if theirs == key.id || older.contains(&theirs) => {}
+                (Some(theirs), Some(_)) => bail!("it is an encrypted store of backups sealed with the key {theirs}, which is not a key of this cluster: take that key in first with `caimanos backup key import FILE`"),
                 (Some(_), None) => bail!("it is an encrypted store of backups: add it with --encrypted"),
                 (None, Some(_)) => bail!("it is a store of backups that is not encrypted, and holds backups as they are: a store is encrypted from its first day, so give an empty directory"),
             }
@@ -499,8 +541,14 @@ impl Repo {
     /// Keep one piece. What it added to the store, packed; nothing when
     /// the piece was there already.
     fn keep(&self, name: &str, data: &[u8]) -> Result<u64> {
+        self.keep_sealed(name, data, self.key.as_deref())
+    }
+
+    /// Keep one piece sealed with `key`, which is not always the one new
+    /// backups are sealed with: a backup copied here stays with its own.
+    fn keep_sealed(&self, name: &str, data: &[u8], key: Option<&crate::backup_key::Sealing>) -> Result<u64> {
         if let Some(far) = &self.far {
-            let packed = self.packed(name, data)?;
+            let packed = self.packed(name, data, key)?;
             let bytes = packed.len() as u64;
             return Ok(if far.keep(name, packed)? { bytes } else { 0 });
         }
@@ -510,7 +558,7 @@ impl Repo {
         }
         let dir = path.parent().expect("a piece is in a directory");
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let packed = self.packed(name, data)?;
+        let packed = self.packed(name, data, key)?;
         let tmp = dir.join(format!(".{name}.{}", fresh("w")));
         let written = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -539,14 +587,23 @@ impl Repo {
                 Err(_) => return Err(Wrong::Damaged),
             },
         };
-        let packed = match &self.key {
-            Some(key) => key.open(name, &packed).ok_or(Wrong::Damaged)?,
-            None => packed,
+        // A piece opens with the key it was sealed with and no other:
+        // the one in use is tried first, then those before it.
+        let (packed, key) = match &self.key {
+            Some(_) => self.key.iter().chain(&self.older).find_map(|key| key.open(name, &packed).map(|opened| (opened, Some(key)))).ok_or(Wrong::Damaged)?,
+            None => (packed, None),
         };
         into.clear();
         let mut unpacker = zstd::stream::read::Decoder::new(&packed[..]).map_err(|_| Wrong::Damaged)?;
         // Never more than a piece: a file that unpacks to more is not one.
-        if (&mut unpacker).take(CHUNK + 1).read_to_end(into).is_err() || into.len() as u64 > CHUNK || self.name_of(into) != name {
+        if (&mut unpacker).take(CHUNK + 1).read_to_end(into).is_err() || into.len() as u64 > CHUNK {
+            return Err(Wrong::Damaged);
+        }
+        let named = match key {
+            Some(key) => key.name(into),
+            None => sha256(into),
+        };
+        if named != name {
             return Err(Wrong::Damaged);
         }
         Ok(())
@@ -795,6 +852,11 @@ impl Repo {
         if base.machine_id != of.machine_id || base.notes_off {
             return None;
         }
+        // Pieces sealed with a key before this one are not reused: after
+        // the key is changed, the disk is read whole and stored again.
+        if base.key != self.key.as_ref().map(|k| k.id.clone()) {
+            return None;
+        }
         let disk = base.disks.iter().find(|d| d.id == source.id && d.bytes == bytes)?;
         let (_, pieces) = self.listed(&dir, disk).ok()?;
         if (since.words.len() as u64) < bytes.div_ceil(CHUNK).div_ceil(64) {
@@ -921,9 +983,11 @@ impl Repo {
     /// The machine as the backup has it.
     pub fn machine_of(&self, dir: &Path) -> Result<Value> {
         let text = std::fs::read_to_string(dir.join("machine.json")).context("reading the machine the backup is of")?;
-        let Some(key) = &self.key else { return Ok(serde_json::from_str(&text)?) };
+        if self.key.is_none() {
+            return Ok(serde_json::from_str(&text)?);
+        }
         let id = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.rfind("-bk-").map(|at| &n[at + 1..])).unwrap_or_default();
-        let opened = key.open_words(&format!("{id} machine"), &text).ok_or_else(|| anyhow::anyhow!("what the backup says of its machine does not open with the key of this cluster"))?;
+        let opened = self.key.iter().chain(&self.older).find_map(|key| key.open_words(&format!("{id} machine"), &text)).ok_or_else(|| anyhow::anyhow!("what the backup says of its machine does not open with the key of this cluster"))?;
         Ok(serde_json::from_slice(&opened)?)
     }
 
@@ -958,6 +1022,7 @@ impl Repo {
 
     /// Read every piece of a backup again and hold it to its name.
     pub fn verify(&self, backup: &Backup, dir: &Path, going: &Going) -> Result<Verified> {
+        self.opened(backup)?;
         // In an encrypted vault only the cluster can hold a piece to its
         // name, so there every piece is fetched and opened here.
         if let Some(far) = self.far.as_ref().filter(|_| self.key.is_none()) {
@@ -1019,6 +1084,7 @@ impl Repo {
     /// there. Each piece is held to its name on its way; the zeros are
     /// left as holes. What was written.
     pub fn restore_disk(&self, backup: &Backup, dir: &Path, disk_id: &str, to: &Path, going: &Going) -> Result<u64> {
+        self.opened(backup)?;
         let Some(disk) = backup.disks.iter().find(|d| d.id == disk_id) else { bail!("the backup has no disk {disk_id}") };
         let (bytes, pieces) = self.listed(dir, disk)?;
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).with_context(|| format!("creating {}", to.display()))?;
@@ -1058,15 +1124,25 @@ impl Repo {
     /// and asking again sends the rest. `from` is this store's name.
     pub fn copy_to(&self, backup: &Backup, dir: &Path, to: &Repo, from: &str, given: &There, going: &Going) -> Result<(Backup, Copied)> {
         let began = std::time::Instant::now();
+        self.opened(backup)?;
         // Sealed on the way when only the other store is encrypted; as
         // they are when both are; and never out of an encrypted store
         // into the clear.
         let sealing = match (&self.key, &to.key) {
             (Some(_), None) => return Err(Refusal::Invalid("a backup of an encrypted store is not copied to one that is not: it would leave there, for anyone to read, what was sealed here".into()).into()),
-            (Some(ours), Some(theirs)) if ours.id != theirs.id => return Err(Refusal::Invalid(format!("the two stores are sealed with different keys ({} and {}): a backup is not copied between them", ours.id, theirs.id)).into()),
             (None, Some(_)) => true,
             _ => false,
         };
+        // A backup that is sealed stays sealed with its own key, which
+        // the other store has to be read with too.
+        let own = match (&self.key, backup.key.as_deref()) {
+            (Some(_), Some(id)) => match to.key_called(id) {
+                Some(key) => Some(key.clone()),
+                None => return Err(Refusal::Invalid(format!("the two stores are sealed with different keys: the backup is sealed with {id}, which the store it would go to is not read with")).into()),
+            },
+            _ => None,
+        };
+        let seal_with = if sealing { to.key.clone() } else { own };
         if to.find(&backup.id).is_some() {
             return Err(Refusal::Invalid(format!("the backup {} is in that store already", backup.id)).into());
         }
@@ -1098,7 +1174,7 @@ impl Repo {
             }
             let there = if sealing { to.name_of(&buf) } else { name.clone() };
             if !sealing || to.lacking(&BTreeSet::from([&there]))?.contains(&there) {
-                copied.stored_bytes += to.keep(&there, &buf)?;
+                copied.stored_bytes += to.keep_sealed(&there, &buf, seal_with.as_deref())?;
                 copied.sent_chunks += 1;
                 copied.sent_bytes += buf.len() as u64;
             }
@@ -1107,7 +1183,7 @@ impl Repo {
             }
         }
         // The files of the backup as the other store keeps them.
-        let mut there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), key: to.key.as_ref().map(|k| k.id.clone()), ..backup.clone() };
+        let mut there = Backup { plan: given.plan.clone(), protected: false, locked_until: given.locked_until, copied_from: Some(from.to_string()), copied_at: Some(Utc::now()), key: seal_with.as_ref().map(|k| k.id.clone()), ..backup.clone() };
         let mut files = BTreeMap::new();
         for disk in there.disks.iter_mut() {
             let list = format!("{}.idx", disk.id);
@@ -1312,7 +1388,7 @@ mod tests {
         assert_eq!(Repo::key_at(&store).as_deref(), Some(ours.id.as_str()));
         assert_eq!(Repo::begin(&store, Some(&ours)).unwrap(), mark, "taken for the one it is, with its key");
         assert!(format!("{:#}", Repo::begin(&store, None).unwrap_err()).contains("--encrypted"), "not as a store that is not encrypted");
-        assert!(format!("{:#}", Repo::begin(&store, Some(&theirs)).unwrap_err()).contains("not the key of this cluster"), "nor with another key");
+        assert!(format!("{:#}", Repo::begin(&store, Some(&theirs)).unwrap_err()).contains("not a key of this cluster"), "nor with another key");
         let repo = Repo::at(&store).sealed_with(ours.clone());
 
         // A disk that holds a line anyone would know, in a piece that packs to almost nothing.
@@ -1362,7 +1438,7 @@ mod tests {
             assert!(told.machine_name.is_empty() && told.note.is_none() && told.sealed.is_some() && told.taken_at == first.taken_at);
             let _ = std::fs::remove_file(&out);
             assert!(blind.restore_disk(&told, &dir, "boot", &out, &Going::default()).is_err());
-            assert!(!blind.verify(&told, &dir, &Going::default()).unwrap().whole());
+            assert!(format!("{:#}", blind.verify(&told, &dir, &Going::default()).unwrap_err()).contains("does not have"));
         }
         // And what it says of itself is left sealed as it was by whoever cannot open it.
         Repo::at(&store).sealed_with(theirs.clone()).protect(&dir, false).unwrap();
@@ -1431,6 +1507,72 @@ mod tests {
                 assert!(!bytes.windows(secret.len()).any(|w| w == secret), "{} says {:?}", path.display(), String::from_utf8_lossy(secret));
             }
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn after_the_key_is_changed_what_the_old_one_sealed_still_opens_and_nothing_of_it_is_reused() {
+        use crate::backup_key::Sealing;
+        use std::sync::Arc;
+        let root = scratch("rekeyed");
+        let store = root.join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let (first_key, second_key) = (Arc::new(Sealing::of(&[5; 32])), Arc::new(Sealing::of(&[6; 32])));
+        Repo::begin(&store, Some(&first_key)).unwrap();
+        let before = Repo::at(&store).sealed_with(first_key.clone());
+        let boot = root.join("disk.img");
+        disk(&boot, 21, 0);
+        let sources = [Source::read_whole("boot", boot.clone())];
+        let mut of_it = of("vm-1");
+        of_it.machine_name = "payroll-db".into();
+        let old = before.take(of_it, &sources, &Going::default()).unwrap();
+        let pieces_before = all_under(&store.join("chunks")).len();
+
+        // The cluster changes its key: the store is its own still, by the key it had.
+        assert!(Repo::begin(&store, Some(&second_key)).is_err());
+        Repo::begin_knowing(&store, Some(&second_key), &[first_key.id.clone()]).unwrap();
+        assert_eq!(Repo::key_at(&store).as_deref(), Some(first_key.id.as_str()), "and is still called by the key it was begun with");
+        let after = Repo::at(&store).sealed_with(second_key.clone()).opening(vec![first_key.clone()]);
+
+        // What the old key sealed is listed by name, verifies and comes back.
+        let (found, dir) = after.find(&old.id).unwrap();
+        assert_eq!((found.machine_name.as_str(), found.key.as_deref()), ("payroll-db", Some(first_key.id.as_str())));
+        assert!(after.verify(&found, &dir, &Going::default()).unwrap().whole());
+        let out = root.join("out.img");
+        after.restore_disk(&found, &dir, "boot", &out, &Going::default()).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(&boot).unwrap());
+        // Protected now, it stays with its key, and is read again.
+        assert_eq!(after.protect(&dir, true).unwrap().key.as_deref(), Some(first_key.id.as_str()));
+        assert_eq!(after.find(&old.id).unwrap().0.machine_name, "payroll-db");
+
+        // A new backup of the same disk is sealed with the new key, whole: no piece of before is reused.
+        let mut of_it = of("vm-1");
+        of_it.machine_name = "payroll-db".into();
+        let new = after.take(of_it, &sources, &Going::default()).unwrap();
+        assert_eq!((new.key.as_deref(), new.disks[0].new_chunks), (Some(second_key.id.as_str()), new.disks[0].chunks));
+        assert_eq!(all_under(&store.join("chunks")).len(), pieces_before * 2);
+        let (_, new_dir) = after.find(&new.id).unwrap();
+        assert!(after.verify(&new, &new_dir, &Going::default()).unwrap().whole());
+
+        // Copied to another encrypted store, the old backup stays with its own key: the same files.
+        let twin = root.join("twin");
+        std::fs::create_dir_all(&twin).unwrap();
+        Repo::begin(&twin, Some(&second_key)).unwrap();
+        let twin_repo = Repo::at(&twin).sealed_with(second_key.clone()).opening(vec![first_key.clone()]);
+        let (there, copied) = after.copy_to(&found, &dir, &twin_repo, "store", &There::default(), &Going::default()).unwrap();
+        assert_eq!((there.key.as_deref(), copied.sent_chunks), (Some(first_key.id.as_str()), pieces_before as u64));
+        for (path, bytes) in all_under(&twin.join("chunks")) {
+            assert_eq!(std::fs::read(store.join(path.strip_prefix(&twin).unwrap())).unwrap(), bytes);
+        }
+        let (kept, kept_at) = twin_repo.find(&old.id).unwrap();
+        assert!(twin_repo.verify(&kept, &kept_at, &Going::default()).unwrap().whole());
+
+        // Whoever has the new key alone is told of the old backup, and opens nothing of it.
+        let blind = Repo::at(&store).sealed_with(second_key.clone());
+        let (told, _) = blind.find(&old.id).unwrap();
+        assert!(told.machine_name.is_empty() && told.sealed.is_some());
+        assert!(format!("{:#}", blind.verify(&told, &dir, &Going::default()).unwrap_err()).contains(&first_key.id));
+        assert_eq!(blind.find(&new.id).unwrap().0.machine_name, "payroll-db");
         let _ = std::fs::remove_dir_all(&root);
     }
 

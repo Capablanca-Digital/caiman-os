@@ -1109,8 +1109,30 @@ caimanos backup key import /root/backups.key     # on a cluster that has lost th
   version or later to take sealed pieces; an older one refuses them.
 - A vault that holds encrypted backups of the cluster is added again
   with `--encrypted`, and one that holds them in the clear without it.
-- Not there yet: changing the key for a new one. Only an administrator
-  makes, writes out or takes in a key.
+- **Changing the key.** `caimanos backup key new` on a cluster that has
+  a key makes a new one, which waits: nothing is sealed with it until
+  it is written out with `backup key export --to FILE`. From then on
+  backups are sealed with the new key. The one before is kept in the
+  cluster, and in the file just written, to open what it sealed: that
+  file holds every key and takes the place of the files written before.
+  Nothing already stored is sealed again. The first backup of each
+  machine after the change is read whole and stored whole, since no
+  piece sealed with the old key is reused; an encrypted store grows by
+  that much until the plans let go of the old backups and
+  `backup store clean` is run. `backup key show` names the key in use,
+  those kept, and one that waits.
+- A store holds backups of several keys then, each saying its own. A
+  backup whose key the cluster does not have is listed as
+  `(sealed, bkk-… missing)` and is not verified, copied or restored
+  until that key is taken in.
+- **After losing the cluster.** On the new one: `backup key import
+  FILE` with the passphrase, and then each store is added again as it
+  was, with `--encrypted`. A store is taken for the cluster's own when
+  the key it was begun with is any of those the cluster has. A cluster
+  with no key takes the file's key in use as its own; one that has a
+  key keeps sealing with its own and reads the others. Encrypted
+  backups in a vault come back the same way.
+- Only an administrator makes, writes out or takes in a key.
 
 ## Logging in and profiles
 
