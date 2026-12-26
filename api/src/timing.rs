@@ -198,6 +198,7 @@ fn word(profile: Profile) -> &'static str {
 /// Runs for the life of the API: keeps this node on the cluster's times.
 pub async fn run() {
     let mut named = false;
+    let mut warned = false;
     loop {
         match crate::cluster::current().await {
             None => *NOW.write().unwrap() = Some(Times::of(Profile::Normal)),
@@ -215,7 +216,13 @@ pub async fn run() {
                     if !name.is_empty() && cluster.get(&name_key(me)).await.and_then(|v| v.as_str().map(str::to_string)).as_deref() != Some(&name) {
                         // A node that has just joined may not be heard yet:
                         // what is not written is tried again the next time.
-                        said &= cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await.is_ok();
+                        if let Err(e) = cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await {
+                            if !warned {
+                                warn!("timing: this node could not give the cluster its name yet, and will go on trying: {e:#}");
+                                warned = true;
+                            }
+                            said = false;
+                        }
                     }
                     // And what it has, for whoever decides where machines go.
                     if let Some(has) = crate::placement::of_this_node() {
