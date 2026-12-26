@@ -3,11 +3,20 @@
 The ISO installs a Caimanos node on a blank disk. It is alpha software:
 use it on a test machine.
 
-**What has been tested:** the ISO inside a caiman-vmm virtual machine with
-UEFI firmware, from boot to an installed node that reboots and powers off.
+From 1.5.0 the ISO is a minimal Debian 12, the system the clusters of the
+laboratory run on, instead of Alpine. It carries what a node of a cluster
+needs: the tools for NFS, iSCSI with multipath, LVM and SCSI reservations,
+nftables and conntrack, the command line `caimanos`, and firmware for the
+network cards and processors usual in servers.
 
-**What has not:** physical hardware, BIOS boot of the installed system, and
-network cards that need a firmware file (the ISO carries none).
+**What has been tested of the Debian ISO:** that it builds, and that every
+program and tool it carries starts inside it. **What has not, yet:** booting
+it, installing from it, and a node installed from it joining a cluster.
+Nothing on physical hardware or in BIOS mode.
+
+The build measures the ISO and the installed system and fails over 600 MB
+and 1.5 GB. The figures of a build are in the `.size.txt` file beside the
+ISO.
 
 ## Download and verify
 
@@ -61,7 +70,9 @@ It asks, in this order:
 4. **SSH public key for root.** Optional. Root can log in over SSH with a
    key only, never with the password.
 5. **Network.** The card to manage the node through, and either automatic
-   addressing (DHCP) or a static address, gateway and DNS server.
+   addressing (DHCP) or a static address, gateway and DNS server. Then
+   whether to create the bridge `vmbr0` over that card, which machines on
+   the site's own network need; the node's address moves to the bridge.
 
 It then shows a summary. Nothing is written until you type the name of the
 disk to confirm; `no` cancels.
@@ -77,18 +88,22 @@ boot in that state; fix the cause and run `caiman-install` again.
 
 Remove the install media and restart.
 
-- **Dashboard:** `http://<node address>`. Sign in as `admin` with the
+- **Dashboard:** `http://<node address>:8765`. Sign in as `admin` with the
   administrator password. It is served without TLS.
 - **Console:** log in as `root` with the same password.
 - **API:** on the same address, under `/api`, `/auth` and `/health`.
 
 With DHCP, the address is shown at the console login prompt.
 
-The node runs Alpine Linux with OpenRC. Its services:
+The node runs Debian 12 with systemd. Its services:
 
 ```bash
-rc-status | grep -E "caiman|nginx|sshd"
+systemctl status caiman-api caiman-host ssh multipathd
 ```
+
+Security fixes of the system come with `apt-get update && apt-get
+dist-upgrade`. A new kernel takes effect after a restart: empty the node
+first.
 
 ### A first virtual machine
 
@@ -127,12 +142,12 @@ system.
 On Ubuntu 24.04 or Debian, as root:
 
 ```bash
-apt-get install -y musl-tools xorriso mtools cpio curl grub-pc-bin \
-    grub-efi-amd64-bin grub-common build-essential nasm acpica-tools \
-    uuid-dev python3 git
+apt-get install -y musl-tools debootstrap debian-archive-keyring xorriso \
+    mtools cpio zstd curl grub-pc-bin grub-efi-amd64-bin grub-common \
+    build-essential libpam0g nasm acpica-tools uuid-dev python3 git
 rustup target add x86_64-unknown-linux-musl
 
-iso/scripts/build-iso.sh 1.4.1
+iso/scripts/build-iso.sh 1.5.0
 ```
 
 The script builds the static binaries, the dashboard and the UEFI firmware,

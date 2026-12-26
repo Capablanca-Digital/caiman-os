@@ -9,6 +9,25 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The ISO is a minimal Debian 12
+
+- The installer ISO is built on Debian 12 with systemd, the system the
+  laboratory's clusters run on, instead of Alpine with OpenRC. It now
+  carries what a node of a cluster needs and the old ISO lacked: the
+  NFS client, open-iscsi, multipath-tools, sg3-utils, LVM, the command
+  line `caimanos`, `caiman-pam`, and `caiman-vault` (not enabled).
+  Firmware for server network cards and the microcode of Intel and AMD
+  processors are in.
+- The console is served by `caiman-api` on port 8765, as in the
+  laboratory; nginx is gone from the ISO.
+- The installer can create the bridge `vmbr0` over the management card.
+- A node uses the server's own watchdog when it has one, and the
+  software one otherwise.
+- The build measures the ISO and the installed system, writes the
+  figures beside the ISO and fails over 600 MB and 1.5 GB.
+- Not tested yet: booting this ISO, installing from it, a cluster made
+  of nodes installed from it, physical hardware.
+
 ### One version number
 
 - Every program of Caimanos carries the same version, written once in

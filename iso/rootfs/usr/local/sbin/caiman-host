@@ -1,0 +1,17 @@
+#!/bin/sh
+# Prepare the machine to run VMs: KVM for this CPU, and a watchdog.
+if grep -q vmx /proc/cpuinfo; then
+    modprobe -q kvm_intel
+elif grep -q svm /proc/cpuinfo; then
+    modprobe -q kvm_amd
+fi
+if [ ! -c /dev/kvm ]; then
+    echo "caiman-host: /dev/kvm is missing: enable virtualization (VT-x / AMD-V) in the firmware setup" >&2
+fi
+# High availability needs a watchdog. A server's own is used when its
+# driver has loaded; the software one only when there is no other.
+if [ ! -c /dev/watchdog ]; then
+    modprobe -q softdog && echo "caiman-host: no hardware watchdog found, using softdog" >&2
+fi
+mkdir -p /run/caiman /var/log/caiman
+exit 0
