@@ -581,6 +581,57 @@ What has happened in the cluster, oldest first.
     caimanos events --vm web-1
     caimanos events --follow        # and go on showing them; Ctrl-C stops
 
+## Audit
+
+Who asked for what, and how it ended. The events tell what happened; the
+audit is the other account: one line for every request that changes
+something, for every sign-in and for every refusal, with who asked, with
+which role, by which door, from which address, of which node, and whether
+it was done, refused or failed, and why. Only an administrator reads it.
+
+    caimanos audit list                          # the last 50, oldest first
+    caimanos audit list -n 500 --since 24h
+    caimanos audit list --who ana --outcome refused
+    caimanos audit list --who token:pipeline --since 2026-12-01 --until 2026-12-08
+    caimanos audit list --find "delete web-1"
+    caimanos audit verify
+    caimanos audit export --since 30d --out audit.csv
+    caimanos audit export --format json --who ana
+
+- **What is noted.** Every `POST`, `PUT`, `PATCH` and `DELETE` that someone
+  with a session or a token made, however it ended. Every sign-in, and
+  every wrong password. Everything refused for the role, a read too.
+  Every console of a machine that was opened or asked for. A request that
+  only reads, and is let, is not noted.
+- **BY** is the door: `local` is the administrator's password, `node` is
+  root on the node itself, `user` a user's own password, `source:NAME` a
+  directory, `token` a program's token (its name is under WHO, as
+  `token:NAME`). Root on a node asks for a session with every command: the
+  audit notes that once every ten minutes, and each change root makes has
+  its own line.
+- **What is never kept**: what a request carried. No password, no secret,
+  no passphrase, no token. Names only.
+- **Where it is.** Each node keeps what was asked of it, in
+  `/var/lib/caiman/audit/`, one file a month, readable by root alone. The
+  list puts the nodes together and says which did not answer: what was
+  asked of a node that is off is not in the list until it is back.
+- **How long.** 365 days; a month is removed whole when it ended longer
+  ago than that. `CAIMAN_AUDIT_DAYS` in the environment of `caiman-api`
+  changes it, node by node.
+- **`verify`.** Every line carries the SHA-256 of the line before it. Each
+  node walks its own and says whether it holds; if not, the file and the
+  line where it breaks, and the command ends with an error. This shows a
+  line that was changed, or lines taken out of the middle. It does not
+  show lines taken off the end, nor whole files removed, and root on the
+  node can do both: keep a copy elsewhere if that matters to you.
+- Requests of nobody known (no session, a wrong password) are noted up to
+  60 a minute on each node; past that one line says the rest of the
+  minute was not noted.
+- `--since` and `--until` take a day (`2026-12-26`), a time
+  (`2026-12-26T10:00:00Z`) or how long ago (`30m`, `24h`, `7d`).
+- `export` writes every entry asked for, oldest first, as CSV or JSON, and
+  ends with an error if a node did not answer.
+
 ## Alerts
 
 An alert is a rule that holds right now for one node, one machine or one

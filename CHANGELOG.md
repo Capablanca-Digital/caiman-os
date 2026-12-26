@@ -9,6 +9,34 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### An audit: who asked for what, and how it ended
+
+- Every request that changes something, every sign-in and every refusal
+  is noted where it comes in: who, with which role, by which door (the
+  administrator's password, root on the node, a user, a directory, a
+  program's token), from which address, on which node, and whether it was
+  done, refused or failed, and why. Opening the console of a machine is
+  noted too. What a request carried is never kept.
+- Each node keeps its own in `/var/lib/caiman/audit/`, one file a month,
+  for 365 days (`CAIMAN_AUDIT_DAYS`). Every line carries the SHA-256 of
+  the one before it.
+- `GET /api/audit` puts the nodes together, narrowed by who, time, outcome
+  and words, and says which node did not answer. `GET /api/audit/verify`
+  has each node walk its chain. Both are an administrator's.
+- `caimanos audit list`, `audit verify` and `audit export` (CSV or JSON).
+- A session given to root at the door of the node now says so: its
+  provider is `node`, no longer `local`.
+- Not there yet: the screen in Havana, and sending it to a syslog server.
+  `verify` does not show lines taken off the end nor whole files removed.
+
+### Havana no longer lists GPU passthrough
+
+- The **GPU passthrough** page is gone from the sidebar of Havana, and
+  from the manual. The inventory stays where it was: `GET /api/gpus` and
+  `caimanos gpu list`.
+- **Overview** no longer says backups are not built: they are, under
+  **Backups**.
+
 ### Havana shows the key of backups and the encrypted stores
 
 - **Backups › Stores** has a panel for the cluster's key of backups:

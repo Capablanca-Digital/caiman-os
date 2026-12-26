@@ -22,6 +22,7 @@ use tower_http::cors::CorsLayer;
 use tracing::info;
 
 mod address;
+mod audit;
 mod alerts;
 mod alerts_out;
 mod gpu;
@@ -1668,6 +1669,7 @@ async fn main() {
         tokio::spawn(registry::run());
         // What happened, written where every node can read it.
         tokio::spawn(events::run());
+        tokio::spawn(audit::run());
         // The cluster's times, before the guard acts on them.
         tokio::spawn(timing::run());
         tokio::spawn(usage::run());
@@ -1766,6 +1768,8 @@ async fn main() {
             .route("/api/alerts/notice",              get(alerts_out::show).put(alerts_out::set).delete(alerts_out::remove))
             .route("/api/alerts/notice/test",         post(alerts_out::test))
             .route("/api/gpus",                       get(gpu::list))
+            .route("/api/audit",                      get(audit::list))
+            .route("/api/audit/verify",               get(audit::check))
             .route("/api/vms/:id/backups",            post(backups::take))
             .route("/api/backups",                    get(backups::list))
             .route("/api/backups/stores",             get(backups::stores).post(backups::add))
@@ -1833,6 +1837,8 @@ async fn main() {
             .route("/cluster/raft/*call", axum::routing::any(cluster::peers))
             .route("/cluster/node", get(cluster::node_for_peers))
             .route("/cluster/gpus", get(gpu::for_peers))
+            .route("/cluster/audit", get(audit::for_peers))
+            .route("/cluster/audit/verify", get(audit::check_for_peers))
             .route("/cluster/usage/:key", get(usage_history::for_peers).delete(usage_history::forget_for_peers))
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
@@ -1900,15 +1906,20 @@ async fn main() {
 async fn vm_console_ws(
     Path(id): Path<String>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+    from: Option<axum::extract::ConnectInfo<SocketAddr>>,
     ws: WebSocketUpgrade,
 ) -> axum::response::Response {
-    let is_admin = query
-        .get("token")
-        .and_then(|t| auth::session_of(t))
-        .is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/ws"));
+    const REFUSAL: &str = "console access needs the token of an administrator or an operator";
+    let claims = query.get("token").and_then(|t| auth::session_of(t));
+    let is_admin = claims.as_ref().is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/ws"));
+    // Who opens a root shell on a machine is in the audit, and who tried.
+    let from = from.map(|from| from.0);
+    let about = audit::machine_named(&id).await;
     if !is_admin {
-        return (StatusCode::UNAUTHORIZED, "console access needs the token of an administrator or an operator").into_response();
+        audit::console(from, &id, about, claims.as_ref(), StatusCode::UNAUTHORIZED, Some(REFUSAL));
+        return (StatusCode::UNAUTHORIZED, REFUSAL).into_response();
     }
+    audit::console(from, &id, about, claims.as_ref(), StatusCode::SWITCHING_PROTOCOLS, None);
     // A machine of another member: its console is there, so this node
     // stands between the browser and that member.
     if let Some(addr) = registry::owner_elsewhere(&id).await {

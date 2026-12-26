@@ -1,4 +1,5 @@
 pub mod alert;
+pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod cluster;
