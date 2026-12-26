@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-api"
-version = "1.3.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-bridge"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "flate2",
  "russh",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-cluster"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-cni"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-drs"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-gpu"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-livemig"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-mcp"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-storage"
-version = "1.0.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-vault"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "caiman-vmm"
-version = "0.6.0"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "chrono",

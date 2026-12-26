@@ -3,37 +3,51 @@
 #
 #   sudo iso/scripts/build-iso.sh [version]
 #
-# The ISO boots a complete Caimanos node from RAM: an Alpine Linux system
-# with a bare-metal kernel, the Caimanos binaries (static, so they run on
-# Alpine's musl), the dashboard, and the UEFI firmware VMs boot with. The
-# installer copies that same running system to a disk, so what is tested live
-# is what gets installed, and installing needs neither the ISO mounted nor a
-# network.
+# The ISO boots a complete Caimanos node from RAM: a minimal Debian 12
+# system (the same base the clusters of the laboratory run on) with Debian's
+# standard kernel, systemd, the tools Caimanos calls for stores (NFS, iSCSI,
+# multipath, LVM, SCSI reservations) and for rules between machines
+# (nftables, conntrack), the Caimanos binaries (static), and the UEFI
+# firmware VMs boot with. The console is inside caiman-api. The installer
+# copies that same running system to a disk, so what is tested live is what
+# gets installed, and installing needs neither the ISO mounted nor a network.
+#
+# The system is kept small on purpose, and the build measures it: it fails
+# if the ISO or the installed system pass the limits below.
 #
 # Needs, on the build host (x86_64, as root):
 #   - Rust with the x86_64-unknown-linux-musl target, and musl-gcc
-#   - xorriso, mtools, cpio, curl, and GRUB's BIOS and EFI modules
+#   - debootstrap and the Debian archive keyring
+#   - xorriso, mtools, cpio, zstd, curl, a C compiler and libpam, and GRUB's
+#     BIOS and EFI modules
 #   - to build the firmware (unless FIRMWARE_DIR already has it):
 #     gcc g++ make nasm iasl python3 git and the libuuid headers
 #
 #   Debian/Ubuntu:
-#     apt-get install -y musl-tools xorriso mtools cpio curl grub-pc-bin \
-#         grub-efi-amd64-bin grub-common build-essential nasm acpica-tools \
-#         uuid-dev python3 git
+#     apt-get install -y musl-tools debootstrap debian-archive-keyring \
+#         xorriso mtools cpio zstd curl grub-pc-bin grub-efi-amd64-bin \
+#         grub-common build-essential libpam0g nasm acpica-tools uuid-dev \
+#         python3 git
 #     rustup target add x86_64-unknown-linux-musl
 #
 # Environment:
-#   FIRMWARE_DIR   directory holding CAIMAN-UEFI.fd and CAIMAN-UEFI-compat.fd;
-#                  whichever is missing is built with firmware/build-cloudhv.sh
-#   WORK           scratch directory (default /var/tmp/caiman-iso-build)
-#   OUT            where the ISO is written (default: current directory)
-#   ALPINE_BRANCH  Alpine release branch (default v3.21)
+#   FIRMWARE_DIR    directory holding CAIMAN-UEFI.fd and CAIMAN-UEFI-compat.fd;
+#                   whichever is missing is built with firmware/build-cloudhv.sh
+#   WORK            scratch directory (default /var/tmp/caiman-iso-build)
+#   OUT             where the ISO is written (default: current directory)
+#   DEBIAN_SUITE    Debian release (default bookworm)
+#   DEBIAN_MIRROR   Debian mirror (default http://deb.debian.org/debian)
+#   MAX_ISO_MB      the build fails over this ISO size (default 600)
+#   MAX_SYSTEM_MB   the build fails over this installed size (default 1500)
 set -euo pipefail
 
 VERSION=${1:-dev}
 ARCH=x86_64
-ALPINE_BRANCH=${ALPINE_BRANCH:-v3.21}
-ALPINE_MIRROR=${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+DEBIAN_SUITE=${DEBIAN_SUITE:-bookworm}
+DEBIAN_MIRROR=${DEBIAN_MIRROR:-http://deb.debian.org/debian}
+DEBIAN_SECURITY=${DEBIAN_SECURITY:-http://security.debian.org/debian-security}
+MAX_ISO_MB=${MAX_ISO_MB:-600}
+MAX_SYSTEM_MB=${MAX_SYSTEM_MB:-1500}
 WORK=${WORK:-/var/tmp/caiman-iso-build}
 OUT=${OUT:-$PWD}
 TARGET=x86_64-unknown-linux-musl
@@ -57,11 +71,14 @@ step "Checking tools"
 
 GRUB_MKRESCUE=$(command -v grub-mkrescue || command -v grub2-mkrescue || true)
 missing=()
-for tool in curl cpio gzip tar xorriso mformat sha256sum cargo musl-gcc; do
+for tool in curl cpio zstd tar xorriso mformat sha256sum cargo musl-gcc cc debootstrap; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
 [[ -n $GRUB_MKRESCUE ]] || missing+=("grub-mkrescue")
 (( ${#missing[@]} == 0 )) || die "missing tools: ${missing[*]} (see the header of this script)"
+
+KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+[[ -s $KEYRING ]] || die "$KEYRING not found (package debian-archive-keyring): Debian's packages could not be verified"
 
 # grub-mkrescue silently builds an ISO for only the platforms whose modules
 # it finds; insist on both so the ISO boots on BIOS and on UEFI machines.
@@ -73,16 +90,20 @@ done
 
 rustup target list --installed 2>/dev/null | grep -qx "$TARGET" \
     || die "Rust target $TARGET is not installed: rustup target add $TARGET"
+
+# caiman-api carries the console inside it, so the bundle has to be there
+# before the binaries are built.
+[[ -f $REPO/caiman-ui/dist/index.html ]] || die "dashboard bundle not found in caiman-ui/dist"
 ok "tools present, GRUB modules in $GRUB_LIB"
 
 # ---------------------------------------------------------------------------
 step "Building Caimanos binaries (static, $TARGET)"
 
-# What a node needs to run VMs. The other workspace members are not part of
-# the installed system yet.
-BINARIES=(caiman-vmm caiman-api caiman-cni)
-PACKAGES=()
-for b in "${BINARIES[@]}"; do PACKAGES+=(-p "$b"); done
+# What a node runs: the monitor, the API with the console, the network
+# plug-in and the command line. caiman-vault goes along, not enabled: it is
+# for a machine of its own that keeps backups away from the cluster.
+BINARIES=(caiman-vmm caiman-api caiman-cni caimanos caiman-vault)
+PACKAGES=(-p caiman-vmm -p caiman-api -p caiman-cni -p caiman -p caiman-vault)
 
 (
     cd "$REPO"
@@ -99,21 +120,30 @@ for b in "${BINARIES[@]}"; do PACKAGES+=(-p "$b"); done
 BIN_DIR=$REPO/target/$TARGET/release
 for b in "${BINARIES[@]}"; do
     [[ -x $BIN_DIR/$b ]] || die "$b was not built"
-    # A dynamically linked binary names its interpreter; Alpine has no glibc
-    # loader, so such a binary would not start on the node.
+    # A static binary does not depend on the C library of the node, so the
+    # same file runs whatever Debian release the node is on.
     if grep -aq '/lib64/ld-linux' "$BIN_DIR/$b"; then
-        die "$b is linked against glibc and would not run on Alpine"
+        die "$b is dynamically linked; it has to be static"
     fi
     # Static binaries run on the build host too. One that dies from a
     # signal here (v1.4.0: all three, segmentation fault) would die the same
     # way on the node, and the installer would fail halfway.
     rc=0
-    # The time limit is a guard: a binary that ignored --version and started
-    # serving would otherwise hang the build.
-    timeout 20 "$BIN_DIR/$b" --version </dev/null >/dev/null 2>&1 || rc=$?
-    (( rc == 0 )) || die "$b --version failed (status $rc; 124 = did not exit, 139 = crash); refusing to build an ISO around it"
+    # The time limit is a guard: a binary that ignored the option and
+    # started serving would otherwise hang the build.
+    timeout 20 "$BIN_DIR/$b" --version </dev/null >/dev/null 2>&1 \
+        || timeout 20 "$BIN_DIR/$b" --help </dev/null >/dev/null 2>&1 || rc=$?
+    (( rc == 0 )) || die "$b does not start (status $rc; 124 = did not exit, 139 = crash); refusing to build an ISO around it"
     ok "$b ($(du -h "$BIN_DIR/$b" | cut -f1))"
 done
+
+# caiman-pam asks PAM for caiman-api, so it is linked against the system's
+# libpam and is the one program here that is not static. It is tried inside
+# the Debian system further down.
+mkdir -p "$WORK"
+cc -O2 -Wall -Wextra -o "$WORK/caiman-pam" "$REPO/pam/caiman-pam.c" -l:libpam.so.0 \
+    || die "caiman-pam was not built"
+ok "caiman-pam"
 
 # ---------------------------------------------------------------------------
 step "UEFI firmware for guests"
@@ -131,10 +161,7 @@ for variant in stock compat; do
 done
 
 # ---------------------------------------------------------------------------
-step "Alpine root filesystem ($ALPINE_BRANCH)"
-
-DASHBOARD=$REPO/caiman-ui/dist
-[[ -f $DASHBOARD/index.html ]] || die "dashboard bundle not found in caiman-ui/dist"
+step "Debian root filesystem ($DEBIAN_SUITE, minimal)"
 
 cleanup() {
     for m in dev/pts dev proc sys; do
@@ -144,108 +171,182 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 rm -rf "$ROOTFS" "$ISO_ROOT"
-mkdir -p "$ROOTFS" "$ISO_ROOT/boot/grub" "$WORK/dl"
+mkdir -p "$ROOTFS" "$ISO_ROOT/boot/grub"
 
-# The release index names the current point release and its checksum.
-RELEASES=$ALPINE_MIRROR/$ALPINE_BRANCH/releases/$ARCH
-curl -fsSL -o "$WORK/dl/latest-releases.yaml" "$RELEASES/latest-releases.yaml"
-read -r MINIROOTFS MINIROOTFS_SHA < <(awk '
-    /^-/                      { file = ""; sha = "" }
-    /^[ ]+file:/              { file = $2 }
-    /^[ ]+sha256:/            { sha = $2 }
-    file ~ /^alpine-minirootfs-/ && sha != "" { print file, sha; exit }
-' "$WORK/dl/latest-releases.yaml")
-[[ -n ${MINIROOTFS:-} && -n ${MINIROOTFS_SHA:-} ]] || die "could not find the minirootfs in latest-releases.yaml"
-if ! echo "$MINIROOTFS_SHA  $WORK/dl/$MINIROOTFS" | sha256sum -c --status 2>/dev/null; then
-    curl -fsSL -o "$WORK/dl/$MINIROOTFS" "$RELEASES/$MINIROOTFS"
-    echo "$MINIROOTFS_SHA  $WORK/dl/$MINIROOTFS" | sha256sum -c --status || die "checksum mismatch for $MINIROOTFS"
-fi
-tar -xzf "$WORK/dl/$MINIROOTFS" -C "$ROOTFS"
-ok "$MINIROOTFS (checksum verified)"
+# Only what Caimanos uses, one line a purpose. Nothing a package merely
+# recommends is installed.
+DEB_PACKAGES=(
+    # the system itself
+    systemd-sysv udev kmod dbus libpam-modules libpam-systemd
+    # kernel and what boots it from a disk
+    linux-image-amd64 initramfs-tools zstd
+    grub-efi-amd64-bin grub-pc-bin grub2-common
+    # firmware and microcode for the cards and processors of servers
+    firmware-linux-free firmware-bnx2 firmware-bnx2x firmware-realtek
+    firmware-misc-nonfree intel-microcode amd64-microcode
+    # network of the node: addresses, the bridge of the site, time, SSH
+    ifupdown isc-dhcp-client bridge-utils iproute2 iputils-ping
+    systemd-timesyncd openssh-server ca-certificates curl
+    # networks and rules of the machines
+    iptables nftables conntrack
+    # stores: NFS, iSCSI with multipath, LVM on a LUN, SCSI reservations
+    nfs-common open-iscsi multipath-tools sg3-utils lvm2
+    # disks, for the installer and for volumes
+    parted fdisk dosfstools e2fsprogs util-linux
+    # small tools the API or a person on the console needs
+    bash tar xz-utils procps less pciutils
+)
+INCLUDE=$(IFS=,; echo "${DEB_PACKAGES[*]}")
+
+debootstrap --variant=minbase --arch=amd64 --keyring="$KEYRING" \
+    --components=main,non-free-firmware --include="$INCLUDE" \
+    "$DEBIAN_SUITE" "$ROOTFS" "$DEBIAN_MIRROR" >"$WORK/debootstrap.log" 2>&1 \
+    || { tail -n 30 "$WORK/debootstrap.log"; die "debootstrap failed"; }
+ok "base system and packages installed"
+
+# Nothing may be started inside the chroot while packages are set up.
+printf '#!/bin/sh\nexit 101\n' > "$ROOTFS/usr/sbin/policy-rc.d"
+chmod 755 "$ROOTFS/usr/sbin/policy-rc.d"
+
+cat > "$ROOTFS/etc/apt/sources.list" <<EOF
+deb $DEBIAN_MIRROR $DEBIAN_SUITE main non-free-firmware
+deb $DEBIAN_MIRROR $DEBIAN_SUITE-updates main non-free-firmware
+deb $DEBIAN_SECURITY $DEBIAN_SUITE-security main non-free-firmware
+EOF
+# The settings that keep the system small apply from here on.
+install -D -m 644 "$ISO_DIR/rootfs/etc/dpkg/dpkg.cfg.d/caiman-small" "$ROOTFS/etc/dpkg/dpkg.cfg.d/caiman-small"
+install -D -m 644 "$ISO_DIR/rootfs/etc/apt/apt.conf.d/90caiman-small" "$ROOTFS/etc/apt/apt.conf.d/90caiman-small"
 
 cp /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
-printf '%s\n' "$ALPINE_MIRROR/$ALPINE_BRANCH/main" "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
-    > "$ROOTFS/etc/apk/repositories"
-
 mount -t proc proc "$ROOTFS/proc"
 mount -t sysfs sys "$ROOTFS/sys"
 mount --bind /dev "$ROOTFS/dev"
 mount --bind /dev/pts "$ROOTFS/dev/pts"
 
-# linux-firmware-none first: it satisfies the kernel's firmware dependency
-# without pulling in several hundred megabytes of blobs. Cards that need
-# firmware to work are a known gap of this image.
-chroot "$ROOTFS" /sbin/apk add --no-cache --quiet linux-firmware-none
-chroot "$ROOTFS" /sbin/apk add --no-cache --quiet \
-    alpine-base openrc busybox-openrc busybox-mdev-openrc \
-    linux-lts mkinitfs kmod \
-    bash tar xz util-linux parted e2fsprogs dosfstools \
-    grub grub-efi grub-bios \
-    iproute2 iptables nftables conntrack-tools openssh chrony curl ca-certificates nginx
-ok "packages installed"
+# Security fixes published since the release, the kernel's among them.
+in_root() { chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"; }
+in_root apt-get -q update >"$WORK/apt.log" 2>&1 || { tail -n 20 "$WORK/apt.log"; die "apt-get update failed"; }
+in_root apt-get -q -y dist-upgrade >>"$WORK/apt.log" 2>&1 || { tail -n 20 "$WORK/apt.log"; die "apt-get dist-upgrade failed"; }
+in_root apt-get -q -y autoremove --purge >>"$WORK/apt.log" 2>&1 || true
+ok "security updates applied"
 
-KVER=$(ls "$ROOTFS/lib/modules" | head -n1)
-[[ -n $KVER && -f $ROOTFS/boot/vmlinuz-lts ]] || die "the kernel was not installed"
+# An older kernel left behind by the upgrade would double the size.
+mapfile -t KERNELS < <(ls "$ROOTFS/lib/modules" | sort -V)
+(( ${#KERNELS[@]} > 0 )) || die "the kernel was not installed"
+KVER=${KERNELS[-1]}
+for old in "${KERNELS[@]}"; do
+    [[ $old == "$KVER" ]] && continue
+    in_root apt-get -q -y purge "linux-image-$old" >>"$WORK/apt.log" 2>&1 || true
+done
+[[ -f $ROOTFS/boot/vmlinuz-$KVER ]] || die "the kernel image of $KVER is missing"
 ok "kernel $KVER"
 
 # ---------------------------------------------------------------------------
 step "Caimanos system files"
 
 install -d "$ROOTFS/usr/local/bin" "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/caiman" \
-    "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks} \
-    "$ROOTFS/var/www/caiman-ui" "$ROOTFS/var/log/caiman"
+    "$ROOTFS/var/lib/caiman"/{firmware,base-images,vms,kernels,ipam,disks,imports} \
+    "$ROOTFS/var/log/caiman"
+chmod 700 "$ROOTFS/etc/caiman"
 for b in "${BINARIES[@]}"; do
     install -m 755 "$BIN_DIR/$b" "$ROOTFS/usr/local/bin/$b"
 done
+ln -sf caimanos "$ROOTFS/usr/local/bin/caiman"
+install -m 755 "$WORK/caiman-pam" "$ROOTFS/usr/local/bin/caiman-pam"
 install -m 644 "$FIRMWARE_DIR/CAIMAN-UEFI.fd" "$FIRMWARE_DIR/CAIMAN-UEFI-compat.fd" \
     "$ROOTFS/var/lib/caiman/firmware/"
-cp -r "$DASHBOARD"/. "$ROOTFS/var/www/caiman-ui/"
+# The vault's unit is there for whoever makes this machine a vault; it is
+# not enabled on a node.
+install -m 644 "$REPO/vault/caiman-vault.service" "$ROOTFS/etc/systemd/system/caiman-vault.service"
 
 # Everything under iso/rootfs is copied over the root filesystem as is.
 cp -a "$ISO_DIR/rootfs/." "$ROOTFS/"
 install -m 755 "$ISO_DIR/installer/caiman-install.sh" "$ROOTFS/usr/local/sbin/caiman-install"
-chmod 755 "$ROOTFS"/usr/local/sbin/* "$ROOTFS"/etc/init.d/caiman-*
+chmod 755 "$ROOTFS"/usr/local/sbin/*
 
 echo "$VERSION" > "$ROOTFS/etc/caiman/version"
 cat > "$ROOTFS/etc/os-release" <<EOF
 NAME="Caimanos"
-ID=caiman
-ID_LIKE=alpine
+ID=caimanos
+ID_LIKE=debian
 VERSION_ID=$VERSION
+VERSION_CODENAME=$DEBIAN_SUITE
 PRETTY_NAME="Caimanos $VERSION"
 HOME_URL="https://caimanos.com"
 EOF
 echo "caiman-live" > "$ROOTFS/etc/hostname"
-printf 'Caimanos %s (\\n) (\\l)\n\n' "$VERSION" > "$ROOTFS/etc/issue"
+printf '127.0.0.1  localhost\n127.0.1.1  caiman-live\n::1        localhost ip6-localhost ip6-loopback\n' > "$ROOTFS/etc/hosts"
+printf 'Caimanos %s \\n \\l\n\n' "$VERSION" > "$ROOTFS/etc/issue"
 
-# The kernel runs /init from an initramfs; this one is the whole system.
-ln -sf /sbin/init "$ROOTFS/init"
+# caiman-pam is the one program linked against this system's libraries:
+# see it load here. It refuses root by design and says so with status 2;
+# a library it could not find would be 127.
+rc=0
+in_root /usr/local/bin/caiman-pam groups root >/dev/null 2>&1 || rc=$?
+[[ $rc == 2 || $rc == 0 ]] || die "caiman-pam does not run on this system (status $rc)"
+# And the static ones, inside the system they will run on.
+for b in "${BINARIES[@]}"; do
+    in_root sh -c "timeout 20 /usr/local/bin/$b --version >/dev/null 2>&1 || timeout 20 /usr/local/bin/$b --help >/dev/null 2>&1" \
+        || die "$b does not start inside the Debian system"
+done
+# Every tool the API runs has to be there: a node that lacks one fails
+# later and far from here.
+for tool in ip bridge iptables iptables-restore nft conntrack mount.nfs iscsiadm multipath multipathd \
+            sg_persist lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk \
+            mkfs.ext4 mkfs.vfat update-initramfs grub-install agetty chpasswd; do
+    in_root sh -c "command -v $tool >/dev/null || [ -x /lib/udev/$tool ]" || die "the system lacks '$tool'"
+done
+ok "binaries and tools start inside the system"
+
+# Services. The live system and the installed one share these.
+in_root systemctl -q enable caiman-host.service caiman-api.service ssh.service systemd-timesyncd.service \
+    multipathd.service iscsid.socket open-iscsi.service >>"$WORK/apt.log" 2>&1 || { tail -n 20 "$WORK/apt.log"; die "enabling services failed"; }
+# The rules between machines are loaded by Caimanos, not by the system's
+# own nftables service.
+in_root systemctl -q disable nftables.service >/dev/null 2>&1 || true
+in_root systemctl -q mask apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+
+# No password for root on the image: the installer sets it. On the live
+# system the consoles give a root shell without asking.
+in_root passwd -l root >/dev/null
+
+# What must not be the same on every node, or has no use on a node.
+rm -f "$ROOTFS"/etc/ssh/ssh_host_*
+: > "$ROOTFS/etc/machine-id"
+rm -f "$ROOTFS/var/lib/dbus/machine-id"
+rm -f "$ROOTFS/usr/sbin/policy-rc.d"
+# The installer builds the boot image for the disk it installs on.
+rm -f "$ROOTFS"/boot/initrd.img-* "$ROOTFS"/initrd.img* "$ROOTFS"/vmlinuz*
+in_root apt-get -q clean
+rm -rf "$ROOTFS"/var/lib/apt/lists/* "$ROOTFS"/var/cache/apt/*.bin "$ROOTFS"/var/log/*.log \
+       "$ROOTFS"/var/log/apt/* "$ROOTFS"/tmp/* "$ROOTFS"/var/cache/debconf/*-old
+# Installed before the settings that leave these out were in place.
+find "$ROOTFS/usr/share/doc" -mindepth 2 ! -name copyright \( -type f -o -type l \) -delete 2>/dev/null || true
+find "$ROOTFS/usr/share/doc" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+rm -rf "$ROOTFS"/usr/share/man/* "$ROOTFS"/usr/share/info/*
+find "$ROOTFS/usr/share/locale" -mindepth 1 -maxdepth 1 ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
+
+# The ten largest packages, so that a size that grows has a name.
+in_root dpkg-query -W -f='${Installed-Size}\t${Package}\n' | sort -rn | head -n 10 > "$WORK/largest.txt"
+PACKAGE_COUNT=$(in_root dpkg-query -W -f='${Package}\n' | wc -l)
+
+cleanup
+rm -f "$ROOTFS/etc/resolv.conf"
 : > "$ROOTFS/etc/fstab"
+# The kernel runs /init from an initramfs; this one is the whole system.
+ln -sf /lib/systemd/systemd "$ROOTFS/init"
+[[ -e $ROOTFS/dev/console ]] || mknod -m 600 "$ROOTFS/dev/console" c 5 1
+[[ -e $ROOTFS/dev/null ]]    || mknod -m 666 "$ROOTFS/dev/null" c 1 3
 
-# Services. The live system and the installed one share these; the few that
-# only make sense on a disk are enabled by the installer.
-enable() { chroot "$ROOTFS" /sbin/rc-update add "$1" "$2" >/dev/null; }
-for s in devfs dmesg mdev hwdrivers;          do enable "$s" sysinit; done
-for s in modules sysctl hostname bootmisc syslog networking; do enable "$s" boot; done
-enable caiman-host boot
-for s in sshd chronyd nginx caiman-api;       do enable "$s" default; done
-for s in killprocs savecache;                 do enable "$s" shutdown; done
-rm -f "$ROOTFS/etc/nginx/http.d/default.conf"
-ok "binaries, firmware, dashboard and services in place"
+SYSTEM_MB=$(du -sm --one-file-system "$ROOTFS" | cut -f1)
+ok "system in place: $PACKAGE_COUNT packages, $SYSTEM_MB MB"
 
 # ---------------------------------------------------------------------------
 step "Packing the live system"
 
-cleanup
-rm -f "$ROOTFS/etc/resolv.conf"
-rm -rf "$ROOTFS"/var/cache/apk/* "$ROOTFS"/tmp/*
-# init needs a console before anything has mounted devtmpfs.
-[[ -e $ROOTFS/dev/console ]] || mknod -m 600 "$ROOTFS/dev/console" c 5 1
-[[ -e $ROOTFS/dev/null ]]    || mknod -m 666 "$ROOTFS/dev/null" c 1 3
-
-cp "$ROOTFS/boot/vmlinuz-lts" "$ISO_ROOT/boot/vmlinuz"
-(cd "$ROOTFS" && find . -print0 | cpio --null -o -H newc --quiet | gzip -6) > "$ISO_ROOT/boot/initramfs.gz"
-ok "kernel $(du -h "$ISO_ROOT/boot/vmlinuz" | cut -f1), system image $(du -h "$ISO_ROOT/boot/initramfs.gz" | cut -f1)"
+cp "$ROOTFS/boot/vmlinuz-$KVER" "$ISO_ROOT/boot/vmlinuz"
+(cd "$ROOTFS" && find . -print0 | cpio --null -o -H newc --quiet | zstd -19 -T0 -q) > "$ISO_ROOT/boot/initramfs.zst"
+ok "kernel $(du -h "$ISO_ROOT/boot/vmlinuz" | cut -f1), system image $(du -h "$ISO_ROOT/boot/initramfs.zst" | cut -f1)"
 
 sed "s/@VERSION@/$VERSION/g" "$ISO_DIR/grub/grub.cfg" > "$ISO_ROOT/boot/grub/grub.cfg"
 
@@ -261,6 +362,21 @@ grep -q 'UEFI' <<<"$BOOT_REPORT" || die "the ISO has no UEFI boot entry"
 grep -q 'BIOS' <<<"$BOOT_REPORT" || die "the ISO has no BIOS boot entry"
 
 (cd "$OUT" && sha256sum "$ISO_NAME" > "$ISO_NAME.sha256")
-ok "$OUT/$ISO_NAME ($(du -h "$OUT/$ISO_NAME" | cut -f1))"
+ISO_MB=$(( ($(stat -c %s "$OUT/$ISO_NAME") + 1048575) / 1048576 ))
+
+# ---------------------------------------------------------------------------
+step "Size"
+
+{
+    echo "Caimanos $VERSION on Debian $DEBIAN_SUITE, kernel $KVER"
+    echo "ISO:              $ISO_MB MB (limit $MAX_ISO_MB)"
+    echo "Installed system: $SYSTEM_MB MB (limit $MAX_SYSTEM_MB), $PACKAGE_COUNT packages"
+    echo "Largest packages (MB):"
+    awk -F'\t' '{ printf "  %6.1f  %s\n", $1 / 1024, $2 }' "$WORK/largest.txt"
+} | tee "$OUT/$ISO_NAME.size.txt"
+(( ISO_MB <= MAX_ISO_MB ))       || die "the ISO is $ISO_MB MB, over the limit of $MAX_ISO_MB MB"
+(( SYSTEM_MB <= MAX_SYSTEM_MB )) || die "the installed system is $SYSTEM_MB MB, over the limit of $MAX_SYSTEM_MB MB"
+
+ok "$OUT/$ISO_NAME"
 echo
 echo "Write it to a USB drive:  dd if=$ISO_NAME of=/dev/sdX bs=4M conv=fsync status=progress"

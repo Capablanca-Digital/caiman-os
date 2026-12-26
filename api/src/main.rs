@@ -1,4 +1,4 @@
-//! caiman-api v1.3.0 -- REST API (production + Railway demo mode)
+//! caiman-api -- REST API (production + Railway demo mode)
 //!
 //! DEMO_MODE=true  -> in-memory simulation, no KVM required (Railway)
 //! DEMO_MODE=false -> real VMs via caiman-vmm (bare metal)

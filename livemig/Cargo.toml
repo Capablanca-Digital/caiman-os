@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-livemig"
-version     = "1.0.0"
+version.workspace = true
 edition     = "2021"
 description = "Caimanos — live migration (pre-copy, < 200ms blackout)"
 license     = "Apache-2.0"
