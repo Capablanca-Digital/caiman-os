@@ -167,6 +167,14 @@ case $NET in
     none)   say "   Network:   none" ;;
 esac
 [[ ${BRIDGE:-no} == yes ]] && say "   Bridge:    vmbr0 over $NIC"
+# Whether a key was taken is said before anything is erased: without one
+# nobody comes in over SSH, and a paste can be lost on a serial line.
+if [[ -n $SSH_KEY ]]; then
+    read -r key_type key_body key_note <<<"$SSH_KEY"
+    say "   SSH key:   $key_type ...${key_body: -12} ${key_note:-}"
+else
+    say "   SSH key:   ${R}none${N}: root will not be able to come in over SSH"
+fi
 # Erasing a disk takes more than a stray Enter, but a slip should not send
 # the person back to the first question either.
 while :; do
