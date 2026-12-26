@@ -39,9 +39,27 @@ const daysOf = (n) => `${n} ${Number(n) === 1 ? 'day' : 'days'}`
 function More({ label, items }) {
   const [open, setOpen] = useState(false)
   const box = useRef(null)
+  // The list is laid over the page, not inside the table, so a short table does not cut it.
+  const [at, setAt] = useState(null)
+  const toggle = () => {
+    if (!open) {
+      const r = box.current.getBoundingClientRect()
+      const below = window.innerHeight - r.bottom
+      setAt({ position: 'fixed', right: Math.max(8, window.innerWidth - r.right), ...(below < 280 && r.top > below ? { bottom: window.innerHeight - r.top + 4, top: 'auto' } : { top: r.bottom + 4, bottom: 'auto' }) })
+    }
+    setOpen(o => !o)
+  }
   useEffect(() => {
     if (!open) return
-    box.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus()
+    const was = box.current.getBoundingClientRect().top
+    const shut = () => { if (!box.current || Math.abs(box.current.getBoundingClientRect().top - was) > 2) setOpen(false) }
+    window.addEventListener('scroll', shut, true)
+    window.addEventListener('resize', shut)
+    return () => { window.removeEventListener('scroll', shut, true); window.removeEventListener('resize', shut) }
+  }, [open])
+  useEffect(() => {
+    if (!open) return
+    box.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
     const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false) }
     const keys = (e) => {
       if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('.bk-more-open')?.focus() }
@@ -58,9 +76,9 @@ function More({ label, items }) {
   if (!items.length) return null
   return (
     <span className="bk-more" ref={box}>
-      <button type="button" className="st-btn bk-more-open" aria-haspopup="menu" aria-expanded={open} aria-label={label} title="More" onClick={() => setOpen(o => !o)}>{draw(ICON.more, 16)}</button>
+      <button type="button" className="st-btn bk-more-open" aria-haspopup="menu" aria-expanded={open} aria-label={label} title="More" onClick={toggle}>{draw(ICON.more, 16)}</button>
       {open && (
-        <span className="bk-more-list" role="menu">
+        <span className="bk-more-list" role="menu" style={at}>
           {items.map(item => (
             <button type="button" key={item.label} role="menuitem" className={item.danger ? 'danger' : ''} disabled={!!item.off} onClick={() => { setOpen(false); item.run() }}>
               <span>{item.label}</span>
@@ -327,7 +345,7 @@ function PlanForm({ plan, stores: every, onDone, onClose }) {
         <h2 id="bk-plan">{editing ? `Change the plan ${plan.name}` : 'Add a plan'}</h2>
         <div className="bk-two">
           <label>Name
-            <input value={name} onChange={e => setName(e.target.value)} required maxLength={40} pattern="[A-Za-z0-9_-]+" placeholder="nightly" autoComplete="off" spellCheck={false} />
+            <input value={name} onChange={e => setName(e.target.value)} required maxLength={40} pattern="[A-Za-z0-9_\-]+" placeholder="nightly" autoComplete="off" spellCheck={false} />
           </label>
           <label>To the store
             <select value={store} onChange={e => setStore(e.target.value)}>{stores.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
@@ -584,7 +602,7 @@ export default function Backups() {
               <tbody>
                 {shown.map(b => (
                   <tr key={b.id + b.storeId}>
-                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small><small className="bk-where">In {b.store}{isVault(storeOf(b.storeId)) ? ', a vault' : ''}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
+                    <th scope="row"><span className="eds-name">{draw(ICON.vm)}<span>{b.machineName}{b.protected && <span className="eds-state bk-kept" style={{ '--s': 'var(--blue)' }}>Protected</span>}{b.locked && <span className="eds-state bk-kept" style={{ '--s': 'var(--amber)' }} title="Nobody deletes it before that day, and the lock cannot be taken off">Locked until {day(b.lockedUntil)}</span>}<small><code>{b.id}</code>{b.running ? ' · taken while it ran' : ''}</small><small className="bk-where">In {b.store}{isVault(storeOf(b.storeId)) ? ', a vault' : ''}{(() => { const too = list.filter(x => x.id === b.id && x.storeId !== b.storeId).map(x => x.store); return too.length ? `, also in ${too.join(' and ')}` : '' })()}</small>{read[b.id] && <small className={read[b.id].whole ? 'bk-whole' : 'bk-bad'} role="status">{read[b.id].whole ? `Whole, read again at ${new Date(read[b.id].at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : `DAMAGED: ${read[b.id].missing} pieces missing, ${read[b.id].changed} changed`}</small>}</span></span></th>
                     <td>{when(b.takenAt)}<small>{ago(b.takenAt)}</small></td>
                     <td className="al-num">{size(b.readBytes)}<Read backup={b} /></td>
                     <td className="al-num">{size(b.storedBytes)}<small>in {b.seconds < 10 ? Math.round(b.seconds * 10) / 10 : Math.round(b.seconds)} s</small></td>
@@ -743,7 +761,6 @@ const CSS = `
 .bk-more-list button.danger span { color: var(--red); }
 .bk-more-list button:disabled { cursor: default; }
 .bk-more-list button:disabled span { opacity: .5; }
-.bk tr:nth-last-child(-n+2):not(:nth-child(-n+3)) .bk-more-list { top: auto; bottom: calc(100% + 4px); }
 @media (max-width: 1280px) { .bk-t-backups .bk-kept { display: flex; width: fit-content; margin: 3px 0 0; } .bk-t-backups .bk-kind { display: flex; width: fit-content; margin: 3px 0 0; } }
 .bk-t-stores td code { overflow-wrap: anywhere; }
 .bk-kind { margin-left: 6px; }
@@ -803,7 +820,7 @@ const CSS = `
 .bk-found > div:first-child { border-top: 0; }
 .bk-found dt { color: var(--dim); } .bk-found dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 @media (max-width: 1320px) {
-  .bk .bk-where { display: block; }
+  .bk .bk-where { display: block; white-space: normal; max-width: 26ch; }
   .bk-t-backups th:nth-child(5), .bk-t-backups td:nth-child(5) { display: none; }
   .bk-t-going th:nth-child(4), .bk-t-going td:nth-child(4), .bk-t-going th:nth-child(6), .bk-t-going td:nth-child(6) { display: none; }
   .bk-t-plans th:nth-child(5), .bk-t-plans td:nth-child(5) { display: none; }
