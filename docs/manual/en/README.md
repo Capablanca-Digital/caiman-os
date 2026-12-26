@@ -27,7 +27,7 @@ Also available in [Spanish](../es/README.md).
 12. [Import: bringing a machine in](#12-import-bringing-a-machine-in)
 13. [Users and roles: who signs in and what they may do](#13-users-and-roles-who-signs-in-and-what-they-may-do)
 14. [Several clusters in one console](#14-several-clusters-in-one-console)
-15. [What does not exist yet](#15-what-does-not-exist-yet)
+15. [Audit and Logs: who did what, and what the nodes said](#15-audit-and-logs-who-did-what-and-what-the-nodes-said)
 16. [What each role sees](#16-what-each-role-sees)
 17. [The command line: caimanos](#17-the-command-line-caimanos)
 
@@ -71,9 +71,8 @@ Every screen shares the same frame.
 - **The cluster**: the name of the cluster you are in, with a green dot if it answers and its number of nodes. Pressing it opens the list of clusters this browser is connected to, and **Connect a cluster** to add another (see [chapter 14](#14-several-clusters-in-one-console)). If the cluster stops answering it says **Reconnecting**.
 - **Overview**, the summary of the cluster.
 - **Compute**: Virtual machines and Nodes, each with its count beside it, Networks, Firewall and Storage.
-- **Operations**: DRS, Alerts (with the number of those waiting for someone), Backups, Activity, Topology and Import.
-- **Access**: Users and roles.
-- **Planned**: pages for what is not built yet (see [chapter 15](#15-what-does-not-exist-yet)).
+- **Operations**: DRS, Alerts (with the number of those waiting for someone), Backups, Activity, Logs, Topology and Import.
+- **Access**: Users and roles, and Audit.
 - **Your account**, at the foot: your name and your role. Pressing it opens a menu with **Users and roles**, the change of theme, **Sign out** and the console version.
 
 **Top bar.** On the left, the cluster and group you are in and, below, the page title. On the right, the search box (**Search machines, nodes, networks**; the `/` key takes you to it from any page, and choosing a machine opens its panel), the time of the last reading (**Live**, or **Reconnecting** in red if the cluster does not answer) and the theme button.
@@ -1519,13 +1518,56 @@ caimanos --profile produccion vm list    # a single command against another prof
 
 ---
 
-## 15. What does not exist yet
+## 15. Audit and Logs: who did what, and what the nodes said
 
-The **Planned** group in the sidebar gathers what Caimanos does not do yet. Each page says what is planned, what there is today in its place and where it stands on the roadmap.
+Both screens are for an administrator only. Everyone else is told it is not theirs to read, and nothing is asked of the node.
 
-| Page | What it will be | Today |
-|---|---|---|
-| **Logs and audit** | One place to read what happened and who did it. | Each machine's serial console, in Virtual machines. The services' logs are on the node. |
+### Audit
+
+It is in the **Access** group. **Activity** tells what happened to the cluster; **Audit** is the other account: who asked for each thing, from where, and how it ended. It is written at the door of each node's API:
+
+- every request that changes something, however it ended;
+- every sign-in, and every wrong password;
+- everything refused for the role, a read too;
+- every console of a machine that is opened.
+
+A read that is let is not noted. What a request carried is never kept: no password, no secret, no passphrase.
+
+Each row says:
+
+| Column | What it is |
+|---|---|
+| **When** | The day and the time. |
+| **Who** | The name and its role. A token shows as `token:NAME`. **Nobody known** is someone who never got in. |
+| **Came in by** | The door they used: the administrator's password, their own password, a directory (**Directory NAME**), a program token, or root on the node itself. |
+| **From** | The address the request came from. |
+| **Asked of** | The node that was asked, which is the one that keeps the entry. |
+| **What was asked** | The request as it was (method and path), with the machine's name when there is one. Sign-ins and consoles are put in words. Under it, the reason when it was refused or failed. |
+| **Ended** | **Done**, **Refused** or **Failed**, with the code of the answer. |
+
+At the top, four cards count the entries in the list, those done, those refused and those that failed. The row of filters searches by words and narrows by time (**When**), by person (**Who**), by how it ended (**Ended**) and by node. The list shows at most the newest 500 of what was asked for, and refreshes by itself.
+
+Each node keeps its own for 365 days. If a node does not answer, a notice names it: what was asked of that node is not in the list until it is back.
+
+**Verify** walks the record of each node. Every line carries the fingerprint of the line before it, so a changed line, or lines taken out of the middle, show, and the screen says on which node, file and line it breaks. Lines missing from the end, and whole files removed, do not show: whoever needs that guarantee must keep copies of the record off the node.
+
+**Write out CSV** and **Write out JSON** save to a file what the filters leave, oldest first, up to 100,000 entries. If a node is missing, the notice at the end says the file is not whole.
+
+### Logs
+
+It is in the **Operations** group. It reads what the services of a node said without going to the node:
+
+- **API**: the node's Caimanos service.
+- **Kernel**: the node's kernel.
+- **A machine's monitor**: the program that runs a machine. You choose the machine, and the node that has it reads it. What the machine itself prints is its console, in Virtual machines.
+
+For API and Kernel you choose the node; with none chosen, the node the console is connected to answers. **Level** leaves only that level and worse, **When** narrows by time, **Lines** says how many lines to bring (200 to 5000) and the search box leaves only the lines with those words.
+
+**Follow** brings what is new every two seconds and adds it at the end; the view stays on the newest line unless you scroll up to read. **Read again** asks anew. **Download** saves what is on screen to a text file.
+
+How far back it goes is up to the node's own journal. A machine's monitor starts a new file each time the machine starts. A node that is off cannot be read, and the screen says so.
+
+The same is done from the command line with `caimanos audit` and `caimanos logs`.
 
 ---
 
@@ -1537,7 +1579,7 @@ Your role is always shown at the foot of the sidebar, under your name, and in **
 
 ### Administrator
 
-Sees and does everything described in this manual.
+Sees and does everything described in this manual. **Audit** and **Logs** are theirs alone: an operator and a read-only user see both entries in the sidebar, and inside read that it is not theirs.
 
 ### Operator
 

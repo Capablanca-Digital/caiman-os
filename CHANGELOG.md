@@ -9,6 +9,25 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Audit and Logs in Havana
+
+- **Audit**, under Access: who asked for what, from where, of which
+  node, and how it ended, narrowed by words, time, person, outcome and
+  node. **Verify** walks each node's record and says where it breaks,
+  and what verifying cannot show. **Write out CSV** and **JSON** save
+  what the filters leave.
+- **Logs**, under Operations: the API, the kernel or a machine's
+  monitor on any node, narrowed by level, words and time, with
+  **Follow** and **Download**.
+- Asking the logs for warnings no longer brings what systemd says about
+  the unit (started, stopped, left-over processes): those lines now
+  carry the level the journal gave them. Found in the lab, where they
+  filled the list.
+- Both are an administrator's. The **Planned** group is gone from the
+  sidebar: nothing is left in it.
+- The manual's chapter 15, in Spanish and English, is now about these
+  two screens.
+
 ### The logs of the nodes, read from anywhere
 
 - `GET /api/logs` reads what a service of a node said: the API and the

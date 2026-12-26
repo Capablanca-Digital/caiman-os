@@ -27,7 +27,7 @@ También en [inglés](../en/README.md).
 12. [Import: traer una máquina](#12-import-traer-una-máquina)
 13. [Users and roles: quién entra y qué puede hacer](#13-users-and-roles-quién-entra-y-qué-puede-hacer)
 14. [Varios clusters en la misma consola](#14-varios-clusters-en-la-misma-consola)
-15. [Lo que todavía no existe](#15-lo-que-todavía-no-existe)
+15. [Audit y Logs: quién hizo qué, y qué dijeron los nodos](#15-audit-y-logs-quién-hizo-qué-y-qué-dijeron-los-nodos)
 16. [Qué ve cada papel](#16-qué-ve-cada-papel)
 17. [La línea de órdenes: caimanos](#17-la-línea-de-órdenes-caimanos)
 
@@ -71,9 +71,8 @@ Todas las pantallas comparten el mismo armazón.
 - **El cluster**: el nombre del cluster en el que estás, con un punto verde si contesta y su número de nodos. Al pulsarlo se abre la lista de clusters a los que este navegador está conectado y **Connect a cluster** para añadir otro (ver [capítulo 14](#14-varios-clusters-en-la-misma-consola)). Si el cluster deja de contestar dice **Reconnecting**.
 - **Overview**, el resumen del cluster.
 - **Compute**: Virtual machines y Nodes, cada una con su número al lado, Networks, Firewall y Storage.
-- **Operations**: DRS, Alerts (con el número de las que esperan a alguien), Backups, Activity, Topology e Import.
-- **Access**: Users and roles.
-- **Planned**: páginas de lo que aún no está construido (ver [capítulo 15](#15-lo-que-todavía-no-existe)).
+- **Operations**: DRS, Alerts (con el número de las que esperan a alguien), Backups, Activity, Logs, Topology e Import.
+- **Access**: Users and roles, y Audit.
 - **Tu cuenta**, al pie: tu nombre y tu papel. Al pulsarla se abre un menú con **Users and roles**, el cambio de tema, **Sign out** y la versión de la consola.
 
 **Barra superior.** A la izquierda, el cluster y el grupo en el que estás y, debajo, el título de la página. A la derecha, el buscador (**Search machines, nodes, networks**; la tecla `/` lleva a él desde cualquier página, y elegir una máquina abre su panel), la hora de la última lectura (**Live**, o **Reconnecting** en rojo si el cluster no contesta) y el botón del tema.
@@ -1522,13 +1521,56 @@ caimanos --profile produccion vm list    # una sola orden contra otro perfil
 
 ---
 
-## 15. Lo que todavía no existe
+## 15. Audit y Logs: quién hizo qué, y qué dijeron los nodos
 
-El grupo **Planned** de la barra lateral reúne lo que Caimanos aún no hace. Cada página dice qué está planeado, qué hay hoy en su lugar y dónde está en la hoja de ruta.
+Las dos pantallas son solo del administrador. A los demás les dicen que no es suyo leerlas, y no piden nada al nodo.
 
-| Página | Qué será | Hoy |
-|---|---|---|
-| **Logs and audit** | Un solo sitio donde leer qué pasó y quién lo hizo. | La consola serie de cada máquina, en Virtual machines. Los registros de los servicios están en el nodo. |
+### Audit
+
+Está en el grupo **Access**. **Activity** cuenta lo que le pasó al cluster; **Audit** es la otra cuenta: quién pidió cada cosa, desde dónde, y cómo acabó. Se apunta en la puerta de la API de cada nodo:
+
+- cada petición que cambia algo, haya salido bien o mal;
+- cada entrada, y cada contraseña equivocada;
+- todo lo que se rechaza por el papel, también una lectura;
+- cada consola de máquina que se abre.
+
+Una lectura permitida no se apunta. Lo que llevaba la petición no se guarda nunca: ni contraseñas, ni secretos, ni frases de paso.
+
+Cada fila dice:
+
+| Columna | Qué es |
+|---|---|
+| **When** | El día y la hora. |
+| **Who** | El nombre y su papel. Un token sale como `token:NOMBRE`. **Nobody known** es alguien que no llegó a entrar. |
+| **Came in by** | Por dónde entró: la contraseña del administrador, su propia contraseña, un directorio (**Directory NOMBRE**), un token de programa, o root en el propio nodo. |
+| **From** | La dirección desde la que llegó la petición. |
+| **Asked of** | El nodo al que se le pidió, que es el que guarda el apunte. |
+| **What was asked** | La petición tal cual (método y ruta), con el nombre de la máquina si la hay. Las entradas y las consolas salen con palabras. Debajo, el motivo cuando se rechazó o falló. |
+| **Ended** | **Done**, **Refused** o **Failed**, con el código de la respuesta. |
+
+Arriba, cuatro tarjetas cuentan las entradas de la lista, las hechas, las rechazadas y las fallidas. La fila de filtros busca por palabras y acota por tiempo (**When**), por persona (**Who**), por resultado (**Ended**) y por nodo. La lista enseña como mucho las 500 más recientes de lo pedido y se refresca sola.
+
+Cada nodo guarda lo suyo durante 365 días. Si un nodo no contesta, un aviso lo nombra: lo que se le pidió a él no está en la lista hasta que vuelva.
+
+**Verify** recorre el registro de cada nodo. Cada línea lleva la huella de la anterior, así que se nota una línea cambiada o líneas quitadas de en medio, y la pantalla dice en qué nodo, fichero y línea se rompe. No se nota que falten líneas del final ni ficheros enteros: quien necesite esa garantía debe sacar copias del registro fuera del nodo.
+
+**Write out CSV** y **Write out JSON** bajan a un fichero lo que los filtros dejan, de la más antigua a la más reciente, hasta 100 000 entradas. Si falta un nodo, el aviso al acabar dice que el fichero no está entero.
+
+### Logs
+
+Está en el grupo **Operations**. Lee lo que dijeron los servicios de un nodo sin entrar en él:
+
+- **API**: el servicio de Caimanos del nodo.
+- **Kernel**: el núcleo del nodo.
+- **A machine's monitor**: el programa que lleva una máquina. Se elige la máquina, y lo lee el nodo que la tiene. Lo que imprime la propia máquina es su consola, en Virtual machines.
+
+Para API y Kernel se elige el nodo; sin elegir, contesta el nodo al que está conectada la consola. **Level** deja solo lo de ese nivel o más grave, **When** acota por tiempo, **Lines** dice cuántas líneas traer (de 200 a 5000) y el cuadro de búsqueda deja solo las líneas con esas palabras.
+
+**Follow** trae cada dos segundos lo que haya nuevo y lo añade al final; la vista sigue la última línea salvo que subas a leer. **Read again** vuelve a preguntar. **Download** baja a un fichero de texto lo que hay en pantalla.
+
+Hasta dónde llega hacia atrás lo decide el diario del propio nodo. El monitor de una máquina empieza fichero nuevo cada vez que la máquina arranca. Un nodo apagado no se puede leer, y la pantalla lo dice.
+
+Lo mismo se hace desde la línea de órdenes con `caimanos audit` y `caimanos logs`.
 
 ---
 
@@ -1540,7 +1582,7 @@ Tu papel se lee siempre al pie de la barra lateral, bajo tu nombre, y en **Your 
 
 ### Administrator
 
-Ve y hace todo lo descrito en este manual.
+Ve y hace todo lo descrito en este manual. **Audit** y **Logs** son solo suyos: el operador y el de solo lectura ven las dos entradas en la barra lateral, y dentro leen que no les toca.
 
 ### Operator
 
