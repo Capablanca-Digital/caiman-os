@@ -1173,7 +1173,37 @@ A vault's row shows its address, the days it keeps each copy at the least and ho
 
 ![Cleaning a store](../img/10-copias-limpiar.jpg)
 
-What is not there yet: a backup cannot be taken from the panel of a machine, only from this page; a running machine is not taken on a store that does not share blocks nor on a LUN; a backup is not taken straight to a vault, nor copied to S3; and backups are not encrypted where they are kept (on their way to a vault they travel over HTTPS).
+#### Encrypted stores and the key of backups
+
+A store, over NFS or a vault, can be **encrypted**: every piece, and what is said of each machine (its name, its definition, the note, who took the backup), is sealed on the node before it leaves. Whoever reads the server's disk, the vault or the wire reads nothing. The list of pieces, the dates, the sizes, the lock and the machine's identifier stay in the clear. It is chosen when the store is added and not changed afterwards; the stores there were stay as they were.
+
+Everything is sealed with the cluster's **key of backups**, at the top of **Stores**. The panel says which key is in use, when it was written out to a file and by whom, the keys kept from before and, if there is one, the one that waits. Only an administrator sees the buttons.
+
+![The key of backups and the encrypted stores](../img/10-copias-clave.jpg)
+
+- **Make the key** makes the key. It is kept in the cluster and never shown.
+- **Write it out** writes it to a file sealed with a passphrase, asked for twice and of 12 characters or more. The browser saves the file. The passphrase is kept nowhere.
+- **Take in a file** takes in a file written out before, by this cluster or by the one that was lost, with its passphrase. A cluster with no key takes the file's as its own; one with a key adds those it lacks and goes on with its own.
+
+![Writing the key out to a file](../img/10-copias-clave-sacar.jpg)
+
+**Keep the file and the passphrase away from the cluster, and not together.** The two open every encrypted backup, and are the only way back to them if the cluster is lost: without the key nobody opens the encrypted backups, we neither. That is why no store is added encrypted until the key has been written out once, and a warning at the top says so until it is done.
+
+In **Add a store**, the **Encrypted** box makes the store encrypted. If the cluster has no key or it was never written out, the box is off and says what is missing. A vault is the machine kept furthest from you: it is the one that most should be encrypted. A directory or a vault that was an encrypted store before is added again with the box ticked and comes back with its backups.
+
+![Adding an encrypted store](../img/10-copias-cifrado-alta.jpg)
+
+Encrypted stores and backups carry the **Encrypted** badge. What was sealed is not left in the clear: an encrypted backup can be copied only to another encrypted store, and a plan whose first store is encrypted takes no second one that is not. The other way works: a backup in the clear copied to an encrypted store is sealed on its way; every piece of it is read for that, and only those missing there are sent.
+
+**Make a new key** changes the key. The new one waits until it is written out with **Write it out**, and then comes into use; the one before is kept to open what it sealed, and the new file holds both and takes the place of those written before. Nothing already stored is sealed again. The first backup of each machine after the change is read and stored whole, since it reuses no piece sealed with the old key: the store grows by that much until the plans let go of the older backups and it is cleaned.
+
+A backup sealed with a key the cluster does not have is shown as **Sealed, its key is missing**, says which key it wants, and is not restored, verified or copied until that key is taken in with **Take in a file**.
+
+![A backup whose key is missing](../img/10-copias-clave-falta.jpg)
+
+What encryption does not do: the key lives in the cluster, so whoever is root on a node can read it; it does not encrypt in place what was already stored in the clear; it does not encrypt the machines' disks; and there is no way to remove a key from the cluster.
+
+What is not there yet: a backup cannot be taken from the panel of a machine, only from this page; a running machine is not taken on a store that does not share blocks nor on a LUN; a backup is not taken straight to a vault, nor copied to S3; and what is already stored in the clear is not encrypted in place.
 
 ### Backups with caimanos
 
@@ -1193,6 +1223,10 @@ caimanos backup store add away --vault https://10.0.0.9:8770 --fingerprint 3f9a.
 caimanos backup copy bk-0456c002 --to away   # the same backup, in a second place
 caimanos backup lock bk-0456c002 --days 30   # nobody deletes it until then
 caimanos backup plan edit nightly --also-to away --lock-days 30
+caimanos backup key new                      # the cluster's key of backups
+caimanos backup key export --to /root/backups-key.json   # asks for a passphrase; keep it elsewhere
+caimanos backup store add sealed --nfs 10.0.0.9:/srv/sealed --encrypted
+caimanos backup key show
 ```
 
 The rest is in `docs/operations/cli.md`.

@@ -1176,7 +1176,37 @@ La fila de una bóveda enseña su dirección, los días que guarda cada copia co
 
 ![Limpiar un almacén](../img/10-copias-limpiar.jpg)
 
-Lo que todavía no hay: no se puede sacar una copia desde el panel de una máquina, solo desde esta pantalla; una máquina encendida no se copia en un almacén que no comparte bloques ni en un LUN; una copia no se saca directamente a una bóveda, ni se lleva a S3; y las copias no van cifradas donde se guardan (de camino a una bóveda viajan por HTTPS).
+#### Almacenes cifrados y la clave de copias
+
+Un almacén, por NFS o bóveda, puede ser **cifrado**: cada trozo, y lo que se dice de cada máquina (su nombre, su definición, la nota, quién sacó la copia), se sella en el nodo antes de salir. Quien lea el disco del servidor, la bóveda o el cable no lee nada. Quedan en claro la lista de trozos, las fechas, los tamaños, el cerrojo y el identificador de la máquina. Se elige al dar de alta el almacén y no se cambia después; los almacenes que ya había siguen como estaban.
+
+Todo se sella con **la clave de copias** del cluster, que está arriba en **Stores**. El panel dice qué clave está en uso, cuándo se sacó a un fichero y quién lo hizo, las claves que se conservan de antes y, si la hay, la que espera. Solo un administrador ve los botones.
+
+![La clave de copias y los almacenes cifrados](../img/10-copias-clave.jpg)
+
+- **Make the key** crea la clave. Se guarda en el cluster y no se enseña nunca.
+- **Write it out** la saca a un fichero sellado con una frase, que se pide dos veces y ha de tener 12 caracteres o más. El navegador guarda el fichero. La frase no se guarda en ningún sitio.
+- **Take in a file** mete un fichero sacado antes, de este cluster o del que se perdió, con su frase. Un cluster sin clave toma la del fichero como suya; uno con clave añade las que le faltan y sigue con la suya.
+
+![Sacar la clave a un fichero](../img/10-copias-clave-sacar.jpg)
+
+**Guarde el fichero y la frase fuera del cluster, y no juntos.** Los dos abren todas las copias cifradas, y son la única vuelta a ellas si el cluster se pierde: sin clave, las copias cifradas no las abre nadie, nosotros tampoco. Por eso ningún almacén se da de alta cifrado hasta que la clave se ha sacado una vez, y un aviso arriba lo recuerda mientras no se haya hecho.
+
+En **Add a store**, la casilla **Encrypted** hace cifrado el almacén. Si el cluster no tiene clave o nunca se sacó, la casilla está apagada y dice qué falta. Una bóveda es la máquina que queda más lejos de usted: es la que más conviene cifrar. Un directorio o una bóveda que ya fueron un almacén cifrado se dan de alta otra vez con la casilla puesta y vuelven con sus copias.
+
+![Dar de alta un almacén cifrado](../img/10-copias-cifrado-alta.jpg)
+
+Los almacenes y las copias cifrados llevan la insignia **Encrypted**. Lo sellado no se deja en claro: una copia cifrada solo se puede copiar a otro almacén cifrado, y un plan cuyo primer almacén es cifrado no admite un segundo que no lo sea. Al revés sí: una copia en claro que se lleva a un almacén cifrado se sella de camino; para eso se leen todos sus trozos, y se envían solo los que faltan allí.
+
+**Make a new key** cambia la clave. La nueva espera hasta que se saca con **Write it out**, y entonces entra en uso; la anterior se conserva para abrir lo que selló, y el fichero nuevo lleva las dos y sustituye a los anteriores. Nada de lo ya guardado se vuelve a sellar. La primera copia de cada máquina después del cambio se lee y se guarda entera, porque no reutiliza trozos sellados con la clave vieja: el almacén crece en eso hasta que los planes sueltan las copias viejas y se limpia.
+
+Una copia sellada con una clave que el cluster no tiene sale como **Sealed, its key is missing**, dice qué clave pide, y no se restaura, verifica ni copia hasta que esa clave se mete con **Take in a file**.
+
+![Una copia cuya clave falta](../img/10-copias-clave-falta.jpg)
+
+Lo que el cifrado no hace: la clave vive en el cluster, así que quien sea root en un nodo puede leerla; no cifra en su sitio lo que ya estaba guardado en claro; no cifra los discos de las máquinas; y no hay forma de quitar una clave del cluster.
+
+Lo que todavía no hay: no se puede sacar una copia desde el panel de una máquina, solo desde esta pantalla; una máquina encendida no se copia en un almacén que no comparte bloques ni en un LUN; una copia no se saca directamente a una bóveda, ni se lleva a S3; y lo que ya está guardado en claro no se cifra en su sitio.
 
 ### Backups con caimanos
 
@@ -1196,6 +1226,10 @@ caimanos backup store add fuera --vault https://10.0.0.9:8770 --fingerprint 3f9a
 caimanos backup copy bk-0456c002 --to fuera  # la misma copia, en un segundo sitio
 caimanos backup lock bk-0456c002 --days 30   # nadie la borra hasta entonces
 caimanos backup plan edit nightly --also-to fuera --lock-days 30
+caimanos backup key new                      # la clave de copias del cluster
+caimanos backup key export --to /root/clave-copias.json   # pide una frase; guárdelo fuera
+caimanos backup store add sellado --nfs 10.0.0.9:/srv/sellado --encrypted
+caimanos backup key show
 ```
 
 El resto está en `docs/operations/cli.md`.

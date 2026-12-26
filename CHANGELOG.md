@@ -9,6 +9,24 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana shows the key of backups and the encrypted stores
+
+- **Backups › Stores** has a panel for the cluster's key of backups:
+  which is in use, when it was written out and by whom, those kept from
+  before and one that waits. An administrator makes it, writes it out to
+  a file sealed with a passphrase, which the browser saves, takes a file
+  in and makes a new key.
+- **Add a store** has an **Encrypted** box, for a directory over NFS and
+  for a vault. It is off, and says why, while the cluster has no key or
+  the key was never written out.
+- Encrypted stores and backups carry an **Encrypted** badge. A backup
+  whose key is missing says which key it wants and is not restored,
+  verified or copied. A sealed backup is offered no store in the clear,
+  in a copy or as the second store of a plan.
+- A warning stays at the top of Backups while the key was never written
+  out.
+- The manual, in Spanish and English, describes it in chapter 10.
+
 ### The key of backups can be changed, and comes back after the cluster is lost
 
 - `caimanos backup key new` on a cluster that has a key makes a new one.
