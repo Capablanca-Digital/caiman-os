@@ -1503,9 +1503,30 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 stays().await;
                 return Err(give_back(not_now(format!("the monitor of {} did not take the word to go ahead: {e:#}. It goes on running here", s.name))).await);
             }
-            let mut went = wait().await?;
-            let mut told = false;
             let which = Bytes::from(json!({ "machine": id }).to_string());
+            // What came of a word given to the monitor: it still says "ready"
+            // for the instant before it takes the word. If the monitor is
+            // gone, only the other cluster can say where the machine is.
+            let decided = || async {
+                loop {
+                    match wait().await {
+                        Ok(went) if went["phase"] == "ready" => tokio::time::sleep(Duration::from_millis(20)).await,
+                        Ok(went) => return Ok::<Value, anyhow::Error>(went),
+                        Err(e) => {
+                            for _ in 0..15 {
+                                let there = ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/landed"), which.clone(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
+                                if there.is_some_and(|t| t["runs"] == true) {
+                                    return Ok(json!({ "phase": "done", "settled": true }));
+                                }
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            }
+                            return Err(not_now(format!("{e:#}, after it was told to hand {} over, and {to} does not say that it runs there. Here it is not running and is not started again by itself: look in {to} before starting it here, so that it never runs in both", s.name)));
+                        }
+                    }
+                }
+            };
+            let mut went = decided().await?;
+            let mut told = false;
             while went["phase"] == "unsure" {
                 // The word to run was sent and not answered. Nothing here can
                 // tell where the machine is: the other cluster is asked, and
@@ -1513,7 +1534,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 let there = ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/landed"), which.clone(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
                 if there.as_ref().is_some_and(|t| t["runs"] == true) {
                     let _ = crate::vm::runner::order(id, "migrate-commit", MONITOR).await;
-                    went = wait().await?;
+                    went = decided().await?;
                     handed = Some(json!({ "settledThere": true }));
                     continue;
                 }
@@ -1521,7 +1542,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 // on its own disk and not by any record, the machine is not on it.
                 if there.as_ref().is_some_and(|t| t["known"] == false && t["there"] == false) {
                     let _ = crate::vm::runner::order(id, "migrate-abort", MONITOR).await;
-                    went = wait().await?;
+                    went = decided().await?;
                     continue;
                 }
                 // It does not run there, or nobody says. Only once what was
@@ -1529,7 +1550,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 let gone = ask(peer.clone(), Method::DELETE, format!("/api/arrivals/{arrival}"), Bytes::new(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
                 if gone.as_ref().is_some_and(|g| g["discarded"] == true) {
                     let _ = crate::vm::runner::order(id, "migrate-abort", MONITOR).await;
-                    went = wait().await?;
+                    went = decided().await?;
                     continue;
                 }
                 if !told {
@@ -1539,8 +1560,12 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
             if went["phase"] != "done" {
+                // "failed": its monitor let it go on here.
                 stays().await;
                 return Err(kept(&went));
+            }
+            if went["settled"] == true {
+                handed = Some(json!({ "settledThere": true }));
             }
             stood_still_ms = went["stoppedMs"].as_u64().unwrap_or(0);
             // It runs there. That cluster is told it is its own now.
