@@ -528,10 +528,22 @@ async fn said_by(cluster: &Cluster, node: u64) -> Option<Hears> {
 
 /// How `network` stands on each of the members set up for it.
 pub async fn states(cluster: &Cluster, network: &Network, set_up: &BTreeSet<u64>) -> BTreeMap<u64, State> {
+    states_knowing(cluster, network, set_up, None).await
+}
+
+/// The same, with what this node has just heard taken from `mine` and not
+/// from the record: a node that is not the leader may read its own record a
+/// moment behind what it has just written, and would say what became of a
+/// network a whole round late.
+async fn states_knowing(cluster: &Cluster, network: &Network, set_up: &BTreeSet<u64>, mine: Option<&Hears>) -> BTreeMap<u64, State> {
     let vlan = network.vlan.unwrap_or(0);
     let mut heard = BTreeMap::new();
     for node in set_up {
-        heard.insert(*node, said_by(cluster, *node).await.map(|h| h.vlans.get(&vlan).cloned().unwrap_or_default()));
+        let said = match mine {
+            Some(mine) if *node == cluster.id() => Some(mine.clone()),
+            _ => said_by(cluster, *node).await,
+        };
+        heard.insert(*node, said.map(|h| h.vlans.get(&vlan).cloned().unwrap_or_default()));
     }
     judge(set_up, &heard)
 }
@@ -572,6 +584,7 @@ pub async fn run() {
                 let ours = answers.iter().filter(|a| a.who.cluster == id && a.who.node != cluster.id());
                 hears.vlans.insert(vlan, InVlan { heard: ours.clone().map(|a| a.who.node).collect(), whole: ours.filter(|a| a.whole).map(|a| a.who.node).collect() });
             }
+            let heard_now = hears.clone();
             let changed = last_said.as_ref().map(|l| l.vlans != hears.vlans || hears.at - l.at >= SAID_AGAIN).unwrap_or(true);
             if changed && cluster.status().has_quorum && cluster.write(Command::Put { key: key(cluster.id()), value: json!(hears) }).await.is_ok() {
                 last_said = Some(hears);
@@ -583,7 +596,7 @@ pub async fn run() {
                     was.remove(&network.name);
                     continue;
                 }
-                let state = states(&cluster, network, &set_up).await.get(&cluster.id()).copied().unwrap_or(State::Unknown);
+                let state = states_knowing(&cluster, network, &set_up, Some(&heard_now)).await.get(&cluster.id()).copied().unwrap_or(State::Unknown);
                 let before = was.insert(network.name.clone(), state);
                 let named = format!("{}{}", network.name, network.vlan.map(|v| format!(" (VLAN {v})")).unwrap_or_default());
                 match (before, state) {
