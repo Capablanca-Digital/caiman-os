@@ -298,17 +298,17 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
         (false, Some(ip)) => {
             match &found {
                 Some(net) => {
-                    crate::networks::attach(net, Some(ip), crate::networks::carrier_here().as_ref()).map_err(|why| invalid(format!("{name} cannot keep its address {ip} on the network {}: {why}. Ask for a new address (--new-address)", net.name)))?;
+                    crate::networks::attach(net, Some(ip), crate::networks::carrier_here().as_ref()).map_err(|why| invalid(format!("{name} cannot keep its address {ip} on the network {}: {why}. Ask for a new address there", net.name)))?;
                 }
                 None => {
                     if let Err(why) = registry::address_is_free(&cluster, ip, true).await {
-                        return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address (--new-address)")));
+                        return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address there")));
                     }
                 }
             }
             if found.is_some() {
                 if let Err(why) = registry::address_is_free(&cluster, ip, false).await {
-                    return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address (--new-address)")));
+                    return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address there")));
                 }
             }
             Some(ip.to_string())

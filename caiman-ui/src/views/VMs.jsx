@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { takeJump } from '../components/jump.js'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords, isLinked } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords, isLinked, loadClusters, fetchFrom, roleOf, labelOf } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
@@ -372,6 +372,27 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   const [target, setTarget] = useState('')
   // How a running machine is moved; as the API has it when nothing is said.
   const [how, setHow] = useState(HOW)
+  // Sending it to a cluster linked with this one: where to, and as what.
+  const SEND = { to: '', clone: false, name: '', storage: '', network: '', newAddress: false }
+  const [away, setAway] = useState(SEND)
+  const [there, setThere] = useState({ stores: null, networks: null })
+  const here = getActiveCluster()
+  // The linked clusters that let this account make machines there.
+  const linked = isLinked(here) ? [] : loadClusters().filter(c => c.via === here?.id && ['operator', 'admin'].includes(roleOf(c)))
+  const sendTo = linked.find(c => c.id === away.to)
+  useEffect(() => {
+    if (asking !== 'send' || !sendTo) return
+    let gone = false
+    setThere({ stores: null, networks: null })
+    Promise.all([fetchFrom(sendTo, '/api/stores'), fetchFrom(sendTo, '/api/networks')]).then(([s, n]) => {
+      if (gone) return
+      const networks = n.data?.networks || []
+      setThere({ stores: (s.data?.stores || []).filter(x => x.protocol !== 'lun'), networks })
+      // The network of the same name, if that cluster has one.
+      setAway(f => ({ ...f, network: vm.network && networks.some(x => x.name === vm.network) ? vm.network : vm.network ? '' : 'default', storage: '' }))
+    })
+    return () => { gone = true }
+  }, [asking, away.to])
   // The rules of where it may be: a group kept on different nodes, and
   // the only nodes it may be on (none ticked: any).
   const [rules, setRules] = useState({ apart: '', only: [] })
@@ -448,6 +469,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       : type === 'rules' ? { apart: rules.apart.trim(), nodes: rules.only }
       : type === 'resize' ? edited(vm, size)
       : type === 'clone' ? { name: cloneName.trim(), ...(cloneFrom ? { snapshot: cloneFrom } : {}) }
+      : type === 'send' ? { cluster: sendTo?.at || sendTo?.name, called: sendTo?.name, clone: away.clone, name: away.name.trim() || undefined, storage: away.storage || undefined, network: away.network || undefined, newAddress: away.newAddress }
       : undefined
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
@@ -462,6 +484,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       setCloneFrom(from || (isOn(vm) || isSuspended(vm) ? snapList[snapList.length - 1]?.id || '' : ''))
     }
     if (what === 'move') setHow(HOW)
+    if (what === 'send') setAway({ ...SEND, to: linked[0]?.id || '', name: vm.name || '' })
     if (what === 'rules') setRules({ apart: vm.apart || '', only: members.filter(m => (vm.onlyOn || []).includes(m.id)).map(m => m.addr) })
     setAsking(what)
   }
@@ -496,6 +519,11 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
         off: snaps ? false : on ? 'Stop it first, or take a snapshot and clone from that' : suspended && whileSuspended, run: () => ask('clone') },
       { label: 'Take a snapshot', hint: on ? 'It as it is now, kept to go back to; it stops for a moment' : 'It as it is now, kept to go back to',
         off: suspended && whileSuspended, run: takeOne },
+      { label: 'Send to another cluster', hint: 'To a cluster linked with this one: it arrives switched off',
+        off: isLinked(here) ? 'From the cluster that has it: connect to it and sign in there'
+          : linked.length === 0 ? 'No linked cluster lets this account make machines there'
+          : on ? notOff : suspended ? whileSuspended : snaps > 0 && 'Delete its snapshots first: they would not go with it',
+        run: () => ask('send') },
     ]],
     ['Change', [
       { label: 'Edit', hint: 'Name, processors, memory, network card and disk bus', off: on ? notOff : suspended && whileSuspended, run: () => ask('resize') },
@@ -715,6 +743,46 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           <p className="vm-note">Machines with the same group name are kept on different nodes: two replicas of one service, say. Nothing moves now. The rules count the next time it is placed or moved.</p>
           <div>
             <button type="submit" className="vm-btn primary" disabled={busy}>Save</button>
+            <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
+          </div>
+        </form>
+      ) : asking === 'send' ? (
+        <form className="vm-confirm vm-away" onSubmit={e => { e.preventDefault(); run('send') }}>
+          <div className="vm-pair">
+            <label><span>Send <b>{vm.name}</b> to</span>
+              <select value={away.to} onChange={e => setAway(f => ({ ...f, to: e.target.value }))} disabled={busy}>
+                {linked.map(c => <option key={c.id} value={c.id}>{c.name}{labelOf(c) ? ` (${labelOf(c)})` : ''}</option>)}
+              </select>
+            </label>
+            <label><span>Its name there</span>
+              <input required value={away.name} onChange={e => setAway(f => ({ ...f, name: e.target.value }))} autoComplete="off" spellCheck={false} disabled={busy} />
+            </label>
+          </div>
+          <div className="vm-pair">
+            <label><span>Store there</span>
+              <select value={away.storage} onChange={e => setAway(f => ({ ...f, storage: e.target.value }))} disabled={busy || !there.stores}>
+                <option value="">{there.stores ? 'Where that cluster puts new machines' : 'Asking that cluster'}</option>
+                {(there.stores || []).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                <option value="local">The disk of the node that takes it</option>
+              </select>
+            </label>
+            <label><span>Network there</span>
+              <select required value={away.network} onChange={e => setAway(f => ({ ...f, network: e.target.value }))} disabled={busy || !there.networks}>
+                <option value="" disabled>{there.networks ? 'Choose one' : 'Asking that cluster'}</option>
+                <option value="default">The internal network of that cluster</option>
+                {(there.networks || []).map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="vm-tick"><input type="checkbox" checked={away.newAddress} onChange={e => setAway(f => ({ ...f, newAddress: e.target.checked }))} disabled={busy} />
+            <span>Give it a new address there{addressOf(vm) ? <> instead of keeping <b className="m">{addressOf(vm)}</b></> : null}</span></label>
+          <label className="vm-tick"><input type="checkbox" checked={away.clone} onChange={e => setAway(f => ({ ...f, clone: e.target.checked }))} disabled={busy} />
+            <span>Keep it here too: what arrives there is a copy</span></label>
+          <p className="vm-note">{busy
+            ? `Its disks are going to ${sendTo?.name}. It shows in Backups, under Going on now, and can be called off there. Nothing is deleted here until ${sendTo?.name} has read every disk again, whole, and made the machine.`
+            : <>Its disks go over the link and {sendTo?.name || 'that cluster'} reads each of them again, whole, before it makes the machine, switched off. {away.clone ? 'This one stays as it is.' : <>Only then is it deleted here. If anything fails before, it stays here as it is.</>} It keeps its network card{away.clone ? '\u2019s kind' : ' address (MAC)'} and its firewall groups, which must exist there under the same names. Its placement rules do not go with it.</>}</p>
+          <div>
+            <button type="submit" className="vm-btn primary" disabled={busy || !sendTo || !away.name.trim() || !away.network}>{busy ? 'Sending' : away.clone ? 'Send a copy' : 'Send'}</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
           </div>
         </form>
@@ -1074,6 +1142,14 @@ export default function VMs() {
       if (type === 'move') {
         const moved = await apiCall('POST', `/api/vms/${vm.id}/move`, more)
         showToast(`${vm.name} moved to ${members.find(m => m.addr === more.node)?.name || hostOf(more.node)}${moved?.live ? `, stopped for ${moved.awayMs} ms` : moved?.carried ? `, away ${(moved.awayMs / 1000).toFixed(1)} s` : ''}`)
+      } else if (type === 'send') {
+        const { called, ...body } = more
+        const sent = await apiCall('POST', `/api/vms/${vm.id}/send`, body)
+        const mib = (b) => `${fmtMem(Math.max(1, Math.round((b || 0) / 1048576)))}`
+        const figures = `${sent?.sentBytes ? mib(sent.sentBytes) : 'nothing but empty space'} sent of ${mib(sent?.bytes)}, in ${Math.max(1, Math.round(sent?.seconds || 0))} s${sent?.address ? `, address ${sent.address}` : ''}`
+        if (sent?.clone) showToast(`A copy of ${vm.name} is in ${called}, switched off: ${figures}`)
+        else if (sent?.deletedHere) { showToast(`${vm.name} is in ${called} now, switched off: ${figures}`); setSelectedId(null) }
+        else showToast(`${vm.name} is in ${called} now, but could not be deleted here: ${sent?.notDeletedBecause || 'no reason given'}. Delete it by hand and do not start it`, 'error')
       } else if (type === 'clone') {
         const made = await apiCall('POST', `/api/vms/${vm.id}/clone`, more)
         showToast(`${vm.name} cloned as ${made?.name || more.name}`)
