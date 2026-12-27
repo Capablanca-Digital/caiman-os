@@ -241,6 +241,11 @@ pub struct CreateVmRequest {
     pub network:   Option<String>,
     /// A fixed address on that network; without one the guest asks DHCP.
     pub ip:        Option<String>,
+    /// Networks of the site to give it a card more on, one each, beside
+    /// its first card. Each asks its network's DHCP; a fixed address is
+    /// given afterwards (`vm nic`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_networks: Vec<String>,
     /// Let the guest run virtual machines of its own (a Caimanos node inside a
     /// VM, for instance). Off unless asked for.
     pub nested_virt: Option<bool>,
@@ -385,6 +390,9 @@ async fn cni_add(
 pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option<&str>) -> Result<Option<super::seed::Taken>> {
     let invalid = |why: String| crate::registry::Refusal::Invalid(why);
     let id = state.id.clone();
+    if let Some(nic) = network.and_then(|name| state.nics.iter().find(|nic| nic.network == name)) {
+        return Err(invalid(format!("{} has its card {} on the network {} already: a machine has one card on each network", state.name, nic.n, nic.network)).into());
+    }
     let external = match network {
         None => None,
         Some(name) => {
@@ -405,7 +413,7 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
     let fixed_ip = crate::registry::readdress(&id, old_ip.as_deref(), ip, external.is_none()).await?;
 
     let net_mode = if external.is_some() { "external".to_string() } else { "nat".to_string() };
-    cni_del(&id).await;
+    cni_del_one(&id).await;
     let made = cni_add(&id, &net_mode, &state.uplink, fixed_ip.as_deref(), external.as_ref().map(|(_, a)| a)).await;
     let (tap, ip_config) = match made {
         Ok(made) => made,
@@ -450,9 +458,26 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
     Ok(None)
 }
 
-/// Call caiman-cni DEL to cleanup network
-/// Take a machine's tap and address away on this node.
+/// Make the tap of one of a machine's cards beyond the first, on the
+/// bridge and in the VLAN of its network. `card` is the name
+/// `caiman-cni` knows the card by (see nics.rs).
+pub async fn cni_add_card(card: &str, uplink: &str, attach: &crate::networks::Attach) -> Result<()> {
+    cni_add(card, "external", uplink, None, Some(attach)).await.map(|_| ())
+}
+
+/// Take a machine's taps and address away on this node: its own, and
+/// those of its other cards that are here, whatever its definition says
+/// of them now.
 pub async fn cni_del(vm_id: &str) {
+    for n in crate::nics::taps_here(vm_id) {
+        cni_del_one(&crate::nics::card_id(vm_id, n)).await;
+    }
+    cni_del_one(vm_id).await;
+}
+
+/// Call caiman-cni DEL to cleanup network
+/// Take one tap away on this node: a machine's own, or a card's.
+pub async fn cni_del_one(vm_id: &str) {
     let _ = Command::new(CNI_BINARY)
         .env("CNI_COMMAND",     "DEL")
         .env("CNI_CONTAINERID", vm_id)
@@ -607,6 +632,24 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
     device_choice("network model", req.net_model.as_deref(), "e1000", firmware)?;
     if req.disk_gib.is_some_and(|gib| gib == 0 || gib > 4096) {
         anyhow::bail!("diskGib must be between 1 and 4096");
+    }
+    if !req.more_networks.is_empty() {
+        if !firmware {
+            anyhow::bail!("only a machine that starts from its own disk (with firmware) takes more than one network card");
+        }
+        if req.more_networks.len() + 1 > crate::nics::MOST {
+            anyhow::bail!("a machine takes {} network cards at most, and {} were asked for", crate::nics::MOST, req.more_networks.len() + 1);
+        }
+        let first = req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default");
+        for (at, name) in req.more_networks.iter().enumerate() {
+            let name = name.trim();
+            if name.is_empty() || name == "default" {
+                anyhow::bail!("a card beyond the first goes on a network of the site: the internal network is the first card's");
+            }
+            if first == Some(name) || req.more_networks[..at].iter().any(|other| other.trim() == name) {
+                anyhow::bail!("two cards on the network {name}: a machine has one card on each network");
+            }
+        }
     }
     Ok(())
 }
@@ -765,6 +808,7 @@ async fn spawn_reserved(
         storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
         disks:         more_disks,
+        nics:          vec![],
         ip:            None,
         tap:           Some(tap_name.clone()),
         pty:           None,
@@ -798,6 +842,18 @@ async fn spawn_reserved(
     };
     state.save()?;
 
+    // Its other cards, when it was asked for on more than one network:
+    // noted now, so that the seed speaks of them, and their taps made
+    // with the first one's before the machine starts.
+    if !req.more_networks.is_empty() {
+        let others = crate::registry::ids_with_cards().await;
+        for network in &req.more_networks {
+            crate::nics::add(&mut state, network, None, &others).await.map_err(|e| crate::registry::Refusal::Invalid(format!("{e:#}")))?;
+        }
+        state.save()?;
+        crate::nics::connect(&state).await?;
+    }
+
     // 3. Build cmdline -- inject IP config if CNI provided it
     // Use caller-provided cmdline as-is; otherwise derive it from the VM's devices.
     // Preserves prior behavior: networked VMs are initrd-based (no root=), the
@@ -825,6 +881,7 @@ async fn spawn_reserved(
                 mtu:           if external.is_none() { crate::overlay::guest_mtu() } else { None },
                 root_password: req.root_password.clone(),
                 ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
+                more:          crate::nics::for_seed(&state.nics).await,
             })?;
             // Of a machine on a LUN, kept on its volume too: that is where
             // another node reads it from.
@@ -860,7 +917,8 @@ async fn spawn_reserved(
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(disk_bus.as_deref(), net_model.as_deref()))
         .args(boot_args(firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?)
-        .args(crate::disks::monitor_args(&state.disks));
+        .args(crate::disks::monitor_args(&state.disks))
+        .args(crate::nics::monitor_args(&state));
     if nested_virt {
         cmd.arg("--nested-virt");
     }
@@ -883,6 +941,10 @@ async fn spawn_reserved(
         });
     }
     info!("VM {} started: pid={} name={} tap={} net={}", id, pid, req.name, tap_name, net_mode);
+    if !state.nics.is_empty() {
+        let state = state.clone();
+        tokio::spawn(async move { crate::nics::announce(&state).await });
+    }
     crate::networks::here_now(&mac, &tap_name, external.as_ref().and_then(|(_, attach)| attach.vlan));
     match &external {
         Some((_, attach)) => crate::networks::announce(&mac, attach.vlan),
@@ -956,6 +1018,11 @@ pub fn announce(state: &VmState) {
         crate::networks::announce(&state.mac, state.vlan);
     } else {
         crate::overlay::announce(&state.mac);
+    }
+    // And each of its other cards, on its own network.
+    if !state.nics.is_empty() {
+        let state = state.clone();
+        tokio::spawn(async move { crate::nics::announce(&state).await });
     }
 }
 
@@ -1047,6 +1114,10 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         }
     }
 
+    // Its other cards: the taps of those that are not on this node yet.
+    // A machine is not started with a card that leads nowhere.
+    crate::nics::connect(&state).await?;
+
     // initrd-based restart: no root= (initrd mounts /dev/vda); now announces
     // virtio-net (:5) and carries ip_config when the tap was recreated.
     let cmdline = build_vm_cmdline(false, disk.is_some(), &ip_config);
@@ -1081,7 +1152,8 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         .arg("--uuid").arg(&state.uuid)
         .args(device_args(state.disk_bus.as_deref(), state.net_model.as_deref()))
         .args(boot_args(state.firmware.as_deref(), &kernel, &initrd, &cmdline, disk.as_deref(), seed_dir.as_deref())?)
-        .args(crate::disks::monitor_args(&state.disks));
+        .args(crate::disks::monitor_args(&state.disks))
+        .args(crate::nics::monitor_args(&state));
     if state.nested_virt {
         cmd.arg("--nested-virt");
     }

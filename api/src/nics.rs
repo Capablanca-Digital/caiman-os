@@ -1,0 +1,314 @@
+//! nics.rs -- the network cards of a machine beyond its first one.
+//!
+//! A machine has one card as it always had: on the internal network, or
+//! on a network of the site. It may be given up to seven more, each on a
+//! network of the site, with the machine stopped: the monitor has no way
+//! to plug a card into a running machine.
+//!
+//! A card more is made the way the first one is on a network of the site:
+//! `caiman-cni` puts its tap on the node's bridge, in the network's VLAN.
+//! The tap is named after the machine and the card's place, so that any
+//! node knows the taps of a machine without being told.
+
+use std::net::Ipv4Addr;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::vm::seed::StaticNet;
+use crate::vm::state::{ExtraNic, VmState};
+
+/// The cards a machine may have, the first one counted: what the
+/// monitor takes.
+pub const MOST: usize = 8;
+
+/// What is asked about a machine's cards, as it travels to its node.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Ask {
+    List,
+    #[serde(rename_all = "camelCase")]
+    Add {
+        /// A network of the site, by name.
+        network: String,
+        /// A fixed address on it; without one the guest asks the site's DHCP.
+        #[serde(default)]
+        ip: Option<String>,
+    },
+    Remove {
+        /// The card's place, 1 to 7.
+        n: u8,
+    },
+}
+
+/// The eight characters of a machine's id that name its tap, and the six
+/// of them that name its other cards.
+fn tail(vm_id: &str) -> &str {
+    vm_id.get(vm_id.len().saturating_sub(8)..).unwrap_or(vm_id)
+}
+
+fn six(vm_id: &str) -> &str {
+    let tail = tail(vm_id);
+    tail.get(..6).unwrap_or(tail)
+}
+
+/// The name `caiman-cni` knows a card by. It makes the tap from the last
+/// eight characters of what it is given: these end in the card's own.
+pub fn card_id(vm_id: &str, n: u8) -> String {
+    format!("{vm_id}-nic-{}-{n}", six(vm_id))
+}
+
+/// The tap of the card `n` of a machine: `caim`, six characters of its
+/// id, a dash and the card's place. No first card's tap has a dash.
+pub fn tap_of(vm_id: &str, n: u8) -> String {
+    format!("caim{}-{n}", six(vm_id))
+}
+
+/// Whether two machines would give their other cards the same taps.
+pub fn same_taps(a: &str, b: &str) -> bool {
+    a != b && six(a) == six(b)
+}
+
+/// The address of a card: as the first card's is made from the
+/// machine's id, with the card's place in it. `02:ca` is the first
+/// card's; these are `02:cb` to `02:d1`.
+fn mac_of(vm_id: &str, n: u8) -> String {
+    let hex = vm_id.trim_start_matches("vm-");
+    let bits = match u32::from_str_radix(hex, 16) {
+        Ok(bits) if hex.len() == 8 => bits,
+        _ => vm_id.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)),
+    };
+    let b = bits.to_be_bytes();
+    format!("02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", 0xcau8.wrapping_add(n), b[0], b[1], b[2], b[3])
+}
+
+/// A machine's cards as they are shown: the first one, then the others.
+pub fn list(state: &VmState) -> Value {
+    let mut cards = vec![serde_json::json!({
+        "n": 0,
+        "network": state.network,
+        "mac": state.mac,
+        "ip": state.ip,
+        "tap": state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)),
+        "first": true,
+    })];
+    for nic in &state.nics {
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "tap": tap_of(&state.id, nic.n), "first": false }));
+    }
+    Value::Array(cards)
+}
+
+/// The networks of the site a machine with this definition needs from
+/// the node that runs it, for its cards beyond the first.
+pub fn networks_in(definition: Option<&Value>) -> Vec<String> {
+    definition
+        .and_then(|d| d["nics"].as_array())
+        .map(|nics| nics.iter().filter_map(|n| n["network"].as_str()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// The cards beyond the first that a definition has.
+pub fn cards_in(definition: Option<&Value>) -> Vec<ExtraNic> {
+    definition.and_then(|d| serde_json::from_value(d["nics"].clone()).ok()).unwrap_or_default()
+}
+
+/// Why this machine cannot be given a card on `network`, when it cannot:
+/// what can be said without asking anybody.
+fn refused(state: &VmState, network: &str) -> Option<String> {
+    if state.firmware.is_none() {
+        return Some(format!("{} starts from the Caimanos kernel, whose devices are not on a PCI bus: only a machine that starts from its own disk (with firmware) takes more than one card", state.name));
+    }
+    if state.nics.len() + 1 >= MOST {
+        return Some(format!("{} has {MOST} cards already, and a machine takes no more", state.name));
+    }
+    if state.network.as_deref() == Some(network) || state.nics.iter().any(|n| n.network == network) {
+        return Some(format!("{} has a card on the network {network} already", state.name));
+    }
+    None
+}
+
+/// Give a stopped machine a card on `network`, a network of the site,
+/// with the address asked for if one was. The address is kept for the
+/// card in the cluster's record, as the first card's is. Nothing is made
+/// on the node yet: the tap is made when the machine starts.
+pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &[String]) -> Result<ExtraNic> {
+    let name = network.trim();
+    if name.is_empty() || name == "default" {
+        bail!("a card beyond the first goes on a network of the site: say which (caimanos network list). The internal network is the first card's");
+    }
+    let Some(found) = crate::networks::find(name).await else { bail!("there is no network named {name}") };
+    if let Some(why) = refused(state, &found.name) {
+        bail!(why);
+    }
+    if let Some(other) = others.iter().find(|other| same_taps(&state.id, other)) {
+        bail!("{} cannot be given another card: its identifier ({}) is too like that of the machine {other}, which has cards of its own, and their taps would be the same", state.name, state.id);
+    }
+    let ip = ip.map(str::trim).filter(|ip| !ip.is_empty() && *ip != "auto");
+    // Its address is checked against the network as the first card's is.
+    crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(anyhow::Error::msg)?;
+    let n = (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card")?;
+    if let Some(ip) = ip {
+        crate::registry::reserve_given(&card_id(&state.id, n), ip).await?;
+    }
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip: ip.map(str::to_string) };
+    state.nics.push(nic.clone());
+    state.nics.sort_by_key(|nic| nic.n);
+    Ok(nic)
+}
+
+/// Take a card away from a stopped machine: its tap on this node, and
+/// its address in the cluster's record.
+pub async fn remove(state: &mut VmState, n: u8) -> Result<ExtraNic> {
+    if n == 0 {
+        bail!("the first card is the machine's own and is not taken away; to put it on another network: caimanos vm set {} --network NAME", state.name);
+    }
+    let Some(at) = state.nics.iter().position(|nic| nic.n == n) else {
+        bail!("{} has no card {n} (caimanos vm nic list {})", state.name, state.name);
+    };
+    let nic = state.nics.remove(at);
+    crate::vm::runner::cni_del_one(&card_id(&state.id, n)).await;
+    crate::registry::abandoned(&card_id(&state.id, n), nic.ip.as_deref()).await;
+    Ok(nic)
+}
+
+/// What the seed is to say of these cards: each by its MAC, with its
+/// address and the size of its network, or left on DHCP.
+pub async fn for_seed(nics: &[ExtraNic]) -> Vec<(String, Option<StaticNet>)> {
+    let mut all = Vec::new();
+    for nic in nics {
+        let net = match (&nic.ip, crate::networks::find(&nic.network).await) {
+            (Some(ip), Some(network)) => network.cidr.as_deref().and_then(prefix_of).map(|prefix| StaticNet { address: ip.clone(), prefix, gateway: None }),
+            _ => None,
+        };
+        all.push((nic.mac.clone(), net));
+    }
+    all
+}
+
+fn prefix_of(cidr: &str) -> Option<u8> {
+    let (net, len) = cidr.split_once('/')?;
+    net.parse::<Ipv4Addr>().ok()?;
+    len.parse::<u8>().ok().filter(|len| (1..=30).contains(len))
+}
+
+/// Write again what the machine's seed says of its cards beyond the
+/// first. Nothing for a machine that reads no seed.
+pub async fn write_seed(state: &VmState) -> Result<Option<crate::vm::seed::Taken>> {
+    if state.firmware.is_none() {
+        return Ok(None);
+    }
+    // Of a machine on a LUN this node may not have read the seed yet.
+    crate::lvm::fetch_seed(state).await?;
+    let dir = std::path::PathBuf::from(crate::vm::runner::seed_dir_of(state));
+    let (id, more) = (state.id.clone(), for_seed(&state.nics).await);
+    // On the shared store for a shared machine: not on a serving thread.
+    let taken = tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { crate::vm::seed::renew_more(&dir, &id, &more).map(Some) } else { Ok(None) })
+        .await
+        .context("writing the machine's seed")??;
+    if taken.is_some() {
+        crate::lvm::keep_seed(state).await?;
+    }
+    Ok(taken)
+}
+
+/// Make on this node the taps of the machine's other cards that are not
+/// there, each on the bridge and in the VLAN of its network as it is
+/// now. A machine is not started with a card that leads nowhere: if one
+/// cannot be made, this says which and why.
+pub async fn connect(state: &VmState) -> Result<()> {
+    for nic in &state.nics {
+        let tap = tap_of(&state.id, nic.n);
+        if std::path::Path::new(&format!("{}/{tap}/master", crate::networks::sys())).exists() {
+            continue;
+        }
+        let Some(network) = crate::networks::find(&nic.network).await else {
+            bail!("the card {} of {} is on the network {}, which is no longer there: take the card away (caimanos vm nic remove {} {}) or make the network again", nic.n, state.name, nic.network, state.name, nic.n);
+        };
+        let Some(carrier) = crate::networks::carrier_here() else {
+            bail!("the card {} of {} is on the network {}, and this node has no bridge named {} to reach it through", nic.n, state.name, nic.network, crate::networks::bridge_name());
+        };
+        let attach = crate::networks::Attach { bridge: carrier.bridge, vlan: network.vlan, ip_config: String::new() };
+        crate::vm::runner::cni_add_card(&card_id(&state.id, nic.n), &state.uplink, &attach)
+            .await
+            .with_context(|| format!("the card {} of {}, on the network {}", nic.n, state.name, nic.network))?;
+    }
+    Ok(())
+}
+
+/// What the monitor is told of the machine's other cards.
+pub fn monitor_args(state: &VmState) -> Vec<String> {
+    state.nics.iter().flat_map(|nic| ["--nic".to_string(), format!("{},mac={}", tap_of(&state.id, nic.n), nic.mac)]).collect()
+}
+
+/// Tell the network where the machine's other cards are now: this
+/// node's bridge, and the site's switches.
+pub async fn announce(state: &VmState) {
+    for nic in &state.nics {
+        let vlan = crate::networks::find(&nic.network).await.and_then(|n| n.vlan);
+        crate::networks::here_now(&nic.mac, &tap_of(&state.id, nic.n), vlan);
+        if let Some(ip) = &nic.ip {
+            crate::networks::known_here(ip, &nic.mac);
+        }
+        crate::networks::announce(&nic.mac, vlan);
+    }
+}
+
+/// The taps this node has of the other cards of the machine `vm_id`,
+/// whatever its definition says now: by their names.
+pub fn taps_here(vm_id: &str) -> Vec<u8> {
+    (1..MOST as u8).filter(|n| std::path::Path::new(&format!("{}/{}", crate::networks::sys(), tap_of(vm_id, *n))).exists()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_named_so_that_the_helper_makes_its_tap() {
+        // caiman-cni: `caim` and the last eight characters of what it is given.
+        let cni = |id: &str| format!("caim{}", &id[id.len() - 8..]);
+        assert_eq!(tap_of("vm-39590f52", 1), "caim39590f-1");
+        assert_eq!(cni(&card_id("vm-39590f52", 1)), tap_of("vm-39590f52", 1));
+        assert_eq!(cni(&card_id("vm-39590f52", 7)), "caim39590f-7");
+        // An interface name has fifteen characters at most.
+        assert!(tap_of("vm-39590f52", 7).len() <= 15);
+        // And is never the first card's of any machine: those have no dash.
+        assert_ne!(tap_of("vm-39590f52", 1), crate::firewall::tap_of("vm-39590f52"));
+        // Only what a name in the rules between machines takes.
+        assert!(card_id("vm-39590f52", 3).chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
+
+    #[test]
+    fn two_machines_whose_cards_would_share_taps_are_told() {
+        assert!(same_taps("vm-39590f52", "vm-39590fa1"));
+        assert!(!same_taps("vm-39590f52", "vm-39591f52"));
+        assert!(!same_taps("vm-39590f52", "vm-39590f52"));
+    }
+
+    #[test]
+    fn each_card_has_an_address_of_its_own() {
+        let all: std::collections::BTreeSet<String> = (1..MOST as u8).map(|n| mac_of("vm-39590f52", n)).collect();
+        assert_eq!(all.len(), MOST - 1);
+        assert_eq!(mac_of("vm-39590f52", 1), "02:cb:39:59:0f:52");
+        // Locally administered, to one station, and not the first card's.
+        assert!(all.iter().all(|mac| u8::from_str_radix(&mac[..2], 16).unwrap() & 3 == 2 && !mac.starts_with("02:ca:")));
+    }
+
+    #[test]
+    fn the_cards_of_a_definition_are_read_and_an_old_one_has_none() {
+        let old = serde_json::json!({ "id": "vm-1", "network": "lab" });
+        assert!(networks_in(Some(&old)).is_empty() && cards_in(Some(&old)).is_empty() && networks_in(None).is_empty());
+        let new = serde_json::json!({ "nics": [{ "n": 1, "mac": "02:cb:00:00:00:01", "network": "v20" }, { "n": 3, "mac": "02:cd:00:00:00:01", "network": "lab", "ip": "10.100.0.210" }] });
+        assert_eq!(networks_in(Some(&new)), ["v20", "lab"]);
+        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()) });
+    }
+
+    #[test]
+    fn the_size_of_a_network_is_read_from_its_range() {
+        assert_eq!(prefix_of("10.20.0.0/24"), Some(24));
+        assert_eq!(prefix_of("10.20.0.0"), None);
+        assert_eq!(prefix_of("x/24"), None);
+        assert_eq!(prefix_of("10.20.0.0/33"), None);
+    }
+}

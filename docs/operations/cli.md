@@ -273,6 +273,30 @@ A disk taken away from the machine after a snapshot cannot be put back
 by it, and going back to that snapshot is refused. Deleting a machine
 deletes its snapshots.
 
+**More network cards for a stopped machine.**
+
+    caimanos vm nic list web-2
+    caimanos vm nic add web-2 --network v20                  # asks that network's DHCP
+    caimanos vm nic add web-2 --network lab --ip 10.100.0.210
+    caimanos vm nic remove web-2 2                           # by its number in the list
+    caimanos vm create fw-1 --firmware default --network default --network lab --network v20
+
+A machine has up to eight network cards. Its first one is the one it
+always had, on the internal network or on a network of the site; each
+card more goes on a network of the site, one card on each network, and
+only a machine that starts from its own disk (`--firmware`) takes them.
+The machine's way out and its name servers stay the first card's: the
+others are given their address and nothing else. A card keeps its
+number, its hardware address and its place in the machine when another
+is taken away. Cards are given and taken away with the machine stopped;
+its system learns of the change at its next start, from its seed.
+A machine goes only to a node that every one of its networks reaches:
+a move there is refused naming the card and the network, and the
+machine is not recovered there. The rules between machines hold for
+each of its cards. Not yet: a card more on the internal network, a
+machine with several cards sent to another cluster (take them away
+first), and a clone of one, which is made with the first card only.
+
 **More disks for a stopped machine.**
 
     caimanos vm disk list web-2

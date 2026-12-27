@@ -48,6 +48,7 @@ mod vm;
 mod node;
 mod demo;
 mod disks;
+mod nics;
 mod snapshots;
 mod snapshots_lun;
 mod volumes;
@@ -740,6 +741,104 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
     ok(disks::list(&s)).into_response()
 }
 
+#[derive(serde::Deserialize)]
+struct AddNicRequest {
+    /// A network of the site, by name.
+    network: String,
+    /// A fixed address on it; without one the guest asks the site's DHCP.
+    #[serde(default)]
+    ip: Option<String>,
+}
+
+/// `GET /api/vms/:id/nics`: the machine's network cards, its first one first.
+async fn list_nics_h(Path(id): Path<String>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::List).await
+}
+
+/// `POST /api/vms/:id/nics`: one more network card for a stopped
+/// machine, on a network of the site.
+async fn add_nic_h(Path(id): Path<String>, Json(req): Json<AddNicRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Add { network: req.network, ip: req.ip }).await
+}
+
+/// `DELETE /api/vms/:id/nics/:n`: take a card away from a stopped
+/// machine. Never its first one.
+async fn remove_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Remove { n }).await
+}
+
+async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(id, "nics", serde_json::to_value(&ask).ok()).await {
+        return answer;
+    }
+    nics_here(id, ask).await
+}
+
+async fn vm_nics_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(ask): Json<nics::Ask>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    nics_here(&id, ask).await
+}
+
+async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
+    let mut s = match VmState::load(id) {
+        Ok(s) => s,
+        Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
+    };
+    if matches!(ask, nics::Ask::List) {
+        return ok(nics::list(&s)).into_response();
+    }
+    if let Err(e) = on_this_node(id, None).await {
+        return refused(e);
+    }
+    if s.is_alive() {
+        return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Network cards are given and taken away with the machine stopped", s.name)).into());
+    }
+    if vm::runner::is_suspended(id) {
+        return refused(registry::Refusal::NotNow(format!("{} is suspended, and could not go on from where it was with other cards: start it and shut it down first", s.name)).into());
+    }
+    let done = match ask {
+        nics::Ask::Add { network, ip } => {
+            let others = registry::ids_with_cards().await;
+            nics::add(&mut s, &network, ip.as_deref(), &others).await.map(|nic| (nic, true))
+        }
+        nics::Ask::Remove { n } => nics::remove(&mut s, n).await.map(|nic| (nic, false)),
+        nics::Ask::List => unreachable!("answered above"),
+    };
+    let (nic, added) = match done {
+        Ok(done) => done,
+        // What the record refused keeps its own answer; the rest is a
+        // request that cannot be met as it was made.
+        Err(e) if e.downcast_ref::<registry::Refusal>().is_some() => return refused(e),
+        Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+    };
+    if let Err(e) = s.save() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    // What its system is told of its cards: said to whoever asked, since
+    // a seed of before may set the system up again.
+    let told = match nics::write_seed(&s).await {
+        Ok(told) => told,
+        Err(e) => return refused(e.context("the card is noted, but the machine's seed could not be written again, so its system does not know of the change")),
+    };
+    if let Err(e) = registry::redefined(&s).await {
+        return refused(e.context("changed on this node, but the cluster's record still has the cards as they were"));
+    }
+    let how = match told {
+        Some(vm::seed::Taken::SetUpAgain) => " Its system is set up again at its next start, which is how it takes this: new SSH host keys, and the root password, keys and host name it was made with.",
+        Some(vm::seed::Taken::AtNextStart) => " Its system takes this at its next start.",
+        None => " It reads no seed: the card is set up from inside the machine.",
+    };
+    let address = nic.ip.as_deref().map(|ip| format!("with the address {ip}")).unwrap_or_else(|| "asking that network's DHCP".into());
+    events::note(events::Level::Info, Some((id, &s.name)), if added {
+        format!("Given a network card, the card {} on the network {}, {address}.{how}", nic.n, nic.network)
+    } else {
+        format!("The card {} taken away, which was on the network {}.{how}", nic.n, nic.network)
+    });
+    Json(json!({ "cards": nics::list(&s), "card": nic, "added": added, "said": how.trim() })).into_response()
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 struct CloneRequest {
     /// The name of the new machine.
@@ -879,6 +978,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         net_mode: s.net_mode.clone(),
         network: s.network.clone(),
         ip: None,
+        more_networks: vec![],
         nested_virt: Some(s.nested_virt),
         disk_gib: None,
         clone_of: Some(first),
@@ -1745,6 +1845,8 @@ async fn main() {
             .route("/api/vms/:id/clone",              post(clone_vm_h))
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
+            .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
+            .route("/api/vms/:id/nics/:n",            delete(remove_nic_h))
             .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap",    delete(delete_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap/revert", post(revert_snapshot_h))
@@ -1896,6 +1998,7 @@ async fn main() {
             .route("/cluster/vms/:id/here", get(vm_here_for_peers))
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
+            .route("/cluster/vms/:id/nics", post(vm_nics_for_peers))
             .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
             .route("/cluster/vms/:id/backups", post(backups::take_for_peers))
             .route("/cluster/backups/:id/restore", post(backups::restore_for_peers))

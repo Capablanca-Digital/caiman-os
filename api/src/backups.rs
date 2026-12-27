@@ -1862,6 +1862,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         net_mode: was.net_mode.clone(),
         network: was.network.clone(),
         ip: None,
+        more_networks: vec![],
         nested_virt: Some(was.nested_virt),
         disk_gib: None,
         clone_of: Some(path_of("boot")),

@@ -242,6 +242,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
     let create = CreateVmRequest {
         network: None,
         ip: None,
+        more_networks: vec![],
         node: None,
         storage: None,
         name: req.name.trim().to_string(),

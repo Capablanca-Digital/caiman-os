@@ -184,9 +184,35 @@ What limits speed now: the card offers the guest no offloads, so every
 packet is handled one at a time (this is what holds the tunnel at about
 400 Mbit/s), and each batch still wakes a thread of the monitor.
 
+## A machine on more than one network
+
+A machine may have up to eight network cards: its first one, and up to
+seven more, each on a network of the site and no two on the same one.
+
+    caimanos vm nic add fw-1 --network v20 --ip 10.20.0.1
+    caimanos vm nic list fw-1
+    caimanos vm create fw-2 --firmware default --network default --network lab --network v20
+
+They are given with the machine stopped, to a machine that starts from
+its own disk. Each card has a tap of its own on the node's bridge
+(`caim`, six characters of the machine's id, a dash and the card's
+number), in its network's VLAN. The machine's seed tells its system of
+every card by its hardware address; only the first one brings a default
+route and name servers, so that the machine does not end with two ways
+out. A system that reads no seed sees the card and is set up from
+inside.
+
+The node that runs the machine must be reached by all of its networks:
+that is asked when it is created, moved and recovered, with what the
+nodes hear of each other (above).
+
 ## Limits
 
-- One network card per machine.
+- Up to eight network cards per machine; those beyond the first only on
+  networks of the site, not on the internal one.
+- What a machine had open through a card beyond its first is not carried
+  along when it moves to another node while running in a group: those
+  conversations are made again.
 - What a machine may be reached by is decided apart from its network:
   see [Rules between virtual machines](firewall.md).
 - A machine behind NAT cannot be changed to an external network, or back;

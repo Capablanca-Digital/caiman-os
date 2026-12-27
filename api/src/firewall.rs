@@ -146,6 +146,22 @@ impl Member {
         }
         Some(Member { id: r.id.clone(), mac: clean_mac(&r.mac)?, ip: r.ip.as_deref().and_then(|ip| ip.trim().parse().ok()), groups: r.groups.iter().cloned().collect() })
     }
+
+    /// The machine and each of its other cards: a card is filtered as
+    /// the machine is, in the same groups, by its own tap, its own
+    /// hardware address and its own address. It goes into the table
+    /// under the name `caiman-cni` knows it by, which gives its tap.
+    fn all_of(r: &VmRecord) -> Vec<Self> {
+        let Some(first) = Self::of(r) else { return Vec::new() };
+        let mut all = Vec::new();
+        for card in crate::nics::cards_in(r.definition.as_ref()) {
+            if let Some(mac) = clean_mac(&card.mac) {
+                all.push(Member { id: crate::nics::card_id(&r.id, card.n), mac, ip: card.ip.as_deref().and_then(|ip| ip.trim().parse().ok()), groups: first.groups.clone() });
+            }
+        }
+        all.insert(0, first);
+        all
+    }
 }
 
 /// A hardware address as nftables is to read it, or nothing if it is not
@@ -721,7 +737,7 @@ async fn load(text: &str) -> Result<(), String> {
 async fn apply(cluster: &Cluster) -> (bool, Result<Option<String>, String>) {
     let groups = groups(cluster).await;
     let records = crate::registry::records(cluster).await;
-    let mut members: Vec<Member> = records.iter().filter_map(Member::of).collect();
+    let mut members: Vec<Member> = records.iter().flat_map(Member::all_of).collect();
     // Machines being made here that are born in a group: the record does
     // not have them yet, and their rules must be there before their tap.
     {
@@ -1000,7 +1016,7 @@ pub async fn list(axum::extract::Query(asked): axum::extract::Query<BTreeMap<Str
     for member in cluster.status().members {
         names.insert(member.id, crate::timing::name_of(&cluster, member.id).await);
     }
-    let members: Vec<Member> = records.iter().filter_map(Member::of).collect();
+    let members: Vec<Member> = records.iter().flat_map(Member::all_of).collect();
     let wanted = table(&groups, &members).as_deref().and_then(mark_in).map(str::to_string);
     let out: Vec<Value> = groups
         .iter()
@@ -1783,6 +1799,32 @@ mod tests {
 
     fn member(id: &str, mac: &str, ip: Option<&str>, groups: &[&str]) -> Member {
         Member { id: id.into(), mac: mac.into(), ip: ip.map(|ip| ip.parse().unwrap()), groups: groups.iter().map(|g| g.to_string()).collect() }
+    }
+
+    #[test]
+    fn the_other_cards_of_a_machine_are_filtered_as_the_machine_is() {
+        let record: VmRecord = serde_json::from_value(json!({
+            "id": "vm-39590f52", "name": "web-1", "owner": 1, "desired": "RUNNING", "cpus": 1, "memMib": 512, "nestedVirt": false,
+            "mac": "02:ca:39:59:0f:52", "ip": "10.101.0.7", "uuid": "u", "createdAt": "2026-12-27T00:00:00Z", "groups": ["web"],
+            "definition": { "nics": [{ "n": 1, "mac": "02:cb:39:59:0f:52", "network": "v20", "ip": "10.20.0.9" }, { "n": 2, "mac": "02:cc:39:59:0f:52", "network": "lab" }] },
+        }))
+        .unwrap();
+        let all = Member::all_of(&record);
+        assert_eq!(all.len(), 3);
+        assert_eq!((all[0].id.as_str(), tap_of(&all[0].id)), ("vm-39590f52", "caim39590f52".to_string()));
+        // Each card under its own tap, with its own addresses, in the machine's groups.
+        assert_eq!(tap_of(&all[1].id), "caim39590f-1");
+        assert_eq!((all[1].mac.as_str(), all[1].ip, &all[1].groups), ("02:cb:39:59:0f:52", Some("10.20.0.9".parse().unwrap()), &all[0].groups));
+        assert_eq!((tap_of(&all[2].id), all[2].ip), ("caim39590f-2".to_string(), None));
+        let table = table(&[group("web", vec![])], &all).unwrap();
+        for tap in ["caim39590f52", "caim39590f_1", "caim39590f_2"] {
+            assert!(table.contains(&format!("chain from_{tap} ")), "{tap} has no chain of its own");
+        }
+        assert!(table.contains("ether saddr != 02:cb:39:59:0f:52 counter drop"));
+        // A machine in no group has no card in the table either.
+        let mut free = record.clone();
+        free.groups.clear();
+        assert!(Member::all_of(&free).is_empty());
     }
 
     fn web_and_db() -> (Vec<Group>, Vec<Member>) {
