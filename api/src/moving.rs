@@ -899,22 +899,27 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 stood_still_ms = began.elapsed().as_millis() as u64;
             } else {
                 stopped.go_on(&s.name).await?;
-                for (at, pieces) in written.iter().enumerate() {
-                    for n in pieces {
-                        held.push((at, *n, read(opened[at].clone(), disks[at].bytes, *n).await?));
-                    }
-                }
             }
-            going.more(held.iter().map(|(_, _, (data, _))| data.len() as u64).sum());
-            for (at, n, (data, sum)) in held {
-                if going.called_off() {
-                    return Err(not_now("sending it was called off"));
+            going.more(written.iter().zip(&disks).map(|(w, d)| w.iter().map(|n| PIECE.min(d.bytes - n * PIECE)).sum::<u64>()).sum());
+            // The last round's pieces are the ones read as it stood still;
+            // any other round's are read one at a time as they are sent,
+            // however many they are.
+            let mut held = held.into_iter();
+            for (at, pieces) in written.iter().enumerate() {
+                for n in pieces {
+                    if going.called_off() {
+                        return Err(not_now("sending it was called off"));
+                    }
+                    let (data, sum) = match held.next() {
+                        Some((_, _, read)) => read,
+                        None => read(opened[at].clone(), disks[at].bytes, *n).await?,
+                    };
+                    let len = data.len() as u64;
+                    // Sent even when it is all zeros now: it may not have been.
+                    sent_bytes += put(files[at].0.clone(), *n, data, sum.clone(), true).await?;
+                    of_disks[at][*n as usize] = sum;
+                    going.done.fetch_add(len, Relaxed);
                 }
-                let len = data.len() as u64;
-                // Sent even when it is all zeros now: it may not have been.
-                sent_bytes += put(files[at].0.clone(), n, data, sum.clone(), true).await?;
-                of_disks[at][n as usize] = sum;
-                going.done.fetch_add(len, Relaxed);
             }
             if last {
                 break;
