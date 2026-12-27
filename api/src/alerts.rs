@@ -53,6 +53,9 @@ pub enum Measure {
     Memory,
     /// A node that does not answer the leader.
     Silent,
+    /// A node that a network of the site does not reach: it hears none
+    /// of the other nodes in it, and they hear each other.
+    Network,
     /// The part of a store that is used.
     Space,
     /// For how many days a machine that a plan of backups covers has had
@@ -68,7 +71,7 @@ impl Measure {
     /// Whether it is the leader that judges it, for the whole cluster:
     /// what a node cannot say of itself, and what belongs to no one node.
     fn the_leader_s(self) -> bool {
-        matches!(self, Measure::Silent | Measure::Space | Measure::Backup | Measure::BackupAway)
+        matches!(self, Measure::Silent | Measure::Network | Measure::Space | Measure::Backup | Measure::BackupAway)
     }
 }
 
@@ -133,6 +136,7 @@ fn builtin() -> Vec<Rule> {
         rule("node-memory", "nodes", Measure::Memory, 90.0, 600, Level::Warn),
         rule("node-memory-high", "nodes", Measure::Memory, 97.0, 300, Level::Error),
         rule("node-silent", "nodes", Measure::Silent, 0.0, 120, Level::Error),
+        rule("node-network", "nodes", Measure::Network, 0.0, 180, Level::Error),
         rule("store-space", "stores", Measure::Space, 85.0, 0, Level::Warn),
         rule("store-space-high", "stores", Measure::Space, 95.0, 0, Level::Error),
         rule("vm-backup", "vms", Measure::Backup, 2.0, 0, Level::Warn),
@@ -163,6 +167,7 @@ fn measure_word(measure: Measure) -> &'static str {
         Measure::Cpu => "processor",
         Measure::Memory => "memory",
         Measure::Silent => "silence",
+        Measure::Network => "network",
         Measure::Space => "space",
         Measure::Backup => "backup",
         Measure::BackupAway => "backup-away",
@@ -188,6 +193,7 @@ fn days(many: f64) -> String {
 fn what_words(measure: Measure, above: f64, for_secs: i64) -> String {
     match measure {
         Measure::Silent => format!("not answering for {}", minutes(for_secs)),
+        Measure::Network => format!("not reached by a network of the site for {}", minutes(for_secs)),
         Measure::Space => format!("more than {above} % used"),
         Measure::Backup => format!("no backup for more than {}", days(above)),
         Measure::BackupAway => format!("no backup in the second store for more than {}", days(above)),
@@ -199,6 +205,7 @@ fn what_words(measure: Measure, above: f64, for_secs: i64) -> String {
 pub fn says(rule: &Rule) -> String {
     match rule.measure {
         Measure::Silent => format!("{} not answering for {}", on_words(&rule.on), minutes(rule.for_secs)),
+        Measure::Network => format!("{} not reached by a network of the site for {}", on_words(&rule.on), minutes(rule.for_secs)),
         Measure::Space => format!("{} more than {} % used", on_words(&rule.on), rule.above),
         Measure::Backup => format!("{} that a plan covers, without a backup for more than {}", on_words(&rule.on), days(rule.above)),
         Measure::BackupAway => format!("{} that a plan with a second store covers, without a backup there for more than {}", on_words(&rule.on), days(rule.above)),
@@ -243,14 +250,15 @@ fn checked(mut rule: Rule, asked: &Asked) -> Result<Rule, String> {
         _ => return Err(format!("\"{}\" is not something to watch: say nodes, vms, stores, node:NAME, vm:NAME or store:NAME", rule.on)),
     };
     match (rule.measure, kind) {
-        (Measure::Cpu, "node" | "vm") | (Measure::Memory | Measure::Silent, "node") | (Measure::Space, "store") | (Measure::Backup | Measure::BackupAway, "vm") => {}
+        (Measure::Cpu, "node" | "vm") | (Measure::Memory | Measure::Silent | Measure::Network, "node") | (Measure::Space, "store") | (Measure::Backup | Measure::BackupAway, "vm") => {}
         (Measure::Backup | Measure::BackupAway, _) => return Err("backup and backup-away are measures of a machine: say vms or vm:NAME".into()),
         (Measure::Memory, "vm") => return Err("there is no rule on the memory of a machine: what is measured is the memory the node has handed it, not what its system uses, and an idle machine already shows nearly all of it".into()),
         (Measure::Space, _) => return Err("space is the measure of a store: say stores or store:NAME".into()),
         (Measure::Silent, _) => return Err("silent is the measure of a node: say nodes or node:NAME".into()),
+        (Measure::Network, _) => return Err("network is the measure of a node: say nodes or node:NAME".into()),
         (_, _) => return Err(format!("a store has one measure, space: {} is of nodes{}", measure_word(rule.measure), if rule.measure == Measure::Cpu { " and machines" } else { "" })),
     }
-    if rule.measure == Measure::Silent {
+    if matches!(rule.measure, Measure::Silent | Measure::Network) {
         rule.above = 0.0;
     } else if matches!(rule.measure, Measure::Backup | Measure::BackupAway) {
         if !(rule.above >= 1.0 && rule.above <= 365.0 && rule.above.fract() == 0.0) {
@@ -399,6 +407,7 @@ pub(crate) fn on_what(alert: &Alert) -> String {
 pub(crate) fn raised_words(alert: &Alert) -> String {
     let what = match alert.measure {
         Measure::Silent => format!("it has not answered for {}", minutes((alert.value as i64 / 60).max(1) * 60)),
+        Measure::Network => format!("a network of the site has not reached it for {}: it hears none of the other nodes in it, and they hear each other. No machine of that network is placed, moved or recovered there. The Networks page says which", minutes((alert.value as i64 / 60).max(1) * 60)),
         Measure::Space => format!("{:.0} % used, more than {} %", alert.value, alert.above),
         Measure::Backup => format!("no backup for {:.1} days, more than {}", alert.value, days(alert.above)),
         Measure::BackupAway => format!("no backup in the second store of its plan for {:.1} days, more than {}", alert.value, days(alert.above)),
@@ -411,6 +420,7 @@ pub(crate) fn over_words(alert: &Alert, now: i64) -> String {
     let lasted = minutes(((now - alert.since).max(60) / 60) * 60);
     let what = match alert.measure {
         Measure::Silent => "it answers again".to_string(),
+        Measure::Network => "the networks of the site reach it again".to_string(),
         Measure::Space => format!("back under {} % used", alert.above),
         Measure::Backup => "it has a backup again".to_string(),
         Measure::BackupAway => "it has a backup in the second store again".to_string(),
@@ -536,6 +546,9 @@ async fn one_judging() {
     let led = as_the_leader(now).await;
     if let Some(led) = &led {
         read.extend(led.silent.keys().map(|name| Read { kind: "node", subject: name.clone(), name: name.clone(), by_the_leader: true }));
+        // The leader is judged too where it can be the one at fault: a
+        // network may not reach it, though it is never silent to itself.
+        read.push(Read { kind: "node", subject: node.clone(), name: node.clone(), by_the_leader: true });
         read.extend(led.stores.iter().map(|(id, (name, _))| Read { kind: "store", subject: id.clone(), name: name.clone(), by_the_leader: true }));
     }
     // Machines without a backup: the leader's to say, or this node's when
@@ -562,8 +575,9 @@ async fn one_judging() {
         let led = led.as_ref().filter(|_| one.by_the_leader);
         match (rule.measure, led) {
             (Measure::Silent, Some(led)) => silence(led.silent.get(&one.subject).copied().flatten(), rule.for_secs),
+            (Measure::Network, Some(led)) => silence(led.unreached.get(&one.subject).copied().flatten(), rule.for_secs),
             (Measure::Space, Some(led)) => fullness(led.stores.get(&one.subject).and_then(|(_, used)| *used), rule.above),
-            (Measure::Silent | Measure::Space | Measure::Backup | Measure::BackupAway, _) => Verdict::Unknown,
+            (Measure::Silent | Measure::Network | Measure::Space | Measure::Backup | Measure::BackupAway, _) => Verdict::Unknown,
             (measure, _) => {
                 let machine = (one.kind == "vm").then_some(one.subject.as_str());
                 let readings: Vec<Option<f64>> = crate::usage_history::lately(machine, rule.for_secs, now)
@@ -616,6 +630,9 @@ struct Led {
     /// Every other member by name: for how many seconds it has not
     /// answered, 0 if it answers, nothing if it is not to be judged now.
     silent: HashMap<String, Option<i64>>,
+    /// Every member by name: for how many seconds some network of the
+    /// site has not reached it, 0 if they all do.
+    unreached: HashMap<String, Option<i64>>,
     /// Every store by id: its name and the percent of it that is used,
     /// where that could be read.
     stores: HashMap<String, (String, Option<f64>)>,
@@ -627,6 +644,36 @@ fn quiet() -> &'static Mutex<HashMap<String, i64>> {
     QUIET.get_or_init(Default::default)
 }
 
+/// Since when some network has not reached each member, as this leader
+/// has seen it.
+fn cut() -> &'static Mutex<HashMap<String, i64>> {
+    static CUT: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    CUT.get_or_init(Default::default)
+}
+
+/// For how long some network of the site has not reached each member.
+async fn unreached(cluster: &caiman_cluster::Cluster, now: i64) -> HashMap<String, Option<i64>> {
+    let mut cut_off = std::collections::BTreeSet::new();
+    for network in crate::networks::all().await {
+        let set_up = crate::networks::set_up_for(cluster, &network).await;
+        cut_off.extend(crate::reach::cut_off(cluster, &network, &set_up).await);
+    }
+    let mut out = HashMap::new();
+    for member in cluster.status().members {
+        let name = crate::timing::name_of(cluster, member.id).await;
+        let mut cut = cut().lock().unwrap_or_else(|e| e.into_inner());
+        let secs = if cut_off.contains(&member.id) {
+            (now - *cut.entry(name.clone()).or_insert(now)).max(1)
+        } else {
+            cut.remove(&name);
+            0
+        };
+        out.insert(name, Some(secs));
+    }
+    cut().lock().unwrap_or_else(|e| e.into_inner()).retain(|name, _| out.contains_key(name));
+    out
+}
+
 /// What this node sees as leader of a cluster with a majority; nothing
 /// on any other node, so that each thing is judged in one place.
 async fn as_the_leader(now: i64) -> Option<Led> {
@@ -634,6 +681,7 @@ async fn as_the_leader(now: i64) -> Option<Led> {
     let status = cluster.status();
     if status.leader != Some(status.id) || !status.has_quorum {
         quiet().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        cut().lock().unwrap_or_else(|e| e.into_inner()).clear();
         return None;
     }
     let mut silent = HashMap::new();
@@ -667,7 +715,8 @@ async fn as_the_leader(now: i64) -> Option<Led> {
         };
         stores.insert(id, (name, used));
     }
-    Some(Led { silent, stores })
+    let unreached = unreached(&cluster, now).await;
+    Some(Led { silent, unreached, stores })
 }
 
 /// A node against a rule on silence: `secs` is for how long it has not
@@ -783,11 +832,11 @@ pub async fn list_rules() -> Json<Value> {
 /// `POST /api/alerts/rules`
 pub async fn add_rule(Json(asked): Json<Asked>) -> Response {
     let (Some(_), Some(measure)) = (&asked.on, asked.measure) else {
-        return refuse(StatusCode::BAD_REQUEST, "a rule says what it is on (nodes, vms, stores, node:NAME, vm:NAME or store:NAME) and its measure (cpu, memory, silent, space or backup)");
+        return refuse(StatusCode::BAD_REQUEST, "a rule says what it is on (nodes, vms, stores, node:NAME, vm:NAME or store:NAME) and its measure (cpu, memory, silent, network, space or backup)");
     };
     let above = match (asked.above, measure) {
         (Some(above), _) => above,
-        (None, Measure::Silent) => 0.0,
+        (None, Measure::Silent | Measure::Network) => 0.0,
         (None, _) => return refuse(StatusCode::BAD_REQUEST, "a rule says its mark: above, in percent, or in days for backups"),
     };
     let all = rules().await;
@@ -796,7 +845,7 @@ pub async fn add_rule(Json(asked): Json<Asked>) -> Response {
     }
     let new = Rule {
         id: format!("a-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-        on: String::new(), measure, above, for_secs: if measure == Measure::Silent { 120 } else { 600 }, level: Level::Warn, enabled: true, builtin: false,
+        on: String::new(), measure, above, for_secs: if measure == Measure::Silent { 120 } else if measure == Measure::Network { 180 } else { 600 }, level: Level::Warn, enabled: true, builtin: false,
     };
     let rule = match checked(new, &asked) {
         Ok(rule) => rule,
@@ -958,14 +1007,15 @@ mod tests {
         changed.enabled = false;
         let all = merged(vec![rule("a-9", "vms", Measure::Cpu, 95.0, 1800), changed]);
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["node-cpu", "node-memory", "node-memory-high", "node-silent", "store-space", "store-space-high", "vm-backup", "vm-backup-away", "a-9"]);
+        assert_eq!(ids, ["node-cpu", "node-memory", "node-memory-high", "node-silent", "node-network", "store-space", "store-space-high", "vm-backup", "vm-backup-away", "a-9"]);
         assert!(all[1].builtin && !all[1].enabled && all[1].above == 80.0);
-        assert!(all[0].enabled && all[7].builtin && !all[8].builtin);
-        assert_eq!(says(&all[6]), "every machine that a plan covers, without a backup for more than 2 days");
+        assert!(all[0].enabled && all[8].builtin && !all[9].builtin);
+        assert_eq!(says(&all[7]), "every machine that a plan covers, without a backup for more than 2 days");
         assert_eq!(says(&all[0]), "processor of every node above 90 % for 10 min");
-        assert_eq!(says(&all[8]), "processor of every machine above 95 % for 30 min");
+        assert_eq!(says(&all[9]), "processor of every machine above 95 % for 30 min");
         assert_eq!(says(&all[3]), "every node not answering for 2 min");
-        assert_eq!(says(&all[5]), "every store more than 95 % used");
+        assert_eq!(says(&all[4]), "every node not reached by a network of the site for 3 min");
+        assert_eq!(says(&all[6]), "every store more than 95 % used");
     }
 
     #[test]
