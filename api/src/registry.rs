@@ -391,6 +391,30 @@ pub async fn reserve(id: &str) -> Result<Option<String>> {
     Ok(Some(claim_ip(&cluster, id, None).await?))
 }
 
+/// Whether no machine of this cluster has `ip`; with `ours`, also
+/// whether it is of the machines' own network here.
+pub async fn address_is_free(cluster: &Cluster, ip: &str, ours: bool) -> std::result::Result<(), String> {
+    let Ok(parsed) = ip.parse::<Ipv4Addr>() else { return Err(format!("{ip} is not an address")) };
+    if ours {
+        let (first, last) = crate::vmnet::pool();
+        if !(first..=last).contains(&u32::from(parsed)) {
+            return Err(format!("{ip} is not of the machines' network of this cluster, which is {}", crate::vmnet::cidr()));
+        }
+    }
+    match cluster.get(&format!("{IP}{ip}")).await {
+        Some(_) => Err(format!("{ip} belongs to another machine of this cluster")),
+        None => Ok(()),
+    }
+}
+
+/// Claim, on the machines' own network, the address a machine had in
+/// the cluster it comes from.
+pub async fn reserve_this(id: &str, ip: &str) -> Result<Option<String>> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(None) };
+    must_have_majority(&cluster)?;
+    Ok(Some(claim_ip(&cluster, id, Some(ip)).await.map_err(|e| Refusal::Invalid(format!("{e:#}")))?))
+}
+
 /// Claim the address asked for a machine of an external network: any
 /// address, but one that no other machine of the cluster has.
 pub async fn reserve_given(id: &str, ip: &str) -> Result<Option<String>> {
@@ -449,12 +473,12 @@ pub async fn networks_in_use() -> Vec<String> {
 }
 
 /// After a machine was created here and is running.
-pub async fn created(state: &VmState, reserved: Option<&str>) {
+pub async fn created(state: &VmState, reserved: Option<&str>, stopped: bool) {
     let Some(cluster) = crate::cluster::current().await else { return };
     // The address in the record is the one claimed for it, whatever the
     // node's network set-up reported back.
     let ip = reserved.map(str::to_string).or_else(|| state.ip.clone());
-    let mut record = VmRecord::of(state, cluster.id(), Desired::Running, ip);
+    let mut record = VmRecord::of(state, cluster.id(), if stopped { Desired::Stopped } else { Desired::Running }, ip);
     // A clone is born in the groups of the machine it was made from.
     record.groups = crate::firewall::born_in(&state.id);
     // Not fatal: the machine runs, and the next pass of `run` enters it.
@@ -474,6 +498,10 @@ pub async fn abandoned(id: &str, ip: Option<&str>) {
 /// Before starting, stopping or deleting `id` on this node: it must be this
 /// node's, and this node must be with the majority.
 pub async fn may_change(id: &str) -> Result<()> {
+    // Being sent to another cluster: it is as it is until that ends.
+    if let Some(to) = crate::moving::leaving(id) {
+        return Err(Refusal::NotNow(format!("{id} is being sent to the cluster {to}: nothing else is done with it until that ends")).into());
+    }
     let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
     if let Some(record) = record(&cluster, id).await {
         if record.owner != cluster.id() {

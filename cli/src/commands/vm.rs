@@ -308,6 +308,33 @@ pub enum Vm {
         #[arg(long)]
         no_compress: bool,
     },
+    /// Send a machine that is switched off to a cluster linked with this
+    /// one. Its disks go over the link and are read again there, whole,
+    /// before the machine is made, switched off; only then is it deleted
+    /// here. With --clone it stays here too.
+    Send {
+        vm: String,
+        /// The linked cluster it goes to, by its name (caimanos link list).
+        #[arg(long, value_name = "CLUSTER")]
+        to: String,
+        /// Keep it here too: what arrives there is a copy.
+        #[arg(long)]
+        clone: bool,
+        /// The name it has there. Its own unless said.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The store of that cluster its disks go to; local for the disk
+        /// of the node that takes it.
+        #[arg(long, value_name = "STORE")]
+        storage: Option<String>,
+        /// The network of that cluster it goes on; default for the
+        /// machines' own. The one of the same name unless said.
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
+        /// Let it be given an address there instead of keeping its own.
+        #[arg(long)]
+        new_address: bool,
+    },
     /// What the machine has written to its console.
     Log {
         vm: String,
@@ -668,6 +695,31 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.confirm(&format!("{} and its disk will be deleted{with}. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
+        }
+        Vm::Send { vm, to, clone, name, storage, network, new_address } => {
+            let found = find(run, &vm).await?;
+            let body = json!({ "cluster": to, "clone": clone, "name": name, "storage": storage, "network": network, "newAddress": new_address });
+            let sent = run.api.post_long(&format!("/api/vms/{}/send", id_of(&found)), Some(body)).await?;
+            if run.out.format != crate::output::Format::Table {
+                run.out.one(&sent, &[("id", &["id"]), ("cluster", &["cluster"]), ("address", &["address"])]);
+                return Ok(());
+            }
+            let there = sent["cluster"].as_str().unwrap_or(&to);
+            let mib = |v: &Value| v.as_u64().unwrap_or(0) >> 20;
+            let figures = format!("{} MiB of disk, {} MiB sent, in {:.0} s", mib(&sent["bytes"]), mib(&sent["sentBytes"]), sent["seconds"].as_f64().unwrap_or(0.0));
+            let as_what = match (sent["id"].as_str(), sent["was"].as_str()) {
+                (Some(now), Some(was)) if now != was => format!(" There it is {now}."),
+                _ => String::new(),
+            };
+            let address = sent["address"].as_str().map(|ip| format!(" Its address there is {ip}.")).unwrap_or_default();
+            if clone {
+                run.out.say(format!("A copy of {} is in {there}, switched off: {figures}.{as_what}{address}", called(&found)));
+            } else if sent["deletedHere"] == json!(true) {
+                run.out.say(format!("{} is in {there} now, switched off, and was deleted here: {figures}.{as_what}{address}", called(&found)));
+            } else {
+                run.out.say(format!("{} is in {there} now, switched off: {figures}.{as_what}{address}", called(&found)));
+                run.out.say(format!("It could NOT be deleted here: {}. Delete it here by hand and do not start it.", sent["notDeletedBecause"].as_str().unwrap_or("no reason was given")));
+            }
         }
         Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing, no_compress } => {
             let found = find(run, &vm).await?;

@@ -36,6 +36,7 @@ mod auth;
 mod cluster;
 mod identity;
 mod everywhere;
+mod moving;
 mod links;
 mod passes;
 mod dhcp;
@@ -886,6 +887,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
             None => Vec::new(),
         },
         placed_because: None,
+        arriving: None,
     };
     let answer = create_here(request).await;
     if holding {
@@ -1687,6 +1689,7 @@ async fn main() {
         // And told outside, to whoever is not looking at the console.
         tokio::spawn(alerts_out::run());
         tokio::spawn(backups::run());
+        tokio::spawn(moving::run());
         tokio::spawn(backup_plans::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());
@@ -1747,6 +1750,11 @@ async fn main() {
             .route("/api/vms/:id/suspend",            post(suspend_vm_h))
             .route("/api/vms/:id/force-stop",         post(force_stop_h))
             .route("/api/vms/:id/move",               post(move_vm_h))
+            .route("/api/vms/:id/send",               post(moving::send))
+            .route("/api/arrivals",                   post(moving::begin))
+            .route("/api/arrivals/:id",               delete(moving::give_up))
+            .route("/api/arrivals/:id/finish",        post(moving::finish))
+            .route("/api/arrivals/:id/disks/:disk/:n", axum::routing::put(moving::put_piece).layer(axum::extract::DefaultBodyLimit::max(moving::PIECE_BODY)))
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
@@ -1867,6 +1875,7 @@ async fn main() {
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
+            .route("/cluster/vms/:id/send", post(moving::send_for_peers))
             .route("/cluster/drain/:action", post(drain::for_peers))
             .route("/cluster/power/:how", post(power::for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))

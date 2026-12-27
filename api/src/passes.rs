@@ -220,6 +220,22 @@ pub async fn carried(
     body: axum::body::Bytes,
     patience: Duration,
 ) -> Result<Answer, Unanswered> {
+    carried_with(cluster, peer, me, method, asked, kind, None, body, patience).await
+}
+
+/// As [`carried`], with one more header of this cluster's own beside the pass.
+#[allow(clippy::too_many_arguments)]
+pub async fn carried_with(
+    cluster: &caiman_cluster::Cluster,
+    peer: &links::Peer,
+    me: &Claims,
+    method: axum::http::Method,
+    asked: &str,
+    kind: Option<HeaderValue>,
+    more: Option<(&'static str, String)>,
+    body: axum::body::Bytes,
+    patience: Duration,
+) -> Result<Answer, Unanswered> {
     let (Some(home), Ok(pair)) = (crate::identity::of(cluster).await, links::signing_pair(cluster).await) else {
         return Err(Unanswered::Here("this cluster cannot sign a pass right now"));
     };
@@ -235,6 +251,9 @@ pub async fn carried(
         let mut ask = http.request(method.clone(), format!("https://{}{FOR_PEERS}{asked}", end.at)).timeout(patience).header(HEADER, pass.clone());
         if let Some(kind) = &kind {
             ask = ask.header(header::CONTENT_TYPE, kind);
+        }
+        if let Some((name, value)) = &more {
+            ask = ask.header(*name, value);
         }
         // A node that is not there is known in seconds; one that is there
         // is given the time a slow answer takes.
@@ -323,6 +342,18 @@ pub async fn for_peers(Extension(Asking(fingerprint)): Extension<Asking>, mut re
     let Some(api) = inside().get().cloned() else {
         return failed(StatusCode::SERVICE_UNAVAILABLE, "this node is not ready");
     };
+    // Asked anew, and not as the request that came: what the route at
+    // the secure port took from its own path must not be taken for part
+    // of what the route inside takes from its path.
+    let (parts, body) = request.into_parts();
+    let mut request = Request::new(body);
+    *request.method_mut() = parts.method;
+    *request.uri_mut() = parts.uri;
+    *request.headers_mut() = parts.headers;
+    if let Some(from) = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() {
+        request.extensions_mut().insert(from.clone());
+    }
+    request.extensions_mut().insert(Asking(fingerprint.clone()));
     request.extensions_mut().insert(claims.clone());
     let answer = match crate::events::asked_by(who, api.oneshot(request)).await {
         Ok(answer) => answer,
