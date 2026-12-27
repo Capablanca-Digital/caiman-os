@@ -188,7 +188,7 @@ async fn hears(net: &crate::networks::Network, sender: &Sender, from: &str) -> R
             let others: Vec<String> = heard.iter().map(|a| a.who.name.clone()).collect();
             let who = if others.is_empty() { "nobody answered on it".to_string() } else { format!("on it this node hears only {}", others.join(", ")) };
             Err(format!(
-                "the network {n} is named in both clusters, but this node asked for {node} of {from} on it ({wire}) and it did not answer; {who}. The two clusters are not on the same wire for that network: see that the bridge of every node of both has a port on it and that the switch ports between them carry it ({wire}), and send the machine again",
+                "the network {n} is named in both clusters, but this node asked for {node} of {from} on it ({wire}) and it did not answer; {who}. The two clusters are not on the same wire for that network: see that the bridge of every node of both has a port on it and that the switch ports between them carry it ({wire}); caimanos network check {n}, in each cluster, says who is heard on it. Then send the machine again",
                 n = net.name,
                 node = sender.name,
             ))

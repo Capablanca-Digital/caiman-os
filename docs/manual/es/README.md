@@ -594,6 +594,24 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 
 **Remove** quita una red. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
 
+### Cuando una red no llega a un nodo
+
+Que un nodo tenga el puente no dice que el conmutador del que cuelga le lleve una VLAN. Por eso los nodos se preguntan entre sí: cada minuto, cada uno envía por la red una trama propia y los demás contestan. La columna **Nodes it reaches** dice a qué nodos llega cada red de verdad.
+
+![Una red que no llega a un nodo](../img/06-red-no-llega.jpg)
+
+- **Does not reach** *nodo*: ese nodo no oye a ninguno de los demás de la red, y ellos sí se oyen entre sí. Sale un aviso rojo arriba, y Caimanos no crea, mueve ni recupera en ese nodo máquinas de esa red hasta que vuelva a oírlos. Lo habitual es que el puerto del conmutador no lleve la VLAN.
+- **Only small frames come back to** *nodo*: llega, pero las tramas enteras no vuelven. Algo en el camino admite tramas más pequeñas que el puerto del nodo. Las máquinas se siguen colocando allí.
+- **Not set up for it**: el nodo no tiene el puente, o su puente no distingue VLAN.
+
+Si ningún nodo oye a ningún otro no se dice nada ni se retiene nada: hay sitios donde los nodos no se ven entre sí a propósito.
+
+El administrador tiene **Ask now** en cada red: el nodo al que está conectada la consola pregunta en ese momento y la fila dice quién contestó, también nodos de otros clusters que estén en la misma red.
+
+![Ask now: quién contestó en cada red](../img/06-red-preguntar.jpg)
+
+Lo que esto comprueba es que las tramas pasan entre los nodos. No comprueba que la puerta de enlace conteste.
+
 ### Las redes con caimanos
 
 
@@ -601,6 +619,7 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
 caimanos network delete manual-red       # se rechaza si tiene máquinas
+caimanos network check v20               # pregunta ahora quién contesta en esa red
 ```
 
 ---
@@ -1058,7 +1077,7 @@ Fuera de esta pantalla, un nodo, una máquina o un almacén con alerta lleva un 
 
 ![Las reglas de las alertas](../img/10-alertas-reglas.jpg)
 
-Siete reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
+Ocho reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 
 | Regla | Avisa cuando | Nivel |
 |---|---|---|
@@ -1066,11 +1085,12 @@ Siete reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 | `node-memory` | la memoria de un nodo pasa del 90 % durante 10 minutos | Warning |
 | `node-memory-high` | la memoria de un nodo pasa del 97 % durante 5 minutos | Grave |
 | `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
+| `node-network` | a un nodo lleva 3 minutos sin llegarle una red del sitio (ver [Networks](#cuando-una-red-no-llega-a-un-nodo)) | Grave |
 | `store-space` | un almacén tiene más del 85 % usado | Warning |
 | `store-space-high` | un almacén tiene más del 95 % usado | Grave |
 | `vm-backup` | una máquina que entra en un plan de copias lleva más de 2 días sin copia | Warning |
 
-Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
+Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado o que una red no le llega, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
 
 El administrador tiene **Add a rule**, y en cada fila **Change** (el umbral, el tiempo y el nivel), **Switch off** o **Switch on**, y **Remove** en las reglas propias.
 
