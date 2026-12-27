@@ -176,11 +176,12 @@ Pressing a row opens a panel on the right. The left edge of the panel can be dra
 
 ![Detail of a machine](../img/04-maquina-detalle.jpg)
 
-At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, six tabs:
+At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, seven tabs:
 
 - **Summary**: CPU and memory right now, with their drawing; **What it used**, the chart of what the machine used over the last hour, day, 7 days or 30 days (the line is the average, the band reaches the peak and a gap is a while stopped or with no reading; if it ran on several nodes, because it was moved, it is shown as one series and the line underneath says which; memory is what the node has given it, not what is in use inside it, and is drawn up to 100 % while the box at the cursor gives the exact figure); and the facts of the machine in four sections: **Info** (state, vCPUs, memory, how long it has been up), **Network** (address, MAC, network and card; the button beside copies the address or the MAC), **Placement** (node and where the disk lives) and **System** (boot, kind of disk, dates of creation and of start, identifier).
 - **Console**: the machine's serial console.
 - **Disks**: the boot disk and the attached volumes, with **Add a disk**.
+- **Network**: its network cards, with **Add a card** (see [The network cards of a machine](#the-network-cards-of-a-machine)).
 - **Snapshots**: its snapshots (see [The snapshots of a machine](#the-snapshots-of-a-machine)).
 - **Firewall**: its groups and what the rules allow it (see [chapter 7](#7-firewall-the-rules-between-machines)).
 - **History**: what has happened to it.
@@ -265,6 +266,36 @@ With the machine stopped, press **Add a disk**.
 Press **Add**. The disk appears in the list with two buttons: **Detach and keep** detaches it and leaves it as a volume in Storage; **Delete** deletes it with whatever it holds, after asking for confirmation.
 
 ![A disk just added](../img/04-maquina-disco-creado.jpg)
+
+### The network cards of a machine
+
+A machine can be on several networks at once: it has up to eight cards. They are in the **Network** tab.
+
+![The Network tab of a machine with three cards](../img/04-maquina-tarjetas.jpg)
+
+- **First card** is the card it always had, on the internal network or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
+- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
+
+Each card shows its network, with its VLAN if it has one, its address (or **From that network's DHCP** when none was fixed) and its MAC. If a card's network does not reach the node the machine is on, the card says so in red (see [When a network does not reach a node](#when-a-network-does-not-reach-a-node)).
+
+#### Adding a card
+
+With the machine stopped, press **Add a card**.
+
+![Adding a network card to a machine](../img/04-maquina-tarjeta-nueva.jpg)
+
+- **Network**: a network of the site on which the machine has no card yet.
+- **Address**: an address of that network's range, or empty for the machine to ask that network's DHCP. Caimanos gives out no addresses on the networks of the site: if that network has no DHCP, fix the address.
+
+Press **Add**. If the address is not of that network or belongs to another machine, the node says so and nothing is added. The machine's system takes the card at its next start, from its seed (cloud-init); a system that reads no seed sees the card and has to be set up from inside.
+
+**Take away** removes a card beside the first, after asking; its address is free again. The others keep their number and their place in the machine, so inside they do not change name.
+
+The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network of the site is left.
+
+A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the internal network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
+
+With `caimanos`: `caimanos vm nic list|add|remove`, and `caimanos vm create` with `--network` repeated to create it with several.
 
 ### Snapshots of a machine
 

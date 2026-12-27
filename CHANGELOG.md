@@ -27,6 +27,10 @@ What follows is on `main` and in no ISO yet.
   rules between machines hold for each card.
 - The monitor takes the cards with `--nic`, after the machine's other
   disks on the PCI bus: nothing a machine had changes place.
+- Havana shows them in a **Network** tab of the machine's page, with
+  **Add a card** and **Take away**; a card whose network does not reach
+  the machine's node says so. The tabs of that page wrap onto a second
+  line.
 - Not yet: a card more on the internal network; sending a machine with
   several cards to another cluster; a clone of one keeps only its first
   card.
