@@ -334,6 +334,10 @@ pub enum Vm {
         /// Let it be given an address there instead of keeping its own.
         #[arg(long)]
         new_address: bool,
+        /// It is running and goes on running: with --clone, the copy is
+        /// of it as it stood at one moment, as after a power cut.
+        #[arg(long)]
+        live: bool,
     },
     /// What the machine has written to its console.
     Log {
@@ -696,9 +700,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
         }
-        Vm::Send { vm, to, clone, name, storage, network, new_address } => {
+        Vm::Send { vm, to, clone, name, storage, network, new_address, live } => {
             let found = find(run, &vm).await?;
-            let body = json!({ "cluster": to, "clone": clone, "name": name, "storage": storage, "network": network, "newAddress": new_address });
+            let body = json!({ "cluster": to, "clone": clone, "name": name, "storage": storage, "network": network, "newAddress": new_address, "live": live });
             let sent = run.api.post_long(&format!("/api/vms/{}/send", id_of(&found)), Some(body)).await?;
             if run.out.format != crate::output::Format::Table {
                 run.out.one(&sent, &[("id", &["id"]), ("cluster", &["cluster"]), ("address", &["address"])]);
@@ -712,6 +716,15 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 _ => String::new(),
             };
             let address = sent["address"].as_str().map(|ip| format!(" Its address there is {ip}.")).unwrap_or_default();
+            let address = match sent["rounds"].as_array() {
+                Some(rounds) => format!(
+                    "{address} {} went on running: {} round(s) for what it wrote meanwhile, and it stood still {} ms for the last.",
+                    called(&found),
+                    rounds.len(),
+                    sent["stoodStillMs"].as_u64().unwrap_or(0)
+                ),
+                None => address,
+            };
             if clone {
                 run.out.say(format!("A copy of {} is in {there}, switched off: {figures}.{as_what}{address}", called(&found)));
             } else if sent["deletedHere"] == json!(true) {

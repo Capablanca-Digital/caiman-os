@@ -555,6 +555,8 @@ pub struct SendRequest {
     pub new_address: bool,
     /// It stays here too.
     pub clone: bool,
+    /// It is running, and goes on running while its disks are sent.
+    pub live: bool,
     /// Who asks, as the node that was asked knows them: said from member
     /// to member, never read from a request.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -591,10 +593,14 @@ async fn send_here(id: String, req: SendRequest) -> Response {
 }
 
 /// Why a machine as it is cannot be sent, if it cannot.
-fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize) -> Option<String> {
+fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequest) -> Option<String> {
     let name = &s.name;
-    if s.is_alive() {
-        return Some(format!("{name} is running: shut it down first. A machine goes to another cluster switched off"));
+    match (s.is_alive(), req.live, req.clone) {
+        (true, false, _) => return Some(format!("{name} is running: shut it down first, or send a copy of it as it runs (--clone --live). A machine goes to another cluster switched off")),
+        (true, true, false) => return Some(format!("{name} is running, and a running machine is not moved to another cluster yet: a copy of it can be sent as it runs (--clone --live)")),
+        (true, true, true) if s.power_state == "Paused" => return Some(format!("{name} is paused: continue it first")),
+        (false, true, _) => return Some(format!("{name} is not running: send it without --live")),
+        _ => {}
     }
     if suspended {
         return Some(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first"));
@@ -612,6 +618,77 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize) -> Option<Stri
         return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));
     }
     None
+}
+
+/// Pieces still to send, at most, for the last round of a running
+/// machine to be made: they are read with the machine stopped.
+const LAST_ROUND: u64 = 32;
+/// Rounds a running machine's disks are given to fall to that. They are
+/// given fewer when it writes as much in a round as the round sent.
+const ROUNDS: u32 = 8;
+const MONITOR: Duration = Duration::from_secs(30);
+
+/// A running machine stopped for a moment, to take what was written to
+/// its disks since the last time. It goes on when this is let go of, or
+/// dropped: nothing leaves a machine stopped for a copy.
+struct Stopped {
+    id: String,
+    going: bool,
+}
+
+impl Stopped {
+    async fn now(id: &str, name: &str) -> anyhow::Result<Self> {
+        if let Err(e) = crate::vm::runner::order(id, "pause", MONITOR).await {
+            let _ = crate::vm::runner::order(id, "resume", MONITOR).await;
+            return Err(not_now(format!("{name} could not be stopped for a moment to see what it wrote ({e:#}), and goes on as it was")));
+        }
+        Ok(Self { id: id.to_string(), going: false })
+    }
+
+    async fn go_on(mut self, name: &str) -> anyhow::Result<()> {
+        self.going = true;
+        if let Err(e) = crate::vm::runner::order(&self.id, "resume", MONITOR).await {
+            if let Ok(mut left) = VmState::load(&self.id) {
+                left.power_state = "Paused".to_string();
+                let _ = left.update();
+            }
+            note(Level::Error, Some((&self.id, name)), format!("Stopped for a moment while a copy of it was sent, and it could not be let go on: {e:#}. It is paused: caimanos vm continue {name}."));
+            return Err(not_now(format!("{name} could not be let go on ({e:#}). It is paused: caimanos vm continue {name}")));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        if !self.going {
+            let id = self.id.clone();
+            tokio::spawn(async move {
+                let _ = crate::vm::runner::order(&id, "resume", MONITOR).await;
+            });
+        }
+    }
+}
+
+/// With the machine stopped: the pieces of each of `files` written since
+/// the map `tag` was last taken, and the map begun again from now.
+async fn written_since(id: &str, name: &str, tag: &str, round: u32, files: &[(String, PathBuf)]) -> anyhow::Result<Vec<Vec<u64>>> {
+    let unnoted = || not_now(format!("the monitor of {name} does not note what is written to its disks: it was started by an earlier version. Shut it down and start it once, or send it switched off"));
+    let answer = crate::vm::runner::order(id, &format!("changed cut {tag}"), MONITOR).await.map_err(|_| unnoted())?;
+    crate::vm::runner::order(id, &format!("changed keep {tag} round-{round}"), MONITOR).await.map_err(|_| unnoted())?;
+    if round == 0 {
+        // The first taking only begins the map.
+        return Ok(files.iter().map(|_| Vec::new()).collect());
+    }
+    let noted = crate::changed::cut(&answer);
+    files
+        .iter()
+        .map(|(_, path)| {
+            let (_, since) = noted.iter().find(|(disk, _)| Path::new(disk) == path.as_path()).ok_or_else(unnoted)?;
+            let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            Ok((0..pieces_of(bytes)).filter(|n| since.has(*n)).collect())
+        })
+        .collect()
 }
 
 /// What the other cluster answered, as an error of ours with its words.
@@ -642,7 +719,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
         let s = s.clone();
         off(move || Ok(crate::snapshots::count(&s))).await.unwrap_or(0)
     };
-    if let Some(why) = cannot_be_sent(&s, crate::vm::runner::is_suspended(id), snapshots) {
+    if let Some(why) = cannot_be_sent(&s, crate::vm::runner::is_suspended(id), snapshots, &req) {
         return Err(not_now(why));
     }
     // Its volumes made apart are other things than the machine.
@@ -707,9 +784,57 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
     let going = job.going();
     going.more(total);
     let began = Instant::now();
+    let live = req.live && s.is_alive();
+    let tag = format!("send-{arrival}");
+    let mut rounds: Vec<u64> = Vec::new();
+    let mut stood_still_ms = 0u64;
     let carried = async {
-        let mut sums: BTreeMap<String, String> = BTreeMap::new();
         let mut sent_bytes = 0u64;
+        // One piece, as it is on the disk now or as it was read before: sent
+        // unless it is all zeros and `empties` are not to be.
+        let put = |disk: String, n: u64, data: Vec<u8>, sum: Option<String>, empties: bool| {
+            let (peer, to, arrival) = (peer.clone(), to.clone(), arrival.clone());
+            let ask = &ask;
+            async move {
+                let len = data.len() as u64;
+                if sum.is_none() && !empties {
+                    return Ok::<u64, anyhow::Error>(0);
+                }
+                let header = sum.clone().unwrap_or_else(|| sha256(&data));
+                let data = Bytes::from(data);
+                let path = format!("/api/arrivals/{arrival}/disks/{disk}/{n}");
+                let mut tries = 0;
+                loop {
+                    tries += 1;
+                    match ask(peer.clone(), Method::PUT, path.clone(), data.clone(), Some(header.clone()), SOON).await {
+                        Ok(answer) if answer.status.is_success() => break,
+                        // A piece that arrived changed is sent again; anything else it says is final.
+                        Ok(answer) if answer.status != StatusCode::BAD_REQUEST || tries >= 3 => return Err(theirs(&to, &answer)),
+                        Err(crate::passes::Unanswered::Here(why)) => return Err(not_now(why)),
+                        Err(crate::passes::Unanswered::There) if tries >= 5 => return Err(not_now(format!("{to} does not answer"))),
+                        _ => tokio::time::sleep(Duration::from_secs(2 * tries)).await,
+                    }
+                }
+                Ok(len)
+            }
+        };
+        let read = |file: Arc<std::fs::File>, bytes: u64, n: u64| {
+            off(move || {
+                let mut buf = Vec::new();
+                let any = piece(&file, bytes, n, &mut buf).map_err(|e| anyhow::anyhow!("the disk cannot be read: {e}"))?;
+                let sum = any.then(|| sha256(&buf));
+                Ok((buf, sum))
+            })
+        };
+        // A running machine: from here on its monitor notes what it writes.
+        if live {
+            let stopped = Stopped::now(id, &s.name).await?;
+            let begun = written_since(id, &s.name, &tag, 0, &files).await;
+            stopped.go_on(&s.name).await?;
+            begun?;
+        }
+        let mut opened = Vec::new();
+        let mut of_disks: Vec<Vec<Option<String>>> = Vec::new();
         for ((disk, path), offered) in files.iter().zip(&disks) {
             let file = {
                 let path = path.clone();
@@ -720,37 +845,99 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 if going.called_off() {
                     return Err(not_now("sending it was called off"));
                 }
-                let (file, bytes) = (file.clone(), offered.bytes);
-                let (data, sum) = off(move || {
-                    let mut buf = Vec::new();
-                    let any = piece(&file, bytes, n, &mut buf).map_err(|e| anyhow::anyhow!("the disk cannot be read: {e}"))?;
-                    let sum = any.then(|| sha256(&buf));
-                    Ok((buf, sum))
-                })
-                .await?;
+                let (data, sum) = read(file.clone(), offered.bytes, n).await?;
                 let len = data.len() as u64;
-                if let Some(sum) = &sum {
-                    let data = Bytes::from(data);
-                    let path = format!("/api/arrivals/{arrival}/disks/{disk}/{n}");
-                    let mut tries = 0;
-                    loop {
-                        tries += 1;
-                        match ask(peer.clone(), Method::PUT, path.clone(), data.clone(), Some(sum.clone()), SOON).await {
-                            Ok(answer) if answer.status.is_success() => break,
-                            // A piece that arrived changed is sent again; anything else it says is final.
-                            Ok(answer) if answer.status != StatusCode::BAD_REQUEST || tries >= 3 => return Err(theirs(&to, &answer)),
-                            Err(crate::passes::Unanswered::Here(why)) => return Err(not_now(why)),
-                            Err(crate::passes::Unanswered::There) if tries >= 5 => return Err(unanswered(&to)),
-                            _ => tokio::time::sleep(Duration::from_secs(2 * tries)).await,
-                        }
-                    }
-                    sent_bytes += len;
-                }
+                sent_bytes += put(disk.clone(), n, data, sum.clone(), false).await?;
                 of_disk.push(sum);
                 going.done.fetch_add(len, Relaxed);
             }
-            sums.insert(disk.clone(), whole(&of_disk));
+            opened.push(file);
+            of_disks.push(of_disk);
         }
+        // What it wrote meanwhile, round after round, until so little is
+        // left that it can be read with the machine stopped for a moment.
+        let mut round = 0u32;
+        // What the round before sent: of the first, the pieces that were not empty.
+        let mut before: u64 = of_disks.iter().map(|d| d.iter().filter(|sum| sum.is_some()).count() as u64).sum();
+        let mut still = Duration::ZERO;
+        while live {
+            round += 1;
+            if going.called_off() {
+                return Err(not_now("sending it was called off"));
+            }
+            let stood = Instant::now();
+            let stopped = Stopped::now(id, &s.name).await?;
+            let written = match written_since(id, &s.name, &tag, round, &files).await {
+                Ok(written) => written,
+                Err(e) => {
+                    stopped.go_on(&s.name).await?;
+                    return Err(e);
+                }
+            };
+            let left: u64 = written.iter().map(|w| w.len() as u64).sum();
+            // It wrote as many pieces as were sent meanwhile, or more, and is
+            // far from the last round: the rounds to come would be no smaller.
+            let no_nearer = left > 4 * LAST_ROUND && left >= before;
+            before = left;
+            rounds.push(left);
+            if left > LAST_ROUND && (round >= ROUNDS || no_nearer) {
+                stopped.go_on(&s.name).await?;
+                still += stood.elapsed();
+                return Err(not_now(format!(
+                    "{} writes to its disks faster than they get to {to}: after {round} round(s) {left} pieces of {} MiB were still to send. It goes on here as it was, and stood still {} ms in all for this; send it switched off, or when it writes less",
+                    s.name,
+                    PIECE >> 20,
+                    still.as_millis()
+                )));
+            }
+            let last = left <= LAST_ROUND;
+            let mut held = Vec::new();
+            if last {
+                // Read now, as the machine stands still: this is the moment the copy is of.
+                let began = Instant::now();
+                for (at, pieces) in written.iter().enumerate() {
+                    for n in pieces {
+                        match read(opened[at].clone(), disks[at].bytes, *n).await {
+                            Ok(read) => held.push((at, *n, read)),
+                            Err(e) => {
+                                stopped.go_on(&s.name).await?;
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                stopped.go_on(&s.name).await?;
+                stood_still_ms = began.elapsed().as_millis() as u64;
+            } else {
+                stopped.go_on(&s.name).await?;
+            }
+            still += stood.elapsed();
+            going.more(written.iter().zip(&disks).map(|(w, d)| w.iter().map(|n| PIECE.min(d.bytes - n * PIECE)).sum::<u64>()).sum());
+            // The last round's pieces are the ones read as it stood still;
+            // any other round's are read one at a time as they are sent,
+            // however many they are.
+            let mut held = held.into_iter();
+            for (at, pieces) in written.iter().enumerate() {
+                for n in pieces {
+                    if going.called_off() {
+                        return Err(not_now("sending it was called off"));
+                    }
+                    let (data, sum) = match held.next() {
+                        Some((_, _, read)) => read,
+                        None => read(opened[at].clone(), disks[at].bytes, *n).await?,
+                    };
+                    let len = data.len() as u64;
+                    // Sent even when it is all zeros now: it may not have been.
+                    sent_bytes += put(files[at].0.clone(), *n, data, sum.clone(), true).await?;
+                    of_disks[at][*n as usize] = sum;
+                    going.done.fetch_add(len, Relaxed);
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        let sums: BTreeMap<String, String> = files.iter().zip(&of_disks).map(|((disk, _), of_disk)| (disk.clone(), whole(of_disk))).collect();
         // Every disk is read again there, and the machine made.
         let body = Bytes::from(serde_json::to_vec(&json!({ "sums": sums }))?);
         match ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/finish"), body, None, AT_THE_END).await {
@@ -763,6 +950,10 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
     }
     .await;
     drop(job);
+    if live {
+        // The map made for this is no backup's.
+        let _ = crate::vm::runner::order(id, &format!("changed forget {tag}"), MONITOR).await;
+    }
     let (made, sent_bytes) = match carried {
         Ok(made) => made,
         Err(e) => {
@@ -773,12 +964,20 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
     };
     let there = made["id"].as_str().unwrap_or_default().to_string();
     let seconds = began.elapsed().as_secs_f64();
-    let figures = format!("{} disk(s) of {} in all, {} sent, in {} s", disks.len(), size(total), size(sent_bytes), seconds.round());
+    let mut figures = format!("{} disk(s) of {} in all, {} sent, in {} s", disks.len(), size(total), size(sent_bytes), seconds.round());
+    if live {
+        figures.push_str(&format!("; it went on running, {} round(s) for what it wrote meanwhile, and the copy is of it as it stood for the last, {stood_still_ms} ms", rounds.len()));
+    }
     let named = if there == id { String::new() } else { format!(" There it is {there}.") };
     let mut answer = json!({
         "cluster": to, "id": there, "name": made["name"], "was": id, "address": made["address"], "node": made["node"], "storage": made["storage"], "network": made["network"],
         "bytes": total, "sentBytes": sent_bytes, "seconds": seconds, "clone": req.clone, "deletedHere": false,
     });
+    if live {
+        answer["live"] = json!(true);
+        answer["rounds"] = json!(rounds);
+        answer["stoodStillMs"] = json!(stood_still_ms);
+    }
     if req.clone {
         note(Level::Info, Some((id, &s.name)), format!("A copy of it was sent to the cluster {to}, where it is switched off: {figures}.{named}"));
         return Ok(answer);
@@ -843,11 +1042,13 @@ mod tests {
             "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0
         }))
         .expect("a machine as its node keeps it");
-        assert_eq!(cannot_be_sent(&s, false, 0), None);
-        assert!(cannot_be_sent(&s, true, 0).unwrap().contains("suspended"));
-        assert!(cannot_be_sent(&s, false, 2).unwrap().contains("snapshot"));
+        assert_eq!(cannot_be_sent(&s, false, 0, &SendRequest::default()), None);
+        assert!(cannot_be_sent(&s, true, 0, &SendRequest::default()).unwrap().contains("suspended"));
+        assert!(cannot_be_sent(&s, false, 2, &SendRequest::default()).unwrap().contains("snapshot"));
+        // One that is not running is not sent as if it were.
+        assert!(cannot_be_sent(&s, false, 0, &SendRequest { live: true, clone: true, ..Default::default() }).unwrap().contains("not running"));
         s.disk_path = None;
-        assert!(cannot_be_sent(&s, false, 0).unwrap().contains("no disk"));
+        assert!(cannot_be_sent(&s, false, 0, &SendRequest::default()).unwrap().contains("no disk"));
     }
 
     #[test]
