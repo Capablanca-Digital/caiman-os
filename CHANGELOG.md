@@ -9,6 +9,28 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A machine on more than one network
+
+- A machine may have up to eight network cards. Beside its first one,
+  which is as it always was, it is given up to seven more, each on a
+  network of the site: `caimanos vm nic add|remove|list`
+  (`GET|POST /api/vms/:id/nics`, `DELETE /api/vms/:id/nics/:n`), with
+  the machine stopped, and `caimanos vm create --network A --network B`
+  for a machine born with several. Only machines that start from their
+  own disk take them.
+- Each card has its own tap on the node's bridge, its own hardware
+  address and, if asked, its own fixed address, kept in the cluster's
+  record. The seed tells the machine's system of every card; the way
+  out and the name servers stay the first card's.
+- A machine is created, moved and recovered only on a node that every
+  one of its networks reaches, and the refusal names the card. The
+  rules between machines hold for each card.
+- The monitor takes the cards with `--nic`, after the machine's other
+  disks on the PCI bus: nothing a machine had changes place.
+- Not yet: a card more on the internal network; sending a machine with
+  several cards to another cluster; a clone of one keeps only its first
+  card.
+
 ### The nodes ask each other whether a network truly reaches them
 
 - A node was taken to carry a network of the site when it had the bridge
