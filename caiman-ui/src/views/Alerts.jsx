@@ -11,8 +11,10 @@ import { isAdministrator, mayOperate } from '../components/clusters/ClusterStore
 export const LEVEL = { error: ['var(--red)', 'Grave'], warn: ['var(--amber)', 'Warning'] }
 const KIND_ICON = { node: ICON.nodes, vm: ICON.vm, store: ICON.store }
 const KIND_WORD = { node: 'Node', vm: 'Machine', store: 'Store' }
-const MEASURES = [['cpu', 'Processor'], ['memory', 'Memory'], ['silent', 'Not answering'], ['space', 'Space used']]
-const WATCHES = { cpu: ['nodes', 'vms', 'node', 'vm'], memory: ['nodes', 'node'], silent: ['nodes', 'node'], space: ['stores', 'store'] }
+const MEASURES = [['cpu', 'Processor'], ['memory', 'Memory'], ['silent', 'Not answering'], ['network', 'Not reached'], ['space', 'Space used']]
+// A node answers or it does not, a network reaches it or it does not: these have no mark.
+const noMark = (m) => m === 'silent' || m === 'network'
+const WATCHES = { cpu: ['nodes', 'vms', 'node', 'vm'], memory: ['nodes', 'node'], silent: ['nodes', 'node'], network: ['nodes', 'node'], space: ['stores', 'store'] }
 const WATCH_WORD = { nodes: 'Every node', vms: 'Every machine', stores: 'Every store', node: 'One node', vm: 'One machine', store: 'One store' }
 const TIMES = [[60, '1 min'], [120, '2 min'], [300, '5 min'], [600, '10 min'], [900, '15 min'], [1800, '30 min'], [3540, '59 min']]
 
@@ -24,7 +26,7 @@ export function lasting(since) {
   if (secs < 86400) return `for ${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min`
   return `for ${Math.floor(secs / 86400)} d`
 }
-export const nowWord = (a) => a.measure === 'silent' ? 'Silent' : String(a.measure).startsWith('backup') ? `${Number(a.value).toFixed(1)} days` : `${Number(a.value).toFixed(0)} %`
+export const nowWord = (a) => a.measure === 'silent' ? 'Silent' : a.measure === 'network' ? 'Not reached' : String(a.measure).startsWith('backup') ? `${Number(a.value).toFixed(1)} days` : `${Number(a.value).toFixed(0)} %`
 
 // The rules, asked again now and then: they change seldom.
 export function useAlertRules() {
@@ -84,24 +86,24 @@ function RuleForm({ rule, onDone, onClose }) {
   const [measure, setMeasure] = useState(rule?.measure || 'cpu')
   const [watch, setWatch] = useState(rule ? (rule.on.includes(':') ? rule.on.split(':')[0] : rule.on) : 'nodes')
   const [one, setOne] = useState(rule?.on.includes(':') ? rule.on.split(':')[1] : '')
-  const [above, setAbove] = useState(rule && rule.measure !== 'silent' ? String(rule.above) : '90')
+  const [above, setAbove] = useState(rule && !noMark(rule.measure) ? String(rule.above) : '90')
   const [forSecs, setForSecs] = useState(rule?.forSecs || 600)
   const [level, setLevel] = useState(rule?.level || 'warn')
   const [stores, setStores] = useState([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => { clusterFetch('/api/stores').then(d => setStores(d?.stores || [])) }, [])
-  const pick = (m) => { setMeasure(m); if (!WATCHES[m].includes(watch)) { setWatch(WATCHES[m][0]); setOne('') } if (m === 'silent') setForSecs(120) }
+  const pick = (m) => { setMeasure(m); if (!WATCHES[m].includes(watch)) { setWatch(WATCHES[m][0]); setOne('') } if (m === 'silent') setForSecs(120); if (m === 'network') setForSecs(180) }
   const names = watch === 'node' ? nodes.map(n => String(n.name).replace(/^https?:\/\//, '').replace(/:\d+$/, '')) : watch === 'vm' ? vms.map(v => v.name) : watch === 'store' ? stores.map(s => s.name) : []
   const mark = Number(above)
-  const wrongMark = measure.startsWith('backup') ? (Number.isInteger(mark) && mark >= 1 && mark <= 365 ? '' : 'A whole number of days from 1 to 365.') : measure !== 'silent' && !(mark >= 1 && mark <= 99) ? 'A percentage from 1 to 99.' : ''
+  const wrongMark = measure.startsWith('backup') ? (Number.isInteger(mark) && mark >= 1 && mark <= 365 ? '' : 'A whole number of days from 1 to 365.') : !noMark(measure) && !(mark >= 1 && mark <= 99) ? 'A percentage from 1 to 99.' : ''
   const single = ['node', 'vm', 'store'].includes(watch)
   const ready = !wrongMark && (!single || one)
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
     const body = { level }
-    if (measure !== 'silent') body.above = mark
+    if (!noMark(measure)) body.above = mark
     if (measure !== 'space' && !measure.startsWith('backup')) body.forSecs = Number(forSecs)
     try {
       if (editing) { await call('PUT', `/api/alerts/rules/${encodeURIComponent(rule.id)}`, body); onDone(`The rule ${rule.id} is changed`) }
@@ -114,7 +116,7 @@ function RuleForm({ rule, onDone, onClose }) {
         <h2 id="al-form">{editing ? `Change the rule ${rule.id}` : 'Add a rule'}</h2>
         {editing ? <p>It watches <b>{rule.says}</b>. What a rule watches is not changed: add another for that.</p> : (<>
           <div className="st-field"><span>Measure</span>
-            <div className="st-seg" role="radiogroup" aria-label="Measure">
+            <div className="st-seg al-measures" role="radiogroup" aria-label="Measure">
               {MEASURES.map(([key, word]) => <button type="button" key={key} role="radio" aria-checked={measure === key} className={measure === key ? 'on' : ''} disabled={busy} onClick={() => pick(key)}>{word}</button>)}
             </div>
             {measure === 'memory' && <small>Of nodes only: for a machine, what is measured is the memory the node handed it, and an idle machine already shows nearly all of it.</small>}
@@ -134,7 +136,7 @@ function RuleForm({ rule, onDone, onClose }) {
           )}
         </>)}
         <div className="al-two">
-          {measure !== 'silent' && (
+          {!noMark(measure) && (
             <label>{measure.startsWith('backup') ? 'More than, days without a backup' : measure === 'space' ? 'More than, % used' : 'Above, %'}
               <input value={above} onChange={e => setAbove(e.target.value)} inputMode="decimal" required autoComplete="off" />
               {wrongMark && <small role="status">{wrongMark}</small>}
@@ -154,7 +156,7 @@ function RuleForm({ rule, onDone, onClose }) {
             {[['warn', 'Warning'], ['error', 'Grave']].map(([key, word]) => <button type="button" key={key} role="radio" aria-checked={level === key} className={level === key ? 'on' : ''} disabled={busy} onClick={() => setLevel(key)}>{word}</button>)}
           </div>
         </div>
-        <p>{measure.startsWith('backup') ? 'Only machines that a plan of backups covers are looked at. It is over when the machine has a backup again.' : measure === 'space' ? 'A store is judged as it is read: how full it is does not come in bursts.' : measure === 'silent' ? 'The leader judges it. A node whose API was stopped on purpose raises nothing.' : 'The measure has to stay above the mark for the whole of that time, so a burst raises nothing.'}</p>
+        <p>{measure.startsWith('backup') ? 'Only machines that a plan of backups covers are looked at. It is over when the machine has a backup again.' : measure === 'space' ? 'A store is judged as it is read: how full it is does not come in bursts.' : measure === 'silent' ? 'The leader judges it. A node whose API was stopped on purpose raises nothing.' : measure === 'network' ? 'A network of the site does not reach a node when it hears none of the other nodes in it and they hear each other. The leader judges it. The Networks page says which network.' : 'The measure has to stay above the mark for the whole of that time, so a burst raises nothing.'}</p>
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-ends">
           <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
@@ -262,7 +264,7 @@ export default function Alerts() {
       </section>
 
       <div className="st-sub al-sub">
-        <p>A rule holds when its measure stays above its mark for its whole time. Each node judges itself and its machines; the leader judges who is silent and how full the stores are.</p>
+        <p>A rule holds when its measure stays above its mark for its whole time. Each node judges itself and its machines; the leader judges who is silent, which nodes a network does not reach and how full the stores are.</p>
         {admin && rules && <button className="st-btn primary" onClick={() => setAsking('add')}>Add a rule</button>}
       </div>
       {failed && !rules && <p className="st-warn" role="alert">The node did not answer about its alert rules.</p>}
@@ -277,7 +279,7 @@ export default function Alerts() {
                 return (
                   <tr key={r.id} className={r.enabled ? '' : 'us-off'}>
                     <th scope="row">{r.says}<small><code>{r.id}</code>{r.builtin ? ' · comes with Caimanos' : ''}</small></th>
-                    <td className="al-num">{r.measure === 'silent' ? '—' : String(r.measure).startsWith('backup') ? `${r.above} days` : `${r.above} %`}</td>
+                    <td className="al-num">{noMark(r.measure) ? '—' : String(r.measure).startsWith('backup') ? `${r.above} days` : `${r.above} %`}</td>
                     <td style={{ whiteSpace: "nowrap" }}>{r.forSecs ? `${Math.round(r.forSecs / 60)} min` : '—'}</td>
                     <td><span className="eds-state" style={{ '--s': LEVEL[r.level]?.[0] }}>{LEVEL[r.level]?.[1] || r.level}</span></td>
                     <td><span className={'st-dot ' + (r.enabled ? 'ok' : 'none')} aria-hidden="true" />{r.enabled ? 'On' : 'Off'}</td>
@@ -306,6 +308,7 @@ export default function Alerts() {
 }
 
 const CSS = `
+.al-measures button { flex: 1 1 auto; white-space: nowrap; padding: 0 8px; font-size: 12.5px; }
 .al td small, .al th small { display: block; color: var(--dim); font-weight: 400; }
 .al .st-panel { margin-bottom: 18px; }
 .al-num { font-variant-numeric: tabular-nums; font-weight: 600; }
