@@ -609,7 +609,23 @@ and `caimanos backup cancel JOB` calls it off; until it ends the machine
 cannot be started or changed. If anything fails, the machine stays here
 as it was and nothing is left there.
 
-Refused: a machine that is running or suspended, one with snapshots, one
+**A copy of a machine that is running.**
+
+    caimanos vm send web-1 --to lisboa --clone --live --name web-1-copy --new-address
+
+The machine goes on running. Its disks are sent whole while it does,
+and then, round after round, the pieces it wrote meanwhile: for each
+round it is stopped for a moment, as for a backup, to take the note its
+monitor keeps of what was written. When 32 pieces of 4 MiB or fewer are
+left they are read with the machine standing still, and that moment is
+what the copy is of: it starts there as a machine does after a power
+cut. The command says how many rounds it took and for how long the
+machine stood still for the last. A machine that writes faster than its
+disks get there is given 8 rounds and then left as it was, with nothing
+kept there. `--live` without `--clone` is refused: a running machine is
+not moved to another cluster yet.
+
+Refused: a machine that is running and sent without `--live`, or suspended, one with snapshots, one
 with a disk on a LUN store or a device, a LUN store as the destination,
 and `--cluster` together with `vm send`. Placement rules and backups do
 not go with the machine.

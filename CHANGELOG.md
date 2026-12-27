@@ -9,6 +9,19 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A copy of a running machine sent to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER --clone --live` (`"live": true` in
+  `POST /api/vms/:id/send`): the machine goes on running while its disks
+  are sent, then the pieces it wrote meanwhile, round after round, with
+  the note its monitor already keeps for backups. The last pieces are
+  read with the machine stopped for a moment, and the copy is of it as
+  it stood then. It says how many rounds it took and how long the
+  machine stood still. A machine that writes faster than its disks get
+  there is left as it was after 8 rounds.
+- A running machine is not moved yet: `--live` without `--clone` is
+  refused.
+
 ### A switched-off machine sent to a linked cluster
 
 - `caimanos vm send VM --to CLUSTER [--clone] [--name] [--storage]
