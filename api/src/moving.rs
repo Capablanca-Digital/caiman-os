@@ -623,7 +623,8 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
 /// Pieces still to send, at most, for the last round of a running
 /// machine to be made: they are read with the machine stopped.
 const LAST_ROUND: u64 = 32;
-/// Rounds a running machine's disks are given to fall to that.
+/// Rounds a running machine's disks are given to fall to that. They are
+/// given fewer when a round is no smaller than the one before it.
 const ROUNDS: u32 = 8;
 const MONITOR: Duration = Duration::from_secs(30);
 
@@ -870,8 +871,11 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 }
             };
             let left: u64 = written.iter().map(|w| w.len() as u64).sum();
+            // From the third round on, a round that is no smaller than the one
+            // before it, and far from the last, says the rest would be so too.
+            let no_nearer = round >= 3 && left > 4 * LAST_ROUND && rounds.last().is_some_and(|before| left >= *before);
             rounds.push(left);
-            if left > LAST_ROUND && round >= ROUNDS {
+            if left > LAST_ROUND && (round >= ROUNDS || no_nearer) {
                 stopped.go_on(&s.name).await?;
                 return Err(not_now(format!(
                     "{} writes to its disks faster than they get to {to}: after {round} rounds {left} pieces of {} MiB were still to send. It goes on here as it was; send it switched off, or when it writes less",
