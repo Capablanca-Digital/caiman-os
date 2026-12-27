@@ -269,6 +269,19 @@ pub struct CreateVmRequest {
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_because: Option<String>,
+    /// A machine that comes from a linked cluster: what it keeps of what
+    /// it was there. Set by this node, as `clone_of`.
+    #[serde(skip)]
+    pub arriving: Option<Arriving>,
+}
+
+/// What a machine that arrives from another cluster keeps: its
+/// identifier (and with it its network card's address), its address on
+/// the machines' own network, and that it is switched off.
+#[derive(Debug, Clone, Default)]
+pub struct Arriving {
+    pub id: Option<String>,
+    pub ip: Option<String>,
 }
 
 /// One disk beyond the first that a clone copies: the file to copy, and
@@ -473,7 +486,8 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     if let Some(missing) = missing_to_boot(&req, std::path::Path::new(KERNELS_DIR)) {
         return Err(crate::registry::Refusal::Invalid(missing).into());
     }
-    let id = prepared.as_ref().map(|p| p.vm_id.clone()).unwrap_or_else(new_vm_id);
+    let arriving = req.arriving.clone();
+    let id = prepared.as_ref().map(|p| p.vm_id.clone()).or_else(|| arriving.as_ref().and_then(|a| a.id.clone())).unwrap_or_else(new_vm_id);
     // In a cluster the machine's address is claimed in the shared record
     // before anything is built, and the machine is entered once it runs.
     let had_prepared_disk = prepared.is_some();
@@ -502,7 +516,11 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
         }
     };
     let fixed_ip = match &external {
-        None => crate::registry::reserve(&id).await?,
+        None => match arriving.as_ref().and_then(|a| a.ip.as_deref()) {
+            // The address it had where it comes from, if it is free here.
+            Some(ip) => crate::registry::reserve_this(&id, ip).await?,
+            None => crate::registry::reserve(&id).await?,
+        },
         Some(_) => match req.ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty()) {
             Some(ip) => crate::registry::reserve_given(&id, ip).await?,
             None => None,
@@ -511,7 +529,7 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     let on_a_lun = home.as_deref().and_then(crate::lvm::store_of_home);
     match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home, external).await {
         Ok(state) => {
-            crate::registry::created(&state, fixed_ip.as_deref()).await;
+            crate::registry::created(&state, fixed_ip.as_deref(), arriving.is_some()).await;
             Ok(state)
         }
         Err(e) => {
@@ -815,6 +833,20 @@ async fn spawn_reserved(
         }
         None => None,
     };
+
+    // A machine that arrives from another cluster is made switched off:
+    // whoever brought it starts it. It keeps its tap, as a stopped
+    // machine does.
+    if req.arriving.is_some() {
+        if !ip_config.is_empty() {
+            state.ip = ip_config.splitn(2, '=').nth(1).and_then(|s| s.splitn(2, ':').next()).map(|s| s.to_string());
+        }
+        state.status = VmStatus::ShutOff;
+        state.power_state = "Stopped".to_string();
+        state.save()?;
+        info!("VM {} arrived: name={} tap={} net={}, left switched off", id, req.name, tap_name, net_mode);
+        return Ok(state);
+    }
 
     // 4. Spawn caiman-vmm with correct TAP
     let mut cmd = Command::new(VMM_BINARY);

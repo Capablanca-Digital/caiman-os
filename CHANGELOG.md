@@ -9,6 +9,25 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A switched-off machine sent to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER [--clone] [--name] [--storage]
+  [--network] [--new-address]`, `POST /api/vms/:id/send`, and **Send to
+  another cluster** in the machine's menu in Havana. A move keeps the
+  machine's identifier, network card address and address, and deletes it
+  here only after the other cluster has made it; a clone leaves it here.
+  It arrives switched off.
+- The other cluster is asked first whether it can have it. The disks go
+  over the link in pieces of 4 MiB with a SHA-256 each, without the empty
+  ones, and the other cluster reads every disk again, whole, before it
+  makes the machine. The job shows with the backup jobs and can be
+  cancelled. What a node was taking when it stopped is swept when it
+  starts again.
+- Not yet: a running machine, snapshots, LUN stores at either end,
+  placement rules, the choice of the node that takes it.
+- Fixed: through a link, some routes with a parameter in their path
+  were refused with 400 or 500.
+
 ### Links between clusters
 
 - Two clusters are linked with an invitation that works once and for an

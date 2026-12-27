@@ -1615,6 +1615,30 @@ caimanos everywhere nodes
 
 *The screenshots in this section were taken against a cluster of three nodes and another of one started on the same machine.*
 
+### Sending a machine to a linked cluster
+
+A switched-off machine can be moved to a linked cluster, or a copy of it left there. You need to be an operator here, and the other cluster must grant at least operator. It is asked of the cluster that has the machine, with a session of that cluster: in the machine's panel, the three-dot menu, **Send to another cluster**.
+
+![Send to another cluster in the machine's menu](../img/14-enviar-menu.jpg)
+
+The dialog asks which cluster it goes to, under what name, in which store and on which network there. The stores and networks it offers are the other cluster's, asked at that moment.
+
+![The dialog for sending a machine](../img/14-enviar.jpg)
+
+- **Give it a new address there**: unticked, the machine keeps its address, and the other cluster refuses if that address belongs to another machine or does not fit the network chosen. Ticked, it is given an address of that cluster.
+- **Keep it here too**: ticked, what arrives is a copy, with a new identifier and network card address (MAC), and the one here stays as it was. Unticked it is a move: the machine keeps its identifier and its MAC, and is deleted here.
+
+![Sending a copy](../img/14-enviar-copia.jpg)
+
+What happens on **Send**:
+
+1. The other cluster says whether it can have it: a free name, processors and memory, room in the store, the network, the address, and that the machine's firewall groups exist there under the same names. If anything is missing it says so and nothing is sent.
+2. The disks travel over the link in pieces, each with its sum. Empty pieces do not travel. The job shows in **Backups**, under *Going on now*, and can be cancelled there. While it lasts the machine cannot be started or changed.
+3. The other cluster reads each disk again, whole, and compares. Only if they match does it make the machine, switched off.
+4. In a move, and only then, the machine is deleted here. If anything fails before, it stays here as it was and nothing is left there.
+
+What does not travel: snapshots (delete them first), placement rules, and backups, which stay in their store. A running or suspended machine cannot be sent, nor one from or to a LUN store.
+
 ### Several clusters with caimanos
 
 On the command line each cluster is a saved profile, with its API and its session.

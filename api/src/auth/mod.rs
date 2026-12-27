@@ -581,7 +581,7 @@ fn is_the_operator_s(path: &str) -> bool {
     // A backup is read again, or made a new machine of, by whoever runs
     // machines. Where backups go, and deleting one, stay the administrator's.
     let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && !rest.starts_with("plans") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.ends_with("/copy") || rest.starts_with("running/")));
-    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
+    under("/api/vms") || under("/api/arrivals") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
 }
 
 /// What a token of `role` may do with `method` on `path`.

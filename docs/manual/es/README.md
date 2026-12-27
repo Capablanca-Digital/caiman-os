@@ -1618,6 +1618,30 @@ caimanos everywhere nodes
 
 *Las capturas de este apartado están tomadas contra un cluster de tres nodos y otro de uno arrancados en la misma máquina.*
 
+### Enviar una máquina a un cluster enlazado
+
+Una máquina apagada se puede trasladar a un cluster enlazado, o dejar allí una copia. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
+
+![Send to another cluster en el menú de la máquina](../img/14-enviar-menu.jpg)
+
+El diálogo pregunta a qué cluster va, con qué nombre, en qué almacén y en qué red de allí. Los almacenes y las redes que ofrece son los del otro cluster, preguntados en ese momento.
+
+![El diálogo de enviar una máquina](../img/14-enviar.jpg)
+
+- **Give it a new address there**: sin marcar, la máquina conserva su dirección, y el otro cluster rechaza el envío si esa dirección ya es de otra máquina o no cabe en la red elegida. Marcada, recibe una dirección de allí.
+- **Keep it here too**: marcada, lo que llega es una copia, con identificador y tarjeta de red (MAC) nuevos, y la de aquí queda como estaba. Sin marcar es un traslado: la máquina conserva su identificador y su MAC, y aquí se borra.
+
+![Enviar una copia](../img/14-enviar-copia.jpg)
+
+Qué pasa al pulsar **Send**:
+
+1. El otro cluster dice si la puede tener: nombre libre, procesadores y memoria, sitio en el almacén, red, dirección, y que existan allí con el mismo nombre los grupos de cortafuegos de la máquina. Si algo falta lo dice y no se envía nada.
+2. Los discos viajan por el enlace en trozos, cada uno con su suma. Los trozos vacíos no viajan. El trabajo se ve en **Backups**, en *Going on now*, y desde ahí se puede cancelar. Mientras dura, la máquina no se puede encender ni cambiar.
+3. El otro cluster vuelve a leer cada disco entero y compara. Solo si coincide crea la máquina, apagada.
+4. En un traslado, y solo entonces, la máquina se borra aquí. Si algo falla antes, aquí queda como estaba y allí no queda nada.
+
+Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina encendida o suspendida, ni desde o hacia un almacén LUN.
+
 ### Varios clusters con caimanos
 
 En la línea de órdenes cada cluster es un perfil guardado, con su API y su sesión.

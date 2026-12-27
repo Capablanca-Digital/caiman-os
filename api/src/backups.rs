@@ -692,10 +692,10 @@ struct Job {
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
 
 /// A job for as long as this is held.
-struct Doing(Arc<Job>);
+pub(crate) struct Doing(Arc<Job>);
 
 impl Doing {
-    fn going(&self) -> Arc<Going> {
+    pub(crate) fn going(&self) -> Arc<Going> {
         self.0.going.clone()
     }
 }
@@ -706,7 +706,7 @@ impl Drop for Doing {
     }
 }
 
-fn begin(what: &'static str, machine: &str, backup: Option<&str>, store: &str) -> Doing {
+pub(crate) fn begin(what: &'static str, machine: &str, backup: Option<&str>, store: &str) -> Doing {
     let job = Arc::new(Job {
         id: format!("job-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         what,
@@ -1869,6 +1869,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         clone_takes: true,
         groups,
         placed_because: None,
+        arriving: None,
     };
     let answer = crate::create_here(request).await;
     cleared(stage).await;

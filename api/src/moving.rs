@@ -1,0 +1,861 @@
+//! A machine goes from this cluster to one linked with it, switched off.
+//!
+//! The cluster that has it asks the other whether it fits, sends its
+//! disks over the link in pieces, each with its sum, and the other reads
+//! every disk again, whole, before it makes the machine, switched off.
+//! Only when that one says the machine is made does this one delete its
+//! own; with `clone`, it keeps it. If anything fails before, what
+//! arrived is discarded there and the machine here is as it was.
+//!
+//! Here, on the node that has the machine: `POST /api/vms/:id/send`.
+//! There, for whoever comes with a pass: `/api/arrivals`.
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::body::Bytes;
+use axum::extract::Path as UrlPath;
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::auth::Claims;
+use crate::events::{note, Level};
+use crate::registry::{self, Refusal};
+use crate::vm::runner::{Arriving, CloneDisk, CreateVmRequest};
+use crate::vm::state::VmState;
+
+/// The size of what is sent at once. Every piece of a disk but its last
+/// is this long.
+pub const PIECE: u64 = 4 << 20;
+/// The largest body of a piece, for the route that takes them.
+pub const PIECE_BODY: usize = (PIECE as usize) + 1024;
+/// The sum of a piece, with it.
+const SUM: &str = "x-caiman-sum";
+/// What an arrival nobody sent anything to for this long is: abandoned.
+const ABANDONED: Duration = Duration::from_secs(3600);
+/// A question that is answered at once.
+const SOON: Duration = Duration::from_secs(60);
+/// The other cluster reads every disk again and makes the machine.
+const AT_THE_END: Duration = Duration::from_secs(4 * 3600);
+
+fn sha256(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a disk is, said in one line: the sum of each of its pieces in
+/// order, with a piece of nothing but zeros said as such. The same on
+/// both sides whatever each file system keeps of the holes.
+fn whole(sums: &[Option<String>]) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    for (n, sum) in sums.iter().enumerate() {
+        ctx.update(format!("{n}:{}\n", sum.as_deref().unwrap_or("zeros")).as_bytes());
+    }
+    ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pieces_of(bytes: u64) -> u64 {
+    bytes.div_ceil(PIECE)
+}
+
+/// Piece `n` of `file`, which is `bytes` long; `None` if it is all zeros.
+fn piece(file: &std::fs::File, bytes: u64, n: u64, into: &mut Vec<u8>) -> std::io::Result<bool> {
+    let at = n * PIECE;
+    let len = PIECE.min(bytes.saturating_sub(at)) as usize;
+    into.resize(len, 0);
+    file.read_exact_at(into, at)?;
+    Ok(into.iter().any(|b| *b != 0))
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MiB", (bytes >> 20).max(1))
+    }
+}
+
+fn refused(e: anyhow::Error) -> Response {
+    (registry::status_of(&e), Json(json!({ "error": format!("{e:#}") }))).into_response()
+}
+
+fn failed(status: StatusCode, why: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": why.into() }))).into_response()
+}
+
+fn invalid(why: impl Into<String>) -> anyhow::Error {
+    Refusal::Invalid(why.into()).into()
+}
+
+fn not_now(why: impl Into<String>) -> anyhow::Error {
+    Refusal::NotNow(why.into()).into()
+}
+
+async fn off<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> anyhow::Result<T> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| anyhow::anyhow!("it ended badly: {e}"))?
+}
+
+// ---- what is said from one cluster to the other ----------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedDisk {
+    /// "boot", "disk-1"...
+    pub id: String,
+    pub bytes: u64,
+}
+
+/// What the cluster that has a machine says of it to the one it would go to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    /// The machine as its node has it.
+    pub machine: Value,
+    /// The groups it is in, for what may reach it.
+    #[serde(default)]
+    pub groups: Vec<String>,
+    pub disks: Vec<OfferedDisk>,
+    /// The name it is given there. Its own when nothing is said.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The store its disks go to there; `local` for the node's own disk.
+    #[serde(default)]
+    pub storage: Option<String>,
+    /// The network it is put on there. The one of the same name when
+    /// nothing is said.
+    #[serde(default)]
+    pub network: Option<String>,
+    /// It takes whatever address it is given there instead of keeping its own.
+    #[serde(default)]
+    pub new_address: bool,
+    /// It stays here too: what arrives is another machine.
+    #[serde(default)]
+    pub clone: bool,
+}
+
+// ---- there: a machine arrives ---------------------------------------------------------------
+
+struct Arrival {
+    id: String,
+    from: String,
+    stage: PathBuf,
+    offer: Offer,
+    was: VmState,
+    name: String,
+    storage: String,
+    network: Option<String>,
+    keeps_id: Option<String>,
+    keeps_ip: Option<String>,
+    touched: Mutex<Instant>,
+}
+
+static ARRIVING: Mutex<Vec<Arc<Arrival>>> = Mutex::new(Vec::new());
+
+fn arrival(id: &str) -> Option<Arc<Arrival>> {
+    let found = ARRIVING.lock().unwrap().iter().find(|a| a.id == id).cloned();
+    if let Some(a) = &found {
+        *a.touched.lock().unwrap() = Instant::now();
+    }
+    found
+}
+
+fn forget(id: &str) -> Option<Arc<Arrival>> {
+    let mut all = ARRIVING.lock().unwrap();
+    let at = all.iter().position(|a| a.id == id)?;
+    Some(all.remove(at))
+}
+
+async fn discard(a: Arc<Arrival>) {
+    let stage = a.stage.clone();
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(stage)).await;
+}
+
+/// What was begun and then left: nobody sent a piece of it for an hour.
+async fn sweep() {
+    let left: Vec<Arc<Arrival>> = {
+        let mut all = ARRIVING.lock().unwrap();
+        let (left, kept): (Vec<_>, Vec<_>) = all.drain(..).partition(|a| a.touched.lock().unwrap().elapsed() > ABANDONED);
+        *all = kept;
+        left
+    };
+    for a in left {
+        note(Level::Warn, None, format!("The machine {} was arriving from {} and nothing more of it came for an hour: what had arrived was discarded.", a.name, a.from));
+        discard(a).await;
+    }
+}
+
+/// Only a linked cluster brings machines: the name of the cluster the
+/// person is of.
+fn from_a_link(me: &Claims) -> Option<String> {
+    (me.provider == "link").then(|| me.sub.split('/').next().unwrap_or_default().to_string())
+}
+
+/// Beside where the node keeps its machines.
+fn local_stages() -> PathBuf {
+    VmState::dir("x").parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/var/lib/caiman"))
+}
+
+/// Where the disks of a machine that arrives are written first: in the
+/// store they go to, under a name that says which node is at it.
+fn stage_for(home: Option<&Path>, node: u64, id: &str) -> PathBuf {
+    match home {
+        Some(store) => store.join(format!(".arriving-{node}-{id}")),
+        None => local_stages().join(format!(".arriving-{node}-{id}")),
+    }
+}
+
+/// Once, a while after this node starts: what was arriving when it last
+/// stopped is nobody's now, and is removed from this node and from the
+/// stores it reaches.
+pub async fn run() {
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    let Some(cluster) = crate::cluster::current().await else { return };
+    let mine = format!(".arriving-{}-", cluster.id());
+    let mut places = vec![local_stages()];
+    for store in crate::stores::entered(&cluster).await {
+        places.push(crate::stores::dir_of(&store.id));
+    }
+    let live: Vec<PathBuf> = ARRIVING.lock().unwrap().iter().map(|a| a.stage.clone()).collect();
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut removed = 0;
+        for place in places {
+            let Ok(entries) = std::fs::read_dir(&place) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_name().to_string_lossy().starts_with(&mine) && !live.contains(&path) && std::fs::remove_dir_all(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
+    })
+    .await
+    .unwrap_or(0);
+    if removed > 0 {
+        note(Level::Info, None, format!("What was left of {removed} machine(s) that were arriving from another cluster when this node last stopped was removed. Nothing of them was made here."));
+    }
+}
+
+/// `POST /api/arrivals`: a linked cluster asks whether a machine of its
+/// own fits here, and if it does, room is made for its disks.
+pub async fn begin(Extension(me): Extension<Claims>, Json(offer): Json<Offer>) -> Response {
+    let Some(from) = from_a_link(&me) else {
+        return failed(StatusCode::FORBIDDEN, "a machine arrives from a linked cluster: here it is sent with POST /api/vms/:id/send (caimanos vm send)");
+    };
+    sweep().await;
+    match begun(from, offer).await {
+        Ok(answer) => (StatusCode::CREATED, Json(answer)).into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(not_now("this node is in no cluster"));
+    };
+    let was: VmState = serde_json::from_value(offer.machine.clone()).map_err(|e| invalid(format!("what was said of the machine is not read by this version: {e}")))?;
+    if offer.disks.first().map(|d| d.id.as_str()) != Some("boot") || offer.disks.iter().any(|d| d.bytes == 0 || !d.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        return Err(invalid("the machine has no disk to start from, or one of its disks is not said well"));
+    }
+    let name = offer.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&was.name).to_string();
+    let records = registry::records(&cluster).await;
+    if records.iter().any(|r| r.name == name) {
+        return Err(invalid(format!("there is a machine named {name} in this cluster already: give the one that comes another name (--name)")));
+    }
+    // Processors and memory: on this node, which is the one that makes it.
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    if usize::from(was.cpus) > cores {
+        return Err(not_now(format!("{name} has {} processors and the node that would take it has {cores}", was.cpus)));
+    }
+    let memory = sysinfo::System::new_with_specifics(sysinfo::RefreshKind::new().with_memory(sysinfo::MemoryRefreshKind::everything())).total_memory() >> 20;
+    if memory > 0 && was.mem_mib > memory {
+        return Err(not_now(format!("{name} has {} MiB of memory and the node that would take it has {memory}", was.mem_mib)));
+    }
+    // What may reach it: the groups of the same name. A machine that had
+    // a filter never arrives without it.
+    let here: Vec<String> = crate::firewall::groups(&cluster).await.into_iter().map(|g| g.name).collect();
+    if let Some(missing) = offer.groups.iter().find(|g| !here.contains(g)) {
+        return Err(invalid(format!("{name} is in the group {missing}, and this cluster has no group of that name: make it here first, so that the machine does not arrive open to what the group kept from it")));
+    }
+    if !offer.groups.is_empty() && !crate::firewall::able(&cluster).await.contains(&cluster.id()) {
+        return Err(not_now(format!("{name} is in groups, and the node that would take it cannot load the rules between machines: it is not taken without them")));
+    }
+    // Its network: the one named, or the one of the same name.
+    let network = offer.network.clone().or_else(|| was.network.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != "default");
+    let found = match &network {
+        Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own")))?),
+        None => None,
+    };
+    // Its address: the one it has, if it is of that network and free.
+    let keeps_ip = match (offer.new_address, was.ip.as_deref()) {
+        (true, _) | (_, None) => None,
+        (false, Some(ip)) => {
+            match &found {
+                Some(net) => {
+                    crate::networks::attach(net, Some(ip), crate::networks::carrier_here().as_ref()).map_err(|why| invalid(format!("{name} cannot keep its address {ip} on the network {}: {why}. Ask for a new address there", net.name)))?;
+                }
+                None => {
+                    if let Err(why) = registry::address_is_free(&cluster, ip, true).await {
+                        return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address there")));
+                    }
+                }
+            }
+            if found.is_some() {
+                if let Err(why) = registry::address_is_free(&cluster, ip, false).await {
+                    return Err(invalid(format!("{name} cannot keep its address: {why}. Ask for a new address there")));
+                }
+            }
+            Some(ip.to_string())
+        }
+    };
+    // Where its disks go, asked the way a new machine's place is.
+    let home = crate::shared::home_for_new(offer.storage.as_deref(), false).await?;
+    if home.as_deref().and_then(crate::lvm::store_of_home).is_some() {
+        return Err(not_now("a machine does not arrive to a store on a LUN yet: name a store of files, or local"));
+    }
+    let storage = match (&home, offer.storage.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+        (None, _) => "local".to_string(),
+        (Some(_), Some(asked)) => asked.to_string(),
+        (Some(_), None) => crate::stores::DEFAULT.to_string(),
+    };
+    // Its identifier, if nothing here has it.
+    let keeps_id = (!offer.clone && registry::record(&cluster, &was.id).await.is_none() && !VmState::dir(&was.id).exists() && was.id.starts_with("vm-") && was.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| was.id.clone());
+    let id = format!("arr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let stage = stage_for(home.as_deref(), cluster.id(), &id);
+    let needed: u64 = offer.disks.iter().map(|d| d.bytes).sum();
+    {
+        let (stage, disks) = (stage.clone(), offer.disks.clone());
+        off(move || {
+            std::fs::create_dir_all(&stage).map_err(|e| anyhow::anyhow!("{} cannot be made: {e}", stage.display()))?;
+            if let Some((_, free)) = crate::stores::space(&stage) {
+                if free < needed {
+                    let _ = std::fs::remove_dir_all(&stage);
+                    return Err(not_now(format!("the disks of the machine are {} and there is room for {} where they would go", size(needed), size(free))));
+                }
+            }
+            for d in &disks {
+                let made = std::fs::File::create(stage.join(format!("{}.img", d.id))).and_then(|f| f.set_len(d.bytes));
+                if let Err(e) = made {
+                    let _ = std::fs::remove_dir_all(&stage);
+                    return Err(anyhow::anyhow!("room for the disk {} could not be made: {e}", d.id));
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    let at = cluster.secure_ends().await.into_iter().find(|e| e.fingerprint == cluster.fingerprint()).map(|e| e.fingerprint);
+    let answer = json!({
+        "arrival": id, "name": name, "storage": storage, "network": network, "keepsId": keeps_id, "keepsAddress": keeps_ip,
+        "node": crate::alerts::this_node(), "fingerprint": at, "piece": PIECE,
+    });
+    ARRIVING.lock().unwrap().push(Arc::new(Arrival { id, from, stage, offer, was, name, storage, network, keeps_id, keeps_ip, touched: Mutex::new(Instant::now()) }));
+    Ok(answer)
+}
+
+/// `PUT /api/arrivals/:id/disks/:disk/:n`: one piece of a disk, with its
+/// sum. It is written only if it is what the sum says.
+pub async fn put_piece(Extension(me): Extension<Claims>, UrlPath((id, disk, n)): UrlPath<(String, String, u64)>, headers: HeaderMap, body: Bytes) -> Response {
+    let Some(from) = from_a_link(&me) else { return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this") };
+    let Some(a) = arrival(&id).filter(|a| a.from == from) else {
+        return failed(StatusCode::NOT_FOUND, "this node is not waiting for that machine: it was called off, or abandoned for an hour, or this node was restarted");
+    };
+    let Some(d) = a.offer.disks.iter().find(|d| d.id == disk) else { return failed(StatusCode::NOT_FOUND, "the machine has no such disk") };
+    let at = n.saturating_mul(PIECE);
+    if at >= d.bytes || body.len() as u64 != PIECE.min(d.bytes - at) {
+        return failed(StatusCode::BAD_REQUEST, "that piece is not of the size its place in the disk has");
+    }
+    let said = headers.get(SUM).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let file = a.stage.join(format!("{disk}.img"));
+    let written = off(move || {
+        if sha256(&body) != said {
+            return Err(invalid("the piece that arrived is not the piece that was sent: its sum is another"));
+        }
+        let file = std::fs::OpenOptions::new().write(true).open(&file).map_err(|e| anyhow::anyhow!("the disk being received cannot be opened: {e}"))?;
+        file.write_all_at(&body, at).map_err(|e| anyhow::anyhow!("the piece could not be written: {e}"))?;
+        Ok(())
+    })
+    .await;
+    match written {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Finish {
+    /// Of each disk, what its pieces sum to (see `whole`).
+    sums: BTreeMap<String, String>,
+}
+
+/// `POST /api/arrivals/:id/finish`: every piece was sent. Each disk is
+/// read again, whole, and if it is what the other cluster says it sent,
+/// the machine is made, switched off.
+pub async fn finish(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<String>, Json(said): Json<Finish>) -> Response {
+    let Some(from) = from_a_link(&me) else { return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this") };
+    let Some(a) = arrival(&id).filter(|a| a.from == from) else {
+        return failed(StatusCode::NOT_FOUND, "this node is not waiting for that machine");
+    };
+    // To the end, whoever asked or not: the cluster that sent it deletes
+    // its own on this answer.
+    let done = crate::events::spawn_for_who_asked(async move {
+        let made = finished(&a, said).await;
+        if let Some(a) = forget(&a.id) {
+            discard(a).await;
+        }
+        made
+    })
+    .await;
+    match done {
+        Ok(Ok(answer)) => (StatusCode::CREATED, Json(answer)).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => failed(StatusCode::INTERNAL_SERVER_ERROR, format!("making the machine ended badly: {e}")),
+    }
+}
+
+async fn finished(a: &Arc<Arrival>, said: Finish) -> anyhow::Result<Value> {
+    let began = Instant::now();
+    for d in &a.offer.disks {
+        let Some(expected) = said.sums.get(&d.id).cloned() else {
+            return Err(invalid(format!("nothing was said of what the disk {} sums to", d.id)));
+        };
+        let (file, bytes, disk) = (a.stage.join(format!("{}.img", d.id)), d.bytes, d.id.clone());
+        let touched = a.clone();
+        let read = off(move || {
+            let file = std::fs::File::open(&file).map_err(|e| anyhow::anyhow!("the disk {disk} that arrived cannot be read: {e}"))?;
+            let mut buf = Vec::new();
+            let mut sums = Vec::with_capacity(pieces_of(bytes) as usize);
+            for n in 0..pieces_of(bytes) {
+                let any = piece(&file, bytes, n, &mut buf).map_err(|e| anyhow::anyhow!("the disk {disk} that arrived cannot be read: {e}"))?;
+                sums.push(any.then(|| sha256(&buf)));
+                if n % 64 == 0 {
+                    *touched.touched.lock().unwrap() = Instant::now();
+                }
+            }
+            file.sync_all().map_err(|e| anyhow::anyhow!("the disk {disk} that arrived could not be made sure of on its store: {e}"))?;
+            Ok(whole(&sums))
+        })
+        .await?;
+        if read != expected {
+            note(Level::Error, None, format!("The machine {} arrived from {} and its disk {}, read again here, is not what was sent. Nothing of it was kept.", a.name, a.from, d.id));
+            return Err(anyhow::anyhow!("the disk {} as it is here, read again whole, is not the disk that was sent: nothing of the machine was kept here", d.id));
+        }
+    }
+    let path_of = |disk: &str| a.stage.join(format!("{disk}.img")).to_string_lossy().into_owned();
+    let was = &a.was;
+    let clone_disks = a.offer.disks.iter().skip(1).map(|d| CloneDisk { source: path_of(&d.id), id: d.id.clone(), bytes: d.bytes, cache: was.disks.iter().find(|x| x.id == d.id).and_then(|x| x.cache.clone()) }).collect();
+    let mut labels = was.labels.clone();
+    labels.insert("caiman.arrived-from".into(), a.from.clone());
+    let request = CreateVmRequest {
+        node: None,
+        storage: Some(a.storage.clone()),
+        name: a.name.clone(),
+        cpus: Some(was.cpus),
+        mem_mib: Some(was.mem_mib),
+        kernel: Some(was.kernel.clone()),
+        initrd: was.initrd.clone(),
+        firmware: was.firmware.clone(),
+        disk_bus: was.disk_bus.clone(),
+        net_model: was.net_model.clone(),
+        root_password: None,
+        ssh_keys: None,
+        disk: None,
+        base_image: None,
+        uplink: None,
+        cmdline: None,
+        labels: Some(labels),
+        net_mode: if a.network.is_some() { was.net_mode.clone() } else { None },
+        network: a.network.clone(),
+        ip: if a.network.is_some() { a.keeps_ip.clone() } else { None },
+        nested_virt: Some(was.nested_virt),
+        disk_gib: None,
+        clone_of: Some(path_of("boot")),
+        clone_disks,
+        clone_takes: true,
+        groups: a.offer.groups.clone(),
+        placed_because: None,
+        arriving: Some(Arriving { id: a.keeps_id.clone(), ip: if a.network.is_none() { a.keeps_ip.clone() } else { None } }),
+    };
+    let answer = crate::create_here(request).await;
+    let status = answer.status();
+    let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap_or_default();
+    let made: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if !status.is_success() {
+        let why = made["error"].as_str().unwrap_or("the machine could not be made").to_string();
+        return Err(if status == StatusCode::BAD_REQUEST { invalid(why) } else { not_now(why) });
+    }
+    let id = made["id"].as_str().unwrap_or_default().to_string();
+    let bytes: u64 = a.offer.disks.iter().map(|d| d.bytes).sum();
+    let as_what = if a.offer.clone { format!("A copy of the machine {} of the cluster {}", was.name, a.from) } else { format!("The machine {} of the cluster {}", was.name, a.from) };
+    let named = if id == was.id { String::new() } else { format!(" There it is {}.", was.id) };
+    note(
+        Level::Info,
+        Some((&id, &a.name)),
+        format!("{as_what} arrived here, switched off: {} disk(s) of {} in all, each read again whole after it came ({} s).{named}", a.offer.disks.len(), size(bytes), began.elapsed().as_secs()),
+    );
+    let address = match crate::cluster::current().await {
+        Some(cluster) => registry::record(&cluster, &id).await.and_then(|r| r.ip),
+        None => None,
+    };
+    Ok(json!({ "id": id, "name": a.name, "was": was.id, "address": address.or_else(|| made["ip"].as_str().map(str::to_string)), "node": crate::alerts::this_node(), "storage": a.storage, "network": a.network }))
+}
+
+/// `DELETE /api/arrivals/:id`: the cluster that was sending gives up.
+pub async fn give_up(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<String>) -> Response {
+    let Some(from) = from_a_link(&me) else { return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this") };
+    if arrival(&id).is_some_and(|a| a.from == from) {
+        if let Some(a) = forget(&id) {
+            discard(a).await;
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+// ---- here: a machine leaves -----------------------------------------------------------------
+
+static LEAVING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The cluster `id` is being sent to, if it is: nothing else is done
+/// with it meanwhile.
+pub fn leaving(id: &str) -> Option<String> {
+    LEAVING.lock().unwrap().iter().find(|(m, _)| m == id).map(|(_, to)| to.clone())
+}
+
+struct Marked(String);
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        LEAVING.lock().unwrap().retain(|(m, _)| *m != self.0);
+    }
+}
+
+fn mark(id: &str, to: &str) -> Option<Marked> {
+    let mut all = LEAVING.lock().unwrap();
+    if all.iter().any(|(m, _)| m == id) {
+        return None;
+    }
+    all.push((id.to_string(), to.to_string()));
+    Some(Marked(id.to_string()))
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SendRequest {
+    /// The linked cluster it goes to, by name or identifier.
+    pub cluster: String,
+    pub name: Option<String>,
+    pub storage: Option<String>,
+    pub network: Option<String>,
+    pub new_address: bool,
+    /// It stays here too.
+    pub clone: bool,
+    /// Who asks, as the node that was asked knows them: said from member
+    /// to member, never read from a request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_as: Option<Claims>,
+}
+
+/// `POST /api/vms/:id/send`: send a machine that is switched off to a
+/// linked cluster. It answers when the machine is made there, which
+/// takes as long as sending its disks and reading them again.
+pub async fn send(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<String>, Json(req): Json<SendRequest>) -> Response {
+    if me.provider == "link" {
+        return failed(StatusCode::FORBIDDEN, "a machine is sent to another cluster by someone signed in to the cluster that has it");
+    }
+    let req = SendRequest { asked_as: Some(me), ..req };
+    if let Some(answer) = registry::pass_on_with(&id, "send", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    send_here(id, req).await
+}
+
+pub async fn send_for_peers(headers: HeaderMap, UrlPath(id): UrlPath<String>, Json(req): Json<SendRequest>) -> Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    send_here(id, req).await
+}
+
+async fn send_here(id: String, req: SendRequest) -> Response {
+    match crate::events::spawn_for_who_asked(async move { sent(&id, req).await }).await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => failed(StatusCode::INTERNAL_SERVER_ERROR, format!("sending the machine ended badly: {e}")),
+    }
+}
+
+/// Why a machine as it is cannot be sent, if it cannot.
+fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize) -> Option<String> {
+    let name = &s.name;
+    if s.is_alive() {
+        return Some(format!("{name} is running: shut it down first. A machine goes to another cluster switched off"));
+    }
+    if suspended {
+        return Some(format!("{name} is suspended: part of what it had is in memory and not on its disks. Start it and shut it down first"));
+    }
+    let Some(boot) = s.disk_path.as_deref() else {
+        return Some(format!("{name} has no disk of its own to send"));
+    };
+    if crate::lvm::of_path(boot).is_some() {
+        return Some(format!("{name} is on a store made of a LUN, and a machine is not sent from there yet"));
+    }
+    if let Some(d) = s.disks.iter().find(|d| d.device) {
+        return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are sent", d.id));
+    }
+    if snapshots > 0 {
+        return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));
+    }
+    None
+}
+
+/// What the other cluster answered, as an error of ours with its words.
+fn theirs(peer: &str, answer: &crate::passes::Answer) -> anyhow::Error {
+    let said: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    let why = said["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("it answered {}", answer.status));
+    let why = format!("{peer} says: {why}");
+    match answer.status {
+        StatusCode::BAD_REQUEST => invalid(why),
+        StatusCode::FORBIDDEN => invalid(format!("{why}. Sending a machine there takes the operator's role there, at least")),
+        _ => not_now(why),
+    }
+}
+
+async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
+    let Some(me) = req.asked_as.clone() else { return Err(invalid("who asks was not said")) };
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(not_now("this node is in no cluster, and a machine is sent to a cluster linked with this one"));
+    };
+    registry::may_change(id).await?;
+    let s = VmState::load(id).map_err(|_| invalid(format!("there is no machine {id} on this node")))?;
+    let asked = req.cluster.trim();
+    let Some(mut peer) = crate::links::linked(&cluster, asked).await else {
+        return Err(invalid(format!("this cluster is not linked with one named {asked} (caimanos link list)")));
+    };
+    let to = peer.called();
+    let snapshots = {
+        let s = s.clone();
+        off(move || Ok(crate::snapshots::count(&s))).await.unwrap_or(0)
+    };
+    if let Some(why) = cannot_be_sent(&s, crate::vm::runner::is_suspended(id), snapshots) {
+        return Err(not_now(why));
+    }
+    // Its volumes made apart are other things than the machine.
+    if !s.volumes.is_empty() {
+        return Err(not_now(format!("{} has volumes attached that were made apart: detach them first", s.name)));
+    }
+    let book = crate::volumes::book::Book::here().await;
+    for d in &s.disks {
+        if let Some(volume) = &d.volume {
+            if let Some((_, v)) = book.get(volume).await {
+                if !v.with_machine {
+                    return Err(not_now(format!("the volume {} is attached to {} and was made apart: it does not go with the machine. Detach it first", v.name, s.name)));
+                }
+            }
+        }
+    }
+    let Some(marked) = mark(id, &to) else {
+        return Err(not_now(format!("{} is being sent to {} already", s.name, leaving(id).unwrap_or_default())));
+    };
+    let record = registry::record(&cluster, id).await;
+    let groups = record.as_ref().map(|r| r.groups.clone()).unwrap_or_default();
+    let mut files = vec![("boot".to_string(), PathBuf::from(s.disk_path.clone().unwrap_or_default()))];
+    files.extend(s.disks.iter().map(|d| (d.id.clone(), PathBuf::from(&d.path))));
+    let mut disks = Vec::new();
+    for (disk, path) in &files {
+        let (path, disk) = (path.clone(), disk.clone());
+        let bytes = off(move || std::fs::metadata(&path).map(|m| m.len()).map_err(|e| anyhow::anyhow!("the disk {} cannot be read: {e}", path.display()))).await?;
+        disks.push(OfferedDisk { id: disk, bytes });
+    }
+    let total: u64 = disks.iter().map(|d| d.bytes).sum();
+    // Its address is the one the cluster's record claimed for it.
+    let mut machine = serde_json::to_value(&s)?;
+    if machine["ip"].is_null() {
+        if let Some(ip) = record.as_ref().and_then(|r| r.ip.clone()) {
+            machine["ip"] = json!(ip);
+        }
+    }
+    let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone };
+    let ask = |peer: crate::links::Peer, method: Method, path: String, body: Bytes, sum: Option<String>, patience: Duration| {
+        let (cluster, me) = (cluster.clone(), me.clone());
+        async move { crate::passes::carried_with(&cluster, &peer, &me, method, &path, sum.is_none().then(|| axum::http::HeaderValue::from_static("application/json")), sum.map(|s| (SUM, s)), body, patience).await }
+    };
+    let unanswered = |to: &str| not_now(format!("{to} does not answer"));
+    // Whether it fits there.
+    let answer = match ask(peer.clone(), Method::POST, "/api/arrivals".into(), Bytes::from(serde_json::to_vec(&offer)?), None, SOON).await {
+        Ok(answer) if answer.status.is_success() => answer,
+        Ok(answer) => return Err(theirs(&to, &answer)),
+        Err(crate::passes::Unanswered::Here(why)) => return Err(not_now(why)),
+        Err(crate::passes::Unanswered::There) => return Err(unanswered(&to)),
+    };
+    let taken: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+    let Some(arrival) = taken["arrival"].as_str().map(str::to_string) else {
+        return Err(not_now(format!("{to} answered something this version does not read")));
+    };
+    // The node that took it is the one the rest is sent to.
+    if let Some(fingerprint) = taken["fingerprint"].as_str() {
+        if peer.ends.iter().any(|e| e.fingerprint == fingerprint) {
+            peer.ends.retain(|e| e.fingerprint == fingerprint);
+        }
+    }
+    let job = crate::backups::begin(if req.clone { "send a copy" } else { "send" }, &s.name, None, &to);
+    let going = job.going();
+    going.more(total);
+    let began = Instant::now();
+    let carried = async {
+        let mut sums: BTreeMap<String, String> = BTreeMap::new();
+        let mut sent_bytes = 0u64;
+        for ((disk, path), offered) in files.iter().zip(&disks) {
+            let file = {
+                let path = path.clone();
+                Arc::new(off(move || std::fs::File::open(&path).map_err(|e| anyhow::anyhow!("the disk {} cannot be read: {e}", path.display()))).await?)
+            };
+            let mut of_disk = Vec::with_capacity(pieces_of(offered.bytes) as usize);
+            for n in 0..pieces_of(offered.bytes) {
+                if going.called_off() {
+                    return Err(not_now("sending it was called off"));
+                }
+                let (file, bytes) = (file.clone(), offered.bytes);
+                let (data, sum) = off(move || {
+                    let mut buf = Vec::new();
+                    let any = piece(&file, bytes, n, &mut buf).map_err(|e| anyhow::anyhow!("the disk cannot be read: {e}"))?;
+                    let sum = any.then(|| sha256(&buf));
+                    Ok((buf, sum))
+                })
+                .await?;
+                let len = data.len() as u64;
+                if let Some(sum) = &sum {
+                    let data = Bytes::from(data);
+                    let path = format!("/api/arrivals/{arrival}/disks/{disk}/{n}");
+                    let mut tries = 0;
+                    loop {
+                        tries += 1;
+                        match ask(peer.clone(), Method::PUT, path.clone(), data.clone(), Some(sum.clone()), SOON).await {
+                            Ok(answer) if answer.status.is_success() => break,
+                            // A piece that arrived changed is sent again; anything else it says is final.
+                            Ok(answer) if answer.status != StatusCode::BAD_REQUEST || tries >= 3 => return Err(theirs(&to, &answer)),
+                            Err(crate::passes::Unanswered::Here(why)) => return Err(not_now(why)),
+                            Err(crate::passes::Unanswered::There) if tries >= 5 => return Err(unanswered(&to)),
+                            _ => tokio::time::sleep(Duration::from_secs(2 * tries)).await,
+                        }
+                    }
+                    sent_bytes += len;
+                }
+                of_disk.push(sum);
+                going.done.fetch_add(len, Relaxed);
+            }
+            sums.insert(disk.clone(), whole(&of_disk));
+        }
+        // Every disk is read again there, and the machine made.
+        let body = Bytes::from(serde_json::to_vec(&json!({ "sums": sums }))?);
+        match ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/finish"), body, None, AT_THE_END).await {
+            Ok(answer) if answer.status.is_success() => Ok((serde_json::from_slice::<Value>(&answer.body).unwrap_or_default(), sent_bytes)),
+            Ok(answer) => Err(theirs(&to, &answer)),
+            Err(crate::passes::Unanswered::Here(why)) => Err(not_now(why)),
+            // Not known: the machine may have been made there.
+            Err(crate::passes::Unanswered::There) => Err(anyhow::anyhow!("{to} stopped answering while it made the machine: look there whether {} arrived before sending it again. It was not deleted here", s.name)),
+        }
+    }
+    .await;
+    drop(job);
+    let (made, sent_bytes) = match carried {
+        Ok(made) => made,
+        Err(e) => {
+            let _ = ask(peer.clone(), Method::DELETE, format!("/api/arrivals/{arrival}"), Bytes::new(), None, SOON).await;
+            note(Level::Warn, Some((id, &s.name)), format!("It was being sent to the cluster {to} and it did not get there: {e:#}. It is here as it was."));
+            return Err(e);
+        }
+    };
+    let there = made["id"].as_str().unwrap_or_default().to_string();
+    let seconds = began.elapsed().as_secs_f64();
+    let figures = format!("{} disk(s) of {} in all, {} sent, in {} s", disks.len(), size(total), size(sent_bytes), seconds.round());
+    let named = if there == id { String::new() } else { format!(" There it is {there}.") };
+    let mut answer = json!({
+        "cluster": to, "id": there, "name": made["name"], "was": id, "address": made["address"], "node": made["node"], "storage": made["storage"], "network": made["network"],
+        "bytes": total, "sentBytes": sent_bytes, "seconds": seconds, "clone": req.clone, "deletedHere": false,
+    });
+    if req.clone {
+        note(Level::Info, Some((id, &s.name)), format!("A copy of it was sent to the cluster {to}, where it is switched off: {figures}.{named}"));
+        return Ok(answer);
+    }
+    // It is made there: now, and only now, it is deleted here.
+    drop(marked);
+    let deleted = crate::delete_here(id).await;
+    if deleted.status().is_success() {
+        answer["deletedHere"] = json!(true);
+        note(Level::Info, Some((id, &s.name)), format!("It went to the cluster {to}, where it is switched off, and was deleted here: {figures}.{named}"));
+    } else {
+        let body = axum::body::to_bytes(deleted.into_body(), 1 << 20).await.unwrap_or_default();
+        let why = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "it could not be deleted".into());
+        answer["notDeletedBecause"] = json!(why);
+        note(Level::Error, Some((id, &s.name)), format!("It went to the cluster {to} and is made there, but it could not be deleted here: {why}. Delete it here by hand, and do not start it: the same machine would run in two clusters."));
+    }
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_sums_the_same_whatever_holes_each_side_keeps() {
+        let dir = std::env::temp_dir().join(format!("caiman-moving-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = 2 * PIECE + 4096;
+        // One written whole, zeros included; the other with a hole.
+        let mut data = vec![0u8; bytes as usize];
+        data[..PIECE as usize].iter_mut().enumerate().for_each(|(i, b)| *b = (i * 31) as u8 | 1);
+        data[(2 * PIECE) as usize..].fill(7);
+        let (full, sparse) = (dir.join("full.img"), dir.join("sparse.img"));
+        std::fs::write(&full, &data).unwrap();
+        let f = std::fs::File::create(&sparse).unwrap();
+        f.set_len(bytes).unwrap();
+        f.write_all_at(&data[..PIECE as usize], 0).unwrap();
+        f.write_all_at(&data[(2 * PIECE) as usize..], 2 * PIECE).unwrap();
+        let sums_of = |path: &Path| {
+            let file = std::fs::File::open(path).unwrap();
+            let mut buf = Vec::new();
+            (0..pieces_of(bytes)).map(|n| piece(&file, bytes, n, &mut buf).unwrap().then(|| sha256(&buf))).collect::<Vec<_>>()
+        };
+        let (a, b) = (sums_of(&full), sums_of(&sparse));
+        assert_eq!(a.len(), 3);
+        assert!(a[0].is_some() && a[1].is_none() && a[2].is_some(), "the piece of zeros is said as such");
+        assert_eq!(whole(&a), whole(&b));
+        // One byte changed anywhere is another disk.
+        f.write_all_at(&[9], PIECE + 5).unwrap();
+        assert_ne!(whole(&sums_of(&sparse)), whole(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_cannot_be_sent_is_said_before_anything_is_asked_of_the_other_cluster() {
+        let mut s: VmState = serde_json::from_value(json!({
+            "id": "vm-0a0b0c0d", "uuid": "u", "name": "web", "status": "SHUT_OFF", "pid": null, "powerState": "Stopped", "taskState": null, "cpus": 1, "memMib": 512, "flavor": null,
+            "baseImage": null, "diskPath": "/var/lib/caiman/vms/vm-0a0b0c0d/disk.img", "diskSizeGib": null, "volumes": [], "ip": null, "mac": "02:ca:0a:0b:0c:0d", "uplink": "eth0", "tap": null,
+            "netMode": null, "nodeName": "n", "hypervisor": "caiman-vmm", "zone": "z", "autostart": false, "pty": null, "consoleLog": null, "kernel": "k", "initrd": null, "labels": {},
+            "projectId": null, "userId": null, "securityGroups": [], "launchedAt": null, "terminatedAt": null, "createdAt": "2026-01-01T00:00:00Z", "startedAt": null,
+            "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0
+        }))
+        .expect("a machine as its node keeps it");
+        assert_eq!(cannot_be_sent(&s, false, 0), None);
+        assert!(cannot_be_sent(&s, true, 0).unwrap().contains("suspended"));
+        assert!(cannot_be_sent(&s, false, 2).unwrap().contains("snapshot"));
+        s.disk_path = None;
+        assert!(cannot_be_sent(&s, false, 0).unwrap().contains("no disk"));
+    }
+
+    #[test]
+    fn a_machine_is_sent_once_at_a_time_and_is_free_again_when_that_ends() {
+        let first = mark("vm-moving-1", "lisboa").expect("free");
+        assert_eq!(leaving("vm-moving-1").as_deref(), Some("lisboa"));
+        assert!(mark("vm-moving-1", "roma").is_none());
+        drop(first);
+        assert_eq!(leaving("vm-moving-1"), None);
+    }
+}
