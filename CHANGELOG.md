@@ -9,6 +9,17 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The network cards of every node, seen from any of them
+
+- `caimanos node network [NODE]` (`GET /api/nodes/network`) lists each
+  node's cards, bonds and bridges: whether each has a link and how fast,
+  what it is in, its MTU, the node's addresses, which bridge the
+  machines are put on and through which link the node goes out. Each
+  node says what it has in the cluster's record; one that is not
+  responding is shown as it said last. Nothing is changed by it: it is
+  the first step towards making and changing a node's bridge from
+  Caimanos.
+
 ### A machine on more than one network
 
 - A machine may have up to eight network cards. Beside its first one,

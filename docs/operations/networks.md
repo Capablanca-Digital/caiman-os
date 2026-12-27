@@ -44,6 +44,12 @@ hangs from has to carry those VLANs tagged.
 A bridge with another name: start the API with
 `CAIMAN_EXTERNAL_BRIDGE=name`.
 
+What each node has is seen from any of them, without logging in to
+each: `caimanos node network` lists every node's cards, whether each has
+a link and how fast, the bond and the bridge it is in, and where the
+node's address sits. A node with no bridge for the machines is named
+under the list.
+
 ### A node that is itself a Caimanos virtual machine
 
 Versions before the fix of 2026-12-07 could hang such a node at boot when
