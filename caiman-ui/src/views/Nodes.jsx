@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, keepSession, whereWords } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, isAdministrator, keepSession, whereWords } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 import { AlertMark, useAlertRules, marksFor } from './Alerts.jsx'
@@ -70,7 +70,7 @@ function Timing({ hasStore }) {
   const [timing, setTiming] = useState(null)
   const [busy, setBusy] = useState(false)
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
 
   useEffect(() => {
     if (!isLive) return
@@ -141,7 +141,7 @@ function Security() {
   const [got, setGot] = useState(null)
   const [busy, setBusy] = useState(false)
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
   useEffect(() => {
     if (!isLive) return
     let stopped = false
@@ -402,7 +402,7 @@ export default function Nodes() {
   const order = useSort('nodes', { name: r => bare(r.node.name), state: r => standing(r.node, r.member)[0], cpu: r => r.node.cpu, mem: r => r.node.mem, vms: r => r.node.vms }, 'name')
   const { nodes, membership, vms, history, lastUpdated, unreachable, isLive, showToast } = useApp()
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
   // The node somebody is about to empty, until they say yes or no.
   const [asking, setAsking] = useState(null)
   const [busy, setBusy] = useState(false)

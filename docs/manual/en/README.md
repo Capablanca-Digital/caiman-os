@@ -1572,7 +1572,7 @@ If none of the other cluster's nodes answers, the row says so, with the last tim
 Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
-- **What is granted counts today from the command line.** With `caimanos --cluster lisboa …` a person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Doing this from this console, the joint lists served by the cluster itself and moving machines from one to another arrive with later versions.
+- **What is granted counts in the console and from the command line.** A person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Moving machines from one cluster to another arrives with later versions.
 - If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
 
 With caimanos:
@@ -1583,6 +1583,34 @@ caimanos link add INVITATION --grant operator   # on the other
 caimanos link list
 caimanos link grant lisboa admin
 caimanos link remove lisboa
+```
+
+### Linked clusters, without connecting to them
+
+When you sign in to a cluster, the ones linked with it that grant you something appear by themselves in the list of clusters, with the link icon. There is no need to connect to them or sign in again: the session of the cluster you signed in to is enough, and the browser only has to reach that one.
+
+![A linked cluster in the list of clusters](../img/14-conjuntas-lista.jpg)
+
+**All clusters** counts them like the rest. Under the name it says which cluster it is linked with.
+
+![All clusters with a linked cluster](../img/14-conjuntas-todos.jpg)
+
+Once opened, every section works as in any cluster, with the role you have there (shown at the foot, by your name). Two things are not done from here: **Users and roles** and **Links** of the linked cluster say they are managed by signing in to it, and a machine's console is read but not typed in.
+
+![Inside the linked cluster, the Links page](../img/14-conjuntas-dentro.jpg)
+
+If the linked cluster stops answering, the lists do not wait for it: they show what it last said, dimmed, with the time, and without buttons.
+
+![A linked cluster that does not answer, with what it last said](../img/14-conjuntas-callado.jpg)
+
+When the other cluster undoes the link or stops granting you anything, it leaves the list.
+
+With caimanos, the same lists:
+
+```bash
+caimanos everywhere clusters
+caimanos everywhere vms
+caimanos everywhere nodes
 ```
 
 *The screenshots in this section were taken against a cluster of three nodes and another of one started on the same machine.*

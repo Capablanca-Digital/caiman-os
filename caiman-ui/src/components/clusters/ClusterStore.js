@@ -51,7 +51,45 @@ export function addCluster({ name, url, token, color, tint, label }) {
   return entry;
 }
 export function updateCluster(id, patch) {
-  saveClusters(loadClusters().map(c => c.id === id ? { ...c, ...patch } : c));
+  // A linked cluster is asked with the session of the one it is reached
+  // through: a new token there is its token too.
+  const through = 'token' in patch ? { token: patch.token } : null;
+  saveClusters(loadClusters().map(c => c.id === id ? { ...c, ...patch } : through && c.via === id ? { ...c, ...through } : c));
+}
+
+// ---- clusters linked with one this browser is signed in to ---------------
+// They need no session of their own: the cluster signed in to asks them on
+// behalf of whoever is signed in, and each attends with the role its link
+// grants. Here one is a cluster like the others, whose address is a path of
+// the cluster it is reached through.
+export function isLinked(cluster) { return !!cluster?.via; }
+// The cluster a linked one is reached through; of any other, itself.
+export function entryOf(cluster) { return cluster?.via ? loadClusters().find(c => c.id === cluster.via) || null : cluster; }
+// Take in what a cluster says of those linked with it (`/api/everywhere/
+// clusters`): they appear, change and go by themselves. One this browser
+// is also signed in to directly is left as it is, once.
+export function syncLinked(entryId, said) {
+  const all = loadClusters();
+  const entry = all.find(c => c.id === entryId && !c.via);
+  if (!entry || !Array.isArray(said)) return false;
+  const direct = new Set(all.filter(c => !c.via).map(c => c.own?.id).filter(Boolean));
+  const wanted = said.filter(l => l && !l.own && l.id && l.role && l.role !== 'none' && l.state !== 'refused' && !direct.has(l.id));
+  const others = all.filter(c => c.via !== entry.id);
+  const mine = wanted.map(l => {
+    const id = `${entry.id}~${l.id}`;
+    const was = all.find(c => c.id === id) || { id, addedAt: new Date().toISOString() };
+    const name = l.name || was.name || l.id;
+    return { ...was, via: entry.id, at: l.id, name, url: `${entry.url}/api/at/${l.id}`, token: entry.token, role: l.role,
+      label: labelOf(l), tint: TINTS.includes(l.tint) ? l.tint : '', own: { id: l.id, name: l.name || '', label: labelOf(l), tint: TINTS.includes(l.tint) ? l.tint : '' } };
+  });
+  // In the list right after the cluster they are reached through.
+  const next = others.flatMap(c => c.id === entry.id ? [c, ...mine] : [c]);
+  if (JSON.stringify(next) === JSON.stringify(all)) return false;
+  saveClusters(next);
+  const active = getActiveClusterId();
+  if (active && !next.some(c => c.id === active)) { setActiveCluster(entry.id); window.dispatchEvent(new CustomEvent('caiman:cluster-changed')); }
+  window.dispatchEvent(new CustomEvent('caiman:cluster-marked'));
+  return true;
 }
 // What a cluster says of itself, taken into what this browser shows it
 // by. What the cluster has set wins over what was typed here. What it
@@ -81,7 +119,14 @@ export function knowsItself(cluster) { return !!cluster?.own?.id; }
 export const NAME_PATTERN = '[A-Za-z0-9][A-Za-z0-9._\\-]{0,39}';
 // A cluster whose token is no longer taken stays in the list, marked:
 // the others go on, and this one asks to sign in again.
-export function markExpired(id) { updateCluster(id, { token: '', expired: true }); }
+export function markExpired(id) {
+  const kept = loadClusters().find(c => c.id === id);
+  // A linked cluster has no session to end: it is the one it is reached
+  // through that asks to sign in again, and takes its linked ones with it.
+  if (kept?.via) return;
+  saveClusters(loadClusters().filter(c => c.via !== id));
+  updateCluster(id, { token: '', expired: true });
+}
 
 // Sign in to a cluster as a person does: its address, a user and a
 // password. What comes back is a token; the password is kept nowhere.
@@ -130,7 +175,7 @@ export function setScope(scope) {
 }
 
 export function removeCluster(id) {
-  saveClusters(loadClusters().filter(c => c.id !== id));
+  saveClusters(loadClusters().filter(c => c.id !== id && c.via !== id));
   if (getActiveClusterId() === id) setActiveCluster(null);
 }
 /// End the session on this browser: forget the node's token and tell the
@@ -169,6 +214,8 @@ export function getActiveCluster() {
 // The API decides what a token may do; this only keeps the console from
 // offering what it knows will be refused.
 export function roleOf(cluster = getActiveCluster()) {
+  // In a linked cluster: the lesser of the role at home and what it grants.
+  if (cluster?.via) return cluster.role || 'viewer';
   return decodeTokenInfo(cluster?.token || '')?.role || 'viewer';
 }
 export const ROLE_WORD = { admin: 'Administrator', operator: 'Operator', viewer: 'Read-only' };
@@ -182,7 +229,7 @@ export function mayOperate(cluster = getActiveCluster()) {
 // A change of one's own password ends the session it was made with, and
 // the answer brings another: kept in its place, so the console goes on.
 export function keepSession(token) {
-  const id = getActiveClusterId();
+  const id = entryOf(getActiveCluster())?.id;
   if (!id || !token) return;
   updateCluster(id, { token });
   window.dispatchEvent(new CustomEvent('caiman:cluster-changed'));

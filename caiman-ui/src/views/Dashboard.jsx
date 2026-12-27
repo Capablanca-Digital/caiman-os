@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useApp } from '../store.jsx'
 import { useEvents } from './Activity.jsx'
-import { getActiveCluster, decodeTokenInfo, mayOperate, ROLE_WORD } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, roleOf, mayOperate, ROLE_WORD } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Trend, Card, EDS_CSS } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, shaped, USAGE_CSS } from '../components/UsageChart.jsx'
 
@@ -82,7 +82,7 @@ function together(answer, all) {
 export default function Dashboard() {
   const { nodes, vms, history, lastUpdated, unreachable, isLive, setView, membership } = useApp()
   const cluster = getActiveCluster()
-  const role = decodeTokenInfo(cluster?.token || '')?.role
+  const role = roleOf(cluster)
   // What this page offers is making a machine: an operator's work too.
   const admin = mayOperate(cluster)
 

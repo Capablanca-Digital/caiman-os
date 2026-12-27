@@ -17,10 +17,11 @@ import Alerts, { LEVEL, lasting, nowWord, MARK_CSS } from './views/Alerts.jsx'
 import { draw, ICON } from './components/eds.jsx'
 import { AllOverview, AllVms, AllNodes, AllActivity, PickOne } from './views/AllClusters.jsx'
 import Audit from './views/Audit.jsx'
+import { STORAGE_CSS } from './views/Storage.jsx'
 import Links from './views/Links.jsx'
 import Logs from './views/Logs.jsx'
 import ClusterPanel from './components/clusters/ClusterPanel.jsx'
-import { getActiveCluster, decodeTokenInfo, signOut, mayOperate, ROLE_WORD, fetchFrom, setActiveCluster, setScope, tintOf, labelOf, isMarked } from './components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, roleOf, isLinked, entryOf, signOut, mayOperate, ROLE_WORD, fetchFrom, setActiveCluster, setScope, tintOf, labelOf, isMarked } from './components/clusters/ClusterStore.js'
 import pkg from '../package.json'
 import Login from './views/Login.jsx'
 
@@ -66,6 +67,20 @@ const VIEWS = { links: Links, audit: Audit, logs: Logs, import: Import, dashboar
 // name. Choosing one goes to it. With more than one cluster signed in to,
 // it looks in all of them from wherever one is, says which cluster each
 // thing is in, and choosing one changes to that cluster first.
+// In place of Users and roles and of Links, when the cluster in sight is
+// one reached through a link.
+function NotFromHere() {
+  const cluster = getActiveCluster()
+  const through = entryOf(cluster)?.name || 'the cluster you signed in to'
+  return (
+    <div className="st">
+      <style>{STORAGE_CSS}</style>
+      <header className="st-head"><div><h1>Not from here</h1><p>Who comes in to {cluster?.name} is decided by signing in to it.</p></div></header>
+      <p className="st-empty">You reach {cluster?.name} through {through}, which vouches for you, and here you are {ROLE_WORD[roleOf(cluster)] || 'Read-only'}: the lesser of your role in {through} and what {cluster?.name} grants its people. Its users, tokens, sign-in sources and links are managed by connecting to {cluster?.name} itself and signing in there.</p>
+    </div>
+  )
+}
+
 function Search({ wide, go }) {
   const { vms, nodes, everywhere } = useApp()
   const [q, setQ] = useState('')
@@ -227,10 +242,13 @@ function Layout() {
   }, [userOpen])
   const current = NAV.find(n => n.id === view)
   const wide = scope === 'all'
+  const cluster = getActiveCluster()
+  // Who comes in to a cluster is managed by signing in to it: not from
+  // the console of a cluster linked with it.
+  const kept = !wide && isLinked(cluster) && (view === 'users' || view === 'links')
   const ActiveView = wide
     ? (EVERYWHERE[view] || (() => <PickOne title={current?.label || 'Overview'} view={view} />))
-    : (VIEWS[view] || Dashboard)
-  const cluster = getActiveCluster()
+    : kept ? NotFromHere : (VIEWS[view] || Dashboard)
   // A cluster's name, label or colour was changed: draw them again.
   const [, drawAgain] = useState(0)
   useEffect(() => {
@@ -255,7 +273,7 @@ function Layout() {
   // The side can be folded to its icons, to leave the room to the page.
   const [folded, setFolded] = useState(() => { try { return localStorage.getItem('caiman_nav') === 'folded' } catch { return false } })
   const fold = (to) => { setFolded(to); setClustersOpen(false); setUserOpen(false); try { localStorage.setItem('caiman_nav', to ? 'folded' : 'open') } catch {} }
-  const role = ROLE_WORD[who.role] || ROLE_WORD.viewer
+  const role = ROLE_WORD[roleOf(cluster)] || ROLE_WORD.viewer
   const waiting = wide || !alerts ? 0 : alerts.filter(a => !a.seenBy).length
   const count = { vms: wide ? null : vms.length, nodes: wide ? null : nodes.length, alerts: waiting }
 

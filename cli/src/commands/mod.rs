@@ -3,6 +3,7 @@ pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod cluster;
+pub mod everywhere;
 pub mod link;
 pub mod drs;
 pub mod events;

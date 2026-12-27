@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useEvents, EventList, EVENT_CSS } from './Activity.jsx'
 import { takeJump } from '../components/jump.js'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords, isLinked } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
@@ -419,6 +419,9 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       setLines(text.split('\n').slice(-600))
       scroll()
     }
+    // Through a link the console is read, not typed in: no socket goes
+    // from one cluster to another.
+    if (isLinked(cluster)) { fallback(); return }
     try {
       ws = new WebSocket(`${cluster.url.replace(/^http/, 'ws')}/api/vms/${vm.id}/console/ws?token=${encodeURIComponent(cluster.token || '')}`)
       ws.binaryType = 'arraybuffer'

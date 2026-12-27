@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, normalizeVm } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo, mayOperate } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, isAdministrator, mayOperate } from '../components/clusters/ClusterStore.js'
 import Stores, { PROTOCOL } from './Stores.jsx'
 import San from './San.jsx'
 import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
@@ -206,7 +206,7 @@ export default function Storage() {
   const [stores, setStores] = useState([])
   const [tab, setTab] = useState('volumes')
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
   // Volumes are the operator's too; stores and the SAN are the administrator's.
   const operate = mayOperate(cluster)
 
