@@ -594,12 +594,31 @@ The new network appears in the table and every node carries it:
 
 **Remove** removes a network. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
 
+### When a network does not reach a node
+
+That a node has the bridge does not say that the switch it hangs from carries a VLAN to it. So the nodes ask each other: every minute each one sends a frame of its own on the network and the others answer. The column **Nodes it reaches** says which nodes each network truly reaches.
+
+![A network that does not reach a node](../img/06-red-no-llega.jpg)
+
+- **Does not reach** *node*: that node hears none of the other nodes of the network, and they hear each other. A red notice shows at the top, and Caimanos creates, moves and recovers no machine of that network on that node until it hears them again. Most often the switch port does not carry the VLAN.
+- **Only small frames come back to** *node*: it is reached, but whole frames do not come back. Something on the way takes smaller frames than the node's port. Machines are still placed there.
+- **Not set up for it**: the node has no bridge, or one that does not tell VLANs apart.
+
+Where no node hears any other, nothing is said and nothing is held back: some sites keep the nodes from seeing each other on purpose.
+
+The administrator has **Ask now** on each network: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
+
+![Ask now: who answered on each network](../img/06-red-preguntar.jpg)
+
+What this checks is that frames pass between the nodes. It does not check that the gateway answers.
+
 ### Networks with caimanos
 
 ```bash
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
 caimanos network delete manual-red       # refused while machines are on it
+caimanos network check v20               # asks now who answers on that network
 ```
 
 ---
@@ -1055,7 +1074,7 @@ Outside this page, a node, a machine or a store with an alert carries a triangle
 
 ![The alert rules](../img/10-alertas-reglas.jpg)
 
-Seven rules come with Caimanos; they can be changed and switched off, not removed:
+Eight rules come with Caimanos; they can be changed and switched off, not removed:
 
 | Rule | Raised when | Level |
 |---|---|---|
@@ -1063,11 +1082,12 @@ Seven rules come with Caimanos; they can be changed and switched off, not remove
 | `node-memory` | a node's memory is above 90 % for 10 minutes | Warning |
 | `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
 | `node-silent` | a node has not answered for 2 minutes | Grave |
+| `node-network` | a network of the site has not reached a node for 3 minutes (see [Networks](#when-a-network-does-not-reach-a-node)) | Grave |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
 | `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |
 
-Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
+Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent or that a network does not reach it, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
 
 The administrator has **Add a rule**, and on each row **Change** (the mark, the time and the level), **Switch off** or **Switch on**, and **Remove** on rules of their own.
 
