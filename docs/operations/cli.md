@@ -609,6 +609,19 @@ and `caimanos backup cancel JOB` calls it off; until it ends the machine
 cannot be started or changed. If anything fails, the machine stays here
 as it was and nothing is left there.
 
+**The network must reach both clusters.** A machine that stays on the
+network it is on (a move, switched off or running, without `--network`)
+is sent only if that network is truly the same one in both clusters.
+The node that receives it asks on that network, in its VLAN, for the
+node that has it, with a frame of its own, and waits a few seconds for
+the answer; nothing is sent if none comes, and the refusal says who did
+answer. If the other cluster has no network of that name, the refusal
+gives the command that names it there with the same VLAN, range and
+gateway; the check is made when the machine is sent again. A machine
+sent to another network (`--network`) is not checked: it does not need
+the two clusters on one wire. `CAIMAN_REACH=off` on a node turns the
+asking off.
+
 **A copy of a machine that is running.**
 
     caimanos vm send web-1 --to lisboa --clone --live --name web-1-copy --new-address

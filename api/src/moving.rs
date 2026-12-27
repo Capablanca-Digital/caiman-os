@@ -142,6 +142,58 @@ pub struct Offer {
     /// clusters reach.
     #[serde(default)]
     pub live: bool,
+    /// The node that has the machine, and the network it is on as that
+    /// cluster names it: the cluster that receives it asks for that node
+    /// on the network before anything is sent.
+    #[serde(default)]
+    pub sender: Option<Sender>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sender {
+    pub cluster: String,
+    pub node: u64,
+    pub name: String,
+    #[serde(default)]
+    pub network: Option<crate::networks::Network>,
+}
+
+/// How to name here the network a machine is on in the cluster it comes from.
+fn to_name_it(net: &crate::networks::Network) -> String {
+    let mut order = format!("caimanos network create {}", net.name);
+    if let Some(vlan) = net.vlan {
+        order.push_str(&format!(" --vlan {vlan}"));
+    }
+    if let Some(cidr) = &net.cidr {
+        order.push_str(&format!(" --cidr {cidr}"));
+    }
+    if let Some(gateway) = &net.gateway {
+        order.push_str(&format!(" --gateway {gateway}"));
+    }
+    order
+}
+
+/// Whether the node that has the machine is heard here on `net`: a
+/// network of the same name in both clusters is the same network only
+/// if frames cross between their nodes. Says why not, and what to do.
+async fn hears(net: &crate::networks::Network, sender: &Sender, from: &str) -> Result<(), String> {
+    if !crate::reach::on() {
+        return Ok(());
+    }
+    let heard = crate::reach::ask(net.vlan).await;
+    let wire = net.vlan.map(|v| format!("VLAN {v}")).unwrap_or_else(|| "untagged".into());
+    match heard.iter().find(|a| a.who.cluster == sender.cluster && a.who.node == sender.node) {
+        Some(_) => Ok(()),
+        None => {
+            let others: Vec<String> = heard.iter().map(|a| a.who.name.clone()).collect();
+            let who = if others.is_empty() { "nobody answered on it".to_string() } else { format!("on it this node hears only {}", others.join(", ")) };
+            Err(format!(
+                "the network {n} is named in both clusters, but this node asked for {node} of {from} on it ({wire}) and it did not answer; {who}. The two clusters are not on the same wire for that network: see that the bridge of every node of both has a port on it and that the switch ports between them carry it ({wire}), and send the machine again",
+                n = net.name,
+                node = sender.name,
+            ))
+        }
+    }
 }
 
 // ---- there: a machine arrives ---------------------------------------------------------------
@@ -384,9 +436,19 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     // Its network: the one named, or the one of the same name.
     let network = offer.network.clone().or_else(|| was.network.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != "default");
     let found = match &network {
-        Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own")))?),
+        Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| {
+            // The one it is on, missing here: how to add it, as it is there.
+            let add = offer.sender.as_ref().and_then(|s| s.network.as_ref()).filter(|n| &n.name == asked).map(|n| format!(". To have the same network here, an administrator of this cluster adds it with: {}; this cluster then checks that it hears the node of {from} on it before the machine is sent", to_name_it(n))).unwrap_or_default();
+            invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own{add}"))
+        })?),
         None => None,
     };
+    // It stays on the network it is on: that network must truly reach here.
+    if let (Some(net), Some(sender)) = (&found, &offer.sender) {
+        if was.network.as_deref() == Some(net.name.as_str()) && net.vlan == was.vlan {
+            hears(net, sender, &from).await.map_err(invalid)?;
+        }
+    }
     if offer.live {
         // Handed over running, it goes on with the network card it has: on
         // the same wire, with the same address, or what it speaks to loses it.
@@ -1162,7 +1224,16 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             machine["ip"] = json!(ip);
         }
     }
-    let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone, live: req.live && !req.clone && s.is_alive() };
+    let sender = Some(Sender {
+        cluster: crate::identity::of(&cluster).await.map(|i| i.id).unwrap_or_default(),
+        node: cluster.id(),
+        name: crate::timing::name_of(&cluster, cluster.id()).await,
+        network: match &s.network {
+            Some(name) => crate::networks::find(name).await,
+            None => None,
+        },
+    });
+    let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone, live: req.live && !req.clone && s.is_alive(), sender };
     let ask = |peer: crate::links::Peer, method: Method, path: String, body: Bytes, sum: Option<String>, patience: Duration| {
         let (cluster, me) = (cluster.clone(), me.clone());
         async move { crate::passes::carried_with(&cluster, &peer, &me, method, &path, sum.is_none().then(|| axum::http::HeaderValue::from_static("application/json")), sum.map(|s| (SUM, s)), body, patience).await }

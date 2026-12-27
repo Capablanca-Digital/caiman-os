@@ -27,6 +27,13 @@ What follows is on `main` and in no ISO yet.
   disk and not from the cluster's record. It never runs in both. A node
   of the other cluster whose API ended meanwhile settles it as it
   starts: a machine that runs is taken, one that never ran is deleted.
+- Before a machine is sent to stay on the network it is on, running or
+  switched off, the node that receives it asks on that network for the
+  node that has it (the frames the nodes of a cluster ask each other
+  with) and refuses if it does not answer: a network of the same name
+  in two clusters that are not on the same wire is not the same
+  network. If the network is not named there, the refusal gives the
+  command that names it as it is here.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
