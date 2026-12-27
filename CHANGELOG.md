@@ -23,6 +23,9 @@ What follows is on `main` and in no ISO yet.
   makes the machine. The job shows with the backup jobs and can be
   cancelled. What a node was taking when it stopped is swept when it
   starts again.
+- The audit of the cluster that takes a machine notes the offer and the
+  end of the arrival, and of the pieces of disk only those that failed,
+  instead of a line for every piece.
 - Not yet: a running machine, snapshots, LUN stores at either end,
   placement rules, the choice of the node that takes it.
 - Fixed: through a link, some routes with a parameter in their path
