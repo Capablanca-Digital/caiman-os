@@ -1758,6 +1758,8 @@ async fn main() {
             .route("/api/arrivals",                   post(moving::begin))
             .route("/api/arrivals/:id",               delete(moving::give_up))
             .route("/api/arrivals/:id/finish",        post(moving::finish))
+            .route("/api/arrivals/:id/receive",       post(moving::receive))
+            .route("/api/arrivals/:id/landed",        post(moving::landed))
             .route("/api/arrivals/:id/disks/:disk/:n", axum::routing::put(moving::put_piece).layer(axum::extract::DefaultBodyLimit::max(moving::PIECE_BODY)))
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))

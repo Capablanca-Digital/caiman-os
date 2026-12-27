@@ -1632,7 +1632,7 @@ pub async fn arrive_now(id: &str) -> Result<bool> {
 
 // ---- the list every node gives ---------------------------------------------------
 
-fn host_of(addr: &str) -> String {
+pub(crate) fn host_of(addr: &str) -> String {
     let rest = addr.split_once("://").map(|(_, r)| r).unwrap_or(addr);
     rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest).to_string()
 }
@@ -3365,7 +3365,7 @@ async fn carry_live(d: Destination, how: &HowToMove, by_intent: bool, pack: bool
 #[allow(clippy::too_many_arguments)]
 /// Thirty-two bytes nobody could guess, as hexadecimal digits. None if
 /// the system gives none, and then the move goes the way it always did.
-fn fresh_key() -> Option<String> {
+pub(crate) fn fresh_key() -> Option<String> {
     use std::io::Read;
     let mut key = [0u8; 32];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).ok()?;

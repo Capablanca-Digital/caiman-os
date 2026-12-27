@@ -308,10 +308,12 @@ pub enum Vm {
         #[arg(long)]
         no_compress: bool,
     },
-    /// Send a machine that is switched off to a cluster linked with this
-    /// one. Its disks go over the link and are read again there, whole,
-    /// before the machine is made, switched off; only then is it deleted
-    /// here. With --clone it stays here too.
+    /// Send a machine to a cluster linked with this one. Its disks go
+    /// over the link and are read again there, whole, before the machine
+    /// is made; only then is it deleted here. With --clone it stays here
+    /// too. Switched off, or with --live as it runs: a copy of it
+    /// (--clone --live), or the machine itself, handed over running, if
+    /// it is on a network of the site that both clusters have.
     Send {
         vm: String,
         /// The linked cluster it goes to, by its name (caimanos link list).
@@ -716,7 +718,13 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 _ => String::new(),
             };
             let address = sent["address"].as_str().map(|ip| format!(" Its address there is {ip}.")).unwrap_or_default();
+            let handed = sent["handedOver"] == json!(true);
             let address = match sent["rounds"].as_array() {
+                Some(rounds) if handed => format!(
+                    "{address} It went on running: {} round(s) for what it wrote meanwhile, and it was stopped {} ms as it was handed over.",
+                    rounds.len(),
+                    sent["stoodStillMs"].as_u64().unwrap_or(0)
+                ),
                 Some(rounds) => format!(
                     "{address} {} went on running: {} round(s) for what it wrote meanwhile, and it stood still {} ms for the last.",
                     called(&found),
@@ -725,7 +733,15 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 ),
                 None => address,
             };
-            if clone {
+            if handed {
+                run.out.say(format!("{} runs in {there} now: {figures}.{as_what}{address}", called(&found)));
+                if sent["settledThere"] != json!(true) {
+                    run.out.say(format!("{there} did not answer to take it as its own: it runs there and shows as switched off until it does. Do not start it here."));
+                }
+                if sent["deletedHere"] != json!(true) {
+                    run.out.say(format!("It could NOT be deleted here: {}. Delete it here by hand and do not start it.", sent["notDeletedBecause"].as_str().unwrap_or("no reason was given")));
+                }
+            } else if clone {
                 run.out.say(format!("A copy of {} is in {there}, switched off: {figures}.{as_what}{address}", called(&found)));
             } else if sent["deletedHere"] == json!(true) {
                 run.out.say(format!("{} is in {there} now, switched off, and was deleted here: {figures}.{as_what}{address}", called(&found)));
