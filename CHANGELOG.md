@@ -9,6 +9,19 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A machine stopped for a moment is not left stopped when the API dies
+
+- A backup, a snapshot and a copy sent to another cluster stop a running
+  machine for a moment. If the API of its node died in that moment,
+  nothing let the machine go on when the API came back. Now a note is
+  left beside the machine before it is stopped (`stopped-for`, with why
+  and when) and taken away when it goes on; an API that starts lets go
+  on every machine it finds stopped with that note, and says so in an
+  event. A machine a person paused, or one without the note, is not
+  touched.
+- An API that starts also forgets the maps of written blocks of sends to
+  another cluster that died with the API before it.
+
 ### A copy of a running machine sent to a linked cluster
 
 - `caimanos vm send VM --to CLUSTER --clone --live` (`"live": true` in
