@@ -638,8 +638,8 @@ struct Stopped {
 
 impl Stopped {
     async fn now(id: &str, name: &str) -> anyhow::Result<Self> {
-        if let Err(e) = crate::vm::runner::order(id, "pause", MONITOR).await {
-            let _ = crate::vm::runner::order(id, "resume", MONITOR).await;
+        if let Err(e) = crate::stood::still(id, "a copy of it to be sent to another cluster", "pause", MONITOR).await {
+            let _ = crate::stood::go_on(id, MONITOR).await;
             return Err(not_now(format!("{name} could not be stopped for a moment to see what it wrote ({e:#}), and goes on as it was")));
         }
         Ok(Self { id: id.to_string(), going: false })
@@ -647,7 +647,7 @@ impl Stopped {
 
     async fn go_on(mut self, name: &str) -> anyhow::Result<()> {
         self.going = true;
-        if let Err(e) = crate::vm::runner::order(&self.id, "resume", MONITOR).await {
+        if let Err(e) = crate::stood::go_on(&self.id, MONITOR).await {
             if let Ok(mut left) = VmState::load(&self.id) {
                 left.power_state = "Paused".to_string();
                 let _ = left.update();
@@ -664,7 +664,7 @@ impl Drop for Stopped {
         if !self.going {
             let id = self.id.clone();
             tokio::spawn(async move {
-                let _ = crate::vm::runner::order(&id, "resume", MONITOR).await;
+                let _ = crate::stood::go_on(&id, MONITOR).await;
             });
         }
     }

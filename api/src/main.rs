@@ -56,6 +56,7 @@ mod logs;
 mod lvm;
 mod pr;
 mod san;
+mod stood;
 mod stores;
 mod events;
 mod firewall;
@@ -1140,18 +1141,20 @@ async fn take_running(id: &str, s: VmState, called: String, description: Option<
     let stopped = if memory {
         // Stops the machine and writes it out. If it cannot, the monitor
         // lets the machine go on by itself.
-        vm::runner::order(id, &format!("save {}", taking.memory_path().display()), Duration::from_secs(600)).await.map(Some)
+        let save = format!("save {}", taking.memory_path().display());
+        // One a person paused stays so after it: it is not noted as stopped for this.
+        if paused { vm::runner::order(id, &save, Duration::from_secs(600)).await.map(Some) } else { stood::still(id, "a snapshot", &save, Duration::from_secs(600)).await.map(Some) }
     } else if paused {
         Ok(None)
     } else {
-        vm::runner::order(id, "pause", Duration::from_secs(30)).await.map(|_| None)
+        stood::still(id, "a snapshot", "pause", Duration::from_secs(30)).await.map(|_| None)
     };
     let wrote = match stopped {
         Ok(wrote) => wrote,
         Err(e) => {
             // Whether or not it stopped: it is not left stopped for this.
             if !paused {
-                let _ = vm::runner::order(id, "resume", Duration::from_secs(30)).await;
+                let _ = stood::go_on(id, Duration::from_secs(30)).await;
             }
             let _ = tokio::task::spawn_blocking(move || taking.abandon()).await;
             return Err(e.context(format!("{} could not be stopped for the snapshot, and goes on as it was", s.name)));
@@ -1163,7 +1166,7 @@ async fn take_running(id: &str, s: VmState, called: String, description: Option<
     };
     // Whatever came of it, the machine goes on, unless it was paused before.
     if !paused {
-        if let Err(e) = vm::runner::order(id, "resume", Duration::from_secs(30)).await {
+        if let Err(e) = stood::go_on(id, Duration::from_secs(30)).await {
             let mut left = s.clone();
             left.power_state = "Paused".to_string();
             let _ = left.update();
@@ -1690,6 +1693,7 @@ async fn main() {
         tokio::spawn(alerts_out::run());
         tokio::spawn(backups::run());
         tokio::spawn(moving::run());
+        tokio::spawn(stood::run());
         tokio::spawn(backup_plans::run());
         // Sessions and the administrator password, the cluster's when there is one.
         tokio::spawn(auth::run());

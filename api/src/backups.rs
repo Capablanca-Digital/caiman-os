@@ -978,9 +978,9 @@ async fn at_a_moment(id: &str, s: &VmState, store: &str) -> Result<(PathBuf, Vec
     let paused = s.power_state == "Paused";
     let began = std::time::Instant::now();
     if !paused {
-        if let Err(e) = crate::vm::runner::order(id, "pause", Duration::from_secs(30)).await {
+        if let Err(e) = crate::stood::still(id, "a backup", "pause", Duration::from_secs(30)).await {
             // Whether or not it stopped: it is not left stopped for this.
-            let _ = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await;
+            let _ = crate::stood::go_on(id, Duration::from_secs(30)).await;
             gone(dir).await;
             return Err(e.context(format!("{} could not be stopped for the backup, and goes on as it was", s.name)));
         }
@@ -1025,7 +1025,7 @@ async fn at_a_moment(id: &str, s: &VmState, store: &str) -> Result<(PathBuf, Vec
     };
     // Whatever came of it, the machine goes on, unless it was paused before.
     if !paused {
-        if let Err(e) = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await {
+        if let Err(e) = crate::stood::go_on(id, Duration::from_secs(30)).await {
             let mut left = s.clone();
             left.power_state = "Paused".to_string();
             let _ = left.update();
