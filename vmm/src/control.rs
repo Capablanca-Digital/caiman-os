@@ -202,12 +202,16 @@ impl Machine {
                         None if word == "hold" => options.hold = true,
                         None if word == "allow-stop" => options.allow_stop = true,
                         None if word == "pack" => options.pack = true,
-                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, pack, downtime=<ms>, aim=<ms>, key=<key>)"),
+                        None if word == "apart" => options.apart = true,
+                        _ => anyhow::bail!("unknown option \"{word}\" (verify, hold, allow-stop, pack, apart, downtime=<ms>, aim=<ms>, key=<key>)"),
                     }
                 }
                 if let Some(why) = &self.cannot_save {
                     anyhow::bail!("{why}");
                 }
+                // With disks apart somebody must be there to bring them up to
+                // date before the word to run, and to say where the machine is.
+                anyhow::ensure!(!options.apart || options.hold, "`apart` goes with `hold`: the disks of the receiver are brought up to date between ready and `migrate-commit`");
                 self.pci.lock().unwrap().saved()?;
                 let moving = crate::moving::start(Arc::clone(self), target, key.as_ref(), options)?;
                 *self.moving.lock().unwrap() = Some(moving);
@@ -228,7 +232,7 @@ impl Machine {
                 let mut looked = std::time::Instant::now();
                 loop {
                     let progress = moving.progress();
-                    if matches!(progress.phase, "ready" | "done" | "failed") {
+                    if matches!(progress.phase, "ready" | "unsure" | "done" | "failed") {
                         return Ok(progress.as_json().to_string());
                     }
                     if looked.elapsed() >= std::time::Duration::from_millis(50) {
