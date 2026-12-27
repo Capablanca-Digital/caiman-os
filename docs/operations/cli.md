@@ -586,6 +586,34 @@ says so under the list; one that grants you nothing is named and nothing
 of it is listed. These are asked of your own cluster: `--cluster` with
 `everywhere` is refused.
 
+**Sending a switched-off machine to a linked cluster.**
+
+    caimanos vm send web-1 --to lisboa
+    caimanos vm send web-1 --to lisboa --clone --name web-1-copy --new-address
+    caimanos vm send web-1 --to lisboa --storage shared --network dmz
+
+Asked of the cluster that has the machine, by an operator, of a cluster
+that grants at least operator. Without `--clone` it is a move: the
+machine keeps its identifier, its network card address and, unless
+`--new-address` is given, its address, and it is deleted here once the
+other cluster has it. With `--clone` the one here stays and what arrives
+is a new machine. Either way it arrives switched off.
+
+The other cluster is asked first whether it can have it (name, processors
+and memory, room, network, address, firewall groups of the same names)
+and nothing is sent if it cannot. The disks go over the link in pieces
+of 4 MiB, each with its SHA-256; pieces that are all zeros are not sent.
+The other cluster then reads every disk again, whole, and makes the
+machine only if they match. The job shows in `caimanos backup running`
+and `caimanos backup cancel JOB` calls it off; until it ends the machine
+cannot be started or changed. If anything fails, the machine stays here
+as it was and nothing is left there.
+
+Refused: a machine that is running or suspended, one with snapshots, one
+with a disk on a LUN store or a device, a LUN store as the destination,
+and `--cluster` together with `vm send`. Placement rules and backups do
+not go with the machine.
+
 **The cluster's address**, the one to connect to from outside:
 
     caimanos cluster address show
