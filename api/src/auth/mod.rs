@@ -790,6 +790,8 @@ mod tests {
             (&post, "/api/vms/vm-1/migrate"),
             (&post, "/api/vms/vm-1/disks"),
             (&delete, "/api/vms/vm-1/disks/vdb"),
+            (&post, "/api/vms/vm-1/nics"),
+            (&delete, "/api/vms/vm-1/nics/1"),
             (&put, "/api/vms/vm-1/placement"),
             (&post, "/api/volumes"),
             (&delete, "/api/volumes/vol-1"),

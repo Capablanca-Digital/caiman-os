@@ -668,6 +668,7 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         net_mode: if a.network.is_some() { was.net_mode.clone() } else { None },
         network: a.network.clone(),
         ip: if a.network.is_some() { a.keeps_ip.clone() } else { None },
+        more_networks: vec![],
         nested_virt: Some(was.nested_virt),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
@@ -1068,6 +1069,9 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     }
     if let Some(d) = s.disks.iter().find(|d| d.device) {
         return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are sent", d.id));
+    }
+    if !s.nics.is_empty() {
+        return Some(format!("{name} has {} network cards, and a machine with more than one is not sent to another cluster yet: take the others away first (caimanos vm nic remove {name} N) and give them again there", s.nics.len() + 1));
     }
     if snapshots > 0 {
         return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));

@@ -38,6 +38,58 @@ const ONE: &[Column] = &[
 ];
 
 #[derive(Subcommand)]
+pub enum Nic {
+    /// The network cards of a machine, its first one first.
+    #[command(visible_alias = "ls")]
+    List { vm: String },
+    /// One more network card for a stopped machine, on a network of the
+    /// site. Its first card stays the one its way out goes by.
+    Add {
+        vm: String,
+        /// The network of the site the card goes on (see: caimanos network list).
+        #[arg(long, value_name = "NAME")]
+        network: String,
+        /// A fixed address on that network. Without it the card asks the
+        /// site's DHCP.
+        #[arg(long, value_name = "ADDRESS")]
+        ip: Option<String>,
+    },
+    /// Take a card away from a stopped machine, by its number in
+    /// `vm nic list`. Never the first one.
+    #[command(visible_alias = "rm")]
+    Remove { vm: String, card: u8 },
+}
+
+const NICS: &[Column] = &[
+    ("card", &["n"]),
+    ("network", &["network"]),
+    ("address", &["ip"]),
+    ("mac", &["mac"]),
+    ("tap", &["tap"]),
+];
+
+/// The cards as the API gave them, with the words a person reads where
+/// it gave nothing.
+fn cards_shown(cards: &Value) -> Vec<Value> {
+    cards
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|card| {
+            let mut shown = card.clone();
+            let first = card["first"] == json!(true);
+            if card["network"].is_null() {
+                shown["network"] = json!("internal");
+            }
+            if card["ip"].is_null() {
+                shown["ip"] = json!(if first && card["network"].is_null() { "-" } else { "DHCP" });
+            }
+            shown
+        })
+        .collect()
+}
+
+#[derive(Subcommand)]
 pub enum Disk {
     /// The disks of a machine, the one it starts from first.
     #[command(visible_alias = "ls")]
@@ -267,6 +319,10 @@ pub enum Vm {
     /// The machine's disks: see them, give it one more, take one away.
     #[command(subcommand)]
     Disk(Disk),
+    /// The machine's network cards: see them, give it one more on a
+    /// network of the site, take one away.
+    #[command(subcommand)]
+    Nic(Nic),
     /// The machine as it was at a moment: keep it, go back to it.
     #[command(subcommand)]
     Snapshot(Snapshot),
@@ -380,9 +436,13 @@ pub struct Create {
     #[arg(long, value_name = "GIB")]
     pub disk: Option<u64>,
     /// A named network of the site. Without it: the internal network.
+    /// Repeat it for a machine with more than one network card, one on
+    /// each network, the first one named being its first card's: the
+    /// one its way out goes by. `default` is the internal network, and
+    /// only the first card can be on it. More than one needs --firmware.
     #[arg(long, value_name = "NAME")]
-    pub network: Option<String>,
-    /// A fixed address on that network.
+    pub network: Vec<String>,
+    /// A fixed address on that network: the first one, when there are several.
     #[arg(long, value_name = "ADDRESS")]
     pub ip: Option<String>,
     /// The node to make it on. Without it: the one with most room, when
@@ -437,7 +497,8 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     };
     put("baseImage", c.image.as_ref().map(|v| json!(v)));
     put("diskGib", c.disk.map(|v| json!(v)));
-    put("network", c.network.as_ref().map(|v| json!(v)));
+    put("network", c.network.first().map(|v| json!(v)));
+    put("moreNetworks", (c.network.len() > 1).then(|| json!(c.network[1..])));
     put("ip", c.ip.as_ref().map(|v| json!(v)));
     put("node", c.node.as_ref().map(|v| json!(v)));
     put("storage", c.storage.as_ref().map(|v| json!(v)));
@@ -639,6 +700,28 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let disks = run.api.delete(&format!("/api/vms/{}/disks/{disk}", id_of(&found))).await?;
             run.out.say(format!("Took disk {disk} away from {}.", called(&found)));
             run.out.rows(&disks, &with_sizes(&disks), DISKS);
+        }
+        Vm::Nic(Nic::List { vm }) => {
+            let found = find(run, &vm).await?;
+            let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
+            run.out.rows(&cards, &cards_shown(&cards), NICS);
+        }
+        Vm::Nic(Nic::Add { vm, network, ip }) => {
+            let mut body = Map::new();
+            body.insert("network".into(), json!(network));
+            if let Some(ip) = &ip {
+                body.insert("ip".into(), json!(ip));
+            }
+            let found = find(run, &vm).await?;
+            let done = run.api.post(&format!("/api/vms/{}/nics", id_of(&found)), Some(Value::Object(body))).await?;
+            run.out.say(format!("{} has one more network card, the card {} on the network {network}. {}", called(&found), done["card"]["n"], done["said"].as_str().unwrap_or("")));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
+        }
+        Vm::Nic(Nic::Remove { vm, card }) => {
+            let found = find(run, &vm).await?;
+            let done = run.api.delete(&format!("/api/vms/{}/nics/{card}", id_of(&found))).await?;
+            run.out.say(format!("Took the card {card} away from {}. {}", called(&found), done["said"].as_str().unwrap_or("")));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
         }
         Vm::Snapshot(Snapshot::List { vm }) => {
             let found = find(run, &vm).await?;
@@ -874,6 +957,16 @@ mod tests {
         for bad in ["", "0", "two", "-1G", "1.5G"] {
             assert_eq!(mebibytes(bad).unwrap_err().code, fail::USAGE, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_machine_asked_for_on_several_networks_has_its_first_and_the_others() {
+        let one = request(&create(&["web", "--network", "lab"])).unwrap();
+        assert_eq!((one["network"].as_str(), one.get("moreNetworks")), (Some("lab"), None));
+        let three = request(&create(&["web", "--firmware", "default", "--network", "default", "--network", "lab", "--network", "v20"])).unwrap();
+        assert_eq!(three["network"], "default");
+        assert_eq!(three["moreNetworks"], json!(["lab", "v20"]));
+        assert!(request(&create(&["web"])).unwrap().get("network").is_none());
     }
 
     #[test]
