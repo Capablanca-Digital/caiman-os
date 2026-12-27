@@ -235,6 +235,13 @@ fn changes(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
+/// One piece of a disk that is arriving from a linked cluster:
+/// `PUT /api/arrivals/ID/disks/DISK/N`.
+fn is_a_piece(method: &Method, path: &str) -> bool {
+    let mut parts = path.strip_prefix("/api/arrivals/").unwrap_or_default().split('/');
+    *method == Method::PUT && parts.next().is_some_and(|id| !id.is_empty()) && parts.next() == Some("disks") && parts.count() == 2
+}
+
 /// The machine a path is about, if it is about one: `/api/vms/ID/…`.
 fn machine_in(path: &str) -> Option<&str> {
     path.strip_prefix("/api/vms/")?.split('/').next().filter(|id| !id.is_empty())
@@ -306,6 +313,11 @@ impl Asked {
             return response;
         }
         let status = response.status();
+        // A disk arrives in thousands of pieces: the offer and the end of an
+        // arrival are noted, and of its pieces only the ones that failed.
+        if status.is_success() && is_a_piece(&self.method, &self.path) {
+            return response;
+        }
         let (response, why) = if status.is_client_error() || status.is_server_error() { why_of(response).await } else { (response, None) };
         write(self.entry(Some(claims), status, why));
         response
@@ -735,6 +747,15 @@ pub async fn check() -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pieces_of_an_arrival_are_not_each_a_line() {
+        assert!(super::is_a_piece(&axum::http::Method::PUT, "/api/arrivals/arr-1/disks/boot/832"));
+        assert!(!super::is_a_piece(&axum::http::Method::POST, "/api/arrivals/arr-1/finish"));
+        assert!(!super::is_a_piece(&axum::http::Method::POST, "/api/arrivals"));
+        assert!(!super::is_a_piece(&axum::http::Method::DELETE, "/api/arrivals/arr-1"));
+        assert!(!super::is_a_piece(&axum::http::Method::PUT, "/api/vms/vm-1/disks/boot/3"));
+    }
+
     use super::*;
 
     fn place(name: &str) -> PathBuf {
