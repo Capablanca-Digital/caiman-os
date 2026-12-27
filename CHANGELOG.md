@@ -25,8 +25,8 @@ What follows is on `main` and in no ISO yet.
   starts again.
 - Not yet: a running machine, snapshots, LUN stores at either end,
   placement rules, the choice of the node that takes it.
-- Fixed: through a link, a route with a parameter in its path (for
-  example `vm show NAME --cluster X`) could be refused with 400 or 500.
+- Fixed: through a link, some routes with a parameter in their path
+  were refused with 400 or 500.
 
 ### Links between clusters
 
