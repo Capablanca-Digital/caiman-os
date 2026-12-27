@@ -659,6 +659,7 @@ network needs no naming: it is there, and `cluster network` shows it.
     caimanos network create lab --cidr 10.100.0.0/24 --gateway 10.100.0.1
     caimanos network create v20 --vlan 20 --cidr 10.20.0.0/24
     caimanos network delete v20
+    caimanos network check v20               # who answers on it, asked now from this node
 
 Without `--cidr`, machines on the network take their address from the
 site's DHCP. See [networks.md](networks.md).
@@ -803,18 +804,21 @@ an event.
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent`, `space` or `backup`; `--for` is from 1 to 59
+`--measure` is `cpu`, `memory`, `silent`, `network`, `space` or `backup`; `--for` is from 1 to 59
 minutes; `--level` is `warn` or `error`. Seven rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
-has not answered for 2 minutes, level error), `store-space` (a store more
+has not answered for 2 minutes, level error), `node-network` (a node that
+a network of the site has not reached for 3 minutes, level error; see
+[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `store-space` (a store more
 than 85 % used), `store-space-high` (more than 95 % used, level error) and
 `vm-backup` (a machine that a plan of backups covers, without a backup for
 more than 2 days).
 They can be changed and switched off, not removed.
 
-`silent` is of nodes and has no mark: a node answers or it does not. A node
+`silent` and `network` are of nodes and have no mark: a node answers or it
+does not, a network reaches it or it does not. A node
 whose API was stopped on purpose (maintenance) raises nothing. `space` is
 of stores and has no time: how full a store is does not come in bursts, so
 it is judged as it is read, from what the store itself says is used, and

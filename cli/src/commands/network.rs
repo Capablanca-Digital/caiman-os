@@ -15,7 +15,10 @@ const LIST: &[Column] = &[
     ("machines", &["machines"]),
     ("nodes that carry it", &["nodes"]),
     ("nodes that do not", &["nodesWithout"]),
+    ("not reached", &["notReached"]),
 ];
+
+const HEARD: &[(&str, &[&str])] = &[("node", &["name"]), ("cluster", &["of"]), ("whole frames", &["frames"])];
 
 #[derive(Subcommand)]
 pub enum Network {
@@ -38,13 +41,22 @@ pub enum Network {
     /// Forget a network. Refused while machines are on it.
     #[command(visible_alias = "rm")]
     Delete { name: String },
+    /// Ask now, from the node this is said to, who is there on a network: the other nodes that hear it and
+    /// answer, of this cluster and of any other. A node that is missing does not get that network's frames
+    /// from this one, whatever its set-up says.
+    Check { name: String },
 }
 
 pub async fn run(run: &mut Run, command: Network) -> Done {
     match command {
         Network::List => {
             let answer = run.api.get("/api/networks").await?;
-            let rows = answer["networks"].as_array().cloned().unwrap_or_default();
+            let mut rows = answer["networks"].as_array().cloned().unwrap_or_default();
+            // The nodes set up for a network that it was found not to reach.
+            for row in &mut rows {
+                let cut: Vec<String> = row["reach"].as_object().map(|r| r.iter().filter(|(_, s)| s.as_str() == Some("cut-off")).map(|(n, _)| n.clone()).collect()).unwrap_or_default();
+                row["notReached"] = json!(cut);
+            }
             if rows.is_empty() {
                 run.out.say("No networks of the site are named. Machines go on the internal network (see: caimanos cluster network).");
             }
@@ -63,6 +75,21 @@ pub async fn run(run: &mut Run, command: Network) -> Done {
             if !made.is_null() {
                 run.out.one(&made, LIST);
             }
+        }
+        Network::Check { name } => {
+            let answer = run.api.post(&format!("/api/networks/{name}/check"), None).await?;
+            let mut rows = answer["heard"].as_array().cloned().unwrap_or_default();
+            for row in &mut rows {
+                row["of"] = json!(if row["ours"].as_bool() == Some(true) { "this one".to_string() } else { row["cluster"].as_str().filter(|c| !c.is_empty()).unwrap_or("none").to_string() });
+                row["frames"] = json!(if row["whole"].as_bool() == Some(true) { "yes" } else { "NO: only small ones came back" });
+            }
+            let asker = answer["asker"].as_str().unwrap_or("this node");
+            if rows.is_empty() {
+                run.out.say(format!("{asker} asked on the network {name} and nobody answered: no other node gets its frames there."));
+            } else {
+                run.out.say(format!("{asker} asked on the network {name}; these answered:"));
+            }
+            run.out.rows(&answer, &rows, HEARD);
         }
         Network::Delete { name } => {
             run.confirm(&format!("The network {name} will be forgotten."), &name)?;

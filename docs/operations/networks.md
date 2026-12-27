@@ -79,6 +79,46 @@ imported Windows, asks DHCP or is set by hand.
 
 Caimanos runs no DHCP on your networks.
 
+## Whether a network truly reaches a node
+
+That a node has the bridge says what the node is set up for. It does not
+say that the switch the node hangs from lets a VLAN through to it. So the
+nodes ask each other: every minute each one sends, out of the physical
+ports of its bridge and in each VLAN that has a network, a small frame of
+Caimanos' own (Ethernet type `0x88B5`), and every node that hears it
+answers. It asks once more with a frame as large as its port sends, to
+learn whether whole frames pass.
+
+- A node that **hears none of the other nodes** of a network, while those
+  hear each other, is **cut off** from it. No machine of that network is
+  created, moved or recovered there, an event says so, and the rule
+  `node-network` raises an alert after three minutes. Look at the port of
+  the switch that node hangs from: the VLAN is most likely not carried
+  on it.
+- Where **nobody hears anybody** nothing is held back and nothing is
+  raised: some sites keep the nodes from seeing each other on purpose,
+  and a cluster of one node has nobody to ask.
+- A node that hears the others **only with small frames** is told so in
+  an event: something on the way has a smaller frame size than the node's
+  port. Machines are still placed there.
+
+`GET /api/networks` says how each network stands on each node (`reach`:
+`reached`, `small-frames`, `cut-off`, `unknown`, `not-asked`), and
+
+```
+caimanos network check servers
+```
+
+asks now from the node it is said to and lists who answered, of this
+cluster and of any other that is on the same network.
+
+What it proves is that frames pass between the nodes at that moment. It
+does not prove that the network's gateway answers, nor that the switch
+will take the hardware address of one machine in particular.
+
+`CAIMAN_REACH=off` on every node turns the asking off, and the set-up
+alone decides again.
+
 ## When a machine changes node
 
 After a move or a recovery the new node announces the machine's hardware

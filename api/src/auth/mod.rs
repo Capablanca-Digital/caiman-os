@@ -825,6 +825,7 @@ mod tests {
             (&delete, "/api/links/cl-1"),
             (&post, "/api/networks"),
             (&delete, "/api/networks/lan"),
+            (&post, "/api/networks/lan/check"),
             (&post, "/api/firewall/groups"),
             (&delete, "/api/firewall/groups/web"),
             (&put, "/api/firewall/groups/web"),

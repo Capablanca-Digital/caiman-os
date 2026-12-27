@@ -9,6 +9,25 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The nodes ask each other whether a network truly reaches them
+
+- A node was taken to carry a network of the site when it had the bridge
+  (and, for a VLAN, one that tells VLANs apart). Whether the switch it
+  hangs from lets that VLAN through was never looked at: a machine moved
+  or recovered to a node whose port did not carry its VLAN would have
+  started with nobody to talk to. Now every node asks the others each
+  minute, in each VLAN that has a network, with a frame of its own kind
+  sent as a machine's are, small and as large as its port sends.
+- A node that hears none of the others of a network while they hear each
+  other is cut off from it: no machine of that network is created, moved
+  or recovered there, an event says so, and the new rule `node-network`
+  (measure `network`) raises an alert after three minutes. Where nobody
+  hears anybody nothing is held back.
+- `caimanos network check NAME` (`POST /api/networks/:name/check`) asks
+  now from one node and lists who answered, of this cluster and of any
+  other. `GET /api/networks` and `caimanos network list` say which nodes
+  a network does not reach. `CAIMAN_REACH=off` turns it off.
+
 ### A machine stopped for a moment is not left stopped when the API dies
 
 - A backup, a snapshot and a copy sent to another cluster stop a running
