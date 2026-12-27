@@ -1046,10 +1046,10 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         if let Some(network) = crate::networks::find(name).await {
             if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
                 return Err(invalid(format!(
-                    "{} is on the network {name}, which {} cannot carry: it has no bridge for external networks{}",
+                    "{} is on the network {name}, which {} cannot carry: {}",
                     state.name,
                     host_of(&addr),
-                    if network.vlan.is_some() { ", or one that does not tell VLANs apart" } else { "" }
+                    crate::networks::why_not(&cluster, &network, target.id).await
                 )));
             }
         }

@@ -82,7 +82,7 @@ pub fn carrier_here() -> Option<Carrier> {
 
 /// The ports of the bridge that lead out of the node: all but the
 /// machines' own taps.
-fn uplinks(bridge: &str) -> Vec<String> {
+pub(crate) fn uplinks(bridge: &str) -> Vec<String> {
     let Ok(ports) = std::fs::read_dir(format!("{}/{bridge}/brif", sys())) else { return Vec::new() };
     ports.flatten().filter_map(|p| p.file_name().into_string().ok()).filter(|name| !name.starts_with("caim")).collect()
 }
@@ -122,8 +122,9 @@ pub async fn find(name: &str) -> Option<Network> {
     all().await.into_iter().find(|n| n.name == name)
 }
 
-/// The members that can run a machine of `network`.
-pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
+/// The members set up to run a machine of `network`: they have the
+/// bridge, and one that tells VLANs apart if the network is a VLAN.
+pub async fn set_up_for(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
     let mut ids = BTreeSet::new();
     for member in cluster.status().members {
         let carrier: Option<Carrier> = cluster.get(&carrier_key(member.id)).await.and_then(|v| serde_json::from_value(v).ok());
@@ -132,6 +133,28 @@ pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
         }
     }
     ids
+}
+
+/// The members that can run a machine of `network`: those set up for it,
+/// less the ones the network was found not to reach.
+pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
+    let mut ids = set_up_for(cluster, network).await;
+    for node in crate::reach::cut_off(cluster, network, &ids).await {
+        ids.remove(&node);
+    }
+    ids
+}
+
+/// Why `node` cannot run a machine of `network`, in words that follow
+/// "which NODE cannot carry: ".
+pub async fn why_not(cluster: &Cluster, network: &Network, node: u64) -> String {
+    if set_up_for(cluster, network).await.contains(&node) {
+        return format!(
+            "the network does not reach it{}: it hears none of the other nodes in it, and they hear each other. Look at the port of the switch that node hangs from",
+            network.vlan.map(|v| format!(" (VLAN {v})")).unwrap_or_default()
+        );
+    }
+    format!("it has no bridge for external networks{}", if network.vlan.is_some() { ", or one that does not tell VLANs apart" } else { "" })
 }
 
 // ---- putting a machine on one -----------------------------------------------------------
@@ -368,12 +391,20 @@ pub async fn list() -> Json<Value> {
     let mut out = Vec::new();
     for network in networks {
         let (mut on, mut missing) = (Vec::new(), Vec::new());
+        // How the network stands on each node set up for it, as the nodes
+        // found by asking each other.
+        let mut reach = serde_json::Map::new();
         match &cluster {
             Some(cluster) => {
-                let can = carriers(cluster, &network).await;
+                let set_up = set_up_for(cluster, &network).await;
+                let states = crate::reach::states(cluster, &network, &set_up).await;
+                let cut = if crate::reach::on() { states.iter().filter(|(_, s)| **s == crate::reach::State::CutOff).map(|(n, _)| *n).collect() } else { BTreeSet::new() };
                 for member in cluster.status().members {
                     let name = crate::timing::name_of(cluster, member.id).await;
-                    if can.contains(&member.id) { on.push(name) } else { missing.push(name) }
+                    if let (Some(state), true) = (states.get(&member.id), crate::reach::on()) {
+                        reach.insert(name.clone(), json!(state));
+                    }
+                    if set_up.contains(&member.id) && !cut.contains(&member.id) { on.push(name) } else { missing.push(name) }
                 }
             }
             None => {
@@ -386,6 +417,7 @@ pub async fn list() -> Json<Value> {
         entry["nodes"] = json!(on);
         entry["nodesWithout"] = json!(missing);
         entry["machines"] = json!(machines);
+        entry["reach"] = Value::Object(reach);
         out.push(entry);
     }
     Json(json!({ "networks": out, "bridge": bridge_name(), "here": carrier_here() }))

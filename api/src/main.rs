@@ -66,6 +66,7 @@ mod monitor;
 mod networks;
 mod overlay;
 mod placement;
+mod reach;
 mod registry;
 mod shared;
 mod timing;
@@ -1702,6 +1703,7 @@ async fn main() {
         tokio::spawn(address::run());
         // What this node has for external networks, for the cluster to know.
         tokio::spawn(networks::run());
+        tokio::spawn(reach::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
         // What may reach each machine: the table of rules, as the record says.
@@ -1825,6 +1827,7 @@ async fn main() {
             .route("/api/at/:cluster/*rest",          axum::routing::any(passes::through))
             .route("/api/networks",                   get(networks::list).post(networks::create))
             .route("/api/networks/:name",             axum::routing::delete(networks::delete))
+            .route("/api/networks/:name/check",       post(reach::check))
             .route("/api/firewall",                   get(firewall::list))
             .route("/api/firewall/groups",            post(firewall::create_group))
             .route("/api/firewall/groups/:name",      axum::routing::delete(firewall::delete_group).put(firewall::update_group))
