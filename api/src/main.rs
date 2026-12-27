@@ -49,6 +49,7 @@ mod node;
 mod demo;
 mod disks;
 mod nics;
+mod uplink;
 mod snapshots;
 mod snapshots_lun;
 mod volumes;
@@ -1804,6 +1805,7 @@ async fn main() {
         // What this node has for external networks, for the cluster to know.
         tokio::spawn(networks::run());
         tokio::spawn(reach::run());
+        tokio::spawn(uplink::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
         // What may reach each machine: the table of rules, as the record says.
@@ -1866,6 +1868,7 @@ async fn main() {
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
+            .route("/api/nodes/network",              get(uplink::list))
             .route("/api/nodes/:node/drain",          get(drain::status).post(drain::drain))
             .route("/api/nodes/:node/drain/stop",     post(drain::stop))
             .route("/api/nodes/:node/resume",         post(drain::resume))

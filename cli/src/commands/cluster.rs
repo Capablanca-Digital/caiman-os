@@ -61,6 +61,10 @@ pub enum Node {
     },
     /// Put an emptied node back in service. No machine is brought back.
     Resume { node: String },
+    /// The network cards of the nodes: whether each has a link and how
+    /// fast, the bond and the bridge it is in, and where the node's own
+    /// address is. Of one node when named. It changes nothing.
+    Network { node: Option<String> },
     /// Restart an emptied node. The machines left on it are shut down
     /// first and started again when it is back.
     Restart {
@@ -387,9 +391,89 @@ fn say_how_it_stands(run: &mut Run, node: &str, how: &Value) {
     }
 }
 
+const LINKS: &[Column] = &[
+    ("node", &["node"]),
+    ("link", &["name"]),
+    ("kind", &["kind"]),
+    ("state", &["state"]),
+    ("speed", &["speed"]),
+    ("mtu", &["mtu"]),
+    ("in", &["inside"]),
+    ("address", &["address"]),
+    ("notes", &["notes"]),
+];
+
+/// One line for each link of each node, in the words a person reads.
+/// A node that told of nothing has one line saying so.
+fn links_shown(answer: &Value, only: Option<&str>) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for node in answer["nodes"].as_array().into_iter().flatten() {
+        let name = node["node"].as_str().unwrap_or("?");
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let wiring = &node["wiring"];
+        let Some(links) = wiring["links"].as_array() else {
+            rows.push(json!({ "node": name, "name": "-", "notes": "this node has not said what it has" }));
+            continue;
+        };
+        let old = node["notResponding"] == json!(true);
+        for link in links {
+            let state = match (link["up"] == json!(true), link["carrier"] == json!(true)) {
+                (false, _) => "down",
+                (true, false) => "no link",
+                (true, true) => "up",
+            };
+            let speed = match link["speedMbps"].as_u64() {
+                Some(s) if s >= 1000 && s % 1000 == 0 => format!("{} Gb/s", s / 1000),
+                Some(s) => format!("{s} Mb/s"),
+                None => "-".into(),
+            };
+            let mut notes = Vec::new();
+            if let Some(mode) = link["mode"].as_str() {
+                notes.push(mode.to_string());
+            }
+            if wiring["bridge"] == link["name"] {
+                notes.push(if link["vlans"] == json!(true) { "the machines' bridge, tells VLANs apart".into() } else { "the machines' bridge, does not tell VLANs apart".to_string() });
+            }
+            if wiring["gatewayThrough"] == link["name"] {
+                notes.push(format!("way out via {}", wiring["gateway"].as_str().unwrap_or("?")));
+            }
+            if old {
+                notes.push(format!("as it said at {}: it is not responding", node["saidAt"].as_str().unwrap_or("?")));
+            }
+            let addresses: Vec<&str> = link["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            rows.push(json!({
+                "node": name, "name": link["name"], "kind": link["kind"], "state": state, "speed": speed, "mtu": link["mtu"],
+                "inside": link["inside"], "address": if addresses.is_empty() { "-".to_string() } else { addresses.join(", ") },
+                "notes": if notes.is_empty() { "-".to_string() } else { notes.join("; ") },
+            }));
+        }
+    }
+    rows
+}
+
 pub async fn node(run: &mut Run, command: Node) -> Done {
     if let Node::Usage { node, asked } = &command {
         return super::usage::show(run, &format!("/api/usage/nodes/{node}"), asked).await;
+    }
+    if let Node::Network { node } = &command {
+        let answer = run.api.get("/api/nodes/network").await?;
+        let rows = links_shown(&answer, node.as_deref());
+        if let (Some(node), true) = (node, rows.is_empty()) {
+            return Err(Fail::new(fail::NOT_FOUND, format!("there is no node called \"{node}\"")));
+        }
+        run.out.rows(&answer, &rows, LINKS);
+        for told in answer["nodes"].as_array().into_iter().flatten() {
+            let name = told["node"].as_str().unwrap_or("?");
+            if node.as_deref().is_some_and(|o| o != name) || !told["wiring"]["links"].is_array() {
+                continue;
+            }
+            if told["wiring"]["bridge"].is_null() && run.out.format == Format::Table {
+                run.out.say(format!("{name} has no bridge for the machines: it carries no network of the site (see the networks guide, \"What a node needs\")."));
+            }
+        }
+        return Ok(());
     }
     match &command {
         Node::Drain { node, status, stop, no_wait } => {
@@ -482,7 +566,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
-        Node::Usage { .. } | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
+        Node::Usage { .. } | Node::Network { .. } | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
     }
     Ok(())
 }
@@ -499,4 +583,39 @@ pub async fn ping(run: &mut Run) -> Done {
     }
     run.out.whatever(&shown);
     Ok(())
+}
+
+#[cfg(test)]
+mod links_tests {
+    use super::*;
+
+    #[test]
+    fn the_links_of_the_nodes_are_told_one_a_line_in_plain_words() {
+        let answer = json!({ "nodes": [
+            { "node": "nodo-1", "wiring": { "bridge": "vmbr0", "gateway": "10.0.0.1", "gatewayThrough": "vmbr0", "links": [
+                { "name": "eno1", "kind": "card", "mtu": 1500, "up": true, "carrier": true, "speedMbps": 10000, "inside": "vmbr0" },
+                { "name": "eno2", "kind": "card", "mtu": 1500, "up": true, "carrier": false },
+                { "name": "eno3", "kind": "card", "mtu": 1500, "up": false, "carrier": false },
+                { "name": "vmbr0", "kind": "bridge", "mtu": 1500, "up": true, "carrier": true, "vlans": true, "addresses": ["10.0.0.11/24"] },
+            ] } },
+            { "node": "nodo-2", "wiring": null },
+            { "node": "nodo-3", "notResponding": true, "saidAt": "2026-12-27T23:00:00Z", "wiring": { "links": [
+                { "name": "eth0", "kind": "card", "mtu": 1500, "up": true, "carrier": true, "speedMbps": 100, "addresses": ["10.0.0.13/24"] },
+            ] } },
+        ] });
+        let rows = links_shown(&answer, None);
+        let of = |node: &str, link: &str| rows.iter().find(|r| r["node"] == node && r["name"] == link).unwrap().clone();
+        assert_eq!((of("nodo-1", "eno1")["state"].as_str(), of("nodo-1", "eno1")["speed"].as_str()), (Some("up"), Some("10 Gb/s")));
+        assert_eq!((of("nodo-1", "eno2")["state"].as_str(), of("nodo-1", "eno2")["speed"].as_str()), (Some("no link"), Some("-")));
+        assert_eq!(of("nodo-1", "eno3")["state"], "down");
+        let bridge = of("nodo-1", "vmbr0");
+        assert_eq!(bridge["address"], "10.0.0.11/24");
+        assert!(bridge["notes"].as_str().unwrap().contains("tells VLANs apart") && bridge["notes"].as_str().unwrap().contains("way out via 10.0.0.1"));
+        assert!(of("nodo-2", "-")["notes"].as_str().unwrap().contains("has not said"));
+        assert_eq!(of("nodo-3", "eth0")["speed"], "100 Mb/s");
+        assert!(of("nodo-3", "eth0")["notes"].as_str().unwrap().contains("not responding"));
+        // One node only, when asked.
+        assert!(links_shown(&answer, Some("nodo-3")).iter().all(|r| r["node"] == "nodo-3"));
+        assert!(links_shown(&answer, Some("nodo-9")).is_empty());
+    }
 }

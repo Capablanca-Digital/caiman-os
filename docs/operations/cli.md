@@ -499,6 +499,26 @@ starts there all the same: running comes first.
     caimanos node list
     caimanos node show nodo-2
 
+**The network cards of the nodes.**
+
+    caimanos node network            # every node
+    caimanos node network nodo-2     # one
+
+     NODE    LINK   KIND    STATE    SPEED    MTU   IN     ADDRESS         NOTES
+     nodo-2  eno1   card    up       10 Gb/s  1500  vmbr0  -               -
+     nodo-2  eno2   card    no link  -        1500  -      -               -
+     nodo-2  vmbr0  bridge  up       -        1500  -      10.100.0.44/24  the machines' bridge, tells VLANs apart; way out via 10.100.0.1
+
+One line for each card, bond and bridge of a node: `up`, `no link` (set
+up, with nothing answering at the other end of the cable) or `down`, the
+speed where the card says it, the bond or bridge it is in, and the node's
+addresses. The notes say which bridge the machines of the site's
+networks are put on and through which link the node goes out. The
+machines' own taps and the internal network between nodes are left out.
+Each node tells the others what it has; a node that is not responding is
+shown as it said last, with when. It only looks: nothing is changed
+(`GET /api/nodes/network`).
+
 **What was used, over time.** Each node keeps, on its own disk, how busy
 its processors were and how much memory was in use, for itself and for each
 machine that runs on it: a point every 20 seconds for the last hour, every
