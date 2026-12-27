@@ -111,7 +111,9 @@ pub fn links_in(sys: &str) -> Vec<Link> {
                 up: flags & 1 == 1,
                 carrier,
                 // A card with no link, and a virtual one, say -1 or nothing.
-                speed_mbps: said(&dir, "speed").and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32).filter(|_| carrier),
+                // A bridge says the speed of one of its ports, a machine's
+                // tap among them: that is not how fast the node goes out.
+                speed_mbps: said(&dir, "speed").and_then(|s| s.parse::<i64>().ok()).filter(|s| *s > 0).map(|s| s as u32).filter(|_| carrier && matches!(kind, "card" | "bond")),
                 inside,
                 mode: said(&dir, "bonding/mode").map(|m| m.split_whitespace().next().unwrap_or("").to_string()).filter(|m| !m.is_empty()),
                 vlans: (kind == "bridge").then(|| said(&dir, "bridge/vlan_filtering").is_some_and(|v| v == "1")),
@@ -261,6 +263,8 @@ mod tests {
         put(&sys, "vmbr0/mtu", "9000\n");
         put(&sys, "vmbr0/flags", "0x1003\n");
         put(&sys, "vmbr0/carrier", "1");
+        // What a bridge says of its speed is a tap's: not told.
+        put(&sys, "vmbr0/speed", "10");
         put(&sys, "vmbr0/bridge/vlan_filtering", "1\n");
         // Not the node's way out: none of these is told of.
         for other in ["lo", "caim12345678", "caim123456-1", "caiman0", "vxlan77", "bonding_masters"] {
@@ -274,7 +278,7 @@ mod tests {
         // No cable: no link and no speed, though the system set it up.
         assert_eq!((of("eno2").up, of("eno2").carrier, of("eno2").speed_mbps), (true, false, None));
         assert_eq!((of("bond0").kind.as_str(), of("bond0").mode.as_deref(), of("bond0").inside.as_deref()), ("bond", Some("active-backup"), Some("vmbr0")));
-        assert_eq!((of("vmbr0").kind.as_str(), of("vmbr0").vlans, of("vmbr0").mtu), ("bridge", Some(true), 9000));
+        assert_eq!((of("vmbr0").kind.as_str(), of("vmbr0").vlans, of("vmbr0").mtu, of("vmbr0").speed_mbps), ("bridge", Some(true), 9000, None));
         assert_eq!(of("eno1").vlans, None);
         let _ = std::fs::remove_dir_all(sys);
     }
