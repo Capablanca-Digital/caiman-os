@@ -9,6 +9,28 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A running machine moved to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER --live`, without `--clone`
+  (`"live": true` in `POST /api/vms/:id/send`): the machine is handed
+  over running. Only on a named network of the site that both clusters
+  have, with the same VLAN; it keeps its identifier, its network card
+  and its address. Its disks go round after round as for a live copy;
+  the other cluster reads them again whole, makes the machine and starts
+  a monitor that waits (`POST /api/arrivals/:id/receive`); the two
+  monitors hand it over, each with disks of its own (`migrate ... hold
+  apart`); the pieces written since cross with it stopped; then it is
+  told to run there and deleted here.
+- If the word to run is not answered, the machine stays stopped here
+  until the other cluster says whether it runs there
+  (`POST /api/arrivals/:id/landed`), from what its node has on its own
+  disk and not from the cluster's record. It never runs in both. A node
+  of the other cluster whose API ended meanwhile settles it as it
+  starts: a machine that runs is taken, one that never ran is deleted.
+- A send of a running machine is given up sooner: rounds that, at the
+  pace of the last one, would not get under the last round's size in the
+  rounds that are left are not begun.
+
 ### A machine stopped for a moment is not left stopped when the API dies
 
 - A backup, a snapshot and a copy sent to another cluster stop a running
@@ -32,8 +54,6 @@ What follows is on `main` and in no ISO yet.
   it stood then. It says how many rounds it took and how long the
   machine stood still. A machine that writes faster than its disks get
   there is left as it was after 8 rounds.
-- A running machine is not moved yet: `--live` without `--clone` is
-  refused.
 
 ### A switched-off machine sent to a linked cluster
 

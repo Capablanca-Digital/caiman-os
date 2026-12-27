@@ -622,8 +622,34 @@ what the copy is of: it starts there as a machine does after a power
 cut. The command says how many rounds it took and for how long the
 machine stood still for the last. A machine that writes faster than its
 disks get there is given 8 rounds and then left as it was, with nothing
-kept there. `--live` without `--clone` is refused: a running machine is
-not moved to another cluster yet.
+kept there. Rounds that, at the pace of the last one, would not get
+there in the rounds that are left are not begun.
+
+**Moving a machine that is running.**
+
+    caimanos vm send web-1 --to lisboa --live
+
+Only for a machine on a named network of the site that the other
+cluster has too, with the same VLAN: it keeps its identifier, its
+network card and its address, and what speaks to it must find it on the
+same wire. `--network` and `--new-address` do not go with it.
+
+Its disks are sent as for a copy, round after round. Then the other
+cluster reads every disk again, whole, makes the machine and starts a
+monitor that waits for it; the monitor it runs on stops it and hands its
+memory and devices straight to that one, over a connection with a key
+of this move alone; the pieces written since the last round cross and
+are read again there one by one; and only then is it told to run there.
+It is deleted here once it runs there. The command says how many rounds
+it took and for how long the machine was stopped.
+
+If anything fails before the word to run, the machine goes on here and
+nothing is left there. If the word to run is sent and not answered,
+nothing here can tell which side has it: it stays stopped here, never
+running in both, and this cluster asks the other every few seconds. It
+goes on here only once the other cluster says, from what its node has on
+its own disk, that it does not run there and what was made is gone; an
+event says that it waits and for what.
 
 Refused: a machine that is running and sent without `--live`, or suspended, one with snapshots, one
 with a disk on a LUN store or a device, a LUN store as the destination,

@@ -1019,6 +1019,18 @@ const LAST_ROUND: u64 = 32;
 /// Rounds a running machine's disks are given to fall to that. They are
 /// given fewer when it writes as much in a round as the round sent.
 const ROUNDS: u32 = 8;
+
+/// Whether rounds that each leave the share this one left of the one
+/// before (`left` of `before` pieces) would still be above the last
+/// round's size once the `rounds_to_come` are done: then they are not
+/// begun, and the machine is not stopped again for them.
+fn never_there(left: u64, before: u64, rounds_to_come: u32) -> bool {
+    if before == 0 || left <= LAST_ROUND {
+        return false;
+    }
+    let share = left as f64 / before as f64;
+    left as f64 * share.powi(rounds_to_come as i32) > LAST_ROUND as f64
+}
 const MONITOR: Duration = Duration::from_secs(30);
 
 /// A running machine stopped for a moment, to take what was written to
@@ -1273,7 +1285,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             let left: u64 = written.iter().map(|w| w.len() as u64).sum();
             // It wrote as many pieces as were sent meanwhile, or more, and is
             // far from the last round: the rounds to come would be no smaller.
-            let no_nearer = left > 4 * LAST_ROUND && left >= before;
+            let no_nearer = (left > 4 * LAST_ROUND && left >= before) || never_there(left, before, ROUNDS.saturating_sub(round));
             before = left;
             rounds.push(left);
             if left > LAST_ROUND && (round >= ROUNDS || no_nearer) {
@@ -1550,6 +1562,19 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounds_that_would_not_get_there_are_not_begun() {
+        // Halving each time, 2000 pieces get under 32 in seven rounds more.
+        assert!(!never_there(2000, 4000, 7));
+        // Leaving nine tenths each time they do not.
+        assert!(never_there(3600, 4000, 7));
+        // Few enough already, or nothing to compare with: go on.
+        assert!(!never_there(20, 4000, 0));
+        assert!(!never_there(500, 0, 7));
+        // No round left and still too many.
+        assert!(never_there(500, 4000, 0));
+    }
 
     #[test]
     fn a_disk_sums_the_same_whatever_holes_each_side_keeps() {
