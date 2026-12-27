@@ -624,7 +624,7 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
 /// machine to be made: they are read with the machine stopped.
 const LAST_ROUND: u64 = 32;
 /// Rounds a running machine's disks are given to fall to that. They are
-/// given fewer when a round is no smaller than the one before it.
+/// given fewer when it writes as much in a round as the round sent.
 const ROUNDS: u32 = 8;
 const MONITOR: Duration = Duration::from_secs(30);
 
@@ -857,11 +857,15 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
         // What it wrote meanwhile, round after round, until so little is
         // left that it can be read with the machine stopped for a moment.
         let mut round = 0u32;
+        // What the round before sent: of the first, the pieces that were not empty.
+        let mut before: u64 = of_disks.iter().map(|d| d.iter().filter(|sum| sum.is_some()).count() as u64).sum();
+        let mut still = Duration::ZERO;
         while live {
             round += 1;
             if going.called_off() {
                 return Err(not_now("sending it was called off"));
             }
+            let stood = Instant::now();
             let stopped = Stopped::now(id, &s.name).await?;
             let written = match written_since(id, &s.name, &tag, round, &files).await {
                 Ok(written) => written,
@@ -871,16 +875,19 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 }
             };
             let left: u64 = written.iter().map(|w| w.len() as u64).sum();
-            // From the third round on, a round that is no smaller than the one
-            // before it, and far from the last, says the rest would be so too.
-            let no_nearer = round >= 3 && left > 4 * LAST_ROUND && rounds.last().is_some_and(|before| left >= *before);
+            // It wrote as many pieces as were sent meanwhile, or more, and is
+            // far from the last round: the rounds to come would be no smaller.
+            let no_nearer = left > 4 * LAST_ROUND && left >= before;
+            before = left;
             rounds.push(left);
             if left > LAST_ROUND && (round >= ROUNDS || no_nearer) {
                 stopped.go_on(&s.name).await?;
+                still += stood.elapsed();
                 return Err(not_now(format!(
-                    "{} writes to its disks faster than they get to {to}: after {round} rounds {left} pieces of {} MiB were still to send. It goes on here as it was; send it switched off, or when it writes less",
+                    "{} writes to its disks faster than they get to {to}: after {round} round(s) {left} pieces of {} MiB were still to send. It goes on here as it was, and stood still {} ms in all for this; send it switched off, or when it writes less",
                     s.name,
-                    PIECE >> 20
+                    PIECE >> 20,
+                    still.as_millis()
                 )));
             }
             let last = left <= LAST_ROUND;
@@ -904,6 +911,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             } else {
                 stopped.go_on(&s.name).await?;
             }
+            still += stood.elapsed();
             going.more(written.iter().zip(&disks).map(|(w, d)| w.iter().map(|n| PIECE.min(d.bytes - n * PIECE)).sum::<u64>()).sum());
             // The last round's pieces are the ones read as it stood still;
             // any other round's are read one at a time as they are sent,
