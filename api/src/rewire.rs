@@ -52,6 +52,12 @@ fn begins(line: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    /// "bridge", "bond" or "mtu".
+    #[serde(default)]
+    pub kind: String,
+    /// The change in a few words, for whoever reads what became of it.
+    #[serde(default)]
+    pub what: String,
     pub bridge: String,
     pub card: String,
     /// The node's addresses, which go from the card to the bridge.
@@ -79,6 +85,8 @@ pub struct Found {
     /// Routes through the card that are neither its own network nor the
     /// way out.
     pub other_routes: Vec<String>,
+    /// Where the links are looked at (`/sys/class/net`).
+    pub sys: String,
 }
 
 fn argv(words: &[&str]) -> Vec<String> {
@@ -121,6 +129,232 @@ fn stanza_of(lines: &[&str], card: &str) -> Result<Stanza, String> {
     found.ok_or_else(|| format!("the file does not set up {card}"))
 }
 
+/// The lines of the node's interfaces file, when the node's network is
+/// set up with it.
+fn lines_of(found: &Found) -> Result<Vec<&str>, String> {
+    if found.netplan {
+        return Err("the network of this node is set up with netplan, not as the installer of Caimanos leaves it: Caimanos does not change it. The networks guide says what to write by hand".into());
+    }
+    match &found.interfaces {
+        Some(text) => Ok(text.lines().collect()),
+        None => Err(format!("this node has no {}: its network is not set up as the installer of Caimanos leaves it, and Caimanos does not change it", found.file)),
+    }
+}
+
+/// The bridge of the node and the one card or bond it goes out by.
+fn bridge_and_port(wiring: &Wiring) -> Result<(&crate::uplink::Link, &crate::uplink::Link), String> {
+    let Some(name) = &wiring.bridge else {
+        return Err("this node has no bridge for the machines yet: make it first (caimanos node bridge make)".into());
+    };
+    let bridge = wiring.links.iter().find(|l| &l.name == name).ok_or_else(|| format!("{name} is not among the links of this node"))?;
+    let ports: Vec<&crate::uplink::Link> = wiring.links.iter().filter(|l| l.inside.as_deref() == Some(name.as_str()) && matches!(l.kind.as_str(), "card" | "bond")).collect();
+    match ports.as_slice() {
+        [one] => Ok((bridge, one)),
+        [] => Err(format!("{name} has no card in it")),
+        many => Err(format!("{name} has more than one way out in it ({}): that is somebody's own work, and Caimanos does not change it", many.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// Where in the bridge's part of the file its ports are said, when it
+/// says exactly `port`.
+fn ports_line(stanza: &Stanza, port: &str) -> Option<usize> {
+    stanza.options.iter().position(|o| {
+        let words: Vec<&str> = o.split_whitespace().collect();
+        matches!(words.first(), Some(&"bridge_ports") | Some(&"bridge-ports")) && words[1..] == [port]
+    })
+}
+
+/// How a bond is asked for, and what the kernel is told.
+fn bond_mode(asked: &str) -> Result<Vec<&'static str>, String> {
+    match asked {
+        "active-backup" | "backup" => Ok(vec!["mode", "active-backup", "miimon", "100"]),
+        "lacp" | "802.3ad" => Ok(vec!["mode", "802.3ad", "miimon", "100", "lacp_rate", "fast", "xmit_hash_policy", "layer2+3"]),
+        other => Err(format!("\"{other}\" is no way of joining two cards that Caimanos sets up: active-backup (one works, the other takes over; the switch needs nothing) or lacp (both work; the switch must be set up for it)")),
+    }
+}
+
+/// The plan for putting a second card beside the one the bridge goes out
+/// by: a bond of the two, under the bridge.
+pub fn plan_bond(wiring: &Wiring, found: &Found, card: &str, mode: &str, bond: &str) -> Result<Plan, String> {
+    let (bridge, first) = bridge_and_port(wiring)?;
+    if let Some(has) = wiring.links.iter().find(|l| l.kind == "bond") {
+        return Err(format!("this node has a bond already ({})", has.name));
+    }
+    if wiring.links.iter().any(|l| l.name == bond) {
+        return Err(format!("this node has something called {bond} already"));
+    }
+    let Some(second) = wiring.links.iter().find(|l| l.name == card) else {
+        return Err(format!("this node has no card called {card}"));
+    };
+    if second.kind != "card" {
+        return Err(format!("{card} is a {}, not a card", second.kind));
+    }
+    if second.name == first.name {
+        return Err(format!("{card} is the card {} goes out by already: name the other one", bridge.name));
+    }
+    if let Some(inside) = &second.inside {
+        return Err(format!("{card} is inside {inside} already"));
+    }
+    if !second.addresses.is_empty() {
+        return Err(format!("{card} holds an address ({}): it is in use for something else", second.addresses.join(", ")));
+    }
+    if let Some(sub) = wiring.links.iter().find(|l| l.name.starts_with(&format!("{card}."))) {
+        return Err(format!("{} hangs from {card}: it is in use for something else", sub.name));
+    }
+    let told = bond_mode(mode)?;
+    let lines = lines_of(found)?;
+    let stanza = stanza_of(&lines, &bridge.name).map_err(|why| format!("{}: {why}. Caimanos does not change it", found.file))?;
+    let Some(ports) = ports_line(&stanza, &first.name) else {
+        return Err(format!("{} does not say that {} goes out by {} alone: the file and the node disagree, and Caimanos does not guess", found.file, bridge.name, first.name));
+    };
+    for (at, line) in lines.iter().enumerate() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() >= 4 && words[0] == "iface" && words[1] == card {
+            let bare = lines[at + 1..].iter().take_while(|l| !begins(l)).all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'));
+            if words[3] != "manual" || !bare {
+                return Err(format!("{} sets up {card} for something else", found.file));
+            }
+        }
+    }
+    let (b, f, c) = (bridge.name.as_str(), first.name.as_str(), card);
+    let mtu = bridge.mtu.to_string();
+    let vlans = bridge.vlans == Some(true);
+    let link_of_second = format!(
+        "i=0; while [ $i -lt 50 ]; do [ \"$(cat {}/{c}/carrier 2>/dev/null)\" = 1 ] && exit 0; i=$((i+1)); sleep 0.1; done; echo '{c} has no link (is its cable in?)' >&2; exit 1",
+        found.sys
+    );
+
+    let mut make = vec!["ip", "link", "add", "name", bond, "address", first.mac.as_str(), "type", "bond"];
+    make.extend(told.iter());
+    // The second card works under the bond before the first leaves the
+    // bridge, and the bond is never in the bridge beside the first: two
+    // ways out of one bridge to one switch is a loop.
+    let mut steps = vec![
+        argv(&make),
+        argv(&["ip", "link", "set", "dev", bond, "mtu", &mtu]),
+        argv(&["ip", "link", "set", "dev", c, "down"]),
+        argv(&["ip", "link", "set", "dev", c, "master", bond]),
+        argv(&["ip", "link", "set", "dev", bond, "up"]),
+        argv(&["sh", "-c", &link_of_second]),
+        argv(&["ip", "link", "set", "dev", f, "nomaster"]),
+        argv(&["ip", "link", "set", "dev", bond, "master", b]),
+    ];
+    if vlans {
+        steps.push(argv(&["bridge", "vlan", "add", "dev", bond, "vid", "2-4094"]));
+    }
+    steps.push(argv(&["ip", "link", "set", "dev", f, "down"]));
+    steps.push(argv(&["ip", "link", "set", "dev", f, "master", bond]));
+
+    let mut undo = vec![
+        argv(&["ip", "link", "set", "dev", bond, "nomaster"]),
+        argv(&["ip", "link", "set", "dev", f, "nomaster"]),
+        argv(&["ip", "link", "set", "dev", f, "up"]),
+        argv(&["ip", "link", "set", "dev", f, "master", b]),
+    ];
+    if vlans {
+        undo.push(argv(&["bridge", "vlan", "add", "dev", f, "vid", "2-4094"]));
+    }
+    undo.push(argv(&["ip", "link", "del", "dev", bond]));
+    if !second.up {
+        undo.push(argv(&["ip", "link", "set", "dev", c, "down"]));
+    }
+
+    // In the file the bond is made with the same orders, which need
+    // nothing the installer does not put on the node.
+    let before = if stanza.first > 0 && lines[stanza.first - 1].split_whitespace().collect::<Vec<_>>() == ["auto", b] { stanza.first - 1 } else { stanza.first };
+    let mut written: Vec<String> = lines[..before].iter().map(|l| l.to_string()).collect();
+    written.push(format!("auto {bond}"));
+    written.push(format!("iface {bond} inet manual"));
+    written.push(format!("    pre-up {}", make.join(" ")));
+    for card in [f, c] {
+        written.push(format!("    pre-up ip link set dev {card} down"));
+        written.push(format!("    pre-up ip link set dev {card} master {bond}"));
+    }
+    written.push(format!("    post-down ip link del dev {bond}"));
+    written.push(String::new());
+    written.extend(lines[before..=stanza.first].iter().map(|l| l.to_string()));
+    for (at, option) in stanza.options.iter().enumerate() {
+        let indent: String = option.chars().take_while(|ch| ch.is_whitespace()).collect();
+        let words: Vec<&str> = option.split_whitespace().collect();
+        if at == ports {
+            written.push(format!("{indent}{} {bond}", words[0]));
+        } else if words.first() == Some(&"up") && words.windows(2).any(|w| w == ["dev", f]) {
+            // The VLANs the first card let through are the bond's to let through now.
+            written.push(format!("{indent}{}", words.iter().map(|w| if *w == f { bond } else { w }).collect::<Vec<_>>().join(" ")));
+        } else {
+            written.push(option.clone());
+        }
+    }
+    written.extend(lines[stanza.after..].iter().map(|l| l.to_string()));
+
+    Ok(Plan {
+        kind: "bond".into(),
+        what: format!("{bond} of {f} and {c} under {b}"),
+        bridge: b.to_string(),
+        card: c.to_string(),
+        addresses: Vec::new(),
+        gateway: None,
+        steps,
+        undo,
+        file: found.file.clone(),
+        written: written.join("\n") + "\n",
+        wait_secs: WAIT_SECS,
+    })
+}
+
+/// The plan for changing the size of the frames the node's bridge, and
+/// what it goes out by, carry.
+pub fn plan_mtu(wiring: &Wiring, found: &Found, mtu: u32) -> Result<Plan, String> {
+    let (bridge, port) = bridge_and_port(wiring)?;
+    if !(1500..=9216).contains(&mtu) {
+        return Err(format!("{mtu} is not a size Caimanos sets: 1500 to 9216. Below 1500 the machines' own network between the nodes does not fit"));
+    }
+    if bridge.mtu == mtu && port.mtu == mtu {
+        return Err(format!("{} carries frames of {mtu} already", bridge.name));
+    }
+    let lines = lines_of(found)?;
+    let stanza = stanza_of(&lines, &bridge.name).map_err(|why| format!("{}: {why}. Caimanos does not change it", found.file))?;
+    if ports_line(&stanza, &port.name).is_none() {
+        return Err(format!("{} does not say that {} goes out by {} alone: the file and the node disagree, and Caimanos does not guess", found.file, bridge.name, port.name));
+    }
+    let (b, p) = (bridge.name.as_str(), port.name.as_str());
+    let (new, old_b, old_p) = (mtu.to_string(), bridge.mtu.to_string(), port.mtu.to_string());
+    let set = |link: &str, size: &str| argv(&["ip", "link", "set", "dev", link, "mtu", size]);
+    // A bridge carries no more than what it goes out by: up, the way out
+    // first; down, the bridge first. A bond tells its cards.
+    let (steps, undo) = if mtu > bridge.mtu { (vec![set(p, &new), set(b, &new)], vec![set(b, &old_b), set(p, &old_p)]) } else { (vec![set(b, &new), set(p, &new)], vec![set(p, &old_p), set(b, &old_b)]) };
+
+    let mut written: Vec<String> = lines[..=stanza.first].iter().map(|l| l.to_string()).collect();
+    let mut said = false;
+    for option in &stanza.options {
+        if option.split_whitespace().next() == Some("mtu") {
+            let indent: String = option.chars().take_while(|ch| ch.is_whitespace()).collect();
+            written.push(format!("{indent}mtu {mtu}"));
+            said = true;
+        } else {
+            written.push(option.clone());
+        }
+    }
+    if !said {
+        written.push(format!("    mtu {mtu}"));
+    }
+    written.extend(lines[stanza.after..].iter().map(|l| l.to_string()));
+
+    Ok(Plan {
+        kind: "mtu".into(),
+        what: format!("frames of {mtu} on {b} and {p} (they were {})", bridge.mtu),
+        bridge: b.to_string(),
+        card: p.to_string(),
+        addresses: Vec::new(),
+        gateway: None,
+        steps,
+        undo,
+        file: found.file.clone(),
+        written: written.join("\n") + "\n",
+        wait_secs: WAIT_SECS,
+    })
+}
+
 /// The plan for making `bridge` over `card`, or why there is none.
 pub fn plan(wiring: &Wiring, found: &Found, card: Option<&str>, bridge: &str) -> Result<Plan, String> {
     if wiring.bridge.is_some() || wiring.links.iter().any(|l| l.name == bridge) {
@@ -151,13 +385,7 @@ pub fn plan(wiring: &Wiring, found: &Found, card: Option<&str>, bridge: &str) ->
     if !found.other_routes.is_empty() {
         return Err(format!("routes of somebody's own go through {card} ({}): they would be lost with the move", found.other_routes.join("; ")));
     }
-    if found.netplan {
-        return Err("the network of this node is set up with netplan, not as the installer of Caimanos leaves it: Caimanos does not change it. The networks guide says what to write by hand".into());
-    }
-    let Some(text) = &found.interfaces else {
-        return Err(format!("this node has no {}: its network is not set up as the installer of Caimanos leaves it, and Caimanos does not change it", found.file));
-    };
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = lines_of(found)?;
     let stanza = stanza_of(&lines, &card).map_err(|why| format!("{}: {why}. Caimanos does not change it", found.file))?;
     if stanza.method != "static" {
         return Err(format!("{card} takes its address by {}: give the node a fixed address first, which a member of a cluster needs anyway", stanza.method));
@@ -226,6 +454,8 @@ pub fn plan(wiring: &Wiring, found: &Found, card: Option<&str>, bridge: &str) ->
     written.extend(lines[stanza.after..].iter().map(|l| l.to_string()));
 
     Ok(Plan {
+        kind: "bridge".into(),
+        what: format!("{bridge} over {card}"),
         bridge: bridge.to_string(),
         card,
         addresses: link.addresses.clone(),
@@ -323,6 +553,8 @@ fn give(order: &[String]) -> Result<(), String> {
     let Some((program, args)) = order.split_first() else { return Ok(()) };
     match std::process::Command::new(program).args(args).output() {
         Ok(out) if out.status.success() => Ok(()),
+        // A check written out for the shell says what is wrong by itself.
+        Ok(out) if program == "sh" => Err(String::from_utf8_lossy(&out.stderr).trim().trim_end_matches('.').to_string()),
         Ok(out) => Err(format!("\"{}\" said: {}", order.join(" "), String::from_utf8_lossy(&out.stderr).trim())),
         Err(e) => Err(format!("\"{}\" could not be run: {e}", order.join(" "))),
     }
@@ -437,17 +669,25 @@ async fn ip(args: &[&str]) -> String {
 }
 
 /// The plan for this node, from what it has now.
-async fn plan_here(card: Option<&str>) -> Result<Plan, String> {
+async fn plan_here(kind: &str, asked: &Asked) -> Result<Plan, String> {
     let wiring = crate::uplink::here().await;
+    let card = asked.card.as_deref();
     let through = card.map(str::to_string).or_else(|| wiring.gateway_through.clone());
-    let other_routes = match &through {
-        Some(card) => other_routes_in(&ip(&["-j", "-4", "route", "show", "dev", card]).await),
-        None => Vec::new(),
+    let other_routes = match (&through, kind) {
+        (Some(card), "bridge") => other_routes_in(&ip(&["-j", "-4", "route", "show", "dev", card]).await),
+        _ => Vec::new(),
     };
     let file = interfaces_file();
     let netplan = std::fs::read_dir(netplan_dir()).is_ok_and(|d| d.flatten().any(|f| f.file_name().to_string_lossy().ends_with(".yaml")));
-    let found = Found { interfaces: std::fs::read_to_string(&file).ok(), file, netplan, other_routes };
-    plan(&wiring, &found, card, &crate::networks::bridge_name())
+    let found = Found { interfaces: std::fs::read_to_string(&file).ok(), file, netplan, other_routes, sys: crate::networks::sys() };
+    match kind {
+        "bond" => {
+            let card = card.ok_or("name the card to put beside the one the bridge goes out by")?;
+            plan_bond(&wiring, &found, card, asked.mode.as_deref().unwrap_or("active-backup"), "bond0")
+        }
+        "mtu" => plan_mtu(&wiring, &found, asked.mtu.ok_or("say the size of the frames")?),
+        _ => plan(&wiring, &found, card, &crate::networks::bridge_name()),
+    }
 }
 
 /// The change of this node, as far as it got, when there was one.
@@ -465,8 +705,13 @@ fn under_way(state: &State) -> bool {
 fn told(change: &Change, state: &State) -> Value {
     json!({
         "id": change.id, "state": state.state, "at": state.at, "until": state.until, "why": state.why,
-        "bridge": change.plan.bridge, "card": change.plan.card, "askedAt": change.asked_at,
+        "kind": change.plan.kind, "what": named(&change.plan), "bridge": change.plan.bridge, "card": change.plan.card, "askedAt": change.asked_at,
     })
+}
+
+/// The change in words; one asked for by a version that did not say.
+fn named(plan: &Plan) -> String {
+    if plan.what.is_empty() { format!("{} over {}", plan.bridge, plan.card) } else { plan.what.clone() }
 }
 
 fn key(id: u64) -> String {
@@ -496,7 +741,7 @@ pub async fn run() {
                 let _ = tokio::task::spawn_blocking(move || take_back(&undo)).await;
                 let gone = State { state: "back".into(), at: now(), until: None, why: Some("its guard stopped before it was kept".into()), ..state.clone() };
                 let _ = write_whole(&format!("{dir}/state.json"), &serde_json::to_string_pretty(&gone).unwrap_or_default());
-                note(Level::Error, None, format!("The making of {} on this node lost its guard and was undone.", change.plan.bridge));
+                note(Level::Error, None, format!("The change of this node's network ({}) lost its guard and was undone.", named(&change.plan)));
             }
             continue;
         }
@@ -504,9 +749,9 @@ pub async fn run() {
         let line = format!("{} {}", change.id, state.state);
         if !under_way(&state) && std::fs::read_to_string(format!("{dir}/noted")).ok().as_deref() != Some(line.as_str()) {
             match state.state.as_str() {
-                "kept" => note(Level::Info, None, format!("This node now has {} over {}, with the node's address on it. It is kept for the next start.", change.plan.bridge, change.plan.card)),
-                "failed" => note(Level::Error, None, format!("{} could not be made on this node: {}.", change.plan.bridge, state.why.clone().unwrap_or_default())),
-                _ => note(Level::Warn, None, format!("The making of {} on this node was undone: {}.", change.plan.bridge, state.why.clone().unwrap_or_default())),
+                "kept" => note(Level::Info, None, format!("This node now has {}. It is kept for the next start.", named(&change.plan))),
+                "failed" => note(Level::Error, None, format!("The network of this node could not be changed ({}): {}.", named(&change.plan), state.why.clone().unwrap_or_default())),
+                _ => note(Level::Warn, None, format!("The change of this node's network ({}) was undone: {}.", named(&change.plan), state.why.clone().unwrap_or_default())),
             }
             let _ = std::fs::write(format!("{dir}/noted"), &line);
         }
@@ -532,6 +777,10 @@ pub async fn run() {
 #[serde(default)]
 pub struct Asked {
     card: Option<String>,
+    /// For a bond: active-backup or lacp.
+    mode: Option<String>,
+    /// For the size of the frames.
+    mtu: Option<u32>,
 }
 
 fn refused(status: StatusCode, why: impl Into<String>) -> Response {
@@ -568,22 +817,22 @@ async fn cluster_in_the_way() -> Option<String> {
     None
 }
 
-async fn show_here(asked: &Asked) -> Value {
+async fn show_here(kind: &str, asked: &Asked) -> Value {
     let change = change_here().map(|(c, s)| told(&c, &s));
-    match plan_here(asked.card.as_deref()).await {
+    match plan_here(kind, asked).await {
         Ok(plan) => json!({ "plan": plan, "change": change }),
         Err(why) => json!({ "refused": why, "change": change }),
     }
 }
 
-async fn make_here(asked: &Asked) -> Response {
+async fn make_here(kind: &str, asked: &Asked) -> Response {
     if unsafe { libc::geteuid() } != 0 && std::env::var("CAIMAN_NET_CHANGE_DIR").is_err() {
         return refused(StatusCode::CONFLICT, "the API of this node does not run as root, so it cannot change the node's network");
     }
     if change_here().is_some_and(|(_, state)| under_way(&state)) {
         return refused(StatusCode::CONFLICT, "a change of this node's network is under way already");
     }
-    let plan = match plan_here(asked.card.as_deref()).await {
+    let plan = match plan_here(kind, asked).await {
         Ok(plan) => plan,
         Err(why) => return refused(StatusCode::CONFLICT, why),
     };
@@ -613,10 +862,9 @@ async fn make_here(asked: &Asked) -> Response {
         Level::Warn,
         None,
         format!(
-            "An administrator asked for {} to be made over {} on this node. The node's address moves to it; {}",
-            change.plan.bridge,
-            change.plan.card,
-            if alone { format!("it is undone in {WAIT_SECS} seconds unless it is confirmed.") } else { format!("it is undone in {WAIT_SECS} seconds unless the node hears a majority of the members.") }
+            "An administrator asked for a change of this node's network: {}. {}",
+            named(&change.plan),
+            if alone { format!("It is undone in {WAIT_SECS} seconds unless it is confirmed.") } else { format!("It is undone in {WAIT_SECS} seconds unless the node hears a majority of the members.") }
         ),
     );
     Json(json!({ "state": "applying", "id": id, "plan": change.plan, "waitSecs": WAIT_SECS, "confirmsItself": !alone })).into_response()
@@ -655,10 +903,13 @@ async fn decide_here(keep: bool) -> Response {
     Json(told(&change, &state)).into_response()
 }
 
-async fn here(what: &str, asked: Asked) -> Response {
+async fn here(kind: &str, what: &str, asked: Asked) -> Response {
+    if !matches!(kind, "bridge" | "bond" | "mtu") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     match what {
-        "plan" => Json(show_here(&asked).await).into_response(),
-        "make" => make_here(&asked).await,
+        "plan" => Json(show_here(kind, &asked).await).into_response(),
+        "make" => make_here(kind, &asked).await,
         "keep" => decide_here(true).await,
         "back" => decide_here(false).await,
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -666,47 +917,74 @@ async fn here(what: &str, asked: Asked) -> Response {
 }
 
 /// Asked of the node it is about: of this one, or passed on to it.
-async fn on_its_node(node: &str, what: &str, asked: Asked) -> Response {
+async fn on_its_node(node: &str, kind: &str, what: &str, asked: Asked) -> Response {
     let Some(cluster) = crate::cluster::current().await else {
-        return here(what, asked).await;
+        return here(kind, what, asked).await;
     };
     let (id, addr) = match crate::registry::member_called(&cluster, node).await {
         Ok(found) => found,
         Err(e) => return (crate::registry::status_of(&e), Json(json!({ "error": format!("{e:#}") }))).into_response(),
     };
     if id != cluster.id() {
-        return crate::registry::relay(&addr, reqwest::Method::POST, &format!("/cluster/bridge/{what}"), Some(json!({ "card": asked.card }))).await;
+        return crate::registry::relay(&addr, reqwest::Method::POST, &format!("/cluster/rewire/{kind}/{what}"), Some(json!({ "card": asked.card, "mode": asked.mode, "mtu": asked.mtu }))).await;
     }
-    here(what, asked).await
+    here(kind, what, asked).await
 }
 
 /// `GET /api/nodes/:node/bridge`: the plan for making the node's bridge,
 /// or why there is none, and the change under way or last made.
 pub async fn show(Route(node): Route<String>, Query(asked): Query<Asked>) -> Response {
-    on_its_node(&node, "plan", asked).await
+    on_its_node(&node, "bridge", "plan", asked).await
 }
 
 /// `POST /api/nodes/:node/bridge`: make it.
 pub async fn make(Route(node): Route<String>, asked: Option<Json<Asked>>) -> Response {
-    on_its_node(&node, "make", asked.map(|Json(a)| a).unwrap_or_default()).await
+    on_its_node(&node, "bridge", "make", asked.map(|Json(a)| a).unwrap_or_default()).await
 }
 
-/// `POST /api/nodes/:node/bridge/keep`
+/// `GET /api/nodes/:node/bond?card=…&mode=…`: the plan for a bond of the
+/// card the bridge goes out by and another.
+pub async fn show_bond(Route(node): Route<String>, Query(asked): Query<Asked>) -> Response {
+    on_its_node(&node, "bond", "plan", asked).await
+}
+
+/// `POST /api/nodes/:node/bond`: make it.
+pub async fn make_bond(Route(node): Route<String>, asked: Option<Json<Asked>>) -> Response {
+    on_its_node(&node, "bond", "make", asked.map(|Json(a)| a).unwrap_or_default()).await
+}
+
+/// `GET /api/nodes/:node/mtu?mtu=…`: the plan for another size of frame.
+pub async fn show_mtu(Route(node): Route<String>, Query(asked): Query<Asked>) -> Response {
+    on_its_node(&node, "mtu", "plan", asked).await
+}
+
+/// `POST /api/nodes/:node/mtu`: change it.
+pub async fn make_mtu(Route(node): Route<String>, asked: Option<Json<Asked>>) -> Response {
+    on_its_node(&node, "mtu", "make", asked.map(|Json(a)| a).unwrap_or_default()).await
+}
+
+/// `POST /api/nodes/:node/bridge/keep`: keep the change under way,
+/// whichever it is.
 pub async fn keep(Route(node): Route<String>) -> Response {
-    on_its_node(&node, "keep", Asked::default()).await
+    on_its_node(&node, "bridge", "keep", Asked::default()).await
 }
 
-/// `POST /api/nodes/:node/bridge/back`
+/// `POST /api/nodes/:node/bridge/back`: undo the change under way.
 pub async fn back(Route(node): Route<String>) -> Response {
-    on_its_node(&node, "back", Asked::default()).await
+    on_its_node(&node, "bridge", "back", Asked::default()).await
 }
 
 /// Between members: the same, asked of the node it is about.
-pub async fn for_peers(headers: HeaderMap, Route(what): Route<String>, asked: Option<Json<Asked>>) -> Response {
+pub async fn for_peers(headers: HeaderMap, Route((kind, what)): Route<(String, String)>, asked: Option<Json<Asked>>) -> Response {
     if !crate::registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    here(&what, asked.map(|Json(a)| a).unwrap_or_default()).await
+    here(&kind, &what, asked.map(|Json(a)| a).unwrap_or_default()).await
+}
+
+/// The same as a member that only makes bridges asks it.
+pub async fn for_older_peers(headers: HeaderMap, Route(what): Route<String>, asked: Option<Json<Asked>>) -> Response {
+    for_peers(headers, Route(("bridge".to_string(), what)), asked).await
 }
 
 #[cfg(test)]
@@ -796,11 +1074,97 @@ mod tests {
         assert_eq!(other_routes_in(told), vec!["192.168.7.0/24 via 10.0.0.2".to_string()]);
     }
 
+    /// The node of the tests once it has its bridge, as [`plan`] leaves it.
+    fn bridged() -> (Wiring, Found) {
+        let made = plan(&node(), &installed(), None, "vmbr0").unwrap();
+        let mut wiring = node();
+        wiring.links[0].addresses.clear();
+        wiring.links[0].inside = Some("vmbr0".into());
+        wiring.links[1].up = false;
+        wiring.links[1].carrier = false;
+        wiring.links.push(Link { name: "vmbr0".into(), kind: "bridge".into(), vlans: Some(true), speed_mbps: None, addresses: vec!["10.0.0.11/24".into()], ..card("vmbr0", &[]) });
+        wiring.bridge = Some("vmbr0".into());
+        wiring.gateway_through = Some("vmbr0".into());
+        (wiring, Found { interfaces: Some(made.written), file: "/etc/network/interfaces".into(), sys: "/sys/class/net".into(), ..Default::default() })
+    }
+
+    #[test]
+    fn a_bond_is_never_in_the_bridge_beside_the_card() {
+        let (wiring, found) = bridged();
+        let plan = plan_bond(&wiring, &found, "eno2", "active-backup", "bond0").unwrap();
+        assert_eq!(plan.what, "bond0 of eno1 and eno2 under vmbr0");
+        let said: Vec<String> = plan.steps.iter().map(|s| s.join(" ")).collect();
+        assert_eq!(said[0], "ip link add name bond0 address 52:54:00:aa:bb:01 type bond mode active-backup miimon 100");
+        let at = |what: &str| said.iter().position(|s| s == what).unwrap_or_else(|| panic!("no order \"{what}\" in {said:?}"));
+        let link = said.iter().position(|s| s.contains("eno2/carrier")).unwrap();
+        assert!(at("ip link set dev eno2 master bond0") < link, "the second card works under the bond first");
+        assert!(link < at("ip link set dev eno1 nomaster"), "and has a link before the first card leaves the bridge");
+        assert_eq!(at("ip link set dev bond0 master vmbr0") - at("ip link set dev eno1 nomaster"), 1, "the bond goes in as the card goes out, never beside it");
+        assert!(at("bridge vlan add dev bond0 vid 2-4094") > at("ip link set dev bond0 master vmbr0"));
+        assert_eq!(said.last().unwrap(), "ip link set dev eno1 master bond0");
+        let undo: Vec<String> = plan.undo.iter().map(|s| s.join(" ")).collect();
+        assert_eq!(undo, [
+            "ip link set dev bond0 nomaster", "ip link set dev eno1 nomaster", "ip link set dev eno1 up", "ip link set dev eno1 master vmbr0",
+            "bridge vlan add dev eno1 vid 2-4094", "ip link del dev bond0", "ip link set dev eno2 down",
+        ]);
+        assert_eq!(
+            plan.written,
+            "auto lo\niface lo inet loopback\n\nauto eno1\niface eno1 inet manual\n\nauto bond0\niface bond0 inet manual\n    pre-up ip link add name bond0 address 52:54:00:aa:bb:01 type bond mode active-backup miimon 100\n    pre-up ip link set dev eno1 down\n    pre-up ip link set dev eno1 master bond0\n    pre-up ip link set dev eno2 down\n    pre-up ip link set dev eno2 master bond0\n    post-down ip link del dev bond0\n\nauto vmbr0\niface vmbr0 inet static\n    address 10.0.0.11/24\n    gateway 10.0.0.1\n    bridge_ports bond0\n    bridge_stp off\n    bridge_fd 0\n    bridge_hw 52:54:00:aa:bb:01\n    bridge_vlan_aware yes\n    up bridge vlan add dev bond0 vid 2-4094\n\n# the second card\nauto eno2\niface eno2 inet manual\n"
+        );
+        let lacp = plan_bond(&wiring, &found, "eno2", "lacp", "bond0").unwrap();
+        assert!(lacp.steps[0].join(" ").ends_with("type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer2+3"));
+    }
+
+    #[test]
+    fn a_bond_is_not_made_of_what_is_in_use() {
+        let (wiring, found) = bridged();
+        let why = |wiring: &Wiring, found: &Found, card: &str, mode: &str| plan_bond(wiring, found, card, mode, "bond0").unwrap_err();
+        assert!(why(&node(), &installed(), "eno2", "active-backup").contains("no bridge for the machines yet"));
+        assert!(why(&wiring, &found, "eno1", "active-backup").contains("goes out by already"));
+        assert!(why(&wiring, &found, "eno7", "active-backup").contains("no card called eno7"));
+        assert!(why(&wiring, &found, "eno2", "fastest").contains("active-backup"));
+        let mut used = wiring.clone();
+        used.links[1].addresses.push("192.168.5.2/24".into());
+        assert!(why(&used, &found, "eno2", "active-backup").contains("in use for something else"));
+        let other = Found { interfaces: found.interfaces.clone().map(|t| t.replace("iface eno2 inet manual", "iface eno2 inet dhcp")), ..found.clone() };
+        assert!(why(&wiring, &other, "eno2", "active-backup").contains("for something else"));
+        let by_hand = Found { interfaces: found.interfaces.clone().map(|t| t.replace("bridge_ports eno1", "bridge_ports eno1 eno3")), ..found.clone() };
+        assert!(why(&wiring, &by_hand, "eno2", "active-backup").contains("disagree"));
+        assert!(why(&wiring, &Found { netplan: true, ..found.clone() }, "eno2", "active-backup").contains("netplan"));
+        let made = plan_bond(&wiring, &found, "eno2", "active-backup", "bond0").unwrap();
+        let mut bonded = wiring.clone();
+        bonded.links[0].inside = Some("bond0".into());
+        bonded.links.push(Link { name: "bond0".into(), kind: "bond".into(), inside: Some("vmbr0".into()), ..card("bond0", &[]) });
+        assert!(why(&bonded, &Found { interfaces: Some(made.written), ..found.clone() }, "eno2", "active-backup").contains("a bond already"));
+    }
+
+    #[test]
+    fn the_size_of_the_frames_goes_up_from_the_way_out_and_down_from_the_bridge() {
+        let (wiring, found) = bridged();
+        let up = plan_mtu(&wiring, &found, 9000).unwrap();
+        let said = |orders: &[Vec<String>]| orders.iter().map(|s| s.join(" ")).collect::<Vec<_>>();
+        assert_eq!(said(&up.steps), ["ip link set dev eno1 mtu 9000", "ip link set dev vmbr0 mtu 9000"]);
+        assert_eq!(said(&up.undo), ["ip link set dev vmbr0 mtu 1500", "ip link set dev eno1 mtu 1500"]);
+        assert!(up.written.contains("    bridge_fd 0\n") && up.written.contains("    up bridge vlan add dev eno1 vid 2-4094\n    mtu 9000\n\n# the second card"));
+        let mut big = wiring.clone();
+        for link in big.links.iter_mut().filter(|l| l.name != "eno2") {
+            link.mtu = 9000;
+        }
+        let down = plan_mtu(&big, &Found { interfaces: Some(up.written.clone()), ..found.clone() }, 1500).unwrap();
+        assert_eq!(said(&down.steps), ["ip link set dev vmbr0 mtu 1500", "ip link set dev eno1 mtu 1500"]);
+        assert!(down.written.contains("    mtu 1500\n") && !down.written.contains("9000"));
+        assert!(plan_mtu(&wiring, &found, 1500).unwrap_err().contains("already"));
+        assert!(plan_mtu(&wiring, &found, 1400).unwrap_err().contains("1500 to 9216"));
+        assert!(plan_mtu(&node(), &installed(), 9000).unwrap_err().contains("no bridge for the machines yet"));
+    }
+
     fn a_change(dir: &std::path::Path, steps: &[&str], wait_secs: u64) -> (String, String) {
         let file = dir.join("interfaces").to_string_lossy().into_owned();
         std::fs::write(&file, "as it was\n").unwrap();
         let sh = |line: &str| vec!["sh".to_string(), "-c".to_string(), line.to_string()];
         let plan = Plan {
+            kind: "bridge".into(),
+            what: String::new(),
             bridge: "vmbr0".into(),
             card: "eno1".into(),
             addresses: vec![],
@@ -872,7 +1236,7 @@ mod tests {
         assert_eq!(guard(&at), 1);
         let state: State = read(&at, "state.json").unwrap();
         assert_eq!(state.state, "failed");
-        assert!(state.why.unwrap().contains("said: no"));
+        assert!(state.why.unwrap().starts_with("no. What had been done was undone"));
         assert_eq!(std::fs::read_to_string(dir.join("did")).unwrap(), "undone\n");
         assert_eq!(std::fs::read_to_string(file).unwrap(), "as it was\n");
     }

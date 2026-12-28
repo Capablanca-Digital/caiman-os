@@ -814,6 +814,8 @@ mod tests {
             (&post, "/api/nodes/nodo-1/bridge"),
             (&post, "/api/nodes/nodo-1/bridge/keep"),
             (&post, "/api/nodes/nodo-1/bridge/back"),
+            (&post, "/api/nodes/nodo-1/bond"),
+            (&post, "/api/nodes/nodo-1/mtu"),
             (&post, "/api/nodes/nodo-1/restart"),
             (&post, "/api/nodes/nodo-1/shutdown"),
             (&delete, "/api/nodes/nodo-1"),

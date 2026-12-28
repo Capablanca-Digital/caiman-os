@@ -538,6 +538,19 @@ the networks guide, "Making the bridge from Caimanos" (`GET` and `POST
 /api/nodes/NODE/bridge`, `POST /api/nodes/NODE/bridge/keep` and `/back`;
 making, keeping and undoing are an administrator's).
 
+**A second card and the size of the frames.** On a node that has its
+bridge:
+
+    caimanos node bond plan nodo-4 --card eno2                # nothing touched
+    caimanos node bond make nodo-4 --card eno2 [--mode lacp]  # a bond of the two under the bridge
+    caimanos node mtu plan nodo-4 9000
+    caimanos node mtu make nodo-4 9000
+
+Both are done under the guard of `node bridge make`, and `node bridge
+show`, `keep` and `back` speak of whichever change is under way. See the
+networks guide, "A second card: a bond under the bridge" and "The size of
+the frames" (`GET` and `POST /api/nodes/NODE/bond` and `/mtu`).
+
 **What was used, over time.** Each node keeps, on its own disk, how busy
 its processors were and how much memory was in use, for itself and for each
 machine that runs on it: a point every 20 seconds for the last hour, every

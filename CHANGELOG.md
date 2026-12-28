@@ -9,6 +9,18 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A second card and the size of the frames, under the same guard
+
+- `caimanos node bond plan|make NODE --card CARD [--mode active-backup|lacp]`
+  (`/api/nodes/NODE/bond`) puts a second card beside the one the node's
+  bridge goes out by: a bond of the two under the bridge. The second card
+  is put to work first and the node has to hear a majority of the members
+  through it, or the change is undone: a spare that is not plugged where
+  it should be is found when it is made, not when it is needed.
+- `caimanos node mtu plan|make NODE SIZE` (`/api/nodes/NODE/mtu`) changes
+  the size of the frames on the bridge and on what it goes out by.
+- `node bridge show|keep|back` speak of whichever change is under way.
+
 ### A node's bridge, made from Caimanos with a way back
 
 - `caimanos node bridge plan|make|keep|back|show NODE` (`/api/nodes/NODE/bridge`)
