@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Encryption between nodes in Havana
+
+- The Networks page has a **Between the nodes** panel: whether what the
+  internal networks send from node to node goes encrypted, node by node,
+  and, for administrators, a button to turn it on or off with a question
+  first that says what it costs. It is disabled, with the reason, while
+  a node cannot encrypt. The row of `default` says whether its tunnel is
+  encrypted. The manual describes it (chapter 6, Spanish and English).
+
 ### Internal networks with a name
 
 - `caimanos network create NAME --internal [--cidr RANGE] [--no-way-out]`

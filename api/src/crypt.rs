@@ -49,6 +49,7 @@ use crate::overlay::{exists, run_it};
 pub const LINK: &str = "ciwg0";
 const SETTING: &str = "cluster/encryption";
 const TABLE: &str = "7701";
+const NOT_YET: &str = "this node's own address is not among the members'";
 /// The place among the rules of the one for the way back.
 const BACK: &str = "7702";
 const CHAIN: &str = "CAIMAN-CRYPT";
@@ -373,7 +374,7 @@ async fn said_by(cluster: &caiman_cluster::Cluster, node: u64) -> Option<Said> {
 async fn round(cluster: &caiman_cluster::Cluster, sending: &mut BTreeSet<Ipv4Addr>) -> Result<Said, String> {
     let status = cluster.status();
     let Some((mine, others)) = crate::overlay::ends(&status.members, cluster.id()) else {
-        return Err("this node's own address is not among the members'".into());
+        return Err(NOT_YET.into());
     };
     let want = wanted(cluster).await;
     let mut peers = Vec::new();
@@ -456,6 +457,8 @@ pub async fn run() {
                     }
                 }
             }
+            // Seen once on every start, before the members are read: not worth a warning.
+            Err(why) if why == NOT_YET => tracing::debug!("crypt: {why}"),
             Err(why) => warn!("crypt: {why}"),
         }
         tokio::time::sleep(EVERY).await;
