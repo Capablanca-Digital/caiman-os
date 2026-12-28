@@ -497,6 +497,38 @@ Under the facts, **What it used** draws that node's CPU and memory with the same
 
 Machines whose disk is on the node itself stay on it when it is emptied, and are not started on another node if this one is lost.
 
+### A node's network
+
+In the node's detail, **Its network** shows what the node itself says of its network: each card, the bond and the bridge, with their state (**Up** with the speed, **No cable**, **Down**), the size of the frames, what each is inside and which address it holds. The sentence on top sums it up: which bridge the machines go out through, over which card or bond, and what the node's way out is. A node with a single card under the bridge says so plainly: if that card or its cable fails, the node is cut off.
+
+![A node's network, with a bond under the bridge](../img/05-nodo-red.jpg)
+
+The administrator has up to three buttons below, depending on what the node has:
+
+- **Make the bridge**, on a node that was installed without one.
+- **Add a second card**, when the bridge goes out by a single card and another one is free (in no bridge and with no address). The two end up in a bond under the bridge. **One works, the other waits** asks nothing of the switch; **LACP** needs the switch to have the two ports set as one LACP group.
+- **Change the size of the frames**, from 1500 to 9216 bytes, on the bridge and on what it goes out by.
+
+On pressing one, the node works out the plan and the console shows it whole before anything is touched: what it will do, which address and way out it keeps, the orders one by one and the file as it will be left.
+
+![The plan for the bridge, with its orders](../img/05-nodo-red-plan.jpg)
+
+![Adding a second card](../img/05-nodo-red-segunda.jpg)
+
+**Make it** does it. The node's network stops for a moment. Then the node has 60 seconds to hear the majority of the cluster over the network as it now is: if it does, the change is kept by itself and written for the next start; if it does not, the node undoes it by itself and is left as it was. Nobody has to be watching. A node that is not part of a cluster has nobody to hear: the console shows the countdown with **Keep it** and **Undo it now**, and if nothing is pressed the change is undone.
+
+![A node alone waits to be told to keep it](../img/05-nodo-red-espera.jpg)
+
+The last change stays in sight with what became of it: kept, undone (with the reason) or could not be made.
+
+Three things worth knowing:
+
+- One node is changed at a time, and only with every member answering. Otherwise the node refuses and says why.
+- Caimanos only changes the network of nodes that have it as its installer leaves it. On a node set up another way (with netplan, for instance) the plan says why not and nothing is touched.
+- That the node still hears the cluster after raising the size of the frames does not prove the switches carry big frames. That is asked afterwards, network by network, with **Ask now** in [Networks](#6-networks).
+
+The same is done from the command line with `caimanos node network`, `caimanos node bridge`, `caimanos node bond` and `caimanos node mtu`.
+
 ### Emptying a node for maintenance
 
 Press **Empty** in the node's row.

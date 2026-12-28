@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A node's network in Havana
+
+- The detail of a node in Nodes has a section, **Its network**: its cards,
+  bond and bridge as the node says them, and for the administrator
+  **Make the bridge**, **Add a second card** and **Change the size of the
+  frames**. The node's plan is shown whole before anything is touched, and
+  the change under way with its countdown; a node alone is told to keep
+  it or to undo it from there. The API does not change.
+
 ### A second card and the size of the frames, under the same guard
 
 - `caimanos node bond plan|make NODE --card CARD [--mode active-backup|lacp]`
