@@ -67,6 +67,8 @@ pub struct VirtioPciDevice {
     state: Arc<Mutex<dyn VirtioDeviceState>>,
     /// Woken on queue notification; devices that poll their queues have none.
     kick: Option<EventFd>,
+    /// A network card: what it does is counted (`net::counts`).
+    network: bool,
     device_feature_select: u32,
     driver_feature_select: u32,
     driver_features: u64,
@@ -95,6 +97,7 @@ impl VirtioPciDevice {
             config,
             state,
             kick,
+            network: class.0 == 0x02,
             device_feature_select: 0,
             driver_feature_select: 0,
             driver_features: 0,
@@ -217,6 +220,7 @@ impl PciDevice for VirtioPciDevice {
             ISR_OFFSET => {
                 data.fill(0);
                 if off == 0 {
+                    if self.network { super::net::counts::add(&super::net::counts::ISR_READS, 1); }
                     let mut st = self.state.lock().unwrap();
                     data[0] = *st.irq_status() as u8;
                     *st.irq_status() = 0; // reading the ISR acknowledges it
@@ -235,6 +239,7 @@ impl PciDevice for VirtioPciDevice {
         match region {
             COMMON_OFFSET => self.common_write(off, data),
             NOTIFY_OFFSET => {
+                if self.network { super::net::counts::add(&super::net::counts::NOTIFIED, 1); }
                 if let Some(kick) = &self.kick {
                     let _ = kick.write(1);
                 }
