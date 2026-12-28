@@ -49,6 +49,8 @@ use crate::overlay::{exists, run_it};
 pub const LINK: &str = "ciwg0";
 const SETTING: &str = "cluster/encryption";
 const TABLE: &str = "7701";
+/// The place among the rules of the one for the way back.
+const BACK: &str = "7702";
 const CHAIN: &str = "CAIMAN-CRYPT";
 /// The port of the tunnels, whose packets are the ones encrypted.
 const TUNNELS: &str = "4789";
@@ -242,8 +244,12 @@ async fn link_up(size: u32) -> Result<(), String> {
         run_it("ip", &["link", "set", LINK, "mtu", &size]).await?;
     }
     // What comes out of it carries the other node's own address, which
-    // this node otherwise reaches another way: not a reason to drop it.
-    let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{LINK}/rp_filter"), "2");
+    // this node otherwise reaches another way. The kernel drops that on an
+    // interface with no address of its own whenever the check of the way
+    // back is on for it, the loose one too (seen in the lab: nothing of
+    // the tunnels got through). So the check is off here; what may come in
+    // is already held to each peer's one address by WireGuard itself.
+    let _ = std::fs::write(format!("/proc/sys/net/ipv4/conf/{LINK}/rp_filter"), "0");
     run_it("ip", &["link", "set", LINK, "up"]).await.map(|_| ())
 }
 
@@ -309,6 +315,13 @@ async fn ways_are(sends: &BTreeSet<Ipv4Addr>, shut_out: &BTreeSet<Ipv4Addr>) -> 
         if !rules.contains(&format!("lookup {TABLE}")) {
             run_it("ip", &["rule", "add", "pref", TABLE, "ipproto", "udp", "dport", TUNNELS, "lookup", TABLE]).await?;
         }
+        // The way back of what a tunnel receives, as the kernel asks for it
+        // (ports turned round): the same interface, so a node that checks
+        // the way back strictly everywhere does not drop it either.
+        let back = run_it("ip", &["rule", "show", "pref", BACK]).await.unwrap_or_default();
+        if !back.contains(&format!("lookup {TABLE}")) {
+            run_it("ip", &["rule", "add", "pref", BACK, "ipproto", "udp", "sport", TUNNELS, "lookup", TABLE]).await?;
+        }
     }
     for (address, closed) in &wanted {
         if have.get(address) != Some(closed) {
@@ -328,6 +341,7 @@ async fn ways_are(sends: &BTreeSet<Ipv4Addr>, shut_out: &BTreeSet<Ipv4Addr>) -> 
     }
     if wanted.is_empty() && !have.is_empty() {
         let _ = run_it("ip", &["rule", "del", "pref", TABLE]).await;
+        let _ = run_it("ip", &["rule", "del", "pref", BACK]).await;
     }
     Ok(())
 }
@@ -335,6 +349,7 @@ async fn ways_are(sends: &BTreeSet<Ipv4Addr>, shut_out: &BTreeSet<Ipv4Addr>) -> 
 async fn take_down() {
     let _ = ways_are(&BTreeSet::new(), &BTreeSet::new()).await;
     let _ = run_it("ip", &["rule", "del", "pref", TABLE]).await;
+    let _ = run_it("ip", &["rule", "del", "pref", BACK]).await;
     if exists(LINK) {
         let _ = run_it("ip", &["link", "del", LINK]).await;
         info!("crypt: removed the interface {LINK}");
