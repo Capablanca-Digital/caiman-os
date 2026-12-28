@@ -438,14 +438,22 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     let found = match &network {
         Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| {
             // The one it is on, missing here: how to add it, as it is there.
-            let add = offer.sender.as_ref().and_then(|s| s.network.as_ref()).filter(|n| &n.name == asked).map(|n| format!(". To have the same network here, an administrator of this cluster adds it with: {}; this cluster then checks that it hears the node of {from} on it before the machine is sent", to_name_it(n))).unwrap_or_default();
+            let add = offer.sender.as_ref().and_then(|s| s.network.as_ref()).filter(|n| &n.name == asked && n.internal.is_none()).map(|n| format!(". To have the same network here, an administrator of this cluster adds it with: {}; this cluster then checks that it hears the node of {from} on it before the machine is sent", to_name_it(n))).unwrap_or_default();
             invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own{add}"))
         })?),
         None => None,
     };
+    if let Some(net) = found.as_ref().filter(|n| n.internal.is_some()) {
+        return Err(invalid(format!("{} is an internal network of this cluster, and a machine from another cluster is not put on one yet: say a network of the site (--network), or default for the machines' own", net.name)));
+    }
     // It stays on the network it is on: that network must truly reach here.
+    // (One that comes from an internal network of its cluster was on no wire of the site.)
+    let was_inside = offer.sender.as_ref().and_then(|s| s.network.as_ref()).is_some_and(|n| n.internal.is_some());
+    if offer.live && was_inside {
+        return Err(invalid(format!("{name} runs on an internal network of its cluster, which does not reach this one: a running machine is moved only on a network of the site that both clusters have. Send a copy of it (--clone --live), or send it switched off")));
+    }
     if let (Some(net), Some(sender)) = (&found, &offer.sender) {
-        if was.network.as_deref() == Some(net.name.as_str()) && net.vlan == was.vlan {
+        if !was_inside && was.network.as_deref() == Some(net.name.as_str()) && net.vlan == was.vlan {
             hears(net, sender, &from).await.map_err(invalid)?;
         }
     }
@@ -1237,6 +1245,9 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             None => None,
         },
     });
+    if req.live && !req.clone && s.is_alive() && sender.as_ref().and_then(|s| s.network.as_ref()).is_some_and(|n| n.internal.is_some()) {
+        return Err(not_now(format!("{} runs on an internal network of this cluster, which does not reach another: a running machine is moved only on a network of the site that both clusters have. Send a copy of it as it runs (--clone --live), or send it switched off", s.name)));
+    }
     let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone, live: req.live && !req.clone && s.is_alive(), sender };
     let ask = |peer: crate::links::Peer, method: Method, path: String, body: Bytes, sum: Option<String>, patience: Duration| {
         let (cluster, me) = (cluster.clone(), me.clone());

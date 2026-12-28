@@ -775,6 +775,14 @@ network needs no naming: it is there, and `cluster network` shows it.
     caimanos network create v20 --vlan 20 --cidr 10.20.0.0/24
     caimanos network delete v20
     caimanos network check v20               # who answers on it, asked now from this node
+    caimanos network create dev --internal                 # an internal network: Caimanos carries it
+    caimanos network create big --internal --cidr 10.130.0.0/20
+    caimanos network create vault --internal --no-way-out  # its machines reach each other and nothing else
+
+With `--internal` the network is the cluster's own, not the site's: a
+range of its own, kept apart from every other network, and the same on
+whichever node a machine of it runs. `network list` says which kind each
+is. See the networks guide.
 
 Without `--cidr`, machines on the network take their address from the
 site's DHCP. See [networks.md](networks.md).

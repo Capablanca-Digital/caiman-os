@@ -37,6 +37,24 @@ What follows is on `main` and in no ISO yet.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
+### Internal networks with a name
+
+- `caimanos network create NAME --internal [--cidr RANGE] [--no-way-out]`
+  (`POST /api/networks` with `internal`) makes an internal network: one
+  of the cluster's own beside the one there always was, which stays as
+  it is and is called `default`. Each has its own range, its own bridge
+  on the nodes that run its machines and its own tunnel between them,
+  with the same gateway on every node, so a machine keeps its address
+  wherever it runs. `vm create --network NAME` puts a machine on one.
+- Nothing passes between two internal networks, nor between one and
+  `default`: rules on each node forbid it, and a node that cannot load
+  them puts no machine on the network. With `--no-way-out` a network's
+  machines reach each other and nothing else.
+- A node sets a network up when it has a machine of it and takes it away
+  when it has none left.
+- `network list` has a column for the kind of each network.
+- An address that is its network's gateway is refused for a machine.
+
 ### A node's network in Havana
 
 - The detail of a node in Nodes has a section, **Its network**: its cards,

@@ -248,6 +248,59 @@ members come and go. There is nothing to set up.
 `GET /api/cluster/overlay` and the Networks page say which nodes the
 network reaches, and why not for one that it does not.
 
+## Internal networks with a name
+
+The internal network above is one for the whole cluster, with room for
+253 machines. An internal network with a name is another like it, made on
+purpose: its own range, kept apart from every other, and the same on
+whichever node a machine of it runs.
+
+    caimanos network create dev --internal                       # Caimanos picks a free /24
+    caimanos network create big --internal --cidr 10.130.0.0/20
+    caimanos network create vault --internal --no-way-out
+    caimanos vm create web-1 --image debian-12.img --firmware --network dev
+    caimanos vm create web-2 --image debian-12.img --firmware --network dev --ip 10.110.0.20
+
+The one that was always there stays as it is and is called `default`.
+
+- **The range** is a private one (10.x, 172.16 to 172.31, 192.168.x), from
+  /16 to /28. It may not run into another internal network, into
+  `default`, into a network of the site that says its range, or into the
+  network any node is on: the refusal says which. The gateway is the first
+  address of the range, the same on every node, as on `default`.
+- **A machine always has an address of the range**: the one asked for with
+  `--ip`, or the first that nobody has. It is told by cloud-init, and by
+  DHCP to a system that reads no seed. The address and the hardware
+  address stay with the machine when it is moved or recovered.
+- **Kept apart.** Nothing passes between two internal networks, or between
+  one and `default`, in either direction, and nothing comes into one from
+  outside that was not asked for from inside. The node holds the gateway
+  of them all and would route between them by itself: rules of each node
+  (the nftables table `caiman-inner`) forbid it. If a node cannot load
+  those rules, it puts no machine on the network and says so.
+- **The way out.** A machine goes out through the node it is on, behind
+  that node's address, as on `default`. With `--no-way-out` the network
+  has no gateway: its machines reach each other and nothing else, the
+  node included, which only answers their DHCP.
+- **Set up where it is needed.** A node makes a network's bridge (`cibrN`),
+  its tunnel to the other nodes (`civxN`, VXLAN on the same UDP port 4789)
+  and its DHCP when it is about to run a machine of it, and takes them
+  away when it has none left. N is a number the cluster gives each
+  network, from 1000.
+- **Frame size.** Machines are told 1450, as on `default`.
+- **Not encrypted**, as `default`.
+- **Deleting one** is refused while a machine is on it.
+
+What is not there yet: a card beyond the first on an internal network,
+moving a machine to or from one after it was made (it keeps the network
+and the address it was made with), and sending a machine of one to
+another cluster. A cluster has at most 200 of them. With
+`CAIMAN_OVERLAY=off` they have no tunnel either: each node's machines of a
+network are then alone.
+
+A node running a version from before this cannot carry these networks:
+it is not chosen for their machines, and a move to it is refused.
+
 ## Speed and latency
 
 Measured in a lab where the nodes are themselves virtual machines, on

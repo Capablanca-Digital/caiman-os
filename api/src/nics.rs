@@ -138,6 +138,9 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         bail!("a card beyond the first goes on a network of the site: say which (caimanos network list). The internal network is the first card's");
     }
     let Some(found) = crate::networks::find(name).await else { bail!("there is no network named {name}") };
+    if found.internal.is_some() {
+        bail!("{name} is an internal network, and for now a machine is on one through its first card only: a card beyond the first goes on a network of the site");
+    }
     if let Some(why) = refused(state, &found.name) {
         bail!(why);
     }
@@ -228,7 +231,7 @@ pub async fn connect(state: &VmState) -> Result<()> {
         let Some(carrier) = crate::networks::carrier_here() else {
             bail!("the card {} of {} is on the network {}, and this node has no bridge named {} to reach it through", nic.n, state.name, nic.network, crate::networks::bridge_name());
         };
-        let attach = crate::networks::Attach { bridge: carrier.bridge, vlan: network.vlan, ip_config: String::new() };
+        let attach = crate::networks::Attach { bridge: carrier.bridge, vlan: network.vlan, ip_config: String::new(), mtu: None };
         crate::vm::runner::cni_add_card(&card_id(&state.id, nic.n), &state.uplink, &attach)
             .await
             .with_context(|| format!("the card {} of {}, on the network {}", nic.n, state.name, nic.network))?;

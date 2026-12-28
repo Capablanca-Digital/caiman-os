@@ -69,7 +69,7 @@ pub fn guest_mtu() -> Option<u16> {
 
 /// The hardware address of the gateway, the same on every node: made from
 /// the gateway's address, so no node has to ask another.
-fn gateway_mac(gateway: Ipv4Addr) -> String {
+pub(crate) fn gateway_mac(gateway: Ipv4Addr) -> String {
     let [a, b, c, d] = gateway.octets();
     format!("02:c0:{a:02x}:{b:02x}:{c:02x}:{d:02x}")
 }
@@ -81,7 +81,7 @@ fn address_of(url: &str) -> Option<Ipv4Addr> {
 }
 
 /// Where the tunnel starts on this node, and where it leads.
-fn ends(members: &[Member], me: u64) -> Option<(Ipv4Addr, BTreeSet<Ipv4Addr>)> {
+pub(crate) fn ends(members: &[Member], me: u64) -> Option<(Ipv4Addr, BTreeSet<Ipv4Addr>)> {
     let mine = members.iter().find(|m| m.id == me).and_then(|m| address_of(&m.addr))?;
     let others = members.iter().filter(|m| m.id != me).filter_map(|m| address_of(&m.addr)).filter(|a| *a != mine).collect();
     Some((mine, others))
@@ -118,7 +118,7 @@ fn port_rules_stand(listing: &str, others: &BTreeSet<Ipv4Addr>) -> bool {
     rules == wanted
 }
 
-async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
     let out = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("running {program}: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -127,11 +127,11 @@ async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn exists(interface: &str) -> bool {
+pub(crate) fn exists(interface: &str) -> bool {
     std::path::Path::new(&format!("/sys/class/net/{interface}")).exists()
 }
 
-fn mac_of(interface: &str) -> Option<String> {
+pub(crate) fn mac_of(interface: &str) -> Option<String> {
     std::fs::read_to_string(format!("/sys/class/net/{interface}/address")).ok().map(|m| m.trim().to_lowercase())
 }
 
@@ -160,40 +160,51 @@ async fn bridge(gateway: Ipv4Addr) -> Result<(), String> {
 
 /// The tunnel itself, starting at `mine`, as a port of the bridge.
 async fn tunnel(mine: Ipv4Addr) -> Result<(), String> {
+    tunnel_on(TUNNEL, BRIDGE, VNI, mine).await
+}
+
+/// A tunnel by the number `VNI`, starting at `mine`, as a port of `BRIDGE`:
+/// the one of the machines' own network, or of an internal network with a
+/// name (inner.rs).
+pub(crate) async fn tunnel_on(tunnel: &str, bridge: &str, vni: &str, mine: Ipv4Addr) -> Result<(), String> {
     let mine_text = mine.to_string();
-    if exists(TUNNEL) {
-        let shown = run_it("ip", &["-d", "-j", "link", "show", TUNNEL]).await?;
+    if exists(tunnel) {
+        let shown = run_it("ip", &["-d", "-j", "link", "show", tunnel]).await?;
         let shown: Value = serde_json::from_str(&shown).unwrap_or_default();
         if shown[0]["linkinfo"]["info_data"]["local"].as_str() != Some(&mine_text) {
-            run_it("ip", &["link", "del", TUNNEL]).await?; // this node's address changed
+            run_it("ip", &["link", "del", tunnel]).await?; // this node's address changed
         }
     }
-    if !exists(TUNNEL) {
-        run_it("ip", &["link", "add", TUNNEL, "type", "vxlan", "id", VNI, "local", &mine_text, "dstport", PORT]).await?;
-        info!("overlay: made the tunnel {TUNNEL} from {mine}");
+    if !exists(tunnel) {
+        run_it("ip", &["link", "add", tunnel, "type", "vxlan", "id", vni, "local", &mine_text, "dstport", PORT]).await?;
+        info!("overlay: made the tunnel {tunnel} from {mine}");
     }
     // Full-size frames: with less, the bridge would take the smaller size
     // for itself and machines that send 1500 bytes would lose them.
-    if std::fs::read_to_string(format!("/sys/class/net/{TUNNEL}/mtu")).ok().as_deref().map(str::trim) != Some("1500") {
-        run_it("ip", &["link", "set", TUNNEL, "mtu", "1500"]).await?;
+    if std::fs::read_to_string(format!("/sys/class/net/{tunnel}/mtu")).ok().as_deref().map(str::trim) != Some("1500") {
+        run_it("ip", &["link", "set", tunnel, "mtu", "1500"]).await?;
     }
-    if !exists(&format!("{TUNNEL}/master")) {
-        run_it("ip", &["link", "set", TUNNEL, "master", BRIDGE]).await?;
+    if !exists(&format!("{tunnel}/master")) {
+        run_it("ip", &["link", "set", tunnel, "master", bridge]).await?;
     }
-    run_it("ip", &["link", "set", TUNNEL, "up"]).await.map(|_| ())
+    run_it("ip", &["link", "set", tunnel, "up"]).await.map(|_| ())
 }
 
 /// The other members as the tunnel's far ends: what is for everyone, or
 /// for a machine not seen yet, goes to each of them.
 async fn far_ends_are(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
-    let shown = run_it("bridge", &["-j", "fdb", "show", "dev", TUNNEL]).await?;
+    far_ends_on(TUNNEL, others).await
+}
+
+pub(crate) async fn far_ends_on(tunnel: &str, others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
+    let shown = run_it("bridge", &["-j", "fdb", "show", "dev", tunnel]).await?;
     let have = far_ends(&serde_json::from_str(&shown).unwrap_or_default());
     for gone in have.difference(others) {
-        run_it("bridge", &["fdb", "del", EVERYONE, "dev", TUNNEL, "dst", &gone.to_string()]).await?;
+        run_it("bridge", &["fdb", "del", EVERYONE, "dev", tunnel, "dst", &gone.to_string()]).await?;
         info!("overlay: {gone} is no longer at the far end of the tunnel");
     }
     for new in others.difference(&have) {
-        run_it("bridge", &["fdb", "append", EVERYONE, "dev", TUNNEL, "dst", &new.to_string()]).await?;
+        run_it("bridge", &["fdb", "append", EVERYONE, "dev", tunnel, "dst", &new.to_string()]).await?;
         info!("overlay: {new} is at the far end of the tunnel");
     }
     Ok(())
@@ -203,10 +214,14 @@ async fn far_ends_are(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
 /// in or goes out through the tunnel. Without this every node would answer
 /// for the gateway and a machine would go out through whichever spoke last.
 async fn gateway_stays_home(gateway: Ipv4Addr) -> Result<(), String> {
+    gateway_stays_home_on(TUNNEL, gateway).await
+}
+
+pub(crate) async fn gateway_stays_home_on(tunnel: &str, gateway: Ipv4Addr) -> Result<(), String> {
     let mac = gateway_mac(gateway);
-    let _ = run_it("tc", &["qdisc", "add", "dev", TUNNEL, "clsact"]).await; // already there: fine
+    let _ = run_it("tc", &["qdisc", "add", "dev", tunnel, "clsact"]).await; // already there: fine
     for way in ["ingress", "egress"] {
-        run_it("tc", &["filter", "replace", "dev", TUNNEL, way, "pref", "10", "handle", "1", "protocol", "all", "flower", "src_mac", &mac, "action", "drop"]).await?;
+        run_it("tc", &["filter", "replace", "dev", tunnel, way, "pref", "10", "handle", "1", "protocol", "all", "flower", "src_mac", &mac, "action", "drop"]).await?;
     }
     Ok(())
 }
