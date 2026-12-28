@@ -33,6 +33,24 @@ const VIRTIO_VENDOR:    u32 = 0x554D4551; // "QEMU"
 
 const VIRTIO_NET_F_MAC: u64 = 1 << 5;
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
+/// Each side says from which index on it wants to be told, instead of
+/// being told every time: fewer notifications and fewer interrupts.
+const VIRTIO_F_EVENT_IDX: u64 = 1 << 29;
+/// What a monitor of before this did not offer. A machine whose driver
+/// took any of it cannot go on under such a monitor: see [`needs_newer`].
+const NEWER: u64 = VIRTIO_F_EVENT_IDX;
+
+/// How many cards of this machine have a driver that took something a
+/// monitor of before did not offer.
+static CARDS_ON_NEWER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether this machine, as its drivers stand now, can only go on under a
+/// monitor that knows what this one offers. Saving and sending mark the
+/// machine so that an older monitor refuses it instead of running it
+/// with a card that would hang.
+pub fn needs_newer() -> bool {
+    CARDS_ON_NEWER.load(std::sync::atomic::Ordering::Acquire) > 0
+}
 
 // MMIO register offsets
 const REG_MAGIC:          u64 = 0x000;
@@ -99,6 +117,8 @@ pub struct NetState {
     // MMIO config registers
     device_features_sel: u32,
     driver_features:     u64,
+    /// Counted in CARDS_ON_NEWER.
+    on_newer:            bool,
     queue_sel:           u32,
     status:              u32,
     irq_status:          u32,
@@ -116,6 +136,7 @@ impl NetState {
             mac,
             device_features_sel: 0,
             driver_features:     0,
+            on_newer:            false,
             queue_sel:           0,
             status:              0,
             irq_status:          0,
@@ -205,7 +226,18 @@ impl NetState {
 
 impl VirtioDeviceState for NetState {
     fn device_type(&self) -> u16 { VIRTIO_DEV_NET as u16 }
-    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 }
+    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX }
+    fn agreed(&mut self, features: u64) {
+        use std::sync::atomic::Ordering::AcqRel;
+        let (was, is) = (self.on_newer, features & NEWER != 0);
+        self.on_newer = is;
+        if is && !was { CARDS_ON_NEWER.fetch_add(1, AcqRel); }
+        if was && !is { CARDS_ON_NEWER.fetch_sub(1, AcqRel); }
+        self.driver_features = features;
+        for queue in &mut self.queues {
+            queue.event_idx = features & VIRTIO_F_EVENT_IDX != 0;
+        }
+    }
     fn queues(&mut self) -> &mut [Virtqueue] { &mut self.queues }
     fn status(&self) -> u8 { self.status as u8 }
     fn set_status(&mut self, status: u8) {
@@ -213,7 +245,7 @@ impl VirtioDeviceState for NetState {
         if status == 0 {
             self.queues.iter_mut().for_each(Virtqueue::reset);
             self.irq_status = 0;
-            self.driver_features = 0;
+            self.agreed(0);
         }
     }
     fn irq_status(&mut self) -> &mut u32 { &mut self.irq_status }
@@ -503,7 +535,11 @@ fn dataplane_loop(
 
             // One interrupt for all of it, and only if the driver is not
             // already at work on the queue that changed.
-            let interrupt = (sent > 0 && st.queues[1].wants_interrupt(&mem)) || (received > 0 && st.queues[0].wants_interrupt(&mem));
+            // Both are asked, each for its own buffers: asking is also
+            // what moves on the mark the event index is judged from.
+            let for_sent = sent > 0 && st.queues[1].should_interrupt(&mem);
+            let for_received = received > 0 && st.queues[0].should_interrupt(&mem);
+            let interrupt = for_sent || for_received;
             if interrupt {
                 st.irq_status |= 0x1;
             }
@@ -735,6 +771,63 @@ mod tests {
         g.mem.write_slice(&0xABCDu16.to_le_bytes(), USED[1]).unwrap();
         hush(&g.st, &g.mem, true);
         assert_eq!(g.mem.read_slice(USED[1], 2).unwrap()[..2], 0xABCDu16.to_le_bytes());
+    }
+
+    /// What the driver waits for: the used index written after its
+    /// available ring (queue of 256 entries).
+    fn waits_for(g: &Guest, q: usize, index: u16) {
+        g.mem.write_slice(&index.to_le_bytes(), AVAIL[q] + 4 + 256 * 2).unwrap();
+    }
+
+    #[test]
+    fn with_the_event_index_the_driver_is_interrupted_when_its_mark_is_passed() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_EVENT_IDX | VIRTIO_F_VERSION_1);
+        assert!(g.st.queues[1].event_idx && g.st.queues[0].event_idx);
+        for n in 0..6 { g.queue_frame(n, b"frame"); }
+        let mut buf = vec![0u8; 4096];
+        // The first time nothing is known of where the driver stands: it is told.
+        assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {}), 2);
+        assert!(g.st.queues[1].should_interrupt(&g.mem));
+        // It waits for the buffer that makes the used index 5: two more (to 4) are not it.
+        waits_for(&g, 1, 4);
+        send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {});
+        assert!(!g.st.queues[1].should_interrupt(&g.mem), "used index 4 has not passed the mark");
+        send_queued(&mut g.st, &g.mem, &mut buf, 1, |_| {});
+        assert!(g.st.queues[1].should_interrupt(&g.mem), "used index 5 has");
+        // Passed already and nothing new asked for: silence.
+        send_queued(&mut g.st, &g.mem, &mut buf, 1, |_| {});
+        assert!(!g.st.queues[1].should_interrupt(&g.mem));
+    }
+
+    #[test]
+    fn with_the_event_index_notifications_are_asked_for_by_index_and_the_flag_is_left_alone() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_EVENT_IDX);
+        g.queue_frame(0, b"one"); g.queue_frame(1, b"two");
+        let mut buf = vec![0u8; 4096];
+        hush(&g.st, &g.mem, true);
+        send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {});
+        hush(&g.st, &g.mem, false);
+        let at = |q: usize| u16::from_le_bytes(g.mem.read_slice(USED[q] + 4 + 256 * 8, 2).unwrap()[..2].try_into().unwrap());
+        assert_eq!(at(1), 2, "tell me when you queue the buffer after the two I took");
+        assert_eq!(g.mem.read_slice(USED[1], 2).unwrap()[..2], [0, 0], "the flag is not used");
+    }
+
+    #[test]
+    fn a_machine_whose_driver_took_the_event_index_is_marked_as_needing_this_monitor() {
+        // Other tests agree on features too, so only the difference is looked at.
+        let before = CARDS_ON_NEWER.load(std::sync::atomic::Ordering::Acquire);
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MAC);
+        assert_eq!(CARDS_ON_NEWER.load(std::sync::atomic::Ordering::Acquire), before, "what a monitor of before offered marks nothing");
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX);
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX);
+        assert!(CARDS_ON_NEWER.load(std::sync::atomic::Ordering::Acquire) > before);
+        g.st.set_status(0); // the driver resets the card
+        assert!(!g.st.queues[0].event_idx);
+        g.st.agreed(0);
+        // (not compared exactly: tests run side by side)
     }
 
     #[test]
