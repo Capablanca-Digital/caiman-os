@@ -24,6 +24,10 @@ What follows is on `main` and in no ISO yet.
   gateway: it says to set `CAIMAN_VM_NET`. And the bridge takes the
   address of the setting when the setting has changed.
 
+- The bridge `vmbr0` the installer writes tells VLANs apart and keeps the
+  card's hardware address; before, a node installed from the ISO would
+  have carried only the site's networks without a VLAN.
+
 ### The ISO is a minimal Debian 12
 
 - The installer ISO is built on Debian 12 with systemd, the system the

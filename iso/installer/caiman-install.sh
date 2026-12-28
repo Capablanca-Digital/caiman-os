@@ -289,6 +289,12 @@ if [[ ${BRIDGE:-no} == yes ]]; then IFACE=vmbr0; else IFACE=$NIC; fi
     esac
     if [[ ${BRIDGE:-no} == yes ]]; then
         printf '    bridge_ports %s\n    bridge_stp off\n    bridge_fd 0\n' "$NIC"
+        # The bridge keeps the card's own hardware address, whatever is hung
+        # from it later, and tells VLANs apart: the card lets 2 to 4094
+        # through. The same lines Caimanos writes when it makes the bridge.
+        NIC_MAC=$(cat "/sys/class/net/$NIC/address" 2>/dev/null || true)
+        [[ $NIC_MAC =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] && printf '    bridge_hw %s\n' "$NIC_MAC"
+        printf '    bridge_vlan_aware yes\n    up bridge vlan add dev %s vid 2-4094\n' "$NIC"
     fi
 } > "$TARGET/etc/network/interfaces"
 [[ $NET == static ]] && echo "nameserver $DNS" > "$TARGET/etc/resolv.conf"
