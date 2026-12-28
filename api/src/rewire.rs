@@ -179,14 +179,15 @@ pub fn plan(wiring: &Wiring, found: &Found, card: Option<&str>, bridge: &str) ->
     let gateway = wiring.gateway.clone().filter(|_| wiring.gateway_through.as_deref() == Some(card.as_str()));
     let mtu = link.mtu.to_string();
 
+    // The node is out of reach from the moment the card goes into the
+    // bridge until the bridge has the address and the way out: those
+    // orders go together, and what takes time (the VLANs) goes after.
     let mut steps = vec![
         argv(&["ip", "link", "add", "name", bridge, "address", &link.mac, "type", "bridge", "stp_state", "0", "forward_delay", "0", "vlan_filtering", "1"]),
         argv(&["ip", "link", "set", "dev", bridge, "mtu", &mtu]),
-        argv(&["ip", "link", "set", "dev", &card, "master", bridge]),
-        argv(&["bridge", "vlan", "add", "dev", &card, "vid", "2-4094"]),
         argv(&["ip", "link", "set", "dev", bridge, "up"]),
+        argv(&["ip", "link", "set", "dev", &card, "master", bridge]),
     ];
-    // The bridge has the address before the card lets go of it.
     for address in &link.addresses {
         steps.push(argv(&["ip", "addr", "add", address, "brd", "+", "dev", bridge]));
     }
@@ -196,6 +197,7 @@ pub fn plan(wiring: &Wiring, found: &Found, card: Option<&str>, bridge: &str) ->
     if let Some(gateway) = &gateway {
         steps.push(argv(&["ip", "route", "replace", "default", "via", gateway, "dev", bridge]));
     }
+    steps.push(argv(&["bridge", "vlan", "add", "dev", &card, "vid", "2-4094"]));
 
     let mut undo = vec![argv(&["ip", "link", "set", "dev", &card, "nomaster"])];
     for address in &link.addresses {
@@ -748,7 +750,10 @@ mod tests {
         let on = said.iter().position(|s| s == "ip addr add 10.0.0.11/24 brd + dev vmbr0").unwrap();
         let off = said.iter().position(|s| s == "ip addr del 10.0.0.11/24 dev eno1").unwrap();
         assert!(on < off, "the bridge has the address before the card lets go of it");
-        assert_eq!(said.last().unwrap(), "ip route replace default via 10.0.0.1 dev vmbr0");
+        let inside = said.iter().position(|s| s == "ip link set dev eno1 master vmbr0").unwrap();
+        let out = said.iter().position(|s| s == "ip route replace default via 10.0.0.1 dev vmbr0").unwrap();
+        assert_eq!(out - inside, 3, "nothing slow between the card going in and the way out being back");
+        assert_eq!(said.last().unwrap(), "bridge vlan add dev eno1 vid 2-4094");
         let undo: Vec<String> = plan.undo.iter().map(|s| s.join(" ")).collect();
         assert_eq!(undo.first().unwrap(), "ip link set dev eno1 nomaster");
         assert!(undo.contains(&"ip addr add 10.0.0.11/24 brd + dev eno1".to_string()));
