@@ -639,7 +639,7 @@ Las tarjetas de arriba dan cuántas redes del sitio hay y cuántas van en una VL
 
 Hay dos clases de red, cada una en su tabla:
 
-- **Las redes internas** (**Internal networks**). Las lleva Caimanos entre los nodos, sin que haya que preparar nada en el sitio. La primera es `default`, la propia de las máquinas: en ella está una máquina cuando no se dice red, y no se puede quitar. Las demás son las que tú haces, cada una con su nombre y su rango. En todas, una máquina conserva su dirección la lleve el nodo que la lleve, y la puerta de enlace es la misma en todos los nodos. Entre nodos viajan por un túnel VXLAN, sin cifrar, y por eso sus tramas son de 1450 bytes. La tabla da el rango, la puerta de enlace, la salida (**Way out**), cuántas máquinas hay y qué nodos pueden llevarla; un nodo monta una red interna con nombre solo mientras tiene alguna máquina de ella.
+- **Las redes internas** (**Internal networks**). Las lleva Caimanos entre los nodos, sin que haya que preparar nada en el sitio. La primera es `default`, la propia de las máquinas: en ella está una máquina cuando no se dice red, y no se puede quitar. Las demás son las que tú haces, cada una con su nombre y su rango. En todas, una máquina conserva su dirección la lleve el nodo que la lleve, y la puerta de enlace es la misma en todos los nodos. Entre nodos viajan por un túnel VXLAN, y por eso sus tramas son de 1450 bytes; ese túnel va en claro salvo que se cifre (más abajo, «Cifrar lo que va entre nodos»). La tabla da el rango, la puerta de enlace, la salida (**Way out**), cuántas máquinas hay y qué nodos pueden llevarla; un nodo monta una red interna con nombre solo mientras tiene alguna máquina de ella.
 - **Las redes del sitio.** Una máquina en una de ellas está en tu propia red, con una dirección que es la misma la lleve el nodo que la lleve. La tabla da el nombre, la VLAN, el rango, la puerta de enlace, cuántas máquinas hay en ella y qué nodos la llevan.
 
 ### Añadir una red
@@ -680,6 +680,27 @@ Para poner una máquina en una de ellas, elígela en **Network** al crearla, o c
 #### Quitar una red
 
 **Remove** quita una red, del sitio o interna. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
+
+### Cifrar lo que va entre nodos
+
+Lo que las máquinas de una red interna se dicen de un nodo a otro cruza la red del cluster tal como lo mandaron: quien pueda escuchar en esa red puede leerlo. El panel **Between the nodes**, debajo de las redes internas, dice cómo está y deja cambiarlo.
+
+![Between the nodes: la pregunta antes de cifrar](../img/06-cifrado-pregunta.jpg)
+
+**Encrypt it…** (solo administradores) enseña primero lo que supone y, con **Encrypt**, lo enciende para todo el cluster y para todas las redes internas a la vez, `default` incluida. Los nodos cambian uno a uno, en segundos, y las máquinas siguen hablando mientras tanto: no cambian de dirección ni de tamaño de trama, y no hay que tocar nada dentro de ellas. **Leave it** cierra la pregunta sin cambiar nada.
+
+![Between the nodes: cifrado](../img/06-cifrado-puesto.jpg)
+
+La etiqueta pasa de **Not encrypted** a **Changing** y a **Encrypted** cuando todos los nodos cifran hacia todos los demás. La tabla lo da nodo a nodo: qué manda (**In the clear**, **Changing**, **Encrypted**, **Cannot encrypt**) y hacia cuántos de los otros cifra. **Stop encrypting…** lo apaga del mismo modo, también sin corte.
+
+Lo que conviene saber antes:
+
+- **Cuesta velocidad y procesador.** El cifrado es WireGuard, entre los nodos, por el puerto UDP 51820, que tiene que estar abierto entre ellos. Donde se midió, un túnel cifrado llevó algo menos de la mitad de lo que lleva en claro.
+- **Todos los nodos tienen que poder.** Si a uno le falta la herramienta `wg` (paquete `wireguard-tools`) o el módulo del núcleo, el botón queda desactivado y el panel dice qué nodo y por qué.
+- **Un nodo que se añade después y no puede** queda fuera de las redes internas mientras el cifrado esté puesto: los demás cierran los túneles con él en vez de hablarle en claro.
+- **Cifra lo que va entre nodos, no más.** Lo que una máquina manda al sitio o a internet sale como siempre, y las redes del sitio no pasan por aquí.
+
+Con `caimanos`: `caimanos cluster encryption` lo enseña, y `caimanos cluster encryption on` y `off` lo cambian.
 
 ### Cuando una red no llega a un nodo
 

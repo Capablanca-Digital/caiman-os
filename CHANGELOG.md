@@ -37,6 +37,15 @@ What follows is on `main` and in no ISO yet.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
+### Encryption between nodes in Havana
+
+- The Networks page has a **Between the nodes** panel: whether what the
+  internal networks send from node to node goes encrypted, node by node,
+  and, for administrators, a button to turn it on or off with a question
+  first that says what it costs. It is disabled, with the reason, while
+  a node cannot encrypt. The row of `default` says whether its tunnel is
+  encrypted. The manual describes it (chapter 6, Spanish and English).
+
 ### Internal networks with a name
 
 - `caimanos network create NAME --internal [--cidr RANGE] [--no-way-out]`

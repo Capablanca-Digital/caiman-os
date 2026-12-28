@@ -639,7 +639,7 @@ The cards at the top give how many site networks there are and how many are on a
 
 There are two kinds of network, each in its own table:
 
-- **Internal networks.** Caimanos carries them between the nodes, with nothing to set up on the site. The first is `default`, the machines' own: a machine is on it when no network is said, and it cannot be removed. The others are the ones you make, each with its name and its range. On all of them a machine keeps its address whichever node runs it, and the gateway is the same on every node. Between nodes they travel through a VXLAN tunnel, unencrypted, which is why their frames are of 1450 bytes. The table gives the range, the gateway, the **Way out**, how many machines there are and which nodes can carry it; a node sets an internal network with a name up only while it has a machine of it.
+- **Internal networks.** Caimanos carries them between the nodes, with nothing to set up on the site. The first is `default`, the machines' own: a machine is on it when no network is said, and it cannot be removed. The others are the ones you make, each with its name and its range. On all of them a machine keeps its address whichever node runs it, and the gateway is the same on every node. Between nodes they travel through a VXLAN tunnel, which is why their frames are of 1450 bytes; that tunnel goes in the clear unless it is encrypted (below, "Encrypting what goes between nodes"). The table gives the range, the gateway, the **Way out**, how many machines there are and which nodes can carry it; a node sets an internal network with a name up only while it has a machine of it.
 - **The site's networks.** A machine on one of them is on your own network, with an address that is the same whichever node runs it. The table gives the name, the VLAN, the range, the gateway, how many machines are on it and which nodes carry it.
 
 ### Adding a network
@@ -680,6 +680,27 @@ To put a machine on one, choose it in **Network** when creating it, or with **Ed
 #### Removing a network
 
 **Remove** removes a network, of the site or internal. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
+
+### Encrypting what goes between nodes
+
+What the machines of an internal network say to each other from one node to another crosses the cluster's network as they sent it: anyone who can listen on that network can read it. The **Between the nodes** panel, under the internal networks, says how it stands and lets you change it.
+
+![Between the nodes: the question before encrypting](../img/06-cifrado-pregunta.jpg)
+
+**Encrypt it…** (administrators only) first shows what it means and, with **Encrypt**, turns it on for the whole cluster and for every internal network at once, `default` included. The nodes change one by one, in seconds, and the machines keep talking meanwhile: they change neither address nor frame size, and nothing has to be touched inside them. **Leave it** closes the question and changes nothing.
+
+![Between the nodes: encrypted](../img/06-cifrado-puesto.jpg)
+
+The label goes from **Not encrypted** to **Changing** and to **Encrypted** once every node encrypts to every other. The table gives it node by node: what it sends (**In the clear**, **Changing**, **Encrypted**, **Cannot encrypt**) and to how many of the others it encrypts. **Stop encrypting…** turns it off the same way, also with no cut.
+
+What is worth knowing first:
+
+- **It costs speed and processor.** The encryption is WireGuard, between the nodes, on UDP port 51820, which has to be open between them. Where it was measured, an encrypted tunnel carried a little under half of what it carries in the clear.
+- **Every node has to be able to.** If one lacks the `wg` tool (package `wireguard-tools`) or the kernel module, the button is disabled and the panel says which node and why.
+- **A node added later that cannot** is kept out of the internal networks while encryption is on: the others close the tunnels with it rather than talk to it in the clear.
+- **It encrypts what goes between nodes, no more.** What a machine sends to the site or the internet leaves as always, and the site's networks do not pass through here.
+
+With `caimanos`: `caimanos cluster encryption` shows it, and `caimanos cluster encryption on` and `off` change it.
 
 ### When a network does not reach a node
 
