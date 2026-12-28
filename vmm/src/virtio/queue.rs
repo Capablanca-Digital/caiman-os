@@ -120,6 +120,22 @@ impl Virtqueue {
         self.ready && self.read_avail_idx(mem).is_some_and(|idx| idx != self.last_avail_idx)
     }
 
+    /// Tell the driver whether it has to say so when it puts a buffer in
+    /// this queue (VRING_USED_F_NO_NOTIFY). While the device is at work on
+    /// the queue it will see the buffer by itself, and each notification
+    /// costs the machine a trip out to the monitor. Whoever turns it back
+    /// on must look at the queue once more afterwards: a buffer put in
+    /// between was not announced. Nothing is written for a queue the
+    /// driver has not set up.
+    pub fn quiet(&self, mem: &GuestMemory, quiet: bool) {
+        if self.used_ring == 0 || !self.ready { return; }
+        let _ = mem.write_slice(&(quiet as u16).to_le_bytes(), self.used_ring);
+        // The driver writes its index and then reads this flag; this side
+        // writes the flag and then reads the index. Neither may be
+        // reordered past the other, or both could miss.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Whether the driver wants to be interrupted when buffers come back.
     /// It says no (VRING_AVAIL_F_NO_INTERRUPT) while it is already at work
     /// on the queue; it looks again by itself before it stops.
