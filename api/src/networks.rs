@@ -161,6 +161,10 @@ pub async fn set_up_for(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
                 ids.insert(member.id);
             }
         }
+        // Less the ones the others have closed the tunnels with.
+        for node in crate::crypt::shut_out(cluster).await {
+            ids.remove(&node);
+        }
         return ids;
     }
     for member in cluster.status().members {
@@ -189,6 +193,9 @@ pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
 /// "which NODE cannot carry: ".
 pub async fn why_not(cluster: &Cluster, network: &Network, node: u64) -> String {
     if network.internal.is_some() {
+        if crate::crypt::shut_out(cluster).await.contains(&node) {
+            return "it cannot encrypt what goes between nodes, and the cluster asks for it (see: caimanos cluster encryption)".into();
+        }
         return "it runs a version of Caimanos from before internal networks had names".into();
     }
     if set_up_for(cluster, network).await.contains(&node) {

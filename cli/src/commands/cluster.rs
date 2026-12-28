@@ -140,6 +140,13 @@ pub enum Cluster {
         #[arg(long, value_name = "COLOUR")]
         colour: Option<String>,
     },
+    /// Whether what the internal networks carry between nodes goes
+    /// encrypted, node by node; with `on` or `off`, turn it on or off for
+    /// the whole cluster. Machines notice nothing while it changes.
+    Encryption {
+        #[arg(value_parser = ["on", "off"])]
+        turn: Option<String>,
+    },
     /// Join this node to a cluster, with a token from one of its members.
     Join {
         /// The address the other nodes will reach this one at.
@@ -292,6 +299,18 @@ pub fn host_of(url: &str) -> &str {
     rest.split(['/', ':']).next().unwrap_or(rest)
 }
 
+/// The line above the table of `cluster encryption`.
+fn encryption_in_words(on: bool, whole: bool, just_asked: bool, nodes: usize) -> String {
+    match (on, whole) {
+        (true, true) => "On. Everything the internal networks carry between nodes goes encrypted.".to_string(),
+        (true, false) if nodes < 2 => "On. This cluster has one node: there is nothing between nodes yet.".to_string(),
+        (true, false) if just_asked => "On. The nodes change one by one, in seconds; ask again to see how they stand.".to_string(),
+        (true, false) => "On, but not everything goes encrypted yet: see the nodes below.".to_string(),
+        (false, _) if just_asked => "Off. The nodes go back to sending in the clear one by one, in seconds.".to_string(),
+        (false, _) => "Off. What the internal networks carry between nodes crosses the cluster's network as the machines sent it.".to_string(),
+    }
+}
+
 fn must_be_clustered(answer: &Value) -> Done {
     if answer["clustered"] == false {
         return Err(Fail::new(fail::NOT_NOW, "this node is not in a cluster (see: caimanos cluster init)"));
@@ -351,6 +370,27 @@ pub async fn run(run: &mut Run, command: Cluster) -> Done {
             if run.out.format != Format::Table {
                 run.out.whatever(&answer);
             }
+        }
+        Cluster::Encryption { turn } => {
+            let answer = match turn.as_deref() {
+                Some(turn) => run.api.put("/api/cluster/encryption", Some(json!({ "on": turn == "on" }))).await?,
+                None => run.api.get("/api/cluster/encryption").await?,
+            };
+            must_be_clustered(&answer)?;
+            let nodes = answer["nodes"].as_array().cloned().unwrap_or_default();
+            if run.out.format == Format::Table {
+                run.out.say(encryption_in_words(answer["on"] == true, answer["whole"] == true, turn.is_some(), nodes.len()));
+            }
+            let others = nodes.len().saturating_sub(1);
+            let rows: Vec<Value> = nodes
+                .iter()
+                .map(|node| {
+                    let mut row = node.clone();
+                    row["encrypts"] = json!(format!("{} of {others}", node["sends"].as_array().map_or(0, Vec::len)));
+                    row
+                })
+                .collect();
+            run.out.rows(&answer, &rows, &[("node", &["name"]), ("address", &["address"]), ("state", &["state"]), ("encrypts to", &["encrypts"]), ("why not", &["why"])]);
         }
         Cluster::Mark { label, colour } => {
             if label.is_none() && colour.is_none() {

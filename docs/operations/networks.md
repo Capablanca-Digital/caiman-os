@@ -239,9 +239,10 @@ members come and go. There is nothing to set up.
   are given an MTU of 1450 (by cloud-init, or by DHCP). Machines made
   before keep 1500: between nodes the kernel tells them to send smaller
   (TCP adapts by itself) or splits the packet in two.
-- **Not encrypted.** What two machines on different nodes say to each other
-  crosses the cluster's network as they sent it. Keep that network to the
-  nodes.
+- **Not encrypted, unless you turn it on.** What two machines on different
+  nodes say to each other crosses the cluster's network as they sent it.
+  Keep that network to the nodes, or see
+  [Encrypting what goes between nodes](#encrypting-what-goes-between-nodes).
 - **Turning it off:** start the API with `CAIMAN_OVERLAY=off` on every
   node. Each node's machines are then alone again.
 
@@ -316,6 +317,54 @@ machines of a network are then alone.
 
 A node running a version from before this cannot carry these networks:
 it is not chosen for their machines, and a move to it is refused.
+
+## Encrypting what goes between nodes
+
+    caimanos cluster encryption          # how it stands, node by node
+    caimanos cluster encryption on
+    caimanos cluster encryption off
+
+Turned on, everything the internal networks carry from one node to
+another, `default` and the ones with a name alike, crosses the cluster's
+network encrypted with WireGuard. It is for the whole cluster and it is
+off until an administrator turns it on.
+
+- **What a node needs:** WireGuard in its kernel and the tool `wg`
+  (package `wireguard-tools`), and **UDP port 51820 between the nodes**
+  (another with `CAIMAN_CRYPT_PORT`, the same on every node). It is turned
+  on only when every node can; the answer names the ones that cannot.
+- **Keys.** Each node makes its own pair the first time. The private key
+  stays in `/var/lib/caiman/crypt/private` on that node, for root alone;
+  the public one is in the cluster's record. There is nothing to copy.
+- **Nothing of the machines changes**: same addresses, same gateway, same
+  frame size. Each node gets an interface, `ciwg0`, with the other nodes as
+  its peers, and the tunnels' packets (UDP 4789) bound for a node go
+  through it. A packet that no longer fits once encrypted (WireGuard adds
+  60 bytes) leaves in two pieces and the other node puts it together. That
+  costs processor; where the cluster's network carries frames of 1580
+  bytes or more (see [The size of the frames](#the-size-of-the-frames-mtu))
+  nothing is split.
+- **Turning it on or off cuts nothing.** The nodes change one by one, in
+  seconds: a node sends encrypted to another once that one is ready to
+  hear it, and stops taking the tunnels' packets in the clear from a node
+  once that node says it encrypts. `cluster encryption` says `changing`
+  meanwhile, and `encrypted` or `clear` when it is done.
+- **A node that cannot** while it is on (one added later without `wg`, or
+  running a version from before this): the others close the tunnels with
+  it, nothing is sent to it and nothing taken from it, no machine of an
+  internal network with a name is placed there, and Activity says so on
+  that node. Machines of `default` are still placed there, and would not
+  reach the others: install `wireguard-tools` on it.
+- **What it costs.** In the lab of virtual nodes, on 2026-12-28, the
+  tunnel gave 0.76 Gbit/s in the clear and 0.32 Gbit/s encrypted with the
+  packets split, with about ten points more of processor. Not figures for
+  physical servers.
+- **What it does not encrypt:** the site's networks (they are yours), a
+  machine being moved between nodes, storage, and what leaves a node for
+  the outside. The API between nodes has its own TLS.
+- **Changing the keys:** turn it off, delete
+  `/var/lib/caiman/crypt/private` on the node, restart its API, turn it
+  on. There is no order for it yet.
 
 ## Speed and latency
 

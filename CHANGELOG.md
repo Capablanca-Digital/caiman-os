@@ -34,6 +34,20 @@ What follows is on `main` and in no ISO yet.
   between two with `vm set --network NAME [--ip]`, and given another
   address on the one it is on with `vm set --ip`.
 
+### Encryption between nodes
+
+- `caimanos cluster encryption on|off` (`PUT /api/cluster/encryption`)
+  encrypts with WireGuard what the internal networks carry from one node
+  to another, for the whole cluster. Off until turned on. Each node makes
+  its own keys; the private one never leaves it. Nothing of the machines
+  changes, and turning it on or off cuts nothing: the nodes change one
+  by one. `caimanos cluster encryption` says how each node stands.
+- It needs WireGuard in the kernel, `wg` (`wireguard-tools`) and UDP
+  51820 between the nodes, and is refused while a node cannot. A node
+  that cannot once it is on is shut out of the tunnels by the others.
+- Not encrypted by it: the site's networks, a machine being moved,
+  storage.
+
 ### Internal networks in Havana
 
 - Networks has a table for the internal networks, `default` and the ones
