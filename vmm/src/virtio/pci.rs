@@ -52,6 +52,9 @@ pub trait VirtioDeviceState: Send {
     /// Virtio device type (1 = network, 2 = block).
     fn device_type(&self) -> u16;
     fn features(&self) -> u64;
+    /// What the driver has taken of them, each time it says, when a saved
+    /// device is brought back, and nothing (0) at a reset.
+    fn agreed(&mut self, _features: u64) {}
     fn queues(&mut self) -> &mut [Virtqueue];
     fn status(&self) -> u8;
     /// Writing 0 resets the device.
@@ -141,18 +144,23 @@ impl VirtioPciDevice {
         match offset {
             0x00 => self.device_feature_select = val,
             0x08 => self.driver_feature_select = val,
-            0x0C => match self.driver_feature_select {
-                0 => self.driver_features = (self.driver_features & !0xFFFF_FFFF) | val as u64,
-                1 => self.driver_features = (self.driver_features & 0xFFFF_FFFF) | (val as u64) << 32,
-                _ => {}
-            },
-            0x14 => {
-                st.set_status(val as u8);
-                if val as u8 == 0 {
-                    self.driver_features = 0;
-                    self.queue_select = 0;
+            0x0C => {
+                match self.driver_feature_select {
+                    0 => self.driver_features = (self.driver_features & !0xFFFF_FFFF) | val as u64,
+                    1 => self.driver_features = (self.driver_features & 0xFFFF_FFFF) | (val as u64) << 32,
+                    _ => {}
                 }
+                // Only what was offered can be agreed on.
+                let offered = st.features();
+                st.agreed(self.driver_features & offered);
             }
+            0x14 if val as u8 == 0 => {
+                st.set_status(0);
+                self.driver_features = 0;
+                self.queue_select = 0;
+                st.agreed(0);
+            }
+            0x14 => st.set_status(val as u8),
             0x16 => self.queue_select = val as u16,
             _ => {
                 let Some(q) = st.queues().get_mut(self.queue_select as usize) else { return };
@@ -210,6 +218,7 @@ impl PciDevice for VirtioPciDevice {
             state.set_status(status);
         }
         *state.irq_status() = saved["irq_status"].as_u64().unwrap_or(0) as u32;
+        state.agreed(self.driver_features);
         Ok(())
     }
 
