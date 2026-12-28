@@ -627,7 +627,7 @@ async fn run(args: Args) -> Result<VmEnd> {
         let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
         let net = VirtioNet::new(vm.vm_fd(), mac, Some(gsi))?;
         let kick = net.state.lock().unwrap().kick().context("clone net kick")?;
-        let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), Some(kick))));
+        let slot = pci_bus.add_device(Box::new(VirtioPciDevice::with_msix(net.state.clone(), (0x02, 0x00), Some(kick), net.msix.clone())));
         info!("virtio-net: at pci 00:{slot:02x}.0");
         net
     } else {
@@ -703,7 +703,7 @@ async fn run(args: Args) -> Result<VmEnd> {
         } else {
             let net = VirtioNet::new(vm.vm_fd(), nic.mac, Some(gsi))?;
             let kick = net.state.lock().unwrap().kick().context("clone net kick")?;
-            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), Some(kick))));
+            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::with_msix(net.state.clone(), (0x02, 0x00), Some(kick), net.msix.clone())));
             info!("virtio-net: {} on {} at pci 00:{slot:02x}.0", fmt_mac(&nic.mac), nic.tap);
             more_net.push((net, nic.tap.clone()));
         }
@@ -909,6 +909,13 @@ async fn run(args: Args) -> Result<VmEnd> {
             }
             if *virtio::pci::VirtioDeviceState::irq_status(&mut *state) != 0 {
                 let _ = net.irqfd.write(1);
+            }
+            // By message there is no ISR to say something was pending:
+            // both queues are told, and a queue with nothing new costs
+            // the guest one look.
+            if let Some(m) = &net.msix {
+                m.interrupt_queue(0);
+                m.interrupt_queue(1);
             }
         }
     }

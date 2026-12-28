@@ -55,6 +55,8 @@ pub trait PciDevice: Send {
     }
     fn config(&self) -> &PciConfig;
     fn config_mut(&mut self) -> &mut PciConfig;
+    /// The guest has just written to the configuration space.
+    fn config_written(&mut self) {}
     /// Access to BAR 0, offset relative to the start of the BAR.
     fn bar_read(&mut self, _offset: u64, data: &mut [u8]) { data.fill(0xFF); }
     fn bar_write(&mut self, _offset: u64, _data: &[u8]) {}
@@ -176,6 +178,17 @@ impl PciConfig {
         self.last_cap = Some(at);
         self.next_cap = (at + 2 + body.len() + 3) & !3; // capabilities are dword aligned
         at
+    }
+
+    /// Let the guest change the bits of `mask` in the byte at `offset`
+    /// (a capability's control bits).
+    pub fn make_writable(&mut self, offset: usize, mask: u8) {
+        self.writable[offset] |= mask;
+    }
+
+    /// One byte as it stands now.
+    pub fn byte(&self, offset: usize) -> u8 {
+        self.bytes[offset]
     }
 
     pub fn read(&self, offset: usize, data: &mut [u8]) {
@@ -346,6 +359,7 @@ impl PciHostBridge {
                 // enumerates the bus but never starts a driver.
                 tracing::debug!("pci: 00:{dev:02x}.0 config {byte_off:#04x} <- {data:02x?}");
                 d.config_mut().write(byte_off, data);
+                d.config_written();
             }
         }
     }

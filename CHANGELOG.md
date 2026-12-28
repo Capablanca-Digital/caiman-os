@@ -39,6 +39,12 @@ What follows is on `main` and in no ISO yet.
   format 3, which the monitors of before refuse.
 - When a machine cannot be moved because the other node's monitor is
   older, the refusal says so instead of "Connection reset by peer".
+- The card offers interrupts by message (MSI-X) besides its line: one
+  vector for each queue and one for the configuration. The guest is told
+  which queue has something without reading the card's ISR register,
+  which was a trip out to the monitor for every interrupt. A machine
+  started under this monitor is saved and sent in format 4; one that
+  comes from a monitor of before keeps the card it knew, with its line.
 
 ### Encryption between nodes in Havana
 
