@@ -328,7 +328,7 @@ pub fn write(path: &std::path::Path, state: &Value, mem: &GuestMemory) -> Result
     let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
     let header = serde_json::to_vec(state)?;
     out.write_all(MAGIC)?;
-    let format = if crate::virtio::net::needs_newer() { FORMAT_NEWER } else { FORMAT };
+    let format = crate::virtio::net::level_needed();
     out.write_all(&format.to_le_bytes())?;
     out.write_all(&(header.len() as u64).to_le_bytes())?;
     out.write_all(&header)?;
@@ -373,7 +373,7 @@ pub fn read(path: &std::path::Path, mem: &GuestMemory) -> Result<Value> {
     let mut word = [0u8; 8];
     input.read_exact(&mut word)?;
     let format = u64::from_le_bytes(word);
-    ensure!(format == FORMAT || format == FORMAT_NEWER, "{} was saved in format {format}; this version reads formats {FORMAT} and {FORMAT_NEWER}", path.display());
+    ensure!((FORMAT..=crate::moving::FORMAT_LATEST).contains(&format), "{} was saved in format {format}; this version reads formats {FORMAT} to {}: it was saved under a newer caiman-vmm", path.display(), crate::moving::FORMAT_LATEST);
     input.read_exact(&mut word)?;
     let mut header = vec![0u8; u64::from_le_bytes(word) as usize];
     input.read_exact(&mut header).context("the saved machine is cut short")?;

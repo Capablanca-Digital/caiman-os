@@ -69,7 +69,10 @@ pub const FORMAT: u64 = 1;
 /// A machine that took nothing new still goes as [`FORMAT`], to any monitor.
 pub const FORMAT_NEWER: u64 = 2;
 /// How the machine being sent now was announced.
-static SENT_AS_NEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SENT_AS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(FORMAT);
+/// The newest format this monitor sends and takes: a machine whose
+/// driver left work to the card (`virtio::net::level_needed` says 3).
+pub const FORMAT_LATEST: u64 = 3;
 
 const PAGES: u8 = 1;
 const ZEROS: u8 = 2;
@@ -539,7 +542,7 @@ fn take_machine(input: &mut (impl Read + ?Sized), mem: &GuestMemory, cpus: u8, m
     input.read_exact(&mut magic).context("the other side went away")?;
     ensure!(&magic == MAGIC, "what is arriving is not a machine being moved");
     let format = take(input)?;
-    ensure!(format == FORMAT || format == FORMAT_NEWER, "the machine is sent in format {format} and this version takes formats {FORMAT} and {FORMAT_NEWER}");
+    ensure!((FORMAT..=FORMAT_LATEST).contains(&format), "the machine is sent in format {format} and this version takes formats {FORMAT} to {FORMAT_LATEST}: this node's caiman-vmm is older than the one the machine runs under");
     let greeting: Value = serde_json::from_slice(&take_text(input, 1 << 16)?).context("the greeting cannot be read")?;
     ensure!(
         greeting["cpus"].as_u64() == Some(cpus as u64) && greeting["mem_mib"].as_u64() == Some(mem_mib),
@@ -769,7 +772,7 @@ pub fn start(machine: Arc<Machine>, target: &str, key: Option<&Key>, options: Op
         .name("moving".into())
         .spawn(move || {
             let started = Instant::now();
-            let ended = send(&machine, wire, out, back, &options, &progress, &gone, decided, started);
+            let ended = send(&machine, wire, out, back, &options, &progress, &gone, decided, started).map_err(why_cut);
             let mut progress = progress.lock().unwrap();
             progress.seconds = started.elapsed().as_secs();
             match ended {
@@ -789,15 +792,33 @@ pub fn start(machine: Arc<Machine>, target: &str, key: Option<&Key>, options: Op
 }
 
 #[allow(clippy::too_many_arguments)]
+/// An older monitor that is sent a machine in a format it does not take
+/// says so in its own journal and closes; here that is only a connection
+/// that was cut. When the machine went in a newer format, say what the
+/// likely reason is instead of leaving the bare error.
+fn why_cut(e: anyhow::Error) -> anyhow::Error {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    let sent_as = SENT_AS.load(std::sync::atomic::Ordering::Acquire);
+    let cut = e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>().is_some_and(|io| matches!(io.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof))
+    });
+    if sent_as > FORMAT && cut {
+        return e.context(format!(
+            "the other node closed the connection. This machine's network card works in a way an earlier caiman-vmm does not know (it is sent in format {sent_as}): if that node's caiman-vmm is older than this one, the machine can only go there after being shut down and started"
+        ));
+    }
+    e
+}
+
 fn send(machine: &Machine, wire: Wire, mut out: Out, mut back: Back, options: &Options, progress: &Mutex<Progress>, gone: &AtomicU64, decided: Receiver<bool>, started: Instant) -> Result<()> {
     let (vm, mem) = (machine.vm.vm_fd(), &*machine.mem);
     wire.set_read_timeout(Some(Duration::from_secs(120)))?;
 
     let greeting = serde_json::to_vec(&json!({ "cpus": machine.cpus, "mem_mib": machine.mem_mib, "sent_by": env!("CARGO_PKG_VERSION") }))?;
     out.write_all(MAGIC)?;
-    let as_newer = crate::virtio::net::needs_newer();
-    SENT_AS_NEWER.store(as_newer, std::sync::atomic::Ordering::Release);
-    put(&mut out, if as_newer { FORMAT_NEWER } else { FORMAT })?;
+    let sent_as = crate::virtio::net::level_needed();
+    SENT_AS.store(sent_as, std::sync::atomic::Ordering::Release);
+    put(&mut out, sent_as)?;
     put(&mut out, greeting.len() as u64)?;
     out.write_all(&greeting)?;
 
@@ -936,7 +957,7 @@ fn copy_and_hand_over(
     // something new (the machine restarted while its memory was going):
     // the other side may not know how to serve it. Better here than hung there.
     ensure!(
-        SENT_AS_NEWER.load(std::sync::atomic::Ordering::Acquire) || !crate::virtio::net::needs_newer(),
+        crate::virtio::net::level_needed() <= SENT_AS.load(std::sync::atomic::Ordering::Acquire),
         "the machine changed what it agreed with its network card while it was being sent; send it again"
     );
     // What was written to each disk since its last backup goes with the

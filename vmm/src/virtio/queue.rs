@@ -227,6 +227,29 @@ impl Virtqueue {
         chain
     }
 
+    /// Put back the last `n` chains taken with [`next_avail`] and not
+    /// used: they will be taken again, in the same order.
+    pub fn give_back(&mut self, n: u16) {
+        self.last_avail_idx = self.last_avail_idx.wrapping_sub(n);
+    }
+
+    /// Hand several chains back at once: the driver sees all of them or
+    /// none. A frame spread over several buffers needs that, since its
+    /// first buffer says how many follow.
+    pub fn add_used_many(&mut self, mem: &GuestMemory, chains: &[(u16, u32)]) -> bool {
+        if self.used_ring == 0 || !self.ready { return false; }
+        for (i, (head, len)) in chains.iter().enumerate() {
+            let ring_idx = self.used_idx.wrapping_add(i as u16) % self.size;
+            let at = self.used_ring + 4 + ring_idx as u64 * 8;
+            let _ = mem.write_slice(&(*head as u32).to_le_bytes(), at);
+            let _ = mem.write_slice(&len.to_le_bytes(), at + 4);
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        self.used_idx = self.used_idx.wrapping_add(chains.len() as u16);
+        let _ = mem.write_slice(&self.used_idx.to_le_bytes(), self.used_ring + 2);
+        true
+    }
+
     /// Mark descriptor chain as used, notify guest.
     pub fn add_used(&mut self, mem: &GuestMemory, head: u16, len: u32) -> bool {
         if self.used_ring == 0 || !self.ready { return false; }

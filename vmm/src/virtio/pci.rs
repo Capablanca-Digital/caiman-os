@@ -206,6 +206,14 @@ impl PciDevice for VirtioPciDevice {
         self.device_feature_select = saved["device_feature_select"].as_u64().unwrap_or(0) as u32;
         self.driver_feature_select = saved["driver_feature_select"].as_u64().unwrap_or(0) as u32;
         self.driver_features = saved["driver_features"].as_u64().unwrap_or(0);
+        // What the driver is said to count on and this monitor does not
+        // offer cannot be served. The format of a saved machine is what
+        // keeps such a one out (`virtio::net::level_needed`); this only
+        // leaves word if one gets this far.
+        let unknown = self.driver_features & !state.features();
+        if unknown != 0 {
+            tracing::warn!("a saved virtio device (type {}) agreed with its driver on features this caiman-vmm does not offer ({unknown:#x})", state.device_type());
+        }
         self.queue_select = saved["queue_select"].as_u64().unwrap_or(0) as u16;
         let queues = saved["queues"].as_array().ok_or_else(|| anyhow::anyhow!("a saved virtio device has no queues"))?;
         anyhow::ensure!(queues.len() == state.queues().len(), "a saved virtio device has {} queues and this one {}", queues.len(), state.queues().len());
@@ -218,7 +226,8 @@ impl PciDevice for VirtioPciDevice {
             state.set_status(status);
         }
         *state.irq_status() = saved["irq_status"].as_u64().unwrap_or(0) as u32;
-        state.agreed(self.driver_features);
+        let known = self.driver_features & state.features();
+        state.agreed(known);
         Ok(())
     }
 
