@@ -59,6 +59,38 @@ const REG_QUEUE_USED_LO:  u64 = 0x0A0;
 const REG_QUEUE_USED_HI:  u64 = 0x0A4;
 const REG_CONFIG:         u64 = 0x100; // MAC address starts here
 
+// -- What the cards have done ----------------------------------------------
+
+/// How often each thing that costs happened, for every network card of
+/// this machine together, since it started. It is there to tell where the
+/// time goes when the network is slow: a notification and a reading of
+/// the interrupt status are each a trip of the machine out to the monitor.
+pub mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    /// The driver said it had put something in a queue.
+    pub static NOTIFIED: AtomicU64 = AtomicU64::new(0);
+    /// The driver read why it was interrupted (PCI only).
+    pub static ISR_READS: AtomicU64 = AtomicU64::new(0);
+    /// The data plane interrupted the machine.
+    pub static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
+    /// Passes of the data plane over the queues, and those that found
+    /// nothing to do.
+    pub static PASSES: AtomicU64 = AtomicU64::new(0);
+    pub static IDLE_PASSES: AtomicU64 = AtomicU64::new(0);
+    /// Frames out of the machine and into it.
+    pub static SENT: AtomicU64 = AtomicU64::new(0);
+    pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add(what: &AtomicU64, n: u64) { what.fetch_add(n, Relaxed); }
+
+    /// One line for the control socket: `name=value` pairs.
+    pub fn said() -> String {
+        format!("notified={} isr_reads={} interrupts={} passes={} idle_passes={} sent={} received={}",
+            NOTIFIED.load(Relaxed), ISR_READS.load(Relaxed), INTERRUPTS.load(Relaxed),
+            PASSES.load(Relaxed), IDLE_PASSES.load(Relaxed), SENT.load(Relaxed), RECEIVED.load(Relaxed))
+    }
+}
+
 // -- Shared state ----------------------------------------------------------
 
 pub struct NetState {
@@ -165,7 +197,7 @@ impl NetState {
             REG_QUEUE_AVAIL_HI  => self.queues[q].set_avail_ring(0, val),
             REG_QUEUE_USED_LO   => self.queues[q].set_used_ring(val, 0),
             REG_QUEUE_USED_HI   => self.queues[q].set_used_ring(0, val),
-            REG_QUEUE_NOTIFY    => { let _ = self.kick.write(1); }
+            REG_QUEUE_NOTIFY    => { counts::add(&counts::NOTIFIED, 1); let _ = self.kick.write(1); }
             _ => {}
         }
     }
@@ -376,6 +408,14 @@ fn receive_one(st: &mut NetState, mem: &GuestMemory, frame: &[u8]) -> bool {
     true
 }
 
+/// Whether the driver is told not to notify, on both queues: yes while a
+/// pass of the data plane is under way, no at every other moment.
+fn hush(st: &NetState, mem: &GuestMemory, quiet: bool) {
+    for queue in &st.queues {
+        queue.quiet(mem, quiet);
+    }
+}
+
 /// Sleep until the driver notifies, a frame arrives (looked for only when
 /// `frames_wanted`), or the safety net.
 fn wait_for_work(kick: &EventFd, tap_fd: std::os::unix::io::RawFd, frames_wanted: bool) {
@@ -442,6 +482,10 @@ fn dataplane_loop(
         let (interrupt, more, frames_wanted) = {
             let mut st = state.lock().unwrap();
 
+            // For the length of this pass the driver need not say what it
+            // queues: it is seen here. See `hush`.
+            hush(&st, &mem, true);
+
             // The guest's frames out to the TAP.
             let sent = send_queued(&mut st, &mem, &mut tx_buf, BATCH, |frame| {
                 let _ = tap.send(frame);
@@ -464,7 +508,19 @@ fn dataplane_loop(
                 st.irq_status |= 0x1;
             }
             debug!("virtio-net: {sent} sent, {received} received");
-            (interrupt, sent == BATCH || received == BATCH, st.queues[0].has_avail(&mem))
+            counts::add(&counts::PASSES, 1);
+            if sent == 0 && received == 0 { counts::add(&counts::IDLE_PASSES, 1); }
+            counts::add(&counts::SENT, sent as u64);
+            counts::add(&counts::RECEIVED, received as u64);
+            if interrupt { counts::add(&counts::INTERRUPTS, 1); }
+            // Notifications are wanted again before the queues are looked
+            // at for the last time, so that nothing queued in between is
+            // left waiting; and before the machine can be saved or sent
+            // (that waits for `working`), so that what is saved never says
+            // "do not notify" to a monitor that would not take it back.
+            hush(&st, &mem, false);
+            let more = sent == BATCH || received == BATCH || st.queues[1].has_avail(&mem);
+            (interrupt, more, st.queues[0].has_avail(&mem))
         };
         if interrupt {
             let _ = irqfd.write(1);
@@ -656,6 +712,29 @@ mod tests {
         assert!(!g.st.queues[0].has_avail(&g.mem));
         assert!(!receive_one(&mut g.st, &g.mem, &[9; 60]));
         assert_eq!(g.used(0), 3);
+    }
+
+    #[test]
+    fn the_driver_is_told_not_to_notify_only_while_a_pass_is_under_way() {
+        let g = Guest::new();
+        let flags = |q: usize| u16::from_le_bytes(g.mem.read_slice(USED[q], 2).unwrap()[..2].try_into().unwrap());
+        assert_eq!((flags(0), flags(1)), (0, 0));
+        hush(&g.st, &g.mem, true);
+        assert_eq!((flags(0), flags(1)), (1, 1), "VRING_USED_F_NO_NOTIFY on both queues");
+        // What the driver queues meanwhile is still found afterwards.
+        g.queue_frame(0, b"queued while hushed");
+        hush(&g.st, &g.mem, false);
+        assert_eq!((flags(0), flags(1)), (0, 0), "and never left set: a saved machine must not carry it");
+        assert!(g.st.queues[1].has_avail(&g.mem));
+    }
+
+    #[test]
+    fn a_queue_the_driver_has_not_set_up_is_not_written_to() {
+        let mut g = Guest::new();
+        g.st.queues[1].ready = false;
+        g.mem.write_slice(&0xABCDu16.to_le_bytes(), USED[1]).unwrap();
+        hush(&g.st, &g.mem, true);
+        assert_eq!(g.mem.read_slice(USED[1], 2).unwrap()[..2], 0xABCDu16.to_le_bytes());
     }
 
     #[test]

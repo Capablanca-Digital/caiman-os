@@ -257,6 +257,7 @@ impl Machine {
                 Ok("told".into())
             }
             "changed" => crate::changed::obey(rest, self.halt.is_stopped() && snapshot::frozen()),
+            "net-counts" => Ok(crate::virtio::net::counts::said()),
             "status" => Ok(if self.halt.is_stopped() { "stopped" } else { "running" }.into()),
             "pause" => {
                 self.halt.stop(false)?;

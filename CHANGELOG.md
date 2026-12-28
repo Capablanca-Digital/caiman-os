@@ -37,6 +37,17 @@ What follows is on `main` and in no ISO yet.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
+### A machine's network card: fewer trips out to the monitor
+
+- While the monitor is at work on the queues of a machine's network
+  card it tells the driver not to notify (`VRING_USED_F_NO_NOTIFY`), and
+  takes that back before it looks at them for the last time. Each
+  notification cost the machine a trip out to the monitor, one per
+  packet when packets were sent one by one. Nothing new is agreed with
+  the machine, so a running machine moves between a node with the
+  monitor of before and one with this. The flag is never left set
+  between passes, so a saved or sent machine does not carry it.
+
 ### Encryption between nodes in Havana
 
 - The Networks page has a **Between the nodes** panel: whether what the
