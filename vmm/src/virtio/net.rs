@@ -56,7 +56,9 @@ const OFFLOADS: u64 = VIRTIO_NET_F_CSUM | VIRTIO_NET_F_GUEST_CSUM
     | VIRTIO_NET_F_MRG_RXBUF;
 
 /// Which monitor a card needs, by what its driver took: 1, any; 2, one
-/// that knows the event index; 3, one that knows the offloads. It is the
+/// that knows the event index; 3, one that knows the offloads. (4, one
+/// that knows interrupts by message, is not the driver's doing but the
+/// card's shape: see [`level_needed`].) It is the
 /// format a machine is saved and sent in, so that a monitor that does not
 /// know what the driver counts on refuses the machine at the first word
 /// instead of running it with a card that would hang or corrupt.
@@ -72,7 +74,9 @@ static CARDS_AT: [std::sync::atomic::AtomicU32; 2] =
 /// are now: the format to save and send it in.
 pub fn level_needed() -> u64 {
     use std::sync::atomic::Ordering::Acquire;
-    if CARDS_AT[1].load(Acquire) > 0 { 3 } else if CARDS_AT[0].load(Acquire) > 0 { 2 } else { 1 }
+    // A card that shows the guest an MSI-X table: the guest may be
+    // counting on its vectors, or start to at any moment.
+    if super::msix::any_shown() { 4 } else if CARDS_AT[1].load(Acquire) > 0 { 3 } else if CARDS_AT[0].load(Acquire) > 0 { 2 } else { 1 }
 }
 
 const REG_MAGIC:          u64 = 0x000;
@@ -287,6 +291,8 @@ impl VirtioDeviceState for NetState {
 pub struct VirtioNet {
     pub state:  Arc<Mutex<NetState>>,
     pub irqfd:  EventFd,
+    /// Interrupts by message, which a card on PCI offers besides its line.
+    pub msix: Option<Arc<super::msix::Msix>>,
     /// How many more times this card is to tell the network it is here.
     presence: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -312,7 +318,9 @@ impl VirtioNet {
             }
         }
 
-        Ok(Self { state, irqfd, presence: Arc::new(std::sync::atomic::AtomicU32::new(0)) })
+        use std::os::unix::io::AsRawFd;
+        let msix = pci_gsi.map(|_| Arc::new(super::msix::Msix::new(vm_fd.as_raw_fd(), 2)));
+        Ok(Self { state, irqfd, msix, presence: Arc::new(std::sync::atomic::AtomicU32::new(0)) })
     }
 
     /// Start the TX/RX data plane threads.
@@ -327,11 +335,12 @@ impl VirtioNet {
         let kick    = self.state.lock().unwrap().kick().context("clone kick")?;
         let tap_name = tap_name.to_string();
         let presence = Arc::clone(&self.presence);
+        let msix = self.msix.clone();
 
         thread::Builder::new()
             .name("virtio-net-dp".into())
             .spawn(move || {
-                if let Err(e) = dataplane_loop(tap_name, state, irqfd, kick, mem, presence) {
+                if let Err(e) = dataplane_loop(tap_name, state, irqfd, msix, kick, mem, presence) {
                     warn!("virtio-net dataplane error: {e}");
                 }
             })
@@ -548,6 +557,7 @@ fn dataplane_loop(
     tap_name: String,
     state:    Arc<Mutex<NetState>>,
     irqfd:    EventFd,
+    msix:     Option<Arc<super::msix::Msix>>,
     kick:     EventFd,
     mem:      Arc<GuestMemory>,
     presence: Arc<std::sync::atomic::AtomicU32>,
@@ -658,7 +668,10 @@ fn dataplane_loop(
             let for_sent = sent > 0 && st.queues[1].should_interrupt(&mem);
             let for_received = received > 0 && st.queues[0].should_interrupt(&mem);
             let interrupt = for_sent || for_received;
-            if interrupt {
+            // By message, each queue with its own vector and nothing for
+            // the guest to read; or by the line, with the reason in the ISR.
+            let by_message = msix.as_ref().is_some_and(|m| m.enabled());
+            if interrupt && !by_message {
                 st.irq_status |= 0x1;
             }
             debug!("virtio-net: {sent} sent, {received} received");
@@ -674,10 +687,20 @@ fn dataplane_loop(
             // "do not notify" to a monitor that would not take it back.
             hush(&st, &mem, false);
             let more = sent == BATCH || received == BATCH || st.queues[1].has_avail(&mem);
-            (interrupt, more, waiting.is_none() && st.queues[0].has_avail(&mem))
+            let how = match (interrupt, by_message) {
+                (false, _) => (false, false, false),
+                (true, false) => (true, false, false),
+                (true, true) => (false, for_received, for_sent),
+            };
+            (how, more, waiting.is_none() && st.queues[0].has_avail(&mem))
         };
-        if interrupt {
+        let (by_line, for_received, for_sent) = interrupt;
+        if by_line {
             let _ = irqfd.write(1);
+        }
+        if let Some(m) = &msix {
+            if for_received { m.interrupt_queue(0); }
+            if for_sent { m.interrupt_queue(1); }
         }
         drop(working);
         // A full batch either way: there is probably more, so no sleep.
@@ -962,7 +985,7 @@ mod tests {
         assert!(CARDS_AT[0].load(Acquire) > before.0 || level_needed() >= 2);
         assert!(level_needed() >= 2);
         g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX | VIRTIO_NET_F_HOST_TSO4 | VIRTIO_NET_F_CSUM);
-        assert_eq!(level_needed(), 3);
+        assert!(level_needed() >= 3);
         assert_eq!(g.st.level, 3);
         g.st.set_status(0); // the driver resets the card
         assert_eq!(g.st.level, 1);

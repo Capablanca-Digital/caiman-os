@@ -79,9 +79,11 @@ pub const FORMAT: u64 = 1;
 pub const FORMAT_NEWER: u64 = 2;
 /// How the machine being sent now was announced.
 static SENT_AS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(FORMAT);
-/// The newest format this monitor sends and takes: a machine whose
-/// driver left work to the card (`virtio::net::level_needed` says 3).
-pub const FORMAT_LATEST: u64 = 3;
+/// The newest format this monitor sends and takes: a machine with a
+/// network card that offers interrupts by message
+/// (`virtio::net::level_needed` says 4; 3 is a driver that left work to
+/// the card).
+pub const FORMAT_LATEST: u64 = 4;
 
 const PAGES: u8 = 1;
 const ZEROS: u8 = 2;
