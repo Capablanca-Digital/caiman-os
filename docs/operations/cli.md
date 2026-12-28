@@ -519,6 +519,25 @@ Each node tells the others what it has; a node that is not responding is
 shown as it said last, with when. It only looks: nothing is changed
 (`GET /api/nodes/network`).
 
+**Making a node's bridge.** On a node installed without the bridge the
+machines of the site's networks hang from:
+
+    caimanos node bridge plan nodo-4            # the orders and the file, nothing touched
+    caimanos node bridge plan nodo-4 --card eno2
+    caimanos node bridge make nodo-4            # do it, and wait to see it kept or undone
+    caimanos node bridge show nodo-4            # what became of the last change
+    caimanos node bridge keep nodo-4            # only on a node that is alone
+    caimanos node bridge back nodo-4            # undo it now
+
+`make` moves the node's address from the card to the bridge under a guard
+that undoes everything after 60 seconds unless the node hears a majority
+of the members by then (a node that is alone waits for `keep`). It ends
+with an error when the bridge was not kept. A node whose network is not
+set up as the installer leaves it is not changed: `plan` says why. See
+the networks guide, "Making the bridge from Caimanos" (`GET` and `POST
+/api/nodes/NODE/bridge`, `POST /api/nodes/NODE/bridge/keep` and `/back`;
+making, keeping and undoing are an administrator's).
+
 **What was used, over time.** Each node keeps, on its own disk, how busy
 its processors were and how much memory was in use, for itself and for each
 machine that runs on it: a point every 20 seconds for the last hour, every

@@ -19,9 +19,10 @@ reachable.
 
 A bridge named `vmbr0` with the node's physical interface in it, and the
 node's own address on the bridge instead of on the interface. Caimanos
-attaches machines to that bridge; it does not make it, because making it
-means moving the node's address while the node is running, and a mistake
-there cuts the node off.
+attaches machines to that bridge. The installer of the ISO offers to make
+it; on a node installed without it, Caimanos can make it later (see
+"Making the bridge from Caimanos" below). On a node set up by hand it is
+yours to make.
 
 On a node set up with `/etc/network/interfaces`:
 
@@ -49,6 +50,51 @@ each: `caimanos node network` lists every node's cards, whether each has
 a link and how fast, the bond and the bridge it is in, and where the
 node's address sits. A node with no bridge for the machines is named
 under the list.
+
+### Making the bridge from Caimanos
+
+A node installed from the Caimanos ISO whose installer was told not to
+make the bridge can be given it later, running, from any node:
+
+    caimanos node bridge plan nodo-4     # what would be done; changes nothing
+    caimanos node bridge make nodo-4     # do it
+
+The plan lists the orders that would be given, the orders that undo
+them, and `/etc/network/interfaces` as it would be left. Making it moves
+the node's address from the card to the bridge, which is the one moment a
+mistake cuts the node off, so it is done under a guard:
+
+- The orders are given by a process of its own (`caiman-api net-guard`),
+  not by the API. It needs neither the API nor the network to undo them.
+- It waits 60 seconds. In a cluster, the node writes to the cluster's
+  record over the network as it now is; that only succeeds when it talks
+  to a majority of the members, and only then is the change kept. Nobody
+  has to confirm anything, and it cannot be kept by hand.
+- A node in no cluster, or the only member of one, has nothing to hear:
+  it waits for `caimanos node bridge keep NODE`, given from where the node
+  is reached.
+- Otherwise the guard undoes every order and the node is as it was.
+  `caimanos node bridge back NODE` undoes it at once.
+- The file is written only when the change is kept (what it held stays
+  beside it as `interfaces.before-caimanos`). Until then a restart of the
+  node also brings it back as it was.
+
+The bridge is made as the section above asks: the card's hardware
+address, no spanning tree, VLANs told apart. In the file that is
+`bridge_vlan_aware yes` and an `up bridge vlan add dev CARD vid 2-4094`
+line, which is what the `ifupdown` and `bridge-utils` of Debian 12
+understand (they do nothing with `bridge-vids`).
+
+**Caimanos changes only a node whose network is set up as its installer
+leaves it**: `/etc/network/interfaces`, the card with a fixed IPv4
+address, and in the card's part of the file nothing but address, gateway,
+DNS and MTU. On any other node (netplan, an address by DHCP, IPv6 on the
+card, lines of somebody's own such as `post-up`, routes of one's own
+through the card, a VLAN hanging from it) the plan says why not and
+nothing is touched; make the bridge by hand as above. The network of one
+node is changed at a time, and only while every member answers.
+
+`caimanos node bridge show NODE` says what became of the last change.
 
 ### A node that is itself a Caimanos virtual machine
 
