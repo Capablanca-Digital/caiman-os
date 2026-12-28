@@ -612,6 +612,16 @@ name, the same for everyone who opens it:
 
 Anyone signed in reads them; only an administrator changes them.
 
+What the internal networks carry between nodes can go encrypted, for the
+whole cluster (see [networks.md](networks.md#encrypting-what-goes-between-nodes)):
+
+    caimanos cluster encryption          # on or off, and each node's state
+    caimanos cluster encryption on       # refused while a node cannot
+    caimanos cluster encryption off
+
+A node is `clear`, `changing`, `encrypted`, or `cannot` with the reason.
+Machines notice nothing while it changes.
+
 **Links with other clusters.** Two clusters are linked by an invitation:
 an administrator of one asks for it and an administrator of the other
 presents it. An invitation works once and for an hour. Each side says
