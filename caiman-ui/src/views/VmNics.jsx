@@ -3,7 +3,8 @@ import { useApp } from '../store.jsx'
 import { storageCall, whyNot } from './Storage.jsx'
 
 // A machine's network cards in its detail: the first one, which it always
-// had, and those it was given beside it, each on a network of the site.
+// had, and those it was given beside it, each on a network with a name:
+// of the site, or an internal one.
 // Giving and taking away are asked of the node, which refuses what cannot
 // be done; the page says beforehand what it can tell without asking.
 
@@ -43,8 +44,8 @@ export default function VmNics({ vm, admin }) {
   const cannotAdd = held
     || (!vm.firmware ? 'A machine that starts from the Caimanos kernel has one card' : '')
     || ((cards?.length || 0) >= MOST ? `A machine has up to ${MOST} cards` : '')
-    || (!networks.length ? 'There is no network of the site yet. Make one in Networks' : '')
-    || (!free.length ? 'It has a card on every network of the site already' : '')
+    || (!networks.length ? 'There is no network with a name yet. Make one in Networks' : '')
+    || (!free.length ? 'It has a card on every network already' : '')
 
   const act = async (call, said) => {
     setBusy(true); setError('')
@@ -82,7 +83,7 @@ export default function VmNics({ vm, admin }) {
                 <div className="vd-row">
                   <div>
                     <b>{c.first ? 'First card' : `Card ${c.n}`}</b>
-                    <span>{c.network ? <>{c.network}{n?.vlan ? `, VLAN ${n.vlan}` : ''}</> : 'Internal network, behind NAT'}</span>
+                    <span>{c.network ? <>{c.network}{n?.internal ? (n.internal.wayOut ? ', internal' : ', internal with no way out') : n?.vlan ? `, VLAN ${n.vlan}` : ''}</> : 'The machines\u2019 own network, behind NAT'}</span>
                     <dl className="vn-facts">
                       <div><dt>Address</dt><dd className="m">{c.ip || (c.network ? 'From that network\u2019s DHCP' : 'none')}</dd></div>
                       <div><dt>MAC</dt><dd className="m">{c.mac || '\u2014'}</dd></div>
@@ -120,12 +121,12 @@ export default function VmNics({ vm, admin }) {
         <form className="vd-ask" onSubmit={add}>
           <label>Network
             <select autoFocus value={chosen.name} onChange={e => { setError(''); setForm(f => ({ ...f, network: e.target.value })) }}>
-              {free.map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}{n.cidr ? `, ${n.cidr}` : ''}</option>)}
+              {free.map(n => <option key={n.name} value={n.name}>{n.name}{n.internal ? (n.internal.wayOut ? ', internal' : ', internal with no way out') : n.vlan ? `, VLAN ${n.vlan}` : ''}{n.cidr ? `, ${n.cidr}` : ''}</option>)}
             </select>
-            <small>A network of the site. A machine has one card on each.</small></label>
+            <small>{chosen.internal ? 'An internal network. A machine has one card on each network.' : 'A network of the site. A machine has one card on each network.'}</small></label>
           <label>Address
             <input value={form.ip} onChange={e => { setError(''); setForm(f => ({ ...f, ip: e.target.value })) }} placeholder={chosen.cidr ? `One of ${chosen.cidr}, or empty` : 'Empty'} autoComplete="off" spellCheck={false} disabled={!chosen.cidr} />
-            <small>{chosen.cidr ? 'Empty: the machine asks that network\u2019s DHCP.' : `${chosen.name} has no range: the machine asks its DHCP.`}</small></label>
+            <small>{chosen.internal ? 'Empty: the first of the range that is free. The card brings no gateway: the way out stays the first card\u2019s.' : chosen.cidr ? 'Empty: the machine asks that network\u2019s DHCP.' : `${chosen.name} has no range: the machine asks its DHCP.`}</small></label>
           {reachOf(chosen.name) === 'cut-off' && <p className="vd-error" role="alert">The network {chosen.name} does not reach {vm.node}, where this machine is: it will not start there with this card.</p>}
           <p className="vn-say">Its system takes the card at its next start, from its seed. A system that reads no seed sees the card and is set up from inside.</p>
           {error && <p className="vd-error" role="alert">{error}</p>}
