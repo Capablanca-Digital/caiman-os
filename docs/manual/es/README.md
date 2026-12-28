@@ -176,11 +176,12 @@ Al pulsar una fila se abre un panel a la derecha. El borde izquierdo del panel s
 
 ![Detalle de una máquina](../img/04-maquina-detalle.jpg)
 
-Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, seis pestañas:
+Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, siete pestañas:
 
 - **Summary**: CPU y memoria de ahora mismo, con su dibujo; **What it used**, el gráfico de lo que la máquina usó en la última hora, día, 7 días o 30 días (la línea es la media, la banda llega al pico y un hueco es un rato apagada o sin lectura; si corrió en varios nodos, porque se trasladó, sale como una sola serie y el pie dice en cuáles; la memoria es la que el nodo le ha dado, no la que se usa dentro, y se dibuja hasta el 100 % aunque el recuadro del cursor dé la cifra exacta); y los datos de la máquina en cuatro apartados: **Info** (estado, vCPU, memoria, tiempo encendida), **Network** (dirección, MAC, red y tarjeta; el botón de al lado copia la dirección o la MAC), **Placement** (nodo y dónde vive el disco) y **System** (arranque, tipo de disco, fechas de creación y de arranque, identificador).
 - **Console**: la consola serie de la máquina.
 - **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
+- **Network**: sus tarjetas de red, con **Add a card** (ver [Las tarjetas de red de una máquina](#las-tarjetas-de-red-de-una-máquina)).
 - **Snapshots**: sus instantáneas (ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina)).
 - **Firewall**: sus grupos y lo que las reglas le dejan (ver [capítulo 7](#7-firewall-las-reglas-entre-máquinas)).
 - **History**: lo que le ha pasado.
@@ -265,6 +266,36 @@ Con la máquina apagada, pulsa **Add a disk**.
 Pulsa **Add**. El disco aparece en la lista con dos botones: **Detach and keep** lo desconecta y lo deja como volumen en Storage; **Delete** lo borra con lo que tenga, tras pedir confirmación.
 
 ![Disco recién añadido](../img/04-maquina-disco-creado.jpg)
+
+### Las tarjetas de red de una máquina
+
+Una máquina puede estar en varias redes a la vez: tiene hasta ocho tarjetas. Están en la pestaña **Network**.
+
+![La pestaña Network de una máquina con tres tarjetas](../img/04-maquina-tarjetas.jpg)
+
+- **First card** es la tarjeta de siempre, en la red interna o en una red del sitio. Por ella salen la puerta de enlace y los servidores de nombres. Se cambia de red o de dirección con **Edit**, no aquí, y no se puede quitar.
+- **Card 1**, **Card 2**… son las tarjetas de más. Cada una va en una [red del sitio](#6-networks-las-redes), y la máquina tiene una sola tarjeta en cada red. Traen su dirección y nada más: la salida sigue siendo la de la primera tarjeta, para que la máquina no acabe con dos puertas de enlace.
+
+De cada tarjeta se ve la red, con su VLAN si la tiene, la dirección (o **From that network's DHCP** si no se le fijó ninguna) y la MAC. Si la red de una tarjeta no llega al nodo donde está la máquina, la tarjeta lo dice en rojo (ver [Cuando una red no llega a un nodo](#cuando-una-red-no-llega-a-un-nodo)).
+
+#### Añadir una tarjeta
+
+Con la máquina apagada, pulsa **Add a card**.
+
+![Añadir una tarjeta de red a una máquina](../img/04-maquina-tarjeta-nueva.jpg)
+
+- **Network**: una red del sitio en la que la máquina aún no tenga tarjeta.
+- **Address**: una dirección del rango de esa red, o vacío para que la máquina se la pida al DHCP de esa red. Caimanos no reparte direcciones en las redes del sitio: si esa red no tiene DHCP, fija la dirección.
+
+Pulsa **Add**. Si la dirección no es de esa red o ya es de otra máquina, el nodo lo dice y no se añade nada. El sistema de la máquina toma la tarjeta en su siguiente arranque, por su semilla (cloud-init); un sistema que no lee semilla ve la tarjeta y hay que configurarla desde dentro.
+
+**Take away** quita una tarjeta de más, tras pedir confirmación; su dirección queda libre. Las demás conservan su número y su sitio en la máquina, así que dentro no cambian de nombre.
+
+El botón **Add a card** está apagado, y dice por qué al pasar el ratón, cuando la máquina está encendida o suspendida, cuando arranca del núcleo de Caimanos (esas máquinas tienen una sola tarjeta), cuando ya tiene ocho o cuando no queda ninguna red del sitio libre.
+
+Una máquina con varias tarjetas solo se crea, se traslada o se recupera en un nodo al que lleguen **todas** sus redes; un traslado rechazado nombra la tarjeta y la red. Las reglas del [Firewall](#7-firewall-las-reglas-entre-máquinas) valen para cada una de sus tarjetas. Todavía no se puede: una tarjeta de más en la red interna, enviar a otro cluster una máquina con varias tarjetas (hay que quitarlas antes), y un clon nace solo con la primera.
+
+Con `caimanos`: `caimanos vm nic list|add|remove`, y `caimanos vm create` con `--network` repetido para crearla ya con varias.
 
 ### Las instantáneas de una máquina
 
@@ -465,6 +496,38 @@ Muestra su estado, papel, dirección, identificador de miembro, uso de procesado
 Bajo los datos, **What it used** dibuja la CPU y la memoria de ese nodo con el mismo selector de **1 h**, **1 d**, **7 d** y **30 d** que la página Overview. Cada nodo guarda treinta días de lo suyo; si el nodo estuvo apagado, ese tramo queda vacío.
 
 Las máquinas con el disco en el propio nodo se quedan en él cuando se vacía, y no se arrancan en otro nodo si este se pierde.
+
+### La red de un nodo
+
+En el detalle del nodo, **Its network** enseña lo que el propio nodo dice de su red: cada tarjeta, el bond y el puente, con su estado (**Up** con la velocidad, **No cable**, **Down**), el tamaño de las tramas, dentro de qué está cada cosa y qué dirección lleva. La frase de arriba lo resume: por qué puente salen las máquinas, sobre qué tarjeta o bond, y cuál es la salida del nodo. Un nodo con una sola tarjeta bajo el puente lo dice sin rodeos: si esa tarjeta o su cable falla, el nodo queda aislado.
+
+![La red de un nodo, con un bond bajo el puente](../img/05-nodo-red.jpg)
+
+El administrador tiene debajo hasta tres botones, según lo que el nodo tenga:
+
+- **Make the bridge**, en un nodo que se instaló sin puente.
+- **Add a second card**, cuando el puente sale por una sola tarjeta y hay otra libre (en ningún puente y sin dirección). Las dos quedan en un bond bajo el puente. **One works, the other waits** no pide nada al conmutador; **LACP** exige que el conmutador tenga los dos puertos como un grupo LACP.
+- **Change the size of the frames**, de 1500 a 9216 bytes, en el puente y en aquello por lo que sale.
+
+Al pulsar uno, el nodo calcula el plan y la consola lo enseña entero antes de tocar nada: qué va a hacer, qué dirección y qué salida conserva, las órdenes una a una y el fichero tal como quedará escrito.
+
+![El plan del puente, con sus órdenes](../img/05-nodo-red-plan.jpg)
+
+![Añadir una segunda tarjeta](../img/05-nodo-red-segunda.jpg)
+
+**Make it** lo hace. La red del nodo se corta un instante. Después el nodo tiene 60 segundos para oír a la mayoría del cluster por la red tal como ha quedado: si la oye, el cambio se conserva solo y se escribe para el próximo arranque; si no, el nodo lo deshace solo y queda como estaba. Nadie tiene que estar mirando. Un nodo que no forma parte de un cluster no tiene a quién oír: la consola enseña la cuenta atrás con **Keep it** y **Undo it now**, y si no se pulsa nada el cambio se deshace.
+
+![Un nodo solo espera a que se le diga que lo conserve](../img/05-nodo-red-espera.jpg)
+
+El último cambio queda a la vista con su resultado: conservado, deshecho (con el motivo) o no se pudo hacer.
+
+Tres cosas que conviene saber:
+
+- Se cambia un nodo cada vez y solo con todos los miembros contestando. Si no, el nodo se niega y dice por qué.
+- Caimanos solo cambia la red de los nodos que la tienen como la deja su instalador. En un nodo montado de otra manera (con netplan, por ejemplo) el plan dice por qué no y no se toca nada.
+- Que el nodo siga oyendo al cluster tras subir el tamaño de las tramas no prueba que los conmutadores lleven tramas grandes. Eso se pregunta después, red a red, con **Ask now** en [Networks](#6-networks-las-redes).
+
+Lo mismo se hace desde la línea de órdenes con `caimanos node network`, `caimanos node bridge`, `caimanos node bond` y `caimanos node mtu`.
 
 ### Vaciar un nodo para mantenimiento
 

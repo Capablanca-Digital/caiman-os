@@ -49,6 +49,8 @@ mod node;
 mod demo;
 mod disks;
 mod nics;
+mod uplink;
+mod rewire;
 mod snapshots;
 mod snapshots_lun;
 mod volumes;
@@ -1694,6 +1696,12 @@ async fn main() {
         println!("caiman-api {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The guard of a change to the node's network: no server, no runtime
+    // of the API's, nothing that needs the network.
+    if std::env::args().nth(1).as_deref() == Some("net-guard") {
+        let dir = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(tokio::task::spawn_blocking(move || rewire::guard(&dir)).await.unwrap_or(1));
+    }
     if std::env::args().nth(1).as_deref() == Some("set-admin-password") {
         // On a thread of its own: it waits for the API, and must not do so
         // on the runtime.
@@ -1804,6 +1812,8 @@ async fn main() {
         // What this node has for external networks, for the cluster to know.
         tokio::spawn(networks::run());
         tokio::spawn(reach::run());
+        tokio::spawn(uplink::run());
+        tokio::spawn(rewire::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
         // What may reach each machine: the table of rules, as the record says.
@@ -1868,9 +1878,15 @@ async fn main() {
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
+            .route("/api/nodes/network",              get(uplink::list))
             .route("/api/nodes/:node/drain",          get(drain::status).post(drain::drain))
             .route("/api/nodes/:node/drain/stop",     post(drain::stop))
             .route("/api/nodes/:node/resume",         post(drain::resume))
+            .route("/api/nodes/:node/bridge",         get(rewire::show).post(rewire::make))
+            .route("/api/nodes/:node/bridge/keep",    post(rewire::keep))
+            .route("/api/nodes/:node/bridge/back",    post(rewire::back))
+            .route("/api/nodes/:node/bond",           get(rewire::show_bond).post(rewire::make_bond))
+            .route("/api/nodes/:node/mtu",            get(rewire::show_mtu).post(rewire::make_mtu))
             .route("/api/nodes/:node/restart",        post(power::restart))
             .route("/api/nodes/:node/shutdown",       post(power::shutdown))
             .route("/api/nodes/:node",                axum::routing::delete(power::remove))
@@ -1989,6 +2005,8 @@ async fn main() {
             .route("/cluster/vms/:id/send", post(moving::send_for_peers))
             .route("/cluster/drain/:action", post(drain::for_peers))
             .route("/cluster/power/:how", post(power::for_peers))
+            .route("/cluster/bridge/:what", post(rewire::for_older_peers))
+            .route("/cluster/rewire/:kind/:what", post(rewire::for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
             .route("/cluster/fit", get(fit_for_peers))
             .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))

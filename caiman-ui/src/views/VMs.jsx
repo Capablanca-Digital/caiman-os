@@ -4,6 +4,7 @@ import { takeJump } from '../components/jump.js'
 import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords, isLinked, loadClusters, fetchFrom, roleOf, labelOf } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
+import VmNics from './VmNics.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
 import { draw, ICON, Trend, Bar, Card, Copy, EDS_CSS, fmtDate } from '../components/eds.jsx'
@@ -546,6 +547,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       ['MAC', vm.mac || '—', 'm', vm.mac || ''],
       ['Network', vm.network ? `${vm.network}${vm.vlan ? `, VLAN ${vm.vlan}` : ''}` : 'Its node\u2019s own, behind NAT'],
       ['Network card', vm.netModel === 'e1000' ? 'Intel e1000' : 'virtio'],
+      ...(vm.nics?.length ? [['More cards', vm.nics.map(n => n.network).join(', ')]] : []),
     ]],
     ['Placement', [
       ['Node', vm.node],
@@ -582,7 +584,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   const [range, setRange] = useState('hour')
   const usage = useUsage(tab === 'summary' ? `/api/usage/vms/${vm.id}` : null, range)
   const { rules: alertRules } = useAlertRules()
-  const tabs = [['summary', 'Summary'], ...(mayConsole ? [['console', 'Console']] : []), ['disks', 'Disks'], ['snapshots', 'Snapshots'], ['firewall', 'Firewall'], ['history', 'History']]
+  const tabs = [['summary', 'Summary'], ...(mayConsole ? [['console', 'Console']] : []), ['disks', 'Disks'], ['network', 'Network'], ['snapshots', 'Snapshots'], ['firewall', 'Firewall'], ['history', 'History']]
 
   return (
     <aside className="vm-detail" aria-label={vm.name}>
@@ -873,6 +875,9 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
         </div>
         <div className="vm-pane" hidden={tab !== 'disks'}>
           <VmDisks vm={vm} admin={admin} onVolumes={setVolumes} />
+        </div>
+        <div className="vm-pane" hidden={tab !== 'network'}>
+          <VmNics vm={vm} admin={admin} />
         </div>
         <div className="vm-pane" hidden={tab !== 'snapshots'}>
           <VmSnapshots vm={vm} admin={admin} openTake={takeAsked} onList={setSnapList} onClone={(s) => ask('clone', s.id)} onChanged={onChanged} />
@@ -1435,7 +1440,7 @@ ${EDS_CSS}
 .vm-confirm label > span { font-size: 12.5px; color: var(--dim); }
 .vm-confirm select { width: 100%; }
 .vm-confirm div { display: flex; gap: 6px; }
-.vm-tabs { display: flex; gap: 14px; padding: 0 16px 0 18px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); overflow-x: auto; flex: none; scrollbar-width: none; }
+.vm-tabs { display: flex; flex-wrap: wrap; gap: 0 11px; padding: 0 14px 0 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); flex: none; }
 .vm-tabs::-webkit-scrollbar { display: none; }
 .vm-tabs button { font: inherit; font-size: 12.5px; font-weight: 500; color: var(--dim); background: transparent; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 10px 1px 8px; cursor: pointer; white-space: nowrap; }
 .vm-tabs button:hover { color: var(--text); }

@@ -37,6 +37,53 @@ What follows is on `main` and in no ISO yet.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
+### A node's network in Havana
+
+- The detail of a node in Nodes has a section, **Its network**: its cards,
+  bond and bridge as the node says them, and for the administrator
+  **Make the bridge**, **Add a second card** and **Change the size of the
+  frames**. The node's plan is shown whole before anything is touched, and
+  the change under way with its countdown; a node alone is told to keep
+  it or to undo it from there. The API does not change.
+
+### A second card and the size of the frames, under the same guard
+
+- `caimanos node bond plan|make NODE --card CARD [--mode active-backup|lacp]`
+  (`/api/nodes/NODE/bond`) puts a second card beside the one the node's
+  bridge goes out by: a bond of the two under the bridge. The second card
+  is put to work first and the node has to hear a majority of the members
+  through it, or the change is undone: a spare that is not plugged where
+  it should be is found when it is made, not when it is needed.
+- `caimanos node mtu plan|make NODE SIZE` (`/api/nodes/NODE/mtu`) changes
+  the size of the frames on the bridge and on what it goes out by.
+- `node bridge show|keep|back` speak of whichever change is under way.
+
+### A node's bridge, made from Caimanos with a way back
+
+- `caimanos node bridge plan|make|keep|back|show NODE` (`/api/nodes/NODE/bridge`)
+  makes the bridge of a node that was installed without one, while it
+  runs. The plan shows every order, the orders that undo them and the
+  file as it would be left, and touches nothing. Making it is done by a
+  guard outside the API that undoes everything after 60 seconds unless
+  the node, over the network as it then is, reaches a majority of the
+  members; a node that is alone waits to be told to keep it. The file is
+  written only once the change is kept. One node at a time, and only with
+  every member answering.
+- Only a node whose network is as the installer of the ISO leaves it is
+  changed (`/etc/network/interfaces`, a fixed IPv4 address on the card).
+  Anywhere else the plan says why not, and nothing is touched.
+
+### The network cards of every node, seen from any of them
+
+- `caimanos node network [NODE]` (`GET /api/nodes/network`) lists each
+  node's cards, bonds and bridges: whether each has a link and how fast,
+  what it is in, its MTU, the node's addresses, which bridge the
+  machines are put on and through which link the node goes out. Each
+  node says what it has in the cluster's record; one that is not
+  responding is shown as it said last. Nothing is changed by it: it is
+  the first step towards making and changing a node's bridge from
+  Caimanos.
+
 ### A machine on more than one network
 
 - A machine may have up to eight network cards. Beside its first one,
@@ -55,6 +102,10 @@ What follows is on `main` and in no ISO yet.
   rules between machines hold for each card.
 - The monitor takes the cards with `--nic`, after the machine's other
   disks on the PCI bus: nothing a machine had changes place.
+- Havana shows them in a **Network** tab of the machine's page, with
+  **Add a card** and **Take away**; a card whose network does not reach
+  the machine's node says so. The tabs of that page wrap onto a second
+  line.
 - Not yet: a card more on the internal network; sending a machine with
   several cards to another cluster; a clone of one keeps only its first
   card.

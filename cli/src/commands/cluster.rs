@@ -61,6 +61,21 @@ pub enum Node {
     },
     /// Put an emptied node back in service. No machine is brought back.
     Resume { node: String },
+    /// The network cards of the nodes: whether each has a link and how
+    /// fast, the bond and the bridge it is in, and where the node's own
+    /// address is. Of one node when named. It changes nothing.
+    Network { node: Option<String> },
+    /// Make the bridge a node carries the networks of the site with, on a
+    /// node that has none: plan it, make it, keep it or undo it.
+    #[command(subcommand)]
+    Bridge(Bridge),
+    /// Put a second card beside the one a node's bridge goes out by: a
+    /// bond of the two, so that the node stays reached when one fails.
+    #[command(subcommand)]
+    Bond(Bond),
+    /// Change the size of the frames a node's bridge carries (its MTU).
+    #[command(subcommand)]
+    Mtu(Mtu),
     /// Restart an emptied node. The machines left on it are shut down
     /// first and started again when it is back.
     Restart {
@@ -149,6 +164,82 @@ pub enum Cluster {
     Storage,
     /// The machines' internal network between the nodes.
     Network,
+}
+
+#[derive(Subcommand)]
+pub enum Bridge {
+    /// What would be done, order by order, and the file as it would be
+    /// left; or why this node is not changed. It changes nothing.
+    Plan {
+        node: String,
+        /// The card the bridge goes over. Left out, the one the node's
+        /// way out goes through.
+        #[arg(long)]
+        card: Option<String>,
+    },
+    /// Make it. The node's address moves from the card to the bridge. It
+    /// is undone by itself after a minute unless the node hears a
+    /// majority of the members, or, on a node that is alone, unless it is
+    /// told to keep it (caimanos node bridge keep).
+    Make {
+        node: String,
+        #[arg(long)]
+        card: Option<String>,
+        /// Do not wait to see what becomes of it.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Keep a bridge just made on a node that is in no cluster.
+    Keep { node: String },
+    /// Undo a bridge just made, without waiting for the minute.
+    Back { node: String },
+    /// The change under way on the node, or the last one.
+    Show { node: String },
+}
+
+#[derive(Subcommand)]
+pub enum Bond {
+    /// What would be done, order by order, and the file as it would be
+    /// left; or why this node is not changed. It changes nothing.
+    Plan {
+        node: String,
+        /// The card to put beside the one the bridge goes out by.
+        #[arg(long)]
+        card: String,
+        /// active-backup: one card works and the other takes over, and
+        /// the switch needs nothing. lacp: both work, and the switch has
+        /// to be set up for it.
+        #[arg(long, default_value = "active-backup")]
+        mode: String,
+    },
+    /// Make it. It is undone by itself after a minute unless the node
+    /// hears a majority of the members, or, on a node that is alone,
+    /// unless it is told to keep it (caimanos node bridge keep).
+    Make {
+        node: String,
+        #[arg(long)]
+        card: String,
+        #[arg(long, default_value = "active-backup")]
+        mode: String,
+        /// Do not wait to see what becomes of it.
+        #[arg(long)]
+        no_wait: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum Mtu {
+    /// What would be done and the file as it would be left; or why this
+    /// node is not changed. It changes nothing.
+    Plan { node: String, mtu: u32 },
+    /// Change it, under the same guard as the bridge.
+    Make {
+        node: String,
+        mtu: u32,
+        /// Do not wait to see what becomes of it.
+        #[arg(long)]
+        no_wait: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -387,9 +478,231 @@ fn say_how_it_stands(run: &mut Run, node: &str, how: &Value) {
     }
 }
 
+const LINKS: &[Column] = &[
+    ("node", &["node"]),
+    ("link", &["name"]),
+    ("kind", &["kind"]),
+    ("state", &["state"]),
+    ("speed", &["speed"]),
+    ("mtu", &["mtu"]),
+    ("in", &["inside"]),
+    ("address", &["address"]),
+    ("notes", &["notes"]),
+];
+
+/// One line for each link of each node, in the words a person reads.
+/// A node that told of nothing has one line saying so.
+fn links_shown(answer: &Value, only: Option<&str>) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for node in answer["nodes"].as_array().into_iter().flatten() {
+        let name = node["node"].as_str().unwrap_or("?");
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let wiring = &node["wiring"];
+        let Some(links) = wiring["links"].as_array() else {
+            rows.push(json!({ "node": name, "name": "-", "notes": "this node has not said what it has" }));
+            continue;
+        };
+        let old = node["notResponding"] == json!(true);
+        for link in links {
+            let state = match (link["up"] == json!(true), link["carrier"] == json!(true)) {
+                (false, _) => "down",
+                (true, false) => "no link",
+                (true, true) => "up",
+            };
+            let speed = match link["speedMbps"].as_u64() {
+                Some(s) if s >= 1000 && s % 1000 == 0 => format!("{} Gb/s", s / 1000),
+                Some(s) => format!("{s} Mb/s"),
+                None => "-".into(),
+            };
+            let mut notes = Vec::new();
+            if let Some(mode) = link["mode"].as_str() {
+                notes.push(mode.to_string());
+            }
+            if wiring["bridge"] == link["name"] {
+                notes.push(if link["vlans"] == json!(true) { "the machines' bridge, tells VLANs apart".into() } else { "the machines' bridge, does not tell VLANs apart".to_string() });
+            }
+            if wiring["gatewayThrough"] == link["name"] {
+                notes.push(format!("way out via {}", wiring["gateway"].as_str().unwrap_or("?")));
+            }
+            if old {
+                notes.push(format!("as it said at {}: it is not responding", node["saidAt"].as_str().unwrap_or("?")));
+            }
+            let addresses: Vec<&str> = link["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            rows.push(json!({
+                "node": name, "name": link["name"], "kind": link["kind"], "state": state, "speed": speed, "mtu": link["mtu"],
+                "inside": link["inside"], "address": if addresses.is_empty() { "-".to_string() } else { addresses.join(", ") },
+                "notes": if notes.is_empty() { "-".to_string() } else { notes.join("; ") },
+            }));
+        }
+    }
+    rows
+}
+
+fn orders(plan: &Value, which: &str) -> Vec<String> {
+    plan[which].as_array().into_iter().flatten().map(|order| order.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// What became of a change, in a line.
+fn change_said(node: &str, change: &Value) -> String {
+    let what = match change["what"].as_str() {
+        Some(what) => what.to_string(),
+        None => format!("{} over {}", change["bridge"].as_str().unwrap_or("the bridge"), change["card"].as_str().unwrap_or("the card")),
+    };
+    match change["state"].as_str().unwrap_or("?") {
+        "applying" => format!("{node}: {what} is being made."),
+        "waiting" => format!("{node}: {what} is made and waits to be kept; it is undone at {} otherwise.", change["until"].as_str().unwrap_or("?")),
+        "kept" => format!("{node}: {what} is kept, and written for the next start (since {}).", change["at"].as_str().unwrap_or("?")),
+        "back" => format!("{node}: {what} was undone at {}: {}. The node is as it was.", change["at"].as_str().unwrap_or("?"), change["why"].as_str().unwrap_or("?")),
+        "failed" => format!("{node}: {what} could not be made: {}.", change["why"].as_str().unwrap_or("?")),
+        other => format!("{node}: {other}"),
+    }
+}
+
+/// The plan of a change to a node's network, shown; or why there is none.
+async fn rewire_plan(run: &mut Run, node: &str, path: &str) -> Done {
+    let answer = run.api.get(path).await?;
+    if run.out.format != Format::Table {
+        run.out.whatever(&answer);
+        return Ok(());
+    }
+    if let Some(why) = answer["refused"].as_str() {
+        run.out.say(format!("{node} is not changed: {why}."));
+        return Ok(());
+    }
+    let plan = &answer["plan"];
+    let addresses: Vec<&str> = plan["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    match plan["kind"].as_str() {
+        Some("bond") | Some("mtu") => run.out.plain(format!("{node}: {}.", plan["what"].as_str().unwrap_or("?"))),
+        _ => run.out.plain(format!(
+            "{node}: {} would be made over {}, and {} would move from the card to it.",
+            plan["bridge"].as_str().unwrap_or("?"),
+            plan["card"].as_str().unwrap_or("?"),
+            addresses.join(", ")
+        )),
+    }
+    run.out.plain("\nThe orders, in this order:");
+    for order in orders(plan, "steps") {
+        run.out.plain(format!("  {order}"));
+    }
+    run.out.plain(format!("\nUndone with these, after {} seconds unless it is kept:", plan["waitSecs"]));
+    for order in orders(plan, "undo") {
+        run.out.plain(format!("  {order}"));
+    }
+    run.out.plain(format!("\nOnce kept, {} is left like this (what it holds now stays beside it, as {}.before-caimanos):\n", plan["file"].as_str().unwrap_or("?"), plan["file"].as_str().unwrap_or("?")));
+    run.out.plain(plan["written"].as_str().unwrap_or("").trim_end());
+    run.out.say("Nothing was touched.");
+    Ok(())
+}
+
+/// A change to a node's network asked for, and what became of it.
+async fn rewire_make(run: &mut Run, node: &str, path: &str, asked: Value, no_wait: bool) -> Done {
+    let began = run.api.post(path, Some(asked)).await?;
+    let alone = began["confirmsItself"] == json!(false);
+    if run.out.format == Format::Table {
+        run.out.say(format!("{node}: making {}. The node may not answer for a moment.", began["plan"]["what"].as_str().unwrap_or("the change")));
+        if alone {
+            run.out.say(format!("{node} is in no cluster with others, so nothing confirms it: within {} seconds, caimanos node bridge keep {node}; otherwise it is undone.", began["waitSecs"]));
+        }
+    }
+    if no_wait || alone {
+        if run.out.format != Format::Table {
+            run.out.whatever(&began);
+        }
+        return Ok(());
+    }
+    // While the node's way out changes it may not answer: that is no
+    // failure, and the guard decides anyway.
+    let mut last = Value::Null;
+    for _ in 0..45 {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let Ok(answer) = run.api.get(&format!("/api/nodes/{node}/bridge")).await else { continue };
+        last = answer["change"].clone();
+        if !matches!(last["state"].as_str(), Some("applying" | "waiting")) {
+            break;
+        }
+    }
+    if run.out.format != Format::Table {
+        run.out.whatever(&last);
+    } else if last.is_null() {
+        run.out.say(format!("{node} has not answered since. Its guard undoes the change by itself if the node does not hear the others; see caimanos node bridge show {node}."));
+    } else {
+        run.out.say(change_said(node, &last));
+    }
+    if matches!(last["state"].as_str(), Some("back" | "failed")) {
+        return Err(Fail::new(fail::NOT_NOW, format!("the change of {node}'s network was not kept")));
+    }
+    Ok(())
+}
+
+async fn bridge(run: &mut Run, what: &Bridge) -> Done {
+    let with = |node: &str, card: &Option<String>| match card {
+        Some(card) => format!("/api/nodes/{node}/bridge?card={card}"),
+        None => format!("/api/nodes/{node}/bridge"),
+    };
+    match what {
+        Bridge::Plan { node, card } => return rewire_plan(run, node, &with(node, card)).await,
+        Bridge::Make { node, card, no_wait } => return rewire_make(run, node, &format!("/api/nodes/{node}/bridge"), json!({ "card": card }), *no_wait).await,
+        Bridge::Keep { node } | Bridge::Back { node } => {
+            let keep = matches!(what, Bridge::Keep { .. });
+            let answer = run.api.post(&format!("/api/nodes/{node}/bridge/{}", if keep { "keep" } else { "back" }), None).await?;
+            if run.out.format == Format::Table {
+                run.out.say(change_said(node, &answer));
+            } else {
+                run.out.whatever(&answer);
+            }
+        }
+        Bridge::Show { node } => {
+            let answer = run.api.get(&format!("/api/nodes/{node}/bridge")).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer["change"]);
+            } else if answer["change"].is_null() {
+                run.out.say(format!("{node}: its network was not changed from Caimanos."));
+            } else {
+                run.out.say(change_said(node, &answer["change"]));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn node(run: &mut Run, command: Node) -> Done {
     if let Node::Usage { node, asked } = &command {
         return super::usage::show(run, &format!("/api/usage/nodes/{node}"), asked).await;
+    }
+    if let Node::Bridge(what) = &command {
+        return bridge(run, what).await;
+    }
+    if let Node::Bond(what) = &command {
+        return match what {
+            Bond::Plan { node, card, mode } => rewire_plan(run, node, &format!("/api/nodes/{node}/bond?card={card}&mode={mode}")).await,
+            Bond::Make { node, card, mode, no_wait } => rewire_make(run, node, &format!("/api/nodes/{node}/bond"), json!({ "card": card, "mode": mode }), *no_wait).await,
+        };
+    }
+    if let Node::Mtu(what) = &command {
+        return match what {
+            Mtu::Plan { node, mtu } => rewire_plan(run, node, &format!("/api/nodes/{node}/mtu?mtu={mtu}")).await,
+            Mtu::Make { node, mtu, no_wait } => rewire_make(run, node, &format!("/api/nodes/{node}/mtu"), json!({ "mtu": mtu }), *no_wait).await,
+        };
+    }
+    if let Node::Network { node } = &command {
+        let answer = run.api.get("/api/nodes/network").await?;
+        let rows = links_shown(&answer, node.as_deref());
+        if let (Some(node), true) = (node, rows.is_empty()) {
+            return Err(Fail::new(fail::NOT_FOUND, format!("there is no node called \"{node}\"")));
+        }
+        run.out.rows(&answer, &rows, LINKS);
+        for told in answer["nodes"].as_array().into_iter().flatten() {
+            let name = told["node"].as_str().unwrap_or("?");
+            if node.as_deref().is_some_and(|o| o != name) || !told["wiring"]["links"].is_array() {
+                continue;
+            }
+            if told["wiring"]["bridge"].is_null() && run.out.format == Format::Table {
+                run.out.say(format!("{name} has no bridge for the machines: it carries no network of the site (see the networks guide, \"What a node needs\")."));
+            }
+        }
+        return Ok(());
     }
     match &command {
         Node::Drain { node, status, stop, no_wait } => {
@@ -482,7 +795,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
-        Node::Usage { .. } | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
+        Node::Usage { .. } | Node::Network { .. } | Node::Bridge(_) | Node::Bond(_) | Node::Mtu(_) | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
     }
     Ok(())
 }
@@ -499,4 +812,39 @@ pub async fn ping(run: &mut Run) -> Done {
     }
     run.out.whatever(&shown);
     Ok(())
+}
+
+#[cfg(test)]
+mod links_tests {
+    use super::*;
+
+    #[test]
+    fn the_links_of_the_nodes_are_told_one_a_line_in_plain_words() {
+        let answer = json!({ "nodes": [
+            { "node": "nodo-1", "wiring": { "bridge": "vmbr0", "gateway": "10.0.0.1", "gatewayThrough": "vmbr0", "links": [
+                { "name": "eno1", "kind": "card", "mtu": 1500, "up": true, "carrier": true, "speedMbps": 10000, "inside": "vmbr0" },
+                { "name": "eno2", "kind": "card", "mtu": 1500, "up": true, "carrier": false },
+                { "name": "eno3", "kind": "card", "mtu": 1500, "up": false, "carrier": false },
+                { "name": "vmbr0", "kind": "bridge", "mtu": 1500, "up": true, "carrier": true, "vlans": true, "addresses": ["10.0.0.11/24"] },
+            ] } },
+            { "node": "nodo-2", "wiring": null },
+            { "node": "nodo-3", "notResponding": true, "saidAt": "2026-12-27T23:00:00Z", "wiring": { "links": [
+                { "name": "eth0", "kind": "card", "mtu": 1500, "up": true, "carrier": true, "speedMbps": 100, "addresses": ["10.0.0.13/24"] },
+            ] } },
+        ] });
+        let rows = links_shown(&answer, None);
+        let of = |node: &str, link: &str| rows.iter().find(|r| r["node"] == node && r["name"] == link).unwrap().clone();
+        assert_eq!((of("nodo-1", "eno1")["state"].as_str(), of("nodo-1", "eno1")["speed"].as_str()), (Some("up"), Some("10 Gb/s")));
+        assert_eq!((of("nodo-1", "eno2")["state"].as_str(), of("nodo-1", "eno2")["speed"].as_str()), (Some("no link"), Some("-")));
+        assert_eq!(of("nodo-1", "eno3")["state"], "down");
+        let bridge = of("nodo-1", "vmbr0");
+        assert_eq!(bridge["address"], "10.0.0.11/24");
+        assert!(bridge["notes"].as_str().unwrap().contains("tells VLANs apart") && bridge["notes"].as_str().unwrap().contains("way out via 10.0.0.1"));
+        assert!(of("nodo-2", "-")["notes"].as_str().unwrap().contains("has not said"));
+        assert_eq!(of("nodo-3", "eth0")["speed"], "100 Mb/s");
+        assert!(of("nodo-3", "eth0")["notes"].as_str().unwrap().contains("not responding"));
+        // One node only, when asked.
+        assert!(links_shown(&answer, Some("nodo-3")).iter().all(|r| r["node"] == "nodo-3"));
+        assert!(links_shown(&answer, Some("nodo-9")).is_empty());
+    }
 }
