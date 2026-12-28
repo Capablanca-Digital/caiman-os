@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A node's bridge, made from Caimanos with a way back
+
+- `caimanos node bridge plan|make|keep|back|show NODE` (`/api/nodes/NODE/bridge`)
+  makes the bridge of a node that was installed without one, while it
+  runs. The plan shows every order, the orders that undo them and the
+  file as it would be left, and touches nothing. Making it is done by a
+  guard outside the API that undoes everything after 60 seconds unless
+  the node, over the network as it then is, reaches a majority of the
+  members; a node that is alone waits to be told to keep it. The file is
+  written only once the change is kept. One node at a time, and only with
+  every member answering.
+- Only a node whose network is as the installer of the ISO leaves it is
+  changed (`/etc/network/interfaces`, a fixed IPv4 address on the card).
+  Anywhere else the plan says why not, and nothing is touched.
+
 ### The network cards of every node, seen from any of them
 
 - `caimanos node network [NODE]` (`GET /api/nodes/network`) lists each

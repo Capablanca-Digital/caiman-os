@@ -65,6 +65,10 @@ pub enum Node {
     /// fast, the bond and the bridge it is in, and where the node's own
     /// address is. Of one node when named. It changes nothing.
     Network { node: Option<String> },
+    /// Make the bridge a node carries the networks of the site with, on a
+    /// node that has none: plan it, make it, keep it or undo it.
+    #[command(subcommand)]
+    Bridge(Bridge),
     /// Restart an emptied node. The machines left on it are shut down
     /// first and started again when it is back.
     Restart {
@@ -153,6 +157,37 @@ pub enum Cluster {
     Storage,
     /// The machines' internal network between the nodes.
     Network,
+}
+
+#[derive(Subcommand)]
+pub enum Bridge {
+    /// What would be done, order by order, and the file as it would be
+    /// left; or why this node is not changed. It changes nothing.
+    Plan {
+        node: String,
+        /// The card the bridge goes over. Left out, the one the node's
+        /// way out goes through.
+        #[arg(long)]
+        card: Option<String>,
+    },
+    /// Make it. The node's address moves from the card to the bridge. It
+    /// is undone by itself after a minute unless the node hears a
+    /// majority of the members, or, on a node that is alone, unless it is
+    /// told to keep it (caimanos node bridge keep).
+    Make {
+        node: String,
+        #[arg(long)]
+        card: Option<String>,
+        /// Do not wait to see what becomes of it.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Keep a bridge just made on a node that is in no cluster.
+    Keep { node: String },
+    /// Undo a bridge just made, without waiting for the minute.
+    Back { node: String },
+    /// The change under way on the node, or the last one.
+    Show { node: String },
 }
 
 #[derive(Subcommand)]
@@ -453,9 +488,130 @@ fn links_shown(answer: &Value, only: Option<&str>) -> Vec<Value> {
     rows
 }
 
+fn orders(plan: &Value, which: &str) -> Vec<String> {
+    plan[which].as_array().into_iter().flatten().map(|order| order.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).collect()
+}
+
+/// What became of a change, in a line.
+fn change_said(node: &str, change: &Value) -> String {
+    let bridge = change["bridge"].as_str().unwrap_or("the bridge");
+    let card = change["card"].as_str().unwrap_or("the card");
+    match change["state"].as_str().unwrap_or("?") {
+        "applying" => format!("{node}: {bridge} is being made over {card}."),
+        "waiting" => format!("{node}: {bridge} is made over {card} and waits to be kept; it is undone at {} otherwise.", change["until"].as_str().unwrap_or("?")),
+        "kept" => format!("{node}: {bridge} over {card} is kept, and written for the next start (since {}).", change["at"].as_str().unwrap_or("?")),
+        "back" => format!("{node}: {bridge} was undone at {}: {}. The node is as it was.", change["at"].as_str().unwrap_or("?"), change["why"].as_str().unwrap_or("?")),
+        "failed" => format!("{node}: {bridge} could not be made: {}.", change["why"].as_str().unwrap_or("?")),
+        other => format!("{node}: {other}"),
+    }
+}
+
+async fn bridge(run: &mut Run, what: &Bridge) -> Done {
+    let with = |node: &str, card: &Option<String>| match card {
+        Some(card) => format!("/api/nodes/{node}/bridge?card={card}"),
+        None => format!("/api/nodes/{node}/bridge"),
+    };
+    match what {
+        Bridge::Plan { node, card } => {
+            let answer = run.api.get(&with(node, card)).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+                return Ok(());
+            }
+            if let Some(why) = answer["refused"].as_str() {
+                run.out.say(format!("{node} is not changed: {why}."));
+                return Ok(());
+            }
+            let plan = &answer["plan"];
+            let addresses: Vec<&str> = plan["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            run.out.plain(format!(
+                "{node}: {} would be made over {}, and {} would move from the card to it.",
+                plan["bridge"].as_str().unwrap_or("?"),
+                plan["card"].as_str().unwrap_or("?"),
+                addresses.join(", ")
+            ));
+            run.out.plain("\nThe orders, in this order:");
+            for order in orders(plan, "steps") {
+                run.out.plain(format!("  {order}"));
+            }
+            run.out.plain(format!("\nUndone with these, after {} seconds unless it is kept:", plan["waitSecs"]));
+            for order in orders(plan, "undo") {
+                run.out.plain(format!("  {order}"));
+            }
+            run.out.plain(format!("\nOnce kept, {} is left like this (what it holds now stays beside it, as {}.before-caimanos):\n", plan["file"].as_str().unwrap_or("?"), plan["file"].as_str().unwrap_or("?")));
+            run.out.plain(plan["written"].as_str().unwrap_or("").trim_end());
+            run.out.say(format!("Nothing was touched. To do it: caimanos node bridge make {node}"));
+        }
+        Bridge::Make { node, card, no_wait } => {
+            let began = run.api.post(&format!("/api/nodes/{node}/bridge"), Some(json!({ "card": card }))).await?;
+            let alone = began["confirmsItself"] == json!(false);
+            if run.out.format == Format::Table {
+                run.out.say(format!(
+                    "{node}: making {} over {}. The node may not answer for a moment.",
+                    began["plan"]["bridge"].as_str().unwrap_or("the bridge"),
+                    began["plan"]["card"].as_str().unwrap_or("the card")
+                ));
+                if alone {
+                    run.out.say(format!("{node} is in no cluster with others, so nothing confirms it: within {} seconds, caimanos node bridge keep {node}; otherwise it is undone.", began["waitSecs"]));
+                }
+            }
+            if *no_wait || alone {
+                if run.out.format != Format::Table {
+                    run.out.whatever(&began);
+                }
+                return Ok(());
+            }
+            // While the address moves the node may not answer: that is
+            // no failure, and the guard decides anyway.
+            let mut last = Value::Null;
+            for _ in 0..45 {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let Ok(answer) = run.api.get(&format!("/api/nodes/{node}/bridge")).await else { continue };
+                last = answer["change"].clone();
+                if !matches!(last["state"].as_str(), Some("applying" | "waiting")) {
+                    break;
+                }
+            }
+            if run.out.format != Format::Table {
+                run.out.whatever(&last);
+            } else if last.is_null() {
+                run.out.say(format!("{node} has not answered since. Its guard undoes the change by itself if the node does not hear the others; see caimanos node bridge show {node}."));
+            } else {
+                run.out.say(change_said(node, &last));
+            }
+            if matches!(last["state"].as_str(), Some("back" | "failed")) {
+                return Err(Fail::new(fail::NOT_NOW, format!("the bridge of {node} was not kept")));
+            }
+        }
+        Bridge::Keep { node } | Bridge::Back { node } => {
+            let keep = matches!(what, Bridge::Keep { .. });
+            let answer = run.api.post(&format!("/api/nodes/{node}/bridge/{}", if keep { "keep" } else { "back" }), None).await?;
+            if run.out.format == Format::Table {
+                run.out.say(change_said(node, &answer));
+            } else {
+                run.out.whatever(&answer);
+            }
+        }
+        Bridge::Show { node } => {
+            let answer = run.api.get(&format!("/api/nodes/{node}/bridge")).await?;
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer["change"]);
+            } else if answer["change"].is_null() {
+                run.out.say(format!("{node}: no bridge was made on it from Caimanos."));
+            } else {
+                run.out.say(change_said(node, &answer["change"]));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn node(run: &mut Run, command: Node) -> Done {
     if let Node::Usage { node, asked } = &command {
         return super::usage::show(run, &format!("/api/usage/nodes/{node}"), asked).await;
+    }
+    if let Node::Bridge(what) = &command {
+        return bridge(run, what).await;
     }
     if let Node::Network { node } = &command {
         let answer = run.api.get("/api/nodes/network").await?;
@@ -566,7 +722,7 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
                 run.out.one(found, NODES);
             }
         }
-        Node::Usage { .. } | Node::Network { .. } | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
+        Node::Usage { .. } | Node::Network { .. } | Node::Bridge(_) | Node::Drain { .. } | Node::Resume { .. } | Node::Restart { .. } | Node::Shutdown { .. } | Node::Remove { .. } => {}
     }
     Ok(())
 }
