@@ -26,6 +26,13 @@ What follows is on `main` and in no ISO yet.
   when it has none left.
 - `network list` has a column for the kind of each network.
 - An address that is its network's gateway is refused for a machine.
+- A card beyond the first can be on an internal network (`vm nic add
+  --network NAME [--ip]`, or `vm create` with `--network` more than
+  once): it has an address of the range, is told 1450, and brings no
+  gateway nor name servers, in the seed and from the node's DHCP.
+- A stopped machine is moved to an internal network, from one or
+  between two with `vm set --network NAME [--ip]`, and given another
+  address on the one it is on with `vm set --ip`.
 
 ### A node's network in Havana
 

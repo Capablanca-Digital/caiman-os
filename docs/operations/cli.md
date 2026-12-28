@@ -194,8 +194,9 @@ cloud images of Linux, for one, often carry no e1000. Setting it back to
 
 The new address is claimed in the cluster's record before the old one is
 let go. Another network without `--ip` takes what that network gives: an
-address of the cluster's range on the internal network, the site's DHCP
-on a named one. A machine that starts from the Caimanos kernel is told
+address of the cluster's range on the internal network, an address of
+its range on an internal network with a name, the site's DHCP on a
+network of the site. A machine that starts from the Caimanos kernel is told
 its address at its next start. One that starts from its own disk reads it
 from its seed, and cloud-init reads a seed's network once for each
 instance. So the first change of network or address makes the machine a
@@ -283,7 +284,8 @@ deletes its snapshots.
 
 A machine has up to eight network cards. Its first one is the one it
 always had, on the internal network or on a network of the site; each
-card more goes on a network of the site, one card on each network, and
+card more goes on a network with a name, of the site or internal, one
+card on each network, and
 only a machine that starts from its own disk (`--firmware`) takes them.
 The machine's way out and its name servers stay the first card's: the
 others are given their address and nothing else. A card keeps its
@@ -293,7 +295,9 @@ its system learns of the change at its next start, from its seed.
 A machine goes only to a node that every one of its networks reaches:
 a move there is refused naming the card and the network, and the
 machine is not recovered there. The rules between machines hold for
-each of its cards. Not yet: a card more on the internal network, a
+each of its cards. A card on an internal network with a name always
+has an address of its range. Not yet: a card more on the machines' own
+network (`default`), a
 machine with several cards sent to another cluster (take them away
 first), and a clone of one, which is made with the first card only.
 

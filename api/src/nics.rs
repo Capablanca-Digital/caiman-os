@@ -128,19 +128,18 @@ fn refused(state: &VmState, network: &str) -> Option<String> {
     None
 }
 
-/// Give a stopped machine a card on `network`, a network of the site,
-/// with the address asked for if one was. The address is kept for the
-/// card in the cluster's record, as the first card's is. Nothing is made
-/// on the node yet: the tap is made when the machine starts.
+/// Give a stopped machine a card on `network`: a network of the site, or
+/// an internal network with a name. On a network of the site it has the
+/// address asked for, if one was; on an internal one it always has one,
+/// the one asked for or the first nobody has. The address is kept for
+/// the card in the cluster's record, as the first card's is. Nothing is
+/// made on the node yet: the tap is made when the machine starts.
 pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &[String]) -> Result<ExtraNic> {
     let name = network.trim();
     if name.is_empty() || name == "default" {
-        bail!("a card beyond the first goes on a network of the site: say which (caimanos network list). The internal network is the first card's");
+        bail!("a card beyond the first goes on a network with a name, of the site or internal: say which (caimanos network list). The machines' own network (default) is the first card's");
     }
     let Some(found) = crate::networks::find(name).await else { bail!("there is no network named {name}") };
-    if found.internal.is_some() {
-        bail!("{name} is an internal network, and for now a machine is on one through its first card only: a card beyond the first goes on a network of the site");
-    }
     if let Some(why) = refused(state, &found.name) {
         bail!(why);
     }
@@ -148,13 +147,25 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         bail!("{} cannot be given another card: its identifier ({}) is too like that of the machine {other}, which has cards of its own, and their taps would be the same", state.name, state.id);
     }
     let ip = ip.map(str::trim).filter(|ip| !ip.is_empty() && *ip != "auto");
-    // Its address is checked against the network as the first card's is.
-    crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(anyhow::Error::msg)?;
     let n = (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card")?;
-    if let Some(ip) = ip {
-        crate::registry::reserve_given(&card_id(&state.id, n), ip).await?;
-    }
-    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip: ip.map(str::to_string) };
+    let card = card_id(&state.id, n);
+    let ip = if found.internal.is_some() {
+        // Its address is checked against the network as the first card's is.
+        if let Some(ip) = ip {
+            crate::networks::attach(&found, Some(ip), crate::networks::carrier_for(&found).as_ref()).map_err(anyhow::Error::msg)?;
+            crate::registry::reserve_given(&card, ip).await?;
+            Some(ip.to_string())
+        } else {
+            Some(crate::inner::claim(&card, &found).await.map_err(anyhow::Error::msg)?)
+        }
+    } else {
+        crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(anyhow::Error::msg)?;
+        if let Some(ip) = ip {
+            crate::registry::reserve_given(&card, ip).await?;
+        }
+        ip.map(str::to_string)
+    };
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip };
     state.nics.push(nic.clone());
     state.nics.sort_by_key(|nic| nic.n);
     Ok(nic)
@@ -181,7 +192,8 @@ pub async fn for_seed(nics: &[ExtraNic]) -> Vec<(String, Option<StaticNet>)> {
     let mut all = Vec::new();
     for nic in nics {
         let net = match (&nic.ip, crate::networks::find(&nic.network).await) {
-            (Some(ip), Some(network)) => network.cidr.as_deref().and_then(prefix_of).map(|prefix| StaticNet { address: ip.clone(), prefix, gateway: None }),
+            // A card on an internal network is told its frame size, as the first one is.
+            (Some(ip), Some(network)) => network.cidr.as_deref().and_then(prefix_of).map(|prefix| StaticNet { address: ip.clone(), prefix, gateway: None, mtu: network.internal.as_ref().and_then(|_| crate::inner::guest_mtu()) }),
             _ => None,
         };
         all.push((nic.mac.clone(), net));
@@ -228,10 +240,17 @@ pub async fn connect(state: &VmState) -> Result<()> {
         let Some(network) = crate::networks::find(&nic.network).await else {
             bail!("the card {} of {} is on the network {}, which is no longer there: take the card away (caimanos vm nic remove {} {}) or make the network again", nic.n, state.name, nic.network, state.name, nic.n);
         };
-        let Some(carrier) = crate::networks::carrier_here() else {
-            bail!("the card {} of {} is on the network {}, and this node has no bridge named {} to reach it through", nic.n, state.name, nic.network, crate::networks::bridge_name());
+        let attach = if network.internal.is_some() {
+            // The network itself first: this node may have had no machine of it until now.
+            crate::inner::ensure(&network).await.map_err(|why| anyhow::anyhow!("the card {} of {}: {why}", nic.n, state.name))?;
+            let Some(carrier) = crate::networks::carrier_for(&network) else { bail!("the internal network {} has no bridge on this node", nic.network) };
+            crate::networks::Attach { bridge: carrier.bridge, vlan: None, ip_config: String::new(), mtu: None }
+        } else {
+            let Some(carrier) = crate::networks::carrier_here() else {
+                bail!("the card {} of {} is on the network {}, and this node has no bridge named {} to reach it through", nic.n, state.name, nic.network, crate::networks::bridge_name());
+            };
+            crate::networks::Attach { bridge: carrier.bridge, vlan: network.vlan, ip_config: String::new(), mtu: None }
         };
-        let attach = crate::networks::Attach { bridge: carrier.bridge, vlan: network.vlan, ip_config: String::new(), mtu: None };
         crate::vm::runner::cni_add_card(&card_id(&state.id, nic.n), &state.uplink, &attach)
             .await
             .with_context(|| format!("the card {} of {}, on the network {}", nic.n, state.name, nic.network))?;
@@ -248,8 +267,14 @@ pub fn monitor_args(state: &VmState) -> Vec<String> {
 /// node's bridge, and the site's switches.
 pub async fn announce(state: &VmState) {
     for nic in &state.nics {
-        let vlan = crate::networks::find(&nic.network).await.and_then(|n| n.vlan);
+        let network = crate::networks::find(&nic.network).await;
+        let vlan = network.as_ref().and_then(|n| n.vlan);
         crate::networks::here_now(&nic.mac, &tap_of(&state.id, nic.n), vlan);
+        // An internal network is told through its own tunnel, not the site's switches.
+        if let Some(carrier) = network.as_ref().filter(|n| n.internal.is_some()).and_then(crate::networks::carrier_for) {
+            crate::inner::announce(&carrier.bridge, &nic.mac);
+            continue;
+        }
         if let Some(ip) = &nic.ip {
             crate::networks::known_here(ip, &nic.mac);
         }
