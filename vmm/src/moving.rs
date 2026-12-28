@@ -62,6 +62,14 @@ const MAGIC: &[u8; 16] = b"CAIMANOS-MOVING\n";
 /// The format of what goes over the wire. Kept apart from the format of
 /// a saved machine, though the state inside is the same.
 pub const FORMAT: u64 = 1;
+/// The same on the wire, for a machine whose drivers took something a
+/// monitor of before did not offer (`virtio::net::needs_newer`). Such a
+/// monitor takes only [`FORMAT`], so it refuses the machine at the first
+/// word instead of running it with a card it does not know how to serve.
+/// A machine that took nothing new still goes as [`FORMAT`], to any monitor.
+pub const FORMAT_NEWER: u64 = 2;
+/// How the machine being sent now was announced.
+static SENT_AS_NEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 const PAGES: u8 = 1;
 const ZEROS: u8 = 2;
@@ -531,7 +539,7 @@ fn take_machine(input: &mut (impl Read + ?Sized), mem: &GuestMemory, cpus: u8, m
     input.read_exact(&mut magic).context("the other side went away")?;
     ensure!(&magic == MAGIC, "what is arriving is not a machine being moved");
     let format = take(input)?;
-    ensure!(format == FORMAT, "the machine is sent in format {format} and this version takes format {FORMAT}");
+    ensure!(format == FORMAT || format == FORMAT_NEWER, "the machine is sent in format {format} and this version takes formats {FORMAT} and {FORMAT_NEWER}");
     let greeting: Value = serde_json::from_slice(&take_text(input, 1 << 16)?).context("the greeting cannot be read")?;
     ensure!(
         greeting["cpus"].as_u64() == Some(cpus as u64) && greeting["mem_mib"].as_u64() == Some(mem_mib),
@@ -787,7 +795,9 @@ fn send(machine: &Machine, wire: Wire, mut out: Out, mut back: Back, options: &O
 
     let greeting = serde_json::to_vec(&json!({ "cpus": machine.cpus, "mem_mib": machine.mem_mib, "sent_by": env!("CARGO_PKG_VERSION") }))?;
     out.write_all(MAGIC)?;
-    put(&mut out, FORMAT)?;
+    let as_newer = crate::virtio::net::needs_newer();
+    SENT_AS_NEWER.store(as_newer, std::sync::atomic::Ordering::Release);
+    put(&mut out, if as_newer { FORMAT_NEWER } else { FORMAT })?;
     put(&mut out, greeting.len() as u64)?;
     out.write_all(&greeting)?;
 
@@ -922,6 +932,13 @@ fn copy_and_hand_over(
     };
     *stopped = true;
     let mut state = machine.state()?;
+    // Announced as one any monitor can take, and a driver has since taken
+    // something new (the machine restarted while its memory was going):
+    // the other side may not know how to serve it. Better here than hung there.
+    ensure!(
+        SENT_AS_NEWER.load(std::sync::atomic::Ordering::Acquire) || !crate::virtio::net::needs_newer(),
+        "the machine changed what it agreed with its network card while it was being sent; send it again"
+    );
     // What was written to each disk since its last backup goes with the
     // machine: nothing more is written here unless the move fails, and
     // then this monitor still has it all.

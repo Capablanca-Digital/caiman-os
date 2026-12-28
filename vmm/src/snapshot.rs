@@ -32,6 +32,10 @@ const MAGIC: &[u8; 16] = b"CAIMANOS-SAVED\n\0";
 /// Changes whenever a saved machine of one version could not be brought
 /// back by another.
 pub const FORMAT: u64 = 1;
+/// A machine whose drivers took something a monitor of before did not
+/// offer is saved as this, so that such a monitor refuses the file. See
+/// `moving::FORMAT_NEWER`.
+pub const FORMAT_NEWER: u64 = 2;
 const PAGE: usize = 4096;
 /// Pages written together at most, so that no single read needs more.
 const RUN_MAX: usize = 256;
@@ -324,7 +328,8 @@ pub fn write(path: &std::path::Path, state: &Value, mem: &GuestMemory) -> Result
     let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
     let header = serde_json::to_vec(state)?;
     out.write_all(MAGIC)?;
-    out.write_all(&FORMAT.to_le_bytes())?;
+    let format = if crate::virtio::net::needs_newer() { FORMAT_NEWER } else { FORMAT };
+    out.write_all(&format.to_le_bytes())?;
     out.write_all(&(header.len() as u64).to_le_bytes())?;
     out.write_all(&header)?;
 
@@ -368,7 +373,7 @@ pub fn read(path: &std::path::Path, mem: &GuestMemory) -> Result<Value> {
     let mut word = [0u8; 8];
     input.read_exact(&mut word)?;
     let format = u64::from_le_bytes(word);
-    ensure!(format == FORMAT, "{} was saved in format {format}; this version reads format {FORMAT}", path.display());
+    ensure!(format == FORMAT || format == FORMAT_NEWER, "{} was saved in format {format}; this version reads formats {FORMAT} and {FORMAT_NEWER}", path.display());
     input.read_exact(&mut word)?;
     let mut header = vec![0u8; u64::from_le_bytes(word) as usize];
     input.read_exact(&mut header).context("the saved machine is cut short")?;

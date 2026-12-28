@@ -19,6 +19,16 @@ What follows is on `main` and in no ISO yet.
   the machine, so a running machine moves between a node with the
   monitor of before and one with this. The flag is never left set
   between passes, so a saved or sent machine does not carry it.
+- The card offers the event index (`VIRTIO_F_EVENT_IDX`): the driver and
+  the monitor each say from which buffer on they want to be told, so a
+  machine that sends packets one by one notifies and is interrupted far
+  less. A machine takes it the next time it is started.
+- A machine whose driver took it can only go on under a monitor that
+  knows it. It is saved and sent marked as such (format 2), so a node
+  with a monitor of before refuses it at once, the machine stays where
+  it is and goes on. A machine that took nothing new is saved and sent
+  as before and goes to any node; one coming from an older monitor is
+  taken and served as it was.
 
 ### Encryption between nodes in Havana
 
