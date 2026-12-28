@@ -57,6 +57,16 @@ What follows is on `main` and in no ISO yet.
   it is and goes on. A machine that took nothing new is saved and sent
   as before and goes to any node; one coming from an older monitor is
   taken and served as it was.
+- The card and the machine leave work to each other (`VIRTIO_NET_F_CSUM`,
+  `GUEST_CSUM`, `HOST_TSO4/6`, `GUEST_TSO4/6`, `MRG_RXBUF`): a machine
+  hands over TCP segments of up to 64 KB with their sum still to be
+  worked out, and takes them the same way, instead of one frame of 1500
+  bytes at a time. Between two machines of a node they are never cut up;
+  towards the wire the node, or its card, cuts them. A machine takes it
+  the next time it is started; such a machine is saved and sent in
+  format 3, which the monitors of before refuse.
+- When a machine cannot be moved because the other node's monitor is
+  older, the refusal says so instead of "Connection reset by peer".
 
 ### Encryption between nodes in Havana
 
