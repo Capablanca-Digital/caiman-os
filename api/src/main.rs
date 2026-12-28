@@ -68,6 +68,7 @@ mod guard;
 mod monitor;
 mod networks;
 mod overlay;
+mod crypt;
 mod inner;
 mod placement;
 mod reach;
@@ -1818,6 +1819,7 @@ async fn main() {
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
         tokio::spawn(inner::run());
+        tokio::spawn(crypt::run());
         // What may reach each machine: the table of rules, as the record says.
         tokio::spawn(firewall::run());
         // A machine whose monitor died on a healthy node is started again.
@@ -1957,6 +1959,7 @@ async fn main() {
             .route("/api/firewall/machines/:id/dropped", get(firewall::dropped))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
+            .route("/api/cluster/encryption",         get(crypt::get).put(crypt::put))
             .route("/api/cluster/placement",          get(placement_h))
             .route("/api/drs",                        get(drs::get).put(drs::put))
             .route("/api/drs/apply",                  post(drs::apply))

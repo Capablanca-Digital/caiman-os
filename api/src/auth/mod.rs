@@ -826,6 +826,7 @@ mod tests {
             (&post, "/api/san/rescan"),
             (&put, "/api/cluster/timing"),
             (&put, "/api/cluster/identity"),
+            (&put, "/api/cluster/encryption"),
             (&post, "/api/links"),
             (&post, "/api/links/invitation"),
             (&put, "/api/links/cl-1"),
