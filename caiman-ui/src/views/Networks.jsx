@@ -138,7 +138,7 @@ export default function Networks() {
           <Card name="Machines on them" icon={ICON.vm} color="var(--green)" value={[...networks, ...named].reduce((n, x) => n + (x.machines || 0), 0)}
             note={joined ? 'the rest are on the machines’ own network' : 'the rest are on their node’s own'} />
           {joined && (
-            <Card name="Machines’ own network" icon={ICON.link} color={notReaching.length ? 'var(--amber)' : 'var(--teal)'} value={reaching.length} unit={` of ${innerNodes.length} nodes`}
+            <Card name="Default network" icon={ICON.link} color={notReaching.length ? 'var(--amber)' : 'var(--teal)'} value={reaching.length} unit={` of ${innerNodes.length} nodes`}
               pct={(reaching.length / innerNodes.length) * 100} note={`${inner.network}, VXLAN`} />
           )}
           <Card name="Site bridge" icon={ICON.swap} color={got.here ? 'var(--purple)' : 'var(--amber)'} value={got.here ? 'Ready' : 'Missing'}

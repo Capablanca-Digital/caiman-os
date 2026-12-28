@@ -148,7 +148,7 @@ Pulsa **New VM**.
 |---|---|
 | **Name** | Nombre de la máquina. Letras, cifras, guiones, guiones bajos y puntos. |
 | **Node** | En qué nodo se crea. Por defecto, el nodo en el que has iniciado sesión. |
-| **Network** | La red propia del nodo detrás de NAT, o una de las redes del sitio (ver [Networks](#6-networks-las-redes)). |
+| **Network** | La red propia de las máquinas (`default`), detrás de NAT, una red interna con nombre o una de las redes del sitio (ver [Networks](#6-networks-las-redes)). En una red interna con nombre la dirección se puede dejar vacía: toma la primera libre de su rango. |
 | **Size** | Small, Medium o Large rellenan vCPU y memoria; también puedes escribirlos a mano en **vCPU** y **Memory, MiB**. |
 | **Boot from** | **Its own disk (UEFI)**: arranca de su disco, clonado de una imagen. **Caimanos kernel**: arranca con el núcleo que da Caimanos. |
 | **Image** | Fichero del almacén de imágenes. Se clona para esta máquina y se arranca sin modificar. |
@@ -273,8 +273,8 @@ Una máquina puede estar en varias redes a la vez: tiene hasta ocho tarjetas. Es
 
 ![La pestaña Network de una máquina con tres tarjetas](../img/04-maquina-tarjetas.jpg)
 
-- **First card** es la tarjeta de siempre, en la red interna o en una red del sitio. Por ella salen la puerta de enlace y los servidores de nombres. Se cambia de red o de dirección con **Edit**, no aquí, y no se puede quitar.
-- **Card 1**, **Card 2**… son las tarjetas de más. Cada una va en una [red del sitio](#6-networks-las-redes), y la máquina tiene una sola tarjeta en cada red. Traen su dirección y nada más: la salida sigue siendo la de la primera tarjeta, para que la máquina no acabe con dos puertas de enlace.
+- **First card** es la tarjeta de siempre, en la red propia de las máquinas, en una red interna con nombre o en una red del sitio. Por ella salen la puerta de enlace y los servidores de nombres. Se cambia de red o de dirección con **Edit**, no aquí, y no se puede quitar.
+- **Card 1**, **Card 2**… son las tarjetas de más. Cada una va en una [red del sitio o en una red interna con nombre](#6-networks-las-redes), y la máquina tiene una sola tarjeta en cada red. Traen su dirección y nada más: la salida sigue siendo la de la primera tarjeta, para que la máquina no acabe con dos puertas de enlace.
 
 De cada tarjeta se ve la red, con su VLAN si la tiene, la dirección (o **From that network's DHCP** si no se le fijó ninguna) y la MAC. Si la red de una tarjeta no llega al nodo donde está la máquina, la tarjeta lo dice en rojo (ver [Cuando una red no llega a un nodo](#cuando-una-red-no-llega-a-un-nodo)).
 
@@ -284,16 +284,18 @@ Con la máquina apagada, pulsa **Add a card**.
 
 ![Añadir una tarjeta de red a una máquina](../img/04-maquina-tarjeta-nueva.jpg)
 
-- **Network**: una red del sitio en la que la máquina aún no tenga tarjeta.
-- **Address**: una dirección del rango de esa red, o vacío para que la máquina se la pida al DHCP de esa red. Caimanos no reparte direcciones en las redes del sitio: si esa red no tiene DHCP, fija la dirección.
+- **Network**: una red del sitio o una red interna con nombre en la que la máquina aún no tenga tarjeta. La lista dice la clase de cada una.
+- **Address**: una dirección del rango de esa red. En una red del sitio, vacío hace que la máquina se la pida al DHCP de esa red; Caimanos no reparte direcciones en las redes del sitio, así que si esa red no tiene DHCP, fija la dirección. En una red interna con nombre, vacío le da la primera dirección libre del rango.
+
+![Añadir una tarjeta en una red interna sin salida](../img/04-maquina-tarjeta-interna.jpg)
 
 Pulsa **Add**. Si la dirección no es de esa red o ya es de otra máquina, el nodo lo dice y no se añade nada. El sistema de la máquina toma la tarjeta en su siguiente arranque, por su semilla (cloud-init); un sistema que no lee semilla ve la tarjeta y hay que configurarla desde dentro.
 
 **Take away** quita una tarjeta de más, tras pedir confirmación; su dirección queda libre. Las demás conservan su número y su sitio en la máquina, así que dentro no cambian de nombre.
 
-El botón **Add a card** está apagado, y dice por qué al pasar el ratón, cuando la máquina está encendida o suspendida, cuando arranca del núcleo de Caimanos (esas máquinas tienen una sola tarjeta), cuando ya tiene ocho o cuando no queda ninguna red del sitio libre.
+El botón **Add a card** está apagado, y dice por qué al pasar el ratón, cuando la máquina está encendida o suspendida, cuando arranca del núcleo de Caimanos (esas máquinas tienen una sola tarjeta), cuando ya tiene ocho o cuando no queda ninguna red libre.
 
-Una máquina con varias tarjetas solo se crea, se traslada o se recupera en un nodo al que lleguen **todas** sus redes; un traslado rechazado nombra la tarjeta y la red. Las reglas del [Firewall](#7-firewall-las-reglas-entre-máquinas) valen para cada una de sus tarjetas. Todavía no se puede: una tarjeta de más en la red interna, enviar a otro cluster una máquina con varias tarjetas (hay que quitarlas antes), y un clon nace solo con la primera.
+Una máquina con varias tarjetas solo se crea, se traslada o se recupera en un nodo al que lleguen **todas** sus redes; un traslado rechazado nombra la tarjeta y la red. Las reglas del [Firewall](#7-firewall-las-reglas-entre-máquinas) valen para cada una de sus tarjetas. Todavía no se puede: una tarjeta de más en la red `default`, enviar a otro cluster una máquina con varias tarjetas (hay que quitarlas antes), y un clon nace solo con la primera.
 
 Con `caimanos`: `caimanos vm nic list|add|remove`, y `caimanos vm create` con `--network` repetido para crearla ya con varias.
 
@@ -631,18 +633,20 @@ caimanos auth passwd
 
 ## 6. Networks: las redes
 
-![Networks](../img/06-redes.jpg)
+![Networks](../img/06-redes-internas.jpg)
 
-Las tarjetas de arriba dan cuántas redes del sitio hay y cuántas van en una VLAN, cuántas máquinas están en ellas, en cuántos nodos está la red interna y si el puente del sitio está listo en el nodo al que está conectada la consola.
+Las tarjetas de arriba dan cuántas redes del sitio hay y cuántas van en una VLAN, cuántas redes internas con nombre hay y cuántas no tienen salida, cuántas máquinas están en unas y otras, en cuántos nodos está la red `default` y si el puente del sitio está listo en el nodo al que está conectada la consola.
 
-Hay dos clases de red:
+Hay dos clases de red, cada una en su tabla:
 
-- **La red interna** (`default`). Es la misma en todos los nodos. Cada máquina sale al exterior a través del nodo en el que está, detrás de NAT. Entre nodos viaja por un túnel VXLAN, sin cifrar.
+- **Las redes internas** (**Internal networks**). Las lleva Caimanos entre los nodos, sin que haya que preparar nada en el sitio. La primera es `default`, la propia de las máquinas: en ella está una máquina cuando no se dice red, y no se puede quitar. Las demás son las que tú haces, cada una con su nombre y su rango. En todas, una máquina conserva su dirección la lleve el nodo que la lleve, y la puerta de enlace es la misma en todos los nodos. Entre nodos viajan por un túnel VXLAN, sin cifrar, y por eso sus tramas son de 1450 bytes. La tabla da el rango, la puerta de enlace, la salida (**Way out**), cuántas máquinas hay y qué nodos pueden llevarla; un nodo monta una red interna con nombre solo mientras tiene alguna máquina de ella.
 - **Las redes del sitio.** Una máquina en una de ellas está en tu propia red, con una dirección que es la misma la lleve el nodo que la lleve. La tabla da el nombre, la VLAN, el rango, la puerta de enlace, cuántas máquinas hay en ella y qué nodos la llevan.
 
 ### Añadir una red
 
-Rellena **Add a network** y pulsa **Add the network**:
+En **Add a network** elige primero la clase: **Of the site** o **Internal**.
+
+Para una red del sitio, rellena y pulsa **Add the network**:
 
 | Campo | Qué es |
 |---|---|
@@ -655,7 +659,27 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 
 ![Red recién añadida](../img/06-red-creada.jpg)
 
-**Remove** quita una red. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
+#### Una red interna con nombre
+
+Elige **Internal**:
+
+![Hacer una red interna](../img/06-red-interna-nueva.jpg)
+
+| Campo | Qué es |
+|---|---|
+| **Name** | Nombre de la red. |
+| **Range** | Opcional. Un rango privado, de /16 a /28, por ejemplo `10.130.0.0/20`. Vacío, Caimanos elige uno libre. |
+| **No way out** | Marcada, las máquinas de la red se alcanzan entre sí y nada más: ni el exterior, ni el nodo, ni otras redes. |
+
+Pulsa **Make the internal network**. Si el rango pisa el de otra red, la red `default` o la red de los nodos, el nodo lo dice y no se hace nada.
+
+Nada pasa entre dos redes internas, ni entre una de ellas y `default`: cada red está aparte de las demás, y eso no se puede cambiar todavía. Una red sin **No way out** sale al exterior a través del nodo en el que está cada máquina, detrás de NAT, como `default`. Las reglas del [Firewall](#7-firewall-las-reglas-entre-máquinas) valen igual para las máquinas de estas redes.
+
+Para poner una máquina en una de ellas, elígela en **Network** al crearla, o con **Edit** estando apagada; también puede tener en ella una tarjeta de más (ver [Las tarjetas de red de una máquina](#las-tarjetas-de-red-de-una-máquina)). No se puede enviar a otro cluster una máquina que esté en una red interna con nombre.
+
+#### Quitar una red
+
+**Remove** quita una red, del sitio o interna. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
 
 ### Cuando una red no llega a un nodo
 
@@ -669,7 +693,7 @@ Que un nodo tenga el puente no dice que el conmutador del que cuelga le lleve un
 
 Si ningún nodo oye a ningún otro no se dice nada ni se retiene nada: hay sitios donde los nodos no se ven entre sí a propósito.
 
-El administrador tiene **Ask now** en cada red: el nodo al que está conectada la consola pregunta en ese momento y la fila dice quién contestó, también nodos de otros clusters que estén en la misma red.
+El administrador tiene **Ask now** en cada red del sitio: el nodo al que está conectada la consola pregunta en ese momento y la fila dice quién contestó, también nodos de otros clusters que estén en la misma red.
 
 ![Ask now: quién contestó en cada red](../img/06-red-preguntar.jpg)
 
@@ -681,6 +705,8 @@ Lo que esto comprueba es que las tramas pasan entre los nodos. No comprueba que 
 ```bash
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
+caimanos network create pruebas --internal               # red interna, rango elegido por Caimanos
+caimanos network create caja --internal --cidr 10.120.0.0/28 --no-way-out
 caimanos network delete manual-red       # se rechaza si tiene máquinas
 caimanos network check v20               # pregunta ahora quién contesta en esa red
 ```
