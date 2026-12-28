@@ -242,18 +242,19 @@ fn parse_mac(text: &str) -> Option<[u8; 6]> {
     parts.next().is_none().then_some(mac)
 }
 
-/// The address reserved for the VM with this MAC, from the VM list. On
-/// an internal network with a name: for the card the machine has on that
-/// network, its first or another.
-fn reservation(mac: [u8; 6], vms: &[VmState], network: Option<&str>) -> Option<Ipv4Addr> {
+/// The address reserved for the VM with this MAC, from the VM list, and
+/// whether the card is the machine's first. On an internal network with
+/// a name: for the card the machine has on that network, its first or
+/// another.
+fn reservation(mac: [u8; 6], vms: &[VmState], network: Option<&str>) -> Option<(Ipv4Addr, bool)> {
     let Some(network) = network else {
-        return vms.iter().find(|vm| parse_mac(&vm.mac) == Some(mac)).and_then(|vm| vm.ip.as_deref()?.parse().ok());
+        return vms.iter().find(|vm| parse_mac(&vm.mac) == Some(mac)).and_then(|vm| Some((vm.ip.as_deref()?.parse().ok()?, true)));
     };
     vms.iter().find_map(|vm| {
         if vm.network.as_deref() == Some(network) && parse_mac(&vm.mac) == Some(mac) {
-            return vm.ip.as_deref()?.parse().ok();
+            return Some((vm.ip.as_deref()?.parse().ok()?, true));
         }
-        vm.nics.iter().find(|nic| nic.network == network && parse_mac(&nic.mac) == Some(mac)).and_then(|nic| nic.ip.as_deref()?.parse().ok())
+        vm.nics.iter().find(|nic| nic.network == network && parse_mac(&nic.mac) == Some(mac)).and_then(|nic| Some((nic.ip.as_deref()?.parse().ok()?, false)))
     })
 }
 
@@ -342,11 +343,14 @@ fn serve(net: Net, socket: UdpSocket) {
         };
         let Some(request) = parse(&packet[..len]) else { continue };
         let mac = request.mac.map(|b| format!("{b:02x}")).join(":");
-        let Some(reserved) = reservation(request.mac, &VmState::list_all(), net.network.as_deref()) else {
+        let Some((reserved, first)) = reservation(request.mac, &VmState::list_all(), net.network.as_deref()) else {
             debug!("dhcp: {mac} is not one of this node's VMs on {bridge}; no answer");
             continue;
         };
-        let Some((reply, deliver)) = answer_on(&net, &request, reserved) else { continue };
+        // A card beyond the first brings no way out: the machine's
+        // gateway and name servers are its first card's.
+        let told = if first { None } else { Some(Net { router: None, ..net.clone() }) };
+        let Some((reply, deliver)) = answer_on(told.as_ref().unwrap_or(&net), &request, reserved) else { continue };
         let to = match deliver {
             Deliver::Configured(ip) => ip,
             Deliver::Broadcast => Ipv4Addr::BROADCAST,
