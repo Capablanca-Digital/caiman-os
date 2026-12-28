@@ -350,10 +350,37 @@ async fn take_down(vni: u32) {
     info!("inner: no machine of it is left here, so the bridge {} is gone", bridge_of(vni));
 }
 
-/// The internal networks that machines defined on this node are on.
+/// How long a network asked for a machine stays up on this node with no
+/// machine of it to show yet.
+const ASKED_HOLDS: Duration = Duration::from_secs(120);
+
+/// The networks this node was lately asked to have ready for a machine,
+/// and when. A machine that is being made or is arriving is not among
+/// this node's machines yet, and its card is not on the bridge yet: the
+/// network must not be taken for one nobody needs in between.
+static ASKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn asked_lately() -> BTreeSet<String> {
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    asked.retain(|_, when| when.elapsed() < ASKED_HOLDS);
+    asked.keys().cloned().collect()
+}
+
+/// Which of `all` this node keeps up: those `defined` machines are on,
+/// those `asked` for lately, and those with a machine's card on the bridge
+/// (`busy`, by number).
+fn kept(all: &[Network], defined: &BTreeSet<String>, asked: &BTreeSet<String>, busy: &BTreeSet<u32>) -> Vec<Network> {
+    all.iter()
+        .filter(|n| n.internal.as_ref().is_some_and(|i| defined.contains(&n.name) || asked.contains(&n.name) || busy.contains(&i.vni)))
+        .cloned()
+        .collect()
+}
+
+/// The internal networks this node keeps up now.
 fn used_here(all: &[Network]) -> Vec<Network> {
-    let names: BTreeSet<String> = VmState::list_all().into_iter().flat_map(|s| s.nics.into_iter().map(|n| n.network).chain(s.network)).collect();
-    all.iter().filter(|n| n.internal.is_some() && names.contains(&n.name)).cloned().collect()
+    let defined: BTreeSet<String> = VmState::list_all().into_iter().flat_map(|s| s.nics.into_iter().map(|n| n.network).chain(s.network)).collect();
+    let busy: BTreeSet<u32> = bridges_here().into_iter().filter(|(_, busy)| *busy).map(|(vni, _)| vni).collect();
+    kept(all, &defined, &asked_lately(), &busy)
 }
 
 /// Before a machine of `network` is connected on this node: the network's
@@ -361,6 +388,7 @@ fn used_here(all: &[Network]) -> Vec<Network> {
 /// the rules the machine is not connected.
 pub async fn ensure(network: &Network) -> Result<(), String> {
     let Some(internal) = &network.internal else { return Ok(()) };
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(network.name.clone(), std::time::Instant::now());
     let all = crate::networks::all().await;
     let mut here = used_here(&all);
     if !here.iter().any(|n| n.name == network.name) {
@@ -429,8 +457,11 @@ pub async fn run() {
             }
         }
         let wanted: BTreeSet<u32> = here.iter().filter_map(|n| n.internal.as_ref().map(|i| i.vni)).collect();
-        for (vni, busy) in standing {
-            if !wanted.contains(&vni) && !busy {
+        // Looked at again now, not as it was before the rules were loaded:
+        // a machine may have been asked for in between.
+        let asked: BTreeSet<u32> = { let names = asked_lately(); all.iter().filter(|n| names.contains(&n.name)).filter_map(|n| n.internal.as_ref().map(|i| i.vni)).collect() };
+        for (vni, busy) in bridges_here() {
+            if !wanted.contains(&vni) && !asked.contains(&vni) && !busy {
                 take_down(vni).await;
             }
         }
@@ -448,6 +479,20 @@ mod tests {
 
     fn r(text: &str) -> (u32, u8) {
         parse_range(text).unwrap()
+    }
+
+    #[test]
+    fn a_network_asked_for_a_machine_that_is_not_here_yet_is_kept() {
+        let all = [net("dev", "10.110.0.0/24", 1000, true), net("vault", "10.120.0.0/28", 1001, false), net("idle", "10.111.0.0/24", 1002, true)];
+        let none: BTreeSet<String> = BTreeSet::new();
+        let free: BTreeSet<u32> = BTreeSet::new();
+        let names = |kept: Vec<Network>| kept.into_iter().map(|n| n.name).collect::<Vec<_>>();
+        assert!(kept(&all, &none, &none, &free).is_empty());
+        // A machine being made: asked for, not defined yet, no card on the bridge yet.
+        assert_eq!(names(kept(&all, &none, &BTreeSet::from(["dev".to_string()]), &free)), ["dev"]);
+        // A machine arriving: its card is on the bridge before it is among this node's.
+        assert_eq!(names(kept(&all, &none, &none, &BTreeSet::from([1001]))), ["vault"]);
+        assert_eq!(names(kept(&all, &BTreeSet::from(["idle".to_string()]), &none, &free)), ["idle"]);
     }
 
     #[test]
