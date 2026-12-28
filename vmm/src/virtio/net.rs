@@ -59,6 +59,38 @@ const REG_QUEUE_USED_LO:  u64 = 0x0A0;
 const REG_QUEUE_USED_HI:  u64 = 0x0A4;
 const REG_CONFIG:         u64 = 0x100; // MAC address starts here
 
+// -- What the cards have done ----------------------------------------------
+
+/// How often each thing that costs happened, for every network card of
+/// this machine together, since it started. It is there to tell where the
+/// time goes when the network is slow: a notification and a reading of
+/// the interrupt status are each a trip of the machine out to the monitor.
+pub mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    /// The driver said it had put something in a queue.
+    pub static NOTIFIED: AtomicU64 = AtomicU64::new(0);
+    /// The driver read why it was interrupted (PCI only).
+    pub static ISR_READS: AtomicU64 = AtomicU64::new(0);
+    /// The data plane interrupted the machine.
+    pub static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
+    /// Passes of the data plane over the queues, and those that found
+    /// nothing to do.
+    pub static PASSES: AtomicU64 = AtomicU64::new(0);
+    pub static IDLE_PASSES: AtomicU64 = AtomicU64::new(0);
+    /// Frames out of the machine and into it.
+    pub static SENT: AtomicU64 = AtomicU64::new(0);
+    pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add(what: &AtomicU64, n: u64) { what.fetch_add(n, Relaxed); }
+
+    /// One line for the control socket: `name=value` pairs.
+    pub fn said() -> String {
+        format!("notified={} isr_reads={} interrupts={} passes={} idle_passes={} sent={} received={}",
+            NOTIFIED.load(Relaxed), ISR_READS.load(Relaxed), INTERRUPTS.load(Relaxed),
+            PASSES.load(Relaxed), IDLE_PASSES.load(Relaxed), SENT.load(Relaxed), RECEIVED.load(Relaxed))
+    }
+}
+
 // -- Shared state ----------------------------------------------------------
 
 pub struct NetState {
@@ -165,7 +197,7 @@ impl NetState {
             REG_QUEUE_AVAIL_HI  => self.queues[q].set_avail_ring(0, val),
             REG_QUEUE_USED_LO   => self.queues[q].set_used_ring(val, 0),
             REG_QUEUE_USED_HI   => self.queues[q].set_used_ring(0, val),
-            REG_QUEUE_NOTIFY    => { let _ = self.kick.write(1); }
+            REG_QUEUE_NOTIFY    => { counts::add(&counts::NOTIFIED, 1); let _ = self.kick.write(1); }
             _ => {}
         }
     }
@@ -476,6 +508,11 @@ fn dataplane_loop(
                 st.irq_status |= 0x1;
             }
             debug!("virtio-net: {sent} sent, {received} received");
+            counts::add(&counts::PASSES, 1);
+            if sent == 0 && received == 0 { counts::add(&counts::IDLE_PASSES, 1); }
+            counts::add(&counts::SENT, sent as u64);
+            counts::add(&counts::RECEIVED, received as u64);
+            if interrupt { counts::add(&counts::INTERRUPTS, 1); }
             // Notifications are wanted again before the queues are looked
             // at for the last time, so that nothing queued in between is
             // left waiting; and before the machine can be saved or sent
