@@ -68,6 +68,7 @@ mod guard;
 mod monitor;
 mod networks;
 mod overlay;
+mod inner;
 mod placement;
 mod reach;
 mod registry;
@@ -1816,6 +1817,7 @@ async fn main() {
         tokio::spawn(rewire::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
+        tokio::spawn(inner::run());
         // What may reach each machine: the table of rules, as the record says.
         tokio::spawn(firewall::run());
         // A machine whose monitor died on a healthy node is started again.

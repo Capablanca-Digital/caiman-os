@@ -480,6 +480,11 @@ pub async fn networks_in_use() -> Vec<String> {
     }
 }
 
+/// Every address a machine of the cluster holds, as numbers.
+pub async fn addresses_held(cluster: &Cluster) -> BTreeSet<u32> {
+    cluster.list(IP).await.iter().filter_map(|(key, _)| key.trim_start_matches(IP).parse::<Ipv4Addr>().ok()).map(u32::from).collect()
+}
+
 /// The machines that have cards beyond the first, by their ids: two of
 /// them must not name those cards' taps alike (see nics.rs).
 pub async fn ids_with_cards() -> Vec<String> {

@@ -9,6 +9,7 @@ use crate::Run;
 
 const LIST: &[Column] = &[
     ("name", &["name"]),
+    ("kind", &["kind"]),
     ("vlan", &["vlan"]),
     ("range", &["cidr"]),
     ("gateway", &["gateway"]),
@@ -22,10 +23,12 @@ const HEARD: &[(&str, &[&str])] = &[("node", &["name"]), ("cluster", &["of"]), (
 
 #[derive(Subcommand)]
 pub enum Network {
-    /// The networks of the site machines can be connected to.
+    /// The networks machines can be connected to beyond the machines' own: those of the site, and the
+    /// internal ones Caimanos carries between the nodes.
     #[command(visible_alias = "ls")]
     List,
-    /// Name a network of the site.
+    /// Name a network of the site, or with --internal make an internal network: one of the cluster's own,
+    /// with its own range, kept apart from every other and the same on whichever node a machine of it runs.
     Create {
         /// Lower-case letters, digits and hyphens.
         name: String,
@@ -37,6 +40,13 @@ pub enum Network {
         cidr: Option<String>,
         #[arg(long, value_name = "ADDRESS")]
         gateway: Option<String>,
+        /// An internal network. Its range is --cidr (a private one, from /16 to /28) or one Caimanos picks;
+        /// its gateway is the first address of the range.
+        #[arg(long, conflicts_with_all = ["vlan", "gateway"])]
+        internal: bool,
+        /// For an internal network: its machines reach each other and nothing else.
+        #[arg(long, requires = "internal")]
+        no_way_out: bool,
     },
     /// Forget a network. Refused while machines are on it.
     #[command(visible_alias = "rm")]
@@ -45,6 +55,15 @@ pub enum Network {
     /// answer, of this cluster and of any other. A node that is missing does not get that network's frames
     /// from this one, whatever its set-up says.
     Check { name: String },
+}
+
+/// What kind of network a row is, in words.
+fn kind_of(row: &Value) -> &'static str {
+    match row["internal"]["wayOut"].as_bool() {
+        Some(true) => "internal",
+        Some(false) => "internal, no way out",
+        None => "site",
+    }
 }
 
 pub async fn run(run: &mut Run, command: Network) -> Done {
@@ -56,13 +75,14 @@ pub async fn run(run: &mut Run, command: Network) -> Done {
             for row in &mut rows {
                 let cut: Vec<String> = row["reach"].as_object().map(|r| r.iter().filter(|(_, s)| s.as_str() == Some("cut-off")).map(|(n, _)| n.clone()).collect()).unwrap_or_default();
                 row["notReached"] = json!(cut);
+                row["kind"] = json!(kind_of(row));
             }
             if rows.is_empty() {
-                run.out.say("No networks of the site are named. Machines go on the internal network (see: caimanos cluster network).");
+                run.out.say("No network is named. Machines go on the machines' own network (see: caimanos cluster network).");
             }
             run.out.rows(&answer, &rows, LIST);
         }
-        Network::Create { name, vlan, cidr, gateway } => {
+        Network::Create { name, vlan, cidr, gateway, internal, no_way_out } => {
             let mut body = Map::new();
             body.insert("name".into(), json!(name));
             for (key, value) in [("vlan", vlan.map(|v| json!(v))), ("cidr", cidr.map(|v| json!(v))), ("gateway", gateway.map(|v| json!(v)))] {
@@ -70,9 +90,18 @@ pub async fn run(run: &mut Run, command: Network) -> Done {
                     body.insert(key.into(), value);
                 }
             }
-            let made = run.api.post("/api/networks", Some(Value::Object(body))).await?;
-            run.out.say(format!("Network {name} is named."));
+            if internal {
+                body.insert("internal".into(), json!(true));
+                body.insert("wayOut".into(), json!(!no_way_out));
+            }
+            let mut made = run.api.post("/api/networks", Some(Value::Object(body))).await?;
+            if internal {
+                run.out.say(format!("Internal network {name} is made: {}. A node sets it up when it has a machine of it.", made["cidr"].as_str().unwrap_or("?")));
+            } else {
+                run.out.say(format!("Network {name} is named."));
+            }
             if !made.is_null() {
+                made["kind"] = json!(kind_of(&made));
                 run.out.one(&made, LIST);
             }
         }
