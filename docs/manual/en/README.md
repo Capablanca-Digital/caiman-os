@@ -148,7 +148,7 @@ Press **New VM**.
 |---|---|
 | **Name** | The machine's name. Letters, digits, hyphens, underscores and dots. |
 | **Node** | The node it is created on. By default, the node you signed in to. |
-| **Network** | The node's own network behind NAT, or one of the site's networks (see [Networks](#6-networks)). |
+| **Network** | The machines' own network (`default`), behind NAT, an internal network with a name, or one of the site's networks (see [Networks](#6-networks)). On an internal network with a name the address can be left empty: it takes the first of its range that is free. |
 | **Size** | Small, Medium or Large fill in vCPUs and memory; you can also type them in **vCPU** and **Memory, MiB**. |
 | **Boot from** | **Its own disk (UEFI)**: it boots from its disk, cloned from an image. **Caimanos kernel**: it boots with the kernel Caimanos provides. |
 | **Image** | A file from the image store. It is cloned for this machine and booted unmodified. |
@@ -273,8 +273,8 @@ A machine can be on several networks at once: it has up to eight cards. They are
 
 ![The Network tab of a machine with three cards](../img/04-maquina-tarjetas.jpg)
 
-- **First card** is the card it always had, on the internal network or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
-- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
+- **First card** is the card it always had, on the machines' own network, on an internal network with a name or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
+- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site or an internal network with a name](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
 
 Each card shows its network, with its VLAN if it has one, its address (or **From that network's DHCP** when none was fixed) and its MAC. If a card's network does not reach the node the machine is on, the card says so in red (see [When a network does not reach a node](#when-a-network-does-not-reach-a-node)).
 
@@ -284,16 +284,18 @@ With the machine stopped, press **Add a card**.
 
 ![Adding a network card to a machine](../img/04-maquina-tarjeta-nueva.jpg)
 
-- **Network**: a network of the site on which the machine has no card yet.
-- **Address**: an address of that network's range, or empty for the machine to ask that network's DHCP. Caimanos gives out no addresses on the networks of the site: if that network has no DHCP, fix the address.
+- **Network**: a network of the site or an internal network with a name on which the machine has no card yet. The list says the kind of each.
+- **Address**: an address of that network's range. On a network of the site, empty makes the machine ask that network's DHCP; Caimanos gives out no addresses on the networks of the site, so if that network has no DHCP, fix the address. On an internal network with a name, empty gives it the first address of the range that is free.
+
+![Adding a card on an internal network with no way out](../img/04-maquina-tarjeta-interna.jpg)
 
 Press **Add**. If the address is not of that network or belongs to another machine, the node says so and nothing is added. The machine's system takes the card at its next start, from its seed (cloud-init); a system that reads no seed sees the card and has to be set up from inside.
 
 **Take away** removes a card beside the first, after asking; its address is free again. The others keep their number and their place in the machine, so inside they do not change name.
 
-The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network of the site is left.
+The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network is left.
 
-A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the internal network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
+A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the `default` network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
 
 With `caimanos`: `caimanos vm nic list|add|remove`, and `caimanos vm create` with `--network` repeated to create it with several.
 
@@ -631,18 +633,20 @@ caimanos auth passwd
 
 ## 6. Networks
 
-![Networks](../img/06-redes.jpg)
+![Networks](../img/06-redes-internas.jpg)
 
-The cards at the top give how many site networks there are and how many are on a VLAN, how many machines are on them, on how many nodes the internal network is, and whether the site bridge is ready on the node the console is connected to.
+The cards at the top give how many site networks there are and how many are on a VLAN, how many internal networks with a name there are and how many have no way out, how many machines are on either, on how many nodes the `default` network is, and whether the site bridge is ready on the node the console is connected to.
 
-There are two kinds of network:
+There are two kinds of network, each in its own table:
 
-- **The internal network** (`default`). It is the same on every node. Each machine reaches the outside through the node it is on, behind NAT. Between nodes it travels through a VXLAN tunnel, unencrypted.
+- **Internal networks.** Caimanos carries them between the nodes, with nothing to set up on the site. The first is `default`, the machines' own: a machine is on it when no network is said, and it cannot be removed. The others are the ones you make, each with its name and its range. On all of them a machine keeps its address whichever node runs it, and the gateway is the same on every node. Between nodes they travel through a VXLAN tunnel, unencrypted, which is why their frames are of 1450 bytes. The table gives the range, the gateway, the **Way out**, how many machines there are and which nodes can carry it; a node sets an internal network with a name up only while it has a machine of it.
 - **The site's networks.** A machine on one of them is on your own network, with an address that is the same whichever node runs it. The table gives the name, the VLAN, the range, the gateway, how many machines are on it and which nodes carry it.
 
 ### Adding a network
 
-Fill in **Add a network** and press **Add the network**:
+In **Add a network** choose the kind first: **Of the site** or **Internal**.
+
+For a network of the site, fill it in and press **Add the network**:
 
 | Field | What it is |
 |---|---|
@@ -655,7 +659,27 @@ The new network appears in the table and every node carries it:
 
 ![A network just added](../img/06-red-creada.jpg)
 
-**Remove** removes a network. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
+#### An internal network with a name
+
+Choose **Internal**:
+
+![Making an internal network](../img/06-red-interna-nueva.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The network's name. |
+| **Range** | Optional. A private range, from /16 to /28, for example `10.130.0.0/20`. Empty, Caimanos picks a free one. |
+| **No way out** | Ticked, the network's machines reach each other and nothing else: not the outside, not the node, not other networks. |
+
+Press **Make the internal network**. If the range runs into that of another network, the `default` network or the nodes' network, the node says so and nothing is made.
+
+Nothing passes between two internal networks, nor between one of them and `default`: each network is apart from the others, and that cannot be changed yet. A network without **No way out** reaches the outside through the node each machine is on, behind NAT, as `default` does. The rules of the [Firewall](#7-firewall-rules-between-machines) hold just the same for the machines of these networks.
+
+To put a machine on one, choose it in **Network** when creating it, or with **Edit** while it is stopped; it can also have a card beside the first on it (see [The network cards of a machine](#the-network-cards-of-a-machine)). A machine on an internal network with a name cannot be sent to another cluster.
+
+#### Removing a network
+
+**Remove** removes a network, of the site or internal. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
 
 ### When a network does not reach a node
 
@@ -669,7 +693,7 @@ That a node has the bridge does not say that the switch it hangs from carries a 
 
 Where no node hears any other, nothing is said and nothing is held back: some sites keep the nodes from seeing each other on purpose.
 
-The administrator has **Ask now** on each network: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
+The administrator has **Ask now** on each network of the site: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
 
 ![Ask now: who answered on each network](../img/06-red-preguntar.jpg)
 
@@ -680,6 +704,8 @@ What this checks is that frames pass between the nodes. It does not check that t
 ```bash
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
+caimanos network create pruebas --internal               # internal network, range picked by Caimanos
+caimanos network create caja --internal --cidr 10.120.0.0/28 --no-way-out
 caimanos network delete manual-red       # refused while machines are on it
 caimanos network check v20               # asks now who answers on that network
 ```

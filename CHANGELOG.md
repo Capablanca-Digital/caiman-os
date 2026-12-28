@@ -62,6 +62,18 @@ What follows is on `main` and in no ISO yet.
   between two with `vm set --network NAME [--ip]`, and given another
   address on the one it is on with `vm set --ip`.
 
+### Internal networks in Havana
+
+- Networks has a table for the internal networks, `default` and the ones
+  with a name: range, gateway, way out, machines and nodes. The form to
+  add a network asks its kind first, and an internal one takes a name,
+  an optional range and **No way out**. The site table no longer lists
+  internal networks, which it offered to ask the site about.
+- New VM, Edit and the cards of a machine say the kind of each network,
+  and offer the internal ones; an address left empty there is the first
+  of the range that is free. The networks offered for sending a machine
+  to another cluster leave the internal ones out.
+
 ### A node's network in Havana
 
 - The detail of a node in Nodes has a section, **Its network**: its cards,

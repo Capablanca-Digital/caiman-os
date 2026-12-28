@@ -93,6 +93,9 @@ function edited(vm, form) {
 // The address a machine was given, or none: one that asks the site's DHCP.
 const addressOf = (vm) => (vm.ip && vm.ip !== '\u2014' ? vm.ip : '')
 
+// A network as a choice in a list: its name and what sets it apart.
+const netChoice = (n) => `${n.name}${n.internal ? (n.internal.wayOut ? ' (internal)' : ' (internal, no way out)') : n.vlan ? ` (VLAN ${n.vlan})` : ''}`
+
 // Another network or another address, if the form asks for one. On
 // another network an empty address is that network's own choice; on the
 // internal network an empty address keeps the one it has.
@@ -207,15 +210,20 @@ function NewVm({ onClose, onCreated, members }) {
           <label>Network
             <select value={form.network} onChange={set('network')}>
               <option value="">The node's own, behind NAT</option>
-              {networks.map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ''}</option>)}
+              {networks.map(n => <option key={n.name} value={n.name}>{netChoice(n)}</option>)}
             </select>
           </label>
         )}
         {chosen && (
           <label><span>Address <em>{chosen.cidr ? `optional, inside ${chosen.cidr}` : 'given by the network\u2019s DHCP'}</em></span>
             <input value={form.ip} onChange={set('ip')} disabled={!chosen.cidr}
-              placeholder={chosen.cidr ? 'Leave empty to ask DHCP' : 'This network has no range for fixed addresses'} />
+              placeholder={chosen.internal ? 'Leave empty for the first that is free' : chosen.cidr ? 'Leave empty to ask DHCP' : 'This network has no range for fixed addresses'} />
           </label>
+        )}
+        {chosen?.internal && (
+          <p className="vm-note">{chosen.internal.wayOut
+            ? 'An internal network: it sees the other machines of it on any node, and goes out through the node it is on.'
+            : 'An internal network with no way out: it reaches the other machines of it and nothing else, so it cannot fetch anything from outside.'}</p>
         )}
         {chosen && chosen.nodesWithout.length > 0 && (
           <p className="vm-note">{chosen.nodesWithout.join(', ')} cannot carry this network, so the virtual machine cannot run or be recovered there.</p>
@@ -707,13 +715,13 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           <div className="vm-pair">
             <label><span>Network</span>
               <select value={size.network} onChange={e => setSize(v => ({ ...v, network: e.target.value, ip: e.target.value === (vm.network || '') ? addressOf(vm) : '' }))}>
-                <option value="">Internal</option>
-                {nets.map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? ` (VLAN ${n.vlan})` : ''}</option>)}
+                <option value="">The machines’ own (default)</option>
+                {nets.map(n => <option key={n.name} value={n.name}>{netChoice(n)}</option>)}
                 {vm.network && !nets.some(n => n.name === vm.network) && <option value={vm.network}>{vm.network}</option>}
               </select>
             </label>
             <label><span>Address</span>
-              <input value={size.ip} onChange={e => setSize(v => ({ ...v, ip: e.target.value }))} placeholder={size.network ? 'from the site\u2019s DHCP' : size.network === (vm.network || '') ? 'keeps its own' : 'one of the cluster\u2019s'} inputMode="decimal" autoComplete="off" spellCheck={false} />
+              <input value={size.ip} onChange={e => setSize(v => ({ ...v, ip: e.target.value }))} placeholder={nets.find(n => n.name === size.network)?.internal ? 'the first that is free' : size.network ? 'from the site\u2019s DHCP' : size.network === (vm.network || '') ? 'keeps its own' : 'one of the cluster\u2019s'} inputMode="decimal" autoComplete="off" spellCheck={false} />
             </label>
           </div>
           {Object.keys(rewired(vm, size)).length > 0 && (vm.firmware
@@ -772,7 +780,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
               <select required value={away.network} onChange={e => setAway(f => ({ ...f, network: e.target.value }))} disabled={busy || !there.networks}>
                 <option value="" disabled>{there.networks ? 'Choose one' : 'Asking that cluster'}</option>
                 <option value="default">The internal network of that cluster</option>
-                {(there.networks || []).map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}</option>)}
+                {(there.networks || []).filter(n => !n.internal).map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}</option>)}
               </select>
             </label>
           </div>
