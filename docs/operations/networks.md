@@ -96,6 +96,51 @@ node is changed at a time, and only while every member answers.
 
 `caimanos node bridge show NODE` says what became of the last change.
 
+### A second card: a bond under the bridge
+
+A node whose bridge goes out by one card loses the network when that
+card, its cable or its switch port fails. With a second card:
+
+    caimanos node bond plan nodo-4 --card eno2
+    caimanos node bond make nodo-4 --card eno2
+    caimanos node bond make nodo-4 --card eno2 --mode lacp
+
+A bond of the two (`bond0`) takes the first card's place under the
+bridge, with the first card's hardware address. `active-backup`, the
+default, uses one card and changes to the other when it fails; the
+switch needs nothing, and the two cards can go to two switches. `lacp`
+(802.3ad) uses both, and the switch ports have to be set up as one LACP
+group.
+
+It is done under the same guard as the bridge, and here the guard checks
+something worth checking: the second card is put to work first, and the
+node has to hear a majority of the members **through it**. A second card
+with no link stops the change before the first card is touched; one
+plugged into the wrong network, or an `lacp` bond on a switch that is not
+set up for it, leaves the node unheard, and the guard undoes it after 60
+seconds. The bond is never in the bridge beside the first card, which
+would be a loop.
+
+The node has no `ifenslave`: in the file the bond is made by the same
+`ip link` orders, as `pre-up` lines of `bond0`.
+
+### The size of the frames (MTU)
+
+    caimanos node mtu plan nodo-4 9000
+    caimanos node mtu make nodo-4 9000
+
+Changes it on the bridge and on what the bridge goes out by (a bond tells
+its cards), from 1500 to 9216, and writes `mtu` in the bridge's part of
+the file once kept. The guard undoes it if the node is left unheard, **but
+a node is heard with small frames**: that the switch really carries the
+bigger ones is not proved by this. `caimanos network check` says it once
+two nodes have the new size ("only small frames" when it does not).
+Change every node, and the switch first. The machines keep the size they
+have.
+
+Both need the node to have its bridge already, with one way out, set up
+as Caimanos or its installer writes it.
+
 ### A node that is itself a Caimanos virtual machine
 
 Versions before the fix of 2026-12-07 could hang such a node at boot when
