@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useApp, clusterFetch } from '../store.jsx'
-import { getActiveCluster, decodeTokenInfo } from '../components/clusters/ClusterStore.js'
+import { getActiveCluster, isAdministrator } from '../components/clusters/ClusterStore.js'
 import { draw, ICON, Card, EDS_CSS, useSort } from '../components/eds.jsx'
 
 // Networks a virtual machine can be put on, besides its node's own behind
@@ -14,8 +14,11 @@ export default function Networks() {
   const [form, setForm] = useState({ name: '', vlan: '', cidr: '', gateway: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // What a node answered when asked now who is there on a network, by the network's name.
+  const [asked, setAsked] = useState({})
+  const [asking, setAsking] = useState('')
   const cluster = getActiveCluster()
-  const admin = decodeTokenInfo(cluster?.token || '')?.role === 'admin'
+  const admin = isAdministrator(cluster)
 
   const ask = async () => {
     const d = await clusterFetch('/api/networks'); if (d) setGot(d)
@@ -59,8 +62,24 @@ export default function Networks() {
     catch (err) { showToast(err.message) }
   }
 
+  const check = async (name) => {
+    setAsking(name)
+    try { const answer = await call('POST', `/api/networks/${encodeURIComponent(name)}/check`); setAsked(a => ({ ...a, [name]: answer })) }
+    catch (err) { showToast(err.message) }
+    setAsking('')
+  }
+
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
   const networks = got?.networks || []
+  // The nodes each network was found not to reach: set up for it, yet they hear none of the others in it.
+  const standing = (n, state) => Object.entries(n.reach || {}).filter(([, s]) => s === state).map(([node]) => node)
+  const cut = networks.flatMap(n => standing(n, 'cut-off').map(node => ({ network: n.name, vlan: n.vlan, node })))
+  const said = (answer) => {
+    const ours = (answer.heard || []).filter(h => h.ours), others = (answer.heard || []).filter(h => !h.ours)
+    const names = (list) => list.map(h => h.whole ? h.name : `${h.name} (small frames only)`).join(', ')
+    if (!ours.length && !others.length) return `${answer.asker} asked and nobody answered.`
+    return `${answer.asker} asked: ${ours.length ? `${names(ours)} answered` : 'no node of this cluster answered'}${others.length ? `; of other clusters, ${names(others)}` : ''}.`
+  }
 
   let summary
   const innerNodes = inner?.nodes || []
@@ -84,6 +103,16 @@ export default function Networks() {
         <p className="nw-warn" role="status">
           The node you are signed in to has no bridge named <code>{got.bridge}</code>, so it cannot put a virtual machine on
           any of these. The bridge is made in the node's own network set-up, with its physical interface in it.
+        </p>
+      )}
+
+      {cut.length > 0 && (
+        <p className="nw-cut-warn" role="alert">
+          {cut.length === 1
+            ? <>The network <b>{cut[0].network}</b>{cut[0].vlan != null ? ` (VLAN ${cut[0].vlan})` : ''} does not reach <b>{cut[0].node}</b>: </>
+            : <>{cut.length} networks do not reach a node ({cut.map(c => `${c.network} on ${c.node}`).join(', ')}): </>}
+          {cut.length === 1 ? 'it hears' : 'each hears'} none of the other nodes in the network, and they hear each other. No machine of that network is placed, moved or
+          recovered there until it does. Look at the port of the switch the node hangs from{cut.some(c => c.vlan != null) ? ': the VLAN is most likely not carried on it' : ''}.
         </p>
       )}
 
@@ -127,7 +156,7 @@ export default function Networks() {
         <div className="nw-panel">
           <div className="eds-band"><h2>Site networks</h2><span>{networks.length}</span></div>
           <table>
-            <thead><tr>{order.th('name', 'Name')}{order.th('vlan', 'VLAN')}{order.th('range', 'Range')}<th>Gateway</th>{order.th('machines', 'Machines')}<th>Nodes that carry it</th>{admin && <th><span className="nw-sr">Remove</span></th>}</tr></thead>
+            <thead><tr>{order.th('name', 'Name')}{order.th('vlan', 'VLAN')}{order.th('range', 'Range')}<th>Gateway</th>{order.th('machines', 'Machines')}<th>Nodes it reaches</th>{admin && <th><span className="nw-sr">Ask and remove</span></th>}</tr></thead>
             <tbody>
               {order.rows(networks).map(n => (
                 <tr key={n.name}>
@@ -138,9 +167,15 @@ export default function Networks() {
                   <td>{n.machines}</td>
                   <td>
                     {n.nodes.length ? n.nodes.join(', ') : 'none'}
-                    {n.nodesWithout.length > 0 && <small>Not {n.nodesWithout.join(', ')}</small>}
+                    {standing(n, 'cut-off').length > 0 && <small className="nw-cut">Does not reach {standing(n, 'cut-off').join(', ')}</small>}
+                    {standing(n, 'small-frames').length > 0 && <small className="nw-small">Only small frames come back to {standing(n, 'small-frames').join(', ')}</small>}
+                    {n.nodesWithout.filter(x => !standing(n, 'cut-off').includes(x)).length > 0 && <small>Not set up for it: {n.nodesWithout.filter(x => !standing(n, 'cut-off').includes(x)).join(', ')}</small>}
+                    {asked[n.name] && <small className="nw-asked">{said(asked[n.name])}</small>}
                   </td>
-                  {admin && <td><button type="button" disabled={n.machines > 0} title={n.machines > 0 ? 'It has virtual machines on it' : undefined} onClick={() => remove(n.name)}>Remove</button></td>}
+                  {admin && <td className="nw-do">
+                    <button type="button" disabled={asking === n.name} title="Ask now, from the node you are signed in to, which nodes answer on this network" onClick={() => check(n.name)}>{asking === n.name ? 'Asking' : 'Ask now'}</button>
+                    <button type="button" disabled={n.machines > 0} title={n.machines > 0 ? 'It has virtual machines on it' : undefined} onClick={() => remove(n.name)}>Remove</button>
+                  </td>}
                 </tr>
               ))}
             </tbody>
@@ -180,6 +215,13 @@ const CSS = `${EDS_CSS}
 .nw .eds-metrics { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 .nw-vlan { font-family: 'IBM Plex Mono', monospace; font-size: 12px; padding: 2px 7px; border-radius: 5px; color: var(--blue); background: color-mix(in srgb, var(--blue) 14%, transparent); }
 .nw-none { color: var(--faint); }
+.nw-cut-warn { border-radius: 8px; padding: 12px 16px; margin-bottom: 14px !important; max-width: 96ch;
+  border: 1px solid color-mix(in srgb, var(--red) 60%, transparent); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.nw td small.nw-cut { color: var(--red); font-weight: 600; }
+.nw td small.nw-small { color: var(--amber, #c58a00); }
+.nw td small.nw-asked { margin-top: 4px; color: var(--text); }
+.nw-do { white-space: nowrap; }
+.nw-do button + button { margin-left: 8px; }
 .nw tbody tr:hover > th, .nw tbody tr:hover > td { background: color-mix(in srgb, var(--panel2) 55%, transparent); }
 .nw table { width: 100%; border-collapse: collapse; }
 .nw thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); background: var(--panel2); text-align: left;    padding: 9px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }

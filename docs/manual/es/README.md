@@ -176,11 +176,12 @@ Al pulsar una fila se abre un panel a la derecha. El borde izquierdo del panel s
 
 ![Detalle de una máquina](../img/04-maquina-detalle.jpg)
 
-Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, seis pestañas:
+Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, siete pestañas:
 
 - **Summary**: CPU y memoria de ahora mismo, con su dibujo; **What it used**, el gráfico de lo que la máquina usó en la última hora, día, 7 días o 30 días (la línea es la media, la banda llega al pico y un hueco es un rato apagada o sin lectura; si corrió en varios nodos, porque se trasladó, sale como una sola serie y el pie dice en cuáles; la memoria es la que el nodo le ha dado, no la que se usa dentro, y se dibuja hasta el 100 % aunque el recuadro del cursor dé la cifra exacta); y los datos de la máquina en cuatro apartados: **Info** (estado, vCPU, memoria, tiempo encendida), **Network** (dirección, MAC, red y tarjeta; el botón de al lado copia la dirección o la MAC), **Placement** (nodo y dónde vive el disco) y **System** (arranque, tipo de disco, fechas de creación y de arranque, identificador).
 - **Console**: la consola serie de la máquina.
 - **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
+- **Network**: sus tarjetas de red, con **Add a card** (ver [Las tarjetas de red de una máquina](#las-tarjetas-de-red-de-una-máquina)).
 - **Snapshots**: sus instantáneas (ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina)).
 - **Firewall**: sus grupos y lo que las reglas le dejan (ver [capítulo 7](#7-firewall-las-reglas-entre-máquinas)).
 - **History**: lo que le ha pasado.
@@ -265,6 +266,36 @@ Con la máquina apagada, pulsa **Add a disk**.
 Pulsa **Add**. El disco aparece en la lista con dos botones: **Detach and keep** lo desconecta y lo deja como volumen en Storage; **Delete** lo borra con lo que tenga, tras pedir confirmación.
 
 ![Disco recién añadido](../img/04-maquina-disco-creado.jpg)
+
+### Las tarjetas de red de una máquina
+
+Una máquina puede estar en varias redes a la vez: tiene hasta ocho tarjetas. Están en la pestaña **Network**.
+
+![La pestaña Network de una máquina con tres tarjetas](../img/04-maquina-tarjetas.jpg)
+
+- **First card** es la tarjeta de siempre, en la red interna o en una red del sitio. Por ella salen la puerta de enlace y los servidores de nombres. Se cambia de red o de dirección con **Edit**, no aquí, y no se puede quitar.
+- **Card 1**, **Card 2**… son las tarjetas de más. Cada una va en una [red del sitio](#6-networks-las-redes), y la máquina tiene una sola tarjeta en cada red. Traen su dirección y nada más: la salida sigue siendo la de la primera tarjeta, para que la máquina no acabe con dos puertas de enlace.
+
+De cada tarjeta se ve la red, con su VLAN si la tiene, la dirección (o **From that network's DHCP** si no se le fijó ninguna) y la MAC. Si la red de una tarjeta no llega al nodo donde está la máquina, la tarjeta lo dice en rojo (ver [Cuando una red no llega a un nodo](#cuando-una-red-no-llega-a-un-nodo)).
+
+#### Añadir una tarjeta
+
+Con la máquina apagada, pulsa **Add a card**.
+
+![Añadir una tarjeta de red a una máquina](../img/04-maquina-tarjeta-nueva.jpg)
+
+- **Network**: una red del sitio en la que la máquina aún no tenga tarjeta.
+- **Address**: una dirección del rango de esa red, o vacío para que la máquina se la pida al DHCP de esa red. Caimanos no reparte direcciones en las redes del sitio: si esa red no tiene DHCP, fija la dirección.
+
+Pulsa **Add**. Si la dirección no es de esa red o ya es de otra máquina, el nodo lo dice y no se añade nada. El sistema de la máquina toma la tarjeta en su siguiente arranque, por su semilla (cloud-init); un sistema que no lee semilla ve la tarjeta y hay que configurarla desde dentro.
+
+**Take away** quita una tarjeta de más, tras pedir confirmación; su dirección queda libre. Las demás conservan su número y su sitio en la máquina, así que dentro no cambian de nombre.
+
+El botón **Add a card** está apagado, y dice por qué al pasar el ratón, cuando la máquina está encendida o suspendida, cuando arranca del núcleo de Caimanos (esas máquinas tienen una sola tarjeta), cuando ya tiene ocho o cuando no queda ninguna red del sitio libre.
+
+Una máquina con varias tarjetas solo se crea, se traslada o se recupera en un nodo al que lleguen **todas** sus redes; un traslado rechazado nombra la tarjeta y la red. Las reglas del [Firewall](#7-firewall-las-reglas-entre-máquinas) valen para cada una de sus tarjetas. Todavía no se puede: una tarjeta de más en la red interna, enviar a otro cluster una máquina con varias tarjetas (hay que quitarlas antes), y un clon nace solo con la primera.
+
+Con `caimanos`: `caimanos vm nic list|add|remove`, y `caimanos vm create` con `--network` repetido para crearla ya con varias.
 
 ### Las instantáneas de una máquina
 
@@ -594,6 +625,24 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 
 **Remove** quita una red. Está desactivado mientras la red tenga máquinas. Atención: quita la red en el momento, sin pedir confirmación.
 
+### Cuando una red no llega a un nodo
+
+Que un nodo tenga el puente no dice que el conmutador del que cuelga le lleve una VLAN. Por eso los nodos se preguntan entre sí: cada minuto, cada uno envía por la red una trama propia y los demás contestan. La columna **Nodes it reaches** dice a qué nodos llega cada red de verdad.
+
+![Una red que no llega a un nodo](../img/06-red-no-llega.jpg)
+
+- **Does not reach** *nodo*: ese nodo no oye a ninguno de los demás de la red, y ellos sí se oyen entre sí. Sale un aviso rojo arriba, y Caimanos no crea, mueve ni recupera en ese nodo máquinas de esa red hasta que vuelva a oírlos. Lo habitual es que el puerto del conmutador no lleve la VLAN.
+- **Only small frames come back to** *nodo*: llega, pero las tramas enteras no vuelven. Algo en el camino admite tramas más pequeñas que el puerto del nodo. Las máquinas se siguen colocando allí.
+- **Not set up for it**: el nodo no tiene el puente, o su puente no distingue VLAN.
+
+Si ningún nodo oye a ningún otro no se dice nada ni se retiene nada: hay sitios donde los nodos no se ven entre sí a propósito.
+
+El administrador tiene **Ask now** en cada red: el nodo al que está conectada la consola pregunta en ese momento y la fila dice quién contestó, también nodos de otros clusters que estén en la misma red.
+
+![Ask now: quién contestó en cada red](../img/06-red-preguntar.jpg)
+
+Lo que esto comprueba es que las tramas pasan entre los nodos. No comprueba que la puerta de enlace conteste.
+
 ### Las redes con caimanos
 
 
@@ -601,6 +650,7 @@ La red nueva aparece en la tabla y la llevan todos los nodos:
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
 caimanos network delete manual-red       # se rechaza si tiene máquinas
+caimanos network check v20               # pregunta ahora quién contesta en esa red
 ```
 
 ---
@@ -1058,7 +1108,7 @@ Fuera de esta pantalla, un nodo, una máquina o un almacén con alerta lleva un 
 
 ![Las reglas de las alertas](../img/10-alertas-reglas.jpg)
 
-Siete reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
+Ocho reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 
 | Regla | Avisa cuando | Nivel |
 |---|---|---|
@@ -1066,11 +1116,12 @@ Siete reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 | `node-memory` | la memoria de un nodo pasa del 90 % durante 10 minutos | Warning |
 | `node-memory-high` | la memoria de un nodo pasa del 97 % durante 5 minutos | Grave |
 | `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
+| `node-network` | a un nodo lleva 3 minutos sin llegarle una red del sitio (ver [Networks](#cuando-una-red-no-llega-a-un-nodo)) | Grave |
 | `store-space` | un almacén tiene más del 85 % usado | Warning |
 | `store-space-high` | un almacén tiene más del 95 % usado | Grave |
 | `vm-backup` | una máquina que entra en un plan de copias lleva más de 2 días sin copia | Warning |
 
-Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
+Cada nodo evalúa lo suyo y lo de sus máquinas una vez por minuto. Lo que un nodo no puede decir de sí mismo, que está callado o que una red no le llega, y lo que no es de ningún nodo, los almacenes, lo evalúa el líder. Un nodo cuya API se paró a propósito para mantenimiento no avisa.
 
 El administrador tiene **Add a rule**, y en cada fila **Change** (el umbral, el tiempo y el nivel), **Switch off** o **Switch on**, y **Remove** en las reglas propias.
 
@@ -1575,7 +1626,7 @@ Si ninguno de los nodos del otro cluster contesta, la fila lo dice, con la últi
 Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
-- **Lo que se concede todavía no da acceso a nadie.** Hoy el enlace se hace, se mantiene al día cuando entran y salen nodos, se enseña y se deshace. Entrar en un cluster con la cuenta de otro, las listas conjuntas que sirve el propio cluster y mover máquinas de uno a otro llegan con versiones posteriores.
+- **Lo que se concede vale en la consola y en la línea de órdenes.** Una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Mover máquinas de un cluster a otro llega con versiones posteriores.
 - Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
 
 Con caimanos:
@@ -1588,7 +1639,59 @@ caimanos link grant lisboa admin
 caimanos link remove lisboa
 ```
 
+### Los clusters enlazados, sin conectarse a ellos
+
+Al entrar en un cluster, los que están enlazados con él y te conceden algo aparecen solos en la lista de clusters, con el icono del enlace. No hay que conectarse a ellos ni entrar otra vez: vale la sesión del cluster en el que entraste, y el navegador solo necesita alcanzar ese.
+
+![Un cluster enlazado en la lista de clusters](../img/14-conjuntas-lista.jpg)
+
+**All clusters** los cuenta como a los demás. Debajo del nombre dice con qué cluster está enlazado.
+
+![All clusters con un cluster enlazado](../img/14-conjuntas-todos.jpg)
+
+Al abrirlo, todas las secciones funcionan como en cualquier cluster, con el papel que te toca allí (lo dice al pie, junto a tu nombre). Dos cosas no se hacen desde aquí: **Users and roles** y **Links** del cluster enlazado dicen que se gestionan entrando en él, y la consola de una máquina se lee pero no se escribe en ella.
+
+![Dentro del cluster enlazado, la página Links](../img/14-conjuntas-dentro.jpg)
+
+Si el cluster enlazado deja de contestar, las listas no esperan por él: enseñan lo último que dijo, atenuado, con la hora, y sin botones.
+
+![Un cluster enlazado que no contesta, con lo último que dijo](../img/14-conjuntas-callado.jpg)
+
+Cuando el otro cluster deshace el enlace o deja de concederte nada, desaparece de la lista.
+
+Con caimanos, las mismas listas:
+
+```bash
+caimanos everywhere clusters
+caimanos everywhere vms
+caimanos everywhere nodes
+```
+
 *Las capturas de este apartado están tomadas contra un cluster de tres nodos y otro de uno arrancados en la misma máquina.*
+
+### Enviar una máquina a un cluster enlazado
+
+Una máquina apagada se puede trasladar a un cluster enlazado, o dejar allí una copia. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
+
+![Send to another cluster en el menú de la máquina](../img/14-enviar-menu.jpg)
+
+El diálogo pregunta a qué cluster va, con qué nombre, en qué almacén y en qué red de allí. Los almacenes y las redes que ofrece son los del otro cluster, preguntados en ese momento.
+
+![El diálogo de enviar una máquina](../img/14-enviar.jpg)
+
+- **Give it a new address there**: sin marcar, la máquina conserva su dirección, y el otro cluster rechaza el envío si esa dirección ya es de otra máquina o no cabe en la red elegida. Marcada, recibe una dirección de allí.
+- **Keep it here too**: marcada, lo que llega es una copia, con identificador y tarjeta de red (MAC) nuevos, y la de aquí queda como estaba. Sin marcar es un traslado: la máquina conserva su identificador y su MAC, y aquí se borra.
+
+![Enviar una copia](../img/14-enviar-copia.jpg)
+
+Qué pasa al pulsar **Send**:
+
+1. El otro cluster dice si la puede tener: nombre libre, procesadores y memoria, sitio en el almacén, red, dirección, y que existan allí con el mismo nombre los grupos de cortafuegos de la máquina. Si algo falta lo dice y no se envía nada.
+2. Los discos viajan por el enlace en trozos, cada uno con su suma. Los trozos vacíos no viajan. El trabajo se ve en **Backups**, en *Going on now*, y desde ahí se puede cancelar. Mientras dura, la máquina no se puede encender ni cambiar.
+3. El otro cluster vuelve a leer cada disco entero y compara. Solo si coincide crea la máquina, apagada.
+4. En un traslado, y solo entonces, la máquina se borra aquí. Si algo falla antes, aquí queda como estaba y allí no queda nada.
+
+Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina encendida o suspendida, ni desde o hacia un almacén LUN.
 
 ### Varios clusters con caimanos
 
@@ -1729,6 +1832,7 @@ caimanos --api http://10.100.0.250:8765 vm list
 | `--api URL` | La API con la que hablar. También en `CAIMANOS_API`. |
 | `--token TOKEN` | Un token en lugar de la sesión guardada. Mejor en `CAIMANOS_TOKEN`, que no queda a la vista. |
 | `--profile NOMBRE` | El perfil guardado que se usa. |
+| `--cluster NOMBRE` | Un cluster enlazado al que preguntar, a través de aquel con el que hablas. |
 | `-o table`, `json`, `yaml`, `value` | Cómo se enseña la respuesta. `table` es para leer; las demás, para programas. |
 | `-c COLUMNA` | Solo esas columnas. |
 | `-y` | No pregunta antes de borrar o cambiar. Hace falta en un guion. |

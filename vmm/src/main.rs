@@ -83,6 +83,14 @@ struct Args {
     #[arg(long, value_parser = parse_mac)]
     mac: Option<[u8; 6]>,
 
+    /// One more network card: TAP,mac=aa:bb:cc:dd:ee:ff[,model=virtio|e1000].
+    /// Repeat for more, seven at most beside the first one, which is the
+    /// one --tap, --mac and --net-model describe. Each goes on the PCI bus
+    /// after the machine's other disks, in the order given, so that adding
+    /// one moves nothing the machine already had. Needs --virtio-bus pci.
+    #[arg(long, value_parser = parse_nic)]
+    nic: Vec<Nic>,
+
     /// UUID the guest sees as its system UUID (SMBIOS). Derived from --vm-id
     /// when absent.
     #[arg(long, value_parser = smbios::parse_uuid)]
@@ -144,6 +152,63 @@ struct Args {
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
 /// group address, so those are refused.
+/// The network cards a machine may have, the first one counted.
+const MOST_NICS: usize = 8;
+
+/// A network card beside the first one, as --nic gives it.
+#[derive(Clone, Debug, PartialEq)]
+struct Nic {
+    tap: String,
+    mac: [u8; 6],
+    /// What the guest sees; the first card's model when not said.
+    model: Option<String>,
+}
+
+fn parse_nic(text: &str) -> Result<Nic, String> {
+    let mut parts = text.split(',');
+    let tap = parts.next().unwrap_or_default().trim().to_string();
+    // IFNAMSIZ less the closing zero.
+    if tap.is_empty() || tap.len() > 15 || tap.contains(['/', '=']) || tap.contains(char::is_whitespace) {
+        return Err(format!("a card begins with the name of its tap, 15 characters at most: {text}"));
+    }
+    let (mut mac, mut model) = (None, None);
+    for part in parts {
+        match part.split_once('=') {
+            Some(("mac", value)) if mac.is_none() => mac = Some(parse_mac(value)?),
+            Some(("model", value)) if model.is_none() && matches!(value, "virtio" | "e1000") => model = Some(value.to_string()),
+            Some(("model", value)) if model.is_none() => return Err(format!("a card is virtio or e1000, not {value}")),
+            _ => return Err(format!("not understood in a card: {part} (TAP,mac=aa:bb:cc:dd:ee:ff[,model=virtio|e1000])")),
+        }
+    }
+    let mac = mac.ok_or_else(|| format!("the card on {tap} needs its address: {tap},mac=aa:bb:cc:dd:ee:ff"))?;
+    Ok(Nic { tap, mac, model })
+}
+
+/// Why these cards cannot be one machine's, when they cannot: `first` is
+/// the tap and the address of the first card.
+fn nics_refused(first: (&str, [u8; 6]), more: &[Nic], on_pci: bool) -> Option<String> {
+    if more.is_empty() {
+        return None;
+    }
+    if !on_pci {
+        return Some("more than one network card needs --virtio-bus pci".into());
+    }
+    if more.len() + 1 > MOST_NICS {
+        return Some(format!("a machine takes {MOST_NICS} network cards at most, and {} were given", more.len() + 1));
+    }
+    let mut seen = vec![(first.0.to_string(), first.1)];
+    for nic in more {
+        if seen.iter().any(|(tap, _)| *tap == nic.tap) {
+            return Some(format!("two network cards on the same tap, {}", nic.tap));
+        }
+        if seen.iter().any(|(_, mac)| *mac == nic.mac) {
+            return Some(format!("two network cards with the same address, {}", fmt_mac(&nic.mac)));
+        }
+        seen.push((nic.tap.clone(), nic.mac));
+    }
+    None
+}
+
 fn parse_mac(text: &str) -> Result<[u8; 6], String> {
     let parts: Vec<&str> = text.split(':').collect();
     if parts.len() != 6 || parts.iter().any(|p| p.len() != 2) {
@@ -621,6 +686,29 @@ async fn run(args: Args) -> Result<VmEnd> {
         }
     }
 
+    // The machine's other network cards, after its other disks for the
+    // same reason: a machine that gains a card finds everything it had
+    // where it was. Each is a device of its own, with its own tap.
+    if let Some(why) = nics_refused((&args.tap, mac), &args.nic, virtio_pci) {
+        anyhow::bail!(why);
+    }
+    let (mut more_net, mut more_e1000) = (Vec::new(), Vec::new());
+    for nic in &args.nic {
+        let gsi = device::pci::intx_gsi(pci_bus.next_free_slot());
+        if nic.model.as_deref().unwrap_or(&args.net_model) == "e1000" {
+            let card = device::e1000::E1000::new(nic.mac)?;
+            let slot = pci_bus.add_device(Box::new(card.pci_device()?));
+            info!("e1000: {} on {} at pci 00:{slot:02x}.0 intx gsi={gsi}", fmt_mac(&nic.mac), nic.tap);
+            more_e1000.push((card, gsi, nic.tap.clone()));
+        } else {
+            let net = VirtioNet::new(vm.vm_fd(), nic.mac, Some(gsi))?;
+            let kick = net.state.lock().unwrap().kick().context("clone net kick")?;
+            let slot = pci_bus.add_device(Box::new(VirtioPciDevice::new(net.state.clone(), (0x02, 0x00), Some(kick))));
+            info!("virtio-net: {} on {} at pci 00:{slot:02x}.0", fmt_mac(&nic.mac), nic.tap);
+            more_net.push((net, nic.tap.clone()));
+        }
+    }
+
     // -- 6. Serial + vCPUs ------------------------------------------------
     let serial_irqfd = Arc::new(vmm_sys_util::eventfd::EventFd::new(0).context("serial irqfd")?);
     vm.vm_fd().register_irqfd(&serial_irqfd, 4).map_err(|e| anyhow::anyhow!("serial irqfd: {e}"))?;
@@ -785,6 +873,12 @@ async fn run(args: Args) -> Result<VmEnd> {
         Some((nic, gsi)) => nic.start(vm.vm_fd(), *gsi, &args.tap, Arc::clone(&mem))?,
         None => vnet.start_dataplane(&args.tap, Arc::clone(&mem))?,
     }
+    for (net, tap) in &more_net {
+        net.start_dataplane(tap, Arc::clone(&mem))?;
+    }
+    for (card, gsi, tap) in &more_e1000 {
+        card.start(vm.vm_fd(), *gsi, tap, Arc::clone(&mem))?;
+    }
 
     // A machine that arrived is ready now, and stays as it is until the
     // sender says to run: until then the sender may still take it back,
@@ -808,23 +902,21 @@ async fn run(args: Args) -> Result<VmEnd> {
                 let _ = blk.irqfd.write(1);
             }
         }
-        if e1000.is_none() {
-            let mut net = vnet.state.lock().unwrap();
-            if let Ok(kick) = net.kick() {
+        for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
+            let mut state = net.state.lock().unwrap();
+            if let Ok(kick) = state.kick() {
                 let _ = kick.write(1);
             }
-            if *virtio::pci::VirtioDeviceState::irq_status(&mut *net) != 0 {
-                let _ = vnet.irqfd.write(1);
+            if *virtio::pci::VirtioDeviceState::irq_status(&mut *state) != 0 {
+                let _ = net.irqfd.write(1);
             }
         }
     }
 
     if arrival.is_some() {
-        if e1000.is_none() {
-            virtio::net::tell_presence();
-            if let Ok(kick) = vnet.state.lock().unwrap().kick() {
-                let _ = kick.write(1);
-            }
+        // Each card says where the machine is now, on its own network.
+        for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
+            net.tell_presence();
         }
         halt.go();
     }
@@ -873,6 +965,8 @@ fn write_vm_state(args: &Args, pid: u32, mac: &[u8; 6]) {
         "disk":        args.disk.first(),
         "disks":       args.disk,
         "mac":         fmt_mac(mac),
+        "nics":        std::iter::once((args.tap.clone(), *mac)).chain(args.nic.iter().map(|n| (n.tap.clone(), n.mac)))
+            .map(|(tap, mac)| serde_json::json!({ "tap": tap, "mac": fmt_mac(&mac) })).collect::<Vec<_>>(),
         "uplink":      "eth0",
         "labels":      {},
         "createdAt":   now,
@@ -958,6 +1052,40 @@ mod reset_tests {
     fn quick_resets_are_counted() {
         assert_eq!(next_reset_streak(0, Duration::from_secs(1)), Some(1));
         assert_eq!(next_reset_streak(3, Duration::from_secs(1)), Some(4));
+    }
+
+    #[test]
+    fn a_card_is_its_tap_its_address_and_perhaps_its_model() {
+        let mac = [0x02, 0xca, 0x15, 0, 0, 0x07];
+        assert_eq!(parse_nic("caimb30c69-1,mac=02:ca:15:00:00:07").unwrap(), Nic { tap: "caimb30c69-1".into(), mac, model: None });
+        assert_eq!(parse_nic("t1,model=e1000,mac=02:ca:15:00:00:07").unwrap(), Nic { tap: "t1".into(), mac, model: Some("e1000".into()) });
+        // Its address is not made up: two cards would get the same one.
+        assert!(parse_nic("t1").unwrap_err().contains("needs its address"));
+        assert!(parse_nic("t1,mac=02:ca:15:00:00:07,model=rtl8139").unwrap_err().contains("virtio or e1000"));
+        assert!(parse_nic("t1,mac=02:ca:15:00:00:07,vlan=20").unwrap_err().contains("not understood"));
+        assert!(parse_nic("t1,mac=02:ca:15:00:00:07,mac=02:ca:15:00:00:08").is_err());
+        assert!(parse_nic(",mac=02:ca:15:00:00:07").is_err());
+        assert!(parse_nic("a-name-too-long-for-a-tap,mac=02:ca:15:00:00:07").is_err());
+        // A multicast address is no card's.
+        assert!(parse_nic("t1,mac=01:ca:15:00:00:07").is_err());
+    }
+
+    #[test]
+    fn the_cards_of_a_machine_are_eight_at_most_and_all_different() {
+        let first = ("tap0", [0x02, 0, 0, 0, 0, 1]);
+        let nic = |n: u8| Nic { tap: format!("t{n}"), mac: [0x02, 0, 0, 0, 1, n], model: None };
+        assert_eq!(nics_refused(first, &[], false), None);
+        assert!(nics_refused(first, &[nic(1)], false).unwrap().contains("--virtio-bus pci"));
+        let seven: Vec<Nic> = (1..=7).map(nic).collect();
+        assert_eq!(nics_refused(first, &seven, true), None);
+        let eight: Vec<Nic> = (1..=8).map(nic).collect();
+        assert!(nics_refused(first, &eight, true).unwrap().contains("8 network cards at most, and 9 were given"));
+        assert!(nics_refused(first, &[nic(1), nic(1)], true).unwrap().contains("same tap"));
+        let twin = Nic { tap: "other".into(), ..nic(1) };
+        assert!(nics_refused(first, &[nic(1), twin], true).unwrap().contains("same address"));
+        // Nor the first card's tap or address.
+        assert!(nics_refused(first, &[Nic { tap: "tap0".into(), ..nic(1) }], true).unwrap().contains("same tap"));
+        assert!(nics_refused(first, &[Nic { mac: first.1, ..nic(1) }], true).unwrap().contains("same address"));
     }
 
     #[test]

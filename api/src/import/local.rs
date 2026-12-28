@@ -242,6 +242,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
     let create = CreateVmRequest {
         network: None,
         ip: None,
+        more_networks: vec![],
         node: None,
         storage: None,
         name: req.name.trim().to_string(),
@@ -268,6 +269,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         clone_takes: false,
         groups: vec![],
         placed_because: None,
+        arriving: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     let prepared = PreparedDisk { vm_id: vm_id.clone(), path: disk.to_string_lossy().into_owned() };

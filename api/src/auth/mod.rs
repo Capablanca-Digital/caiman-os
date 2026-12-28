@@ -581,7 +581,7 @@ fn is_the_operator_s(path: &str) -> bool {
     // A backup is read again, or made a new machine of, by whoever runs
     // machines. Where backups go, and deleting one, stay the administrator's.
     let of_a_backup = path.strip_prefix("/api/backups/").is_some_and(|rest| !rest.starts_with("stores") && !rest.starts_with("plans") && (rest.ends_with("/verify") || rest.ends_with("/restore") || rest.ends_with("/copy") || rest.starts_with("running/")));
-    under("/api/vms") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
+    under("/api/vms") || under("/api/arrivals") || under("/api/volumes") || under("/api/imports") || under("/api/import") || path == "/api/alerts/seen" || of_a_backup
 }
 
 /// What a token of `role` may do with `method` on `path`.
@@ -679,11 +679,14 @@ pub async fn require_auth(
     let claims = if tokens::looks_like_one(auth) { tokens::asked_with(auth).await.ok_or_else(err)? } else { session_of(auth).ok_or_else(err)? };
     // By its name too, which a refusal says as well as a deletion.
     let asked = asked.named().await;
-    if claims.provider == tokens::PROVIDER && tokens::is_kept_from(req.uri().path()) {
+    // What is asked of a linked cluster through this one is judged here
+    // as what it is there; that cluster judges it again.
+    let path = crate::passes::beyond(req.uri().path()).to_string();
+    if claims.provider == tokens::PROVIDER && tokens::is_kept_from(&path) {
         asked.refused(&claims, tokens::KEPT_FROM);
         return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: tokens::KEPT_FROM.into() })));
     }
-    if !is_allowed(&claims.role, req.method(), req.uri().path()) {
+    if !is_allowed(&claims.role, req.method(), &path) {
         asked.refused(&claims, refusal_for(&claims.role));
         return Err((
             StatusCode::FORBIDDEN,
@@ -787,6 +790,8 @@ mod tests {
             (&post, "/api/vms/vm-1/migrate"),
             (&post, "/api/vms/vm-1/disks"),
             (&delete, "/api/vms/vm-1/disks/vdb"),
+            (&post, "/api/vms/vm-1/nics"),
+            (&delete, "/api/vms/vm-1/nics/1"),
             (&put, "/api/vms/vm-1/placement"),
             (&post, "/api/volumes"),
             (&delete, "/api/volumes/vol-1"),
@@ -822,6 +827,7 @@ mod tests {
             (&delete, "/api/links/cl-1"),
             (&post, "/api/networks"),
             (&delete, "/api/networks/lan"),
+            (&post, "/api/networks/lan/check"),
             (&post, "/api/firewall/groups"),
             (&delete, "/api/firewall/groups/web"),
             (&put, "/api/firewall/groups/web"),

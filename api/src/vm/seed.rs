@@ -30,6 +30,9 @@ pub struct SeedSpec {
     pub mtu: Option<u16>,
     pub root_password: Option<String>,
     pub ssh_keys: Vec<String>,
+    /// The machine's other cards, each by its MAC: with an address of its
+    /// own, or left on its network's DHCP.
+    pub more: Vec<(String, Option<StaticNet>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,7 +132,46 @@ pub fn network_config(spec: &SeedSpec) -> String {
     if let Some(mtu) = spec.mtu {
         nic.insert("mtu".into(), json!(mtu));
     }
-    render(&json!({ "version": 2, "ethernets": { "nic0": nic } }))
+    let mut cards = Map::new();
+    cards.insert("nic0".into(), Value::Object(nic));
+    for (name, card) in more_cards(&spec.more) {
+        cards.insert(name, card);
+    }
+    render(&json!({ "version": 2, "ethernets": cards }))
+}
+
+/// What the seed says of a machine's other cards. None of them brings a
+/// way out: the machine's default route and its name servers are the
+/// first card's, so that a machine with a second card does not find
+/// itself with two ways out and answers leaving by the wrong one.
+fn more_cards(more: &[(String, Option<StaticNet>)]) -> Vec<(String, Value)> {
+    more.iter()
+        .enumerate()
+        .map(|(at, (mac, net))| {
+            let mut nic = Map::new();
+            nic.insert("match".into(), json!({ "macaddress": mac }));
+            match net {
+                Some(net) => {
+                    nic.insert("addresses".into(), json!([format!("{}/{}", net.address, net.prefix)]));
+                }
+                None => {
+                    nic.insert("dhcp4".into(), json!(true));
+                    nic.insert("dhcp4-overrides".into(), json!({ "use-routes": false, "use-dns": false }));
+                }
+            }
+            (format!("nic{}", at + 1), Value::Object(nic))
+        })
+        .collect()
+}
+
+/// The cards beyond the first that the seed in `dir` speaks of, as they
+/// are written there.
+fn cards_written(dir: &Path) -> Vec<(String, Value)> {
+    let read: Option<Value> = std::fs::read_to_string(dir.join("network-config")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    read.as_ref()
+        .and_then(|v| v["ethernets"].as_object())
+        .map(|cards| cards.iter().filter(|(name, _)| *name != "nic0").map(|(n, c)| (n.clone(), c.clone())).collect())
+        .unwrap_or_default()
 }
 
 fn render(value: &Value) -> String {
@@ -208,8 +250,46 @@ pub fn renew(dir: &Path, id: &str, mac: &str, net: Option<StaticNet>, mtu: Optio
             .with_context(|| format!("creating {}", path.display()))?;
         file.write_all(text.as_bytes()).with_context(|| format!("writing {}", path.display()))
     };
-    let spec = SeedSpec { instance_id: String::new(), hostname: String::new(), mac: mac.to_string(), net, mtu, root_password: None, ssh_keys: vec![] };
-    put("network-config", network_config(&spec))?;
+    let spec = SeedSpec { mac: mac.to_string(), net, mtu, ..Default::default() };
+    // What it says of the machine's other cards stays as it was written.
+    let mut written: Value = serde_json::from_str(&network_config(&spec)).context("the network of the seed")?;
+    for (name, card) in cards_written(dir) {
+        written["ethernets"][name] = card;
+    }
+    put("network-config", render(&written))?;
+    taken_after(dir, id, &put)
+}
+
+/// A stopped machine was given another card, or one was taken away or
+/// changed: write again what its seed says of its cards beyond the first.
+/// What it says of the first one stays. Its system takes it as it takes
+/// a change of network (see `renew`).
+pub fn renew_more(dir: &Path, id: &str, more: &[(String, Option<StaticNet>)]) -> Result<Taken> {
+    let put = |name: &str, text: String| -> Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = dir.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true).create(true).truncate(true).mode(0o600).open(&path)
+            .with_context(|| format!("creating {}", path.display()))?;
+        file.write_all(text.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    };
+    let text = std::fs::read_to_string(dir.join("network-config")).with_context(|| format!("reading the network of the seed in {}", dir.display()))?;
+    let mut written: Value = serde_json::from_str(&text).context("the network of the seed is not as Caimanos writes it")?;
+    let first = written["ethernets"]["nic0"].clone();
+    anyhow::ensure!(first.is_object(), "the network of the seed does not speak of the machine's first card");
+    let mut cards = Map::new();
+    cards.insert("nic0".into(), first);
+    for (name, card) in more_cards(more) {
+        cards.insert(name, card);
+    }
+    written["ethernets"] = Value::Object(cards);
+    put("network-config", render(&written))?;
+    taken_after(dir, id, &put)
+}
+
+/// The network of the seed was written again: make its system read it.
+fn taken_after(dir: &Path, id: &str, put: &dyn Fn(&str, String) -> Result<()>) -> Result<Taken> {
     let user_data = std::fs::read_to_string(dir.join("user-data")).unwrap_or_default();
     let Some(asking) = with_every_boot(&user_data) else {
         // Already asked for at every start, or a user-data that is not
@@ -217,11 +297,11 @@ pub fn renew(dir: &Path, id: &str, mac: &str, net: Option<StaticNet>, mtu: Optio
         if user_data.starts_with("#cloud-config\n") && serde_json::from_str::<Value>(&user_data["#cloud-config\n".len()..]).is_ok() {
             return Ok(Taken::AtNextStart);
         }
-        new_instance(dir, id, &put)?;
+        new_instance(dir, id, put)?;
         return Ok(Taken::SetUpAgain);
     };
     put("user-data", asking)?;
-    new_instance(dir, id, &put)?;
+    new_instance(dir, id, put)?;
     Ok(Taken::SetUpAgain)
 }
 
@@ -245,7 +325,51 @@ mod tests {
             net: Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()) }),
             root_password: Some("s3cret".into()),
             ssh_keys: vec!["ssh-ed25519 AAAA user@host".into()],
+            more: vec![],
         }
+    }
+
+    #[test]
+    fn the_other_cards_are_told_apart_by_mac_and_bring_no_way_out() {
+        let more = vec![
+            ("02:ca:00:00:00:01".to_string(), Some(StaticNet { address: "10.20.0.9".into(), prefix: 24, gateway: Some("10.20.0.1".into()) })),
+            ("02:ca:00:00:00:02".to_string(), None),
+        ];
+        let net: Value = serde_json::from_str(&network_config(&SeedSpec { more, ..spec() })).unwrap();
+        let cards = net["ethernets"].as_object().unwrap();
+        assert_eq!(cards.len(), 3);
+        // The first card is as it always was.
+        assert_eq!(cards["nic0"]["gateway4"], "10.88.0.1");
+        assert_eq!(cards["nic1"]["match"]["macaddress"], "02:ca:00:00:00:01");
+        assert_eq!(cards["nic1"]["addresses"][0], "10.20.0.9/24");
+        assert!(cards["nic1"].get("gateway4").is_none() && cards["nic1"].get("nameservers").is_none());
+        assert_eq!(cards["nic2"]["dhcp4"], true);
+        assert_eq!(cards["nic2"]["dhcp4-overrides"]["use-routes"], false);
+    }
+
+    #[test]
+    fn a_card_more_is_written_into_the_seed_and_the_first_one_stays() {
+        let dir = std::env::temp_dir().join(format!("caiman-seed-more-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, &spec()).unwrap();
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("network-config")).unwrap()).unwrap() };
+        let first = read()["ethernets"]["nic0"].clone();
+
+        // A seed of today asks for the network at every start: no new instance.
+        let more = vec![("02:ca:00:00:00:01".to_string(), None)];
+        assert_eq!(renew_more(&dir, "vm-1a2b3c4d", &more).unwrap(), Taken::AtNextStart);
+        assert_eq!(read()["ethernets"]["nic0"], first);
+        assert_eq!(read()["ethernets"]["nic1"]["match"]["macaddress"], "02:ca:00:00:00:01");
+
+        // The first card changes: the other one is still there.
+        renew(&dir, "vm-1a2b3c4d", "02:aa:bb:00:1a:2b", None, None).unwrap();
+        assert_eq!(read()["ethernets"]["nic0"]["dhcp4"], true);
+        assert_eq!(read()["ethernets"]["nic1"]["match"]["macaddress"], "02:ca:00:00:00:01");
+
+        // The card is taken away again.
+        renew_more(&dir, "vm-1a2b3c4d", &[]).unwrap();
+        assert_eq!(read()["ethernets"].as_object().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn parse_cloud_config(text: &str) -> Value {

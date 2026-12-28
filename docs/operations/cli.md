@@ -273,6 +273,30 @@ A disk taken away from the machine after a snapshot cannot be put back
 by it, and going back to that snapshot is refused. Deleting a machine
 deletes its snapshots.
 
+**More network cards for a stopped machine.**
+
+    caimanos vm nic list web-2
+    caimanos vm nic add web-2 --network v20                  # asks that network's DHCP
+    caimanos vm nic add web-2 --network lab --ip 10.100.0.210
+    caimanos vm nic remove web-2 2                           # by its number in the list
+    caimanos vm create fw-1 --firmware default --network default --network lab --network v20
+
+A machine has up to eight network cards. Its first one is the one it
+always had, on the internal network or on a network of the site; each
+card more goes on a network of the site, one card on each network, and
+only a machine that starts from its own disk (`--firmware`) takes them.
+The machine's way out and its name servers stay the first card's: the
+others are given their address and nothing else. A card keeps its
+number, its hardware address and its place in the machine when another
+is taken away. Cards are given and taken away with the machine stopped;
+its system learns of the change at its next start, from its seed.
+A machine goes only to a node that every one of its networks reaches:
+a move there is refused naming the card and the network, and the
+machine is not recovered there. The rules between machines hold for
+each of its cards. Not yet: a card more on the internal network, a
+machine with several cards sent to another cluster (take them away
+first), and a clone of one, which is made with the first card only.
+
 **More disks for a stopped machine.**
 
     caimanos vm disk list web-2
@@ -475,6 +499,26 @@ starts there all the same: running comes first.
     caimanos node list
     caimanos node show nodo-2
 
+**The network cards of the nodes.**
+
+    caimanos node network            # every node
+    caimanos node network nodo-2     # one
+
+     NODE    LINK   KIND    STATE    SPEED    MTU   IN     ADDRESS         NOTES
+     nodo-2  eno1   card    up       10 Gb/s  1500  vmbr0  -               -
+     nodo-2  eno2   card    no link  -        1500  -      -               -
+     nodo-2  vmbr0  bridge  up       -        1500  -      10.100.0.44/24  the machines' bridge, tells VLANs apart; way out via 10.100.0.1
+
+One line for each card, bond and bridge of a node: `up`, `no link` (set
+up, with nothing answering at the other end of the cable) or `down`, the
+speed where the card says it, the bond or bridge it is in, and the node's
+addresses. The notes say which bridge the machines of the site's
+networks are put on and through which link the node goes out. The
+machines' own taps and the internal network between nodes are left out.
+Each node tells the others what it has; a node that is not responding is
+shown as it said last, with when. It only looks: nothing is changed
+(`GET /api/nodes/network`).
+
 **What was used, over time.** Each node keeps, on its own disk, how busy
 its processors were and how much memory was in use, for itself and for each
 machine that runs on it: a point every 20 seconds for the last hour, every
@@ -551,8 +595,84 @@ between the two until they link again. Both clusters must have their
 members talking over TLS (`cluster secure show`). Only an administrator
 uses these, and a token made for a program cannot.
 
-What a grant lets people do arrives with a later version. Today a link is
-made, kept current as nodes come and go, shown and undone.
+**Asking a linked cluster.** With `--cluster NAME` any command goes to a
+linked cluster through the one you are signed in to:
+
+    caimanos --cluster lisboa vm list
+    caimanos --cluster lisboa vm stop web-1
+    caimanos --cluster lisboa auth whoami
+
+Your own cluster vouches for you with a pass it signs, good for five
+minutes and for that cluster alone; no user, password or token is copied.
+There you are `madrid/ana`, and its audit and events say so. What you may
+do is the lesser of your role at home and what that cluster grants: an
+operator at home is never an administrator there, and with a grant of
+`none` nothing is answered. A token for a program goes through the same
+way, with its own role.
+
+Not through a link, whatever the roles: the users, tokens, sign-in
+sources, passwords, join token and links of that cluster, which are
+managed by signing in to it; the console of a machine; and a cluster
+linked with that one but not with yours. `caimanos ping` and `auth login`
+always speak to the cluster you connect to.
+
+**This cluster and the linked ones together.**
+
+    caimanos everywhere clusters
+    caimanos everywhere vms
+    caimanos everywhere nodes
+
+The cluster you are signed in to asks every cluster linked with it at
+once and answers with all of them, each row saying which cluster it is
+of. A cluster is waited for four seconds. One that does not answer is
+listed with what it last said and the time it said it, and the command
+says so under the list; one that grants you nothing is named and nothing
+of it is listed. These are asked of your own cluster: `--cluster` with
+`everywhere` is refused.
+
+**Sending a switched-off machine to a linked cluster.**
+
+    caimanos vm send web-1 --to lisboa
+    caimanos vm send web-1 --to lisboa --clone --name web-1-copy --new-address
+    caimanos vm send web-1 --to lisboa --storage shared --network dmz
+
+Asked of the cluster that has the machine, by an operator, of a cluster
+that grants at least operator. Without `--clone` it is a move: the
+machine keeps its identifier, its network card address and, unless
+`--new-address` is given, its address, and it is deleted here once the
+other cluster has it. With `--clone` the one here stays and what arrives
+is a new machine. Either way it arrives switched off.
+
+The other cluster is asked first whether it can have it (name, processors
+and memory, room, network, address, firewall groups of the same names)
+and nothing is sent if it cannot. The disks go over the link in pieces
+of 4 MiB, each with its SHA-256; pieces that are all zeros are not sent.
+The other cluster then reads every disk again, whole, and makes the
+machine only if they match. The job shows in `caimanos backup running`
+and `caimanos backup cancel JOB` calls it off; until it ends the machine
+cannot be started or changed. If anything fails, the machine stays here
+as it was and nothing is left there.
+
+**A copy of a machine that is running.**
+
+    caimanos vm send web-1 --to lisboa --clone --live --name web-1-copy --new-address
+
+The machine goes on running. Its disks are sent whole while it does,
+and then, round after round, the pieces it wrote meanwhile: for each
+round it is stopped for a moment, as for a backup, to take the note its
+monitor keeps of what was written. When 32 pieces of 4 MiB or fewer are
+left they are read with the machine standing still, and that moment is
+what the copy is of: it starts there as a machine does after a power
+cut. The command says how many rounds it took and for how long the
+machine stood still for the last. A machine that writes faster than its
+disks get there is given 8 rounds and then left as it was, with nothing
+kept there. `--live` without `--clone` is refused: a running machine is
+not moved to another cluster yet.
+
+Refused: a machine that is running and sent without `--live`, or suspended, one with snapshots, one
+with a disk on a LUN store or a device, a LUN store as the destination,
+and `--cluster` together with `vm send`. Placement rules and backups do
+not go with the machine.
 
 **The cluster's address**, the one to connect to from outside:
 
@@ -583,6 +703,7 @@ network needs no naming: it is there, and `cluster network` shows it.
     caimanos network create lab --cidr 10.100.0.0/24 --gateway 10.100.0.1
     caimanos network create v20 --vlan 20 --cidr 10.20.0.0/24
     caimanos network delete v20
+    caimanos network check v20               # who answers on it, asked now from this node
 
 Without `--cidr`, machines on the network take their address from the
 site's DHCP. See [networks.md](networks.md).
@@ -727,18 +848,21 @@ an event.
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent`, `space` or `backup`; `--for` is from 1 to 59
+`--measure` is `cpu`, `memory`, `silent`, `network`, `space` or `backup`; `--for` is from 1 to 59
 minutes; `--level` is `warn` or `error`. Seven rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
-has not answered for 2 minutes, level error), `store-space` (a store more
+has not answered for 2 minutes, level error), `node-network` (a node that
+a network of the site has not reached for 3 minutes, level error; see
+[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `store-space` (a store more
 than 85 % used), `store-space-high` (more than 95 % used, level error) and
 `vm-backup` (a machine that a plan of backups covers, without a backup for
 more than 2 days).
 They can be changed and switched off, not removed.
 
-`silent` is of nodes and has no mark: a node answers or it does not. A node
+`silent` and `network` are of nodes and have no mark: a node answers or it
+does not, a network reaches it or it does not. A node
 whose API was stopped on purpose (maintenance) raises nothing. `space` is
 of stores and has no time: how full a store is does not come in bursts, so
 it is judged as it is read, from what the store itself says is used, and

@@ -176,11 +176,12 @@ Pressing a row opens a panel on the right. The left edge of the panel can be dra
 
 ![Detail of a machine](../img/04-maquina-detalle.jpg)
 
-At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, six tabs:
+At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, seven tabs:
 
 - **Summary**: CPU and memory right now, with their drawing; **What it used**, the chart of what the machine used over the last hour, day, 7 days or 30 days (the line is the average, the band reaches the peak and a gap is a while stopped or with no reading; if it ran on several nodes, because it was moved, it is shown as one series and the line underneath says which; memory is what the node has given it, not what is in use inside it, and is drawn up to 100 % while the box at the cursor gives the exact figure); and the facts of the machine in four sections: **Info** (state, vCPUs, memory, how long it has been up), **Network** (address, MAC, network and card; the button beside copies the address or the MAC), **Placement** (node and where the disk lives) and **System** (boot, kind of disk, dates of creation and of start, identifier).
 - **Console**: the machine's serial console.
 - **Disks**: the boot disk and the attached volumes, with **Add a disk**.
+- **Network**: its network cards, with **Add a card** (see [The network cards of a machine](#the-network-cards-of-a-machine)).
 - **Snapshots**: its snapshots (see [The snapshots of a machine](#the-snapshots-of-a-machine)).
 - **Firewall**: its groups and what the rules allow it (see [chapter 7](#7-firewall-the-rules-between-machines)).
 - **History**: what has happened to it.
@@ -265,6 +266,36 @@ With the machine stopped, press **Add a disk**.
 Press **Add**. The disk appears in the list with two buttons: **Detach and keep** detaches it and leaves it as a volume in Storage; **Delete** deletes it with whatever it holds, after asking for confirmation.
 
 ![A disk just added](../img/04-maquina-disco-creado.jpg)
+
+### The network cards of a machine
+
+A machine can be on several networks at once: it has up to eight cards. They are in the **Network** tab.
+
+![The Network tab of a machine with three cards](../img/04-maquina-tarjetas.jpg)
+
+- **First card** is the card it always had, on the internal network or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
+- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
+
+Each card shows its network, with its VLAN if it has one, its address (or **From that network's DHCP** when none was fixed) and its MAC. If a card's network does not reach the node the machine is on, the card says so in red (see [When a network does not reach a node](#when-a-network-does-not-reach-a-node)).
+
+#### Adding a card
+
+With the machine stopped, press **Add a card**.
+
+![Adding a network card to a machine](../img/04-maquina-tarjeta-nueva.jpg)
+
+- **Network**: a network of the site on which the machine has no card yet.
+- **Address**: an address of that network's range, or empty for the machine to ask that network's DHCP. Caimanos gives out no addresses on the networks of the site: if that network has no DHCP, fix the address.
+
+Press **Add**. If the address is not of that network or belongs to another machine, the node says so and nothing is added. The machine's system takes the card at its next start, from its seed (cloud-init); a system that reads no seed sees the card and has to be set up from inside.
+
+**Take away** removes a card beside the first, after asking; its address is free again. The others keep their number and their place in the machine, so inside they do not change name.
+
+The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network of the site is left.
+
+A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the internal network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
+
+With `caimanos`: `caimanos vm nic list|add|remove`, and `caimanos vm create` with `--network` repeated to create it with several.
 
 ### Snapshots of a machine
 
@@ -594,12 +625,31 @@ The new network appears in the table and every node carries it:
 
 **Remove** removes a network. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
 
+### When a network does not reach a node
+
+That a node has the bridge does not say that the switch it hangs from carries a VLAN to it. So the nodes ask each other: every minute each one sends a frame of its own on the network and the others answer. The column **Nodes it reaches** says which nodes each network truly reaches.
+
+![A network that does not reach a node](../img/06-red-no-llega.jpg)
+
+- **Does not reach** *node*: that node hears none of the other nodes of the network, and they hear each other. A red notice shows at the top, and Caimanos creates, moves and recovers no machine of that network on that node until it hears them again. Most often the switch port does not carry the VLAN.
+- **Only small frames come back to** *node*: it is reached, but whole frames do not come back. Something on the way takes smaller frames than the node's port. Machines are still placed there.
+- **Not set up for it**: the node has no bridge, or one that does not tell VLANs apart.
+
+Where no node hears any other, nothing is said and nothing is held back: some sites keep the nodes from seeing each other on purpose.
+
+The administrator has **Ask now** on each network: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
+
+![Ask now: who answered on each network](../img/06-red-preguntar.jpg)
+
+What this checks is that frames pass between the nodes. It does not check that the gateway answers.
+
 ### Networks with caimanos
 
 ```bash
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
 caimanos network delete manual-red       # refused while machines are on it
+caimanos network check v20               # asks now who answers on that network
 ```
 
 ---
@@ -1055,7 +1105,7 @@ Outside this page, a node, a machine or a store with an alert carries a triangle
 
 ![The alert rules](../img/10-alertas-reglas.jpg)
 
-Seven rules come with Caimanos; they can be changed and switched off, not removed:
+Eight rules come with Caimanos; they can be changed and switched off, not removed:
 
 | Rule | Raised when | Level |
 |---|---|---|
@@ -1063,11 +1113,12 @@ Seven rules come with Caimanos; they can be changed and switched off, not remove
 | `node-memory` | a node's memory is above 90 % for 10 minutes | Warning |
 | `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
 | `node-silent` | a node has not answered for 2 minutes | Grave |
+| `node-network` | a network of the site has not reached a node for 3 minutes (see [Networks](#when-a-network-does-not-reach-a-node)) | Grave |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
 | `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |
 
-Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
+Each node judges itself and its machines once a minute. What a node cannot say of itself, that it is silent or that a network does not reach it, and what belongs to no one node, the stores, is judged by the leader. A node whose API was stopped on purpose for maintenance raises nothing.
 
 The administrator has **Add a rule**, and on each row **Change** (the mark, the time and the level), **Switch off** or **Switch on**, and **Remove** on rules of their own.
 
@@ -1572,7 +1623,7 @@ If none of the other cluster's nodes answers, the row says so, with the last tim
 Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
-- **What is granted gives nobody access yet.** Today a link is made, kept current as nodes come and go, shown and undone. Entering a cluster with another's account, the joint lists served by the cluster itself and moving machines from one to another arrive with later versions.
+- **What is granted counts in the console and from the command line.** A person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Moving machines from one cluster to another arrives with later versions.
 - If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
 
 With caimanos:
@@ -1585,7 +1636,59 @@ caimanos link grant lisboa admin
 caimanos link remove lisboa
 ```
 
+### Linked clusters, without connecting to them
+
+When you sign in to a cluster, the ones linked with it that grant you something appear by themselves in the list of clusters, with the link icon. There is no need to connect to them or sign in again: the session of the cluster you signed in to is enough, and the browser only has to reach that one.
+
+![A linked cluster in the list of clusters](../img/14-conjuntas-lista.jpg)
+
+**All clusters** counts them like the rest. Under the name it says which cluster it is linked with.
+
+![All clusters with a linked cluster](../img/14-conjuntas-todos.jpg)
+
+Once opened, every section works as in any cluster, with the role you have there (shown at the foot, by your name). Two things are not done from here: **Users and roles** and **Links** of the linked cluster say they are managed by signing in to it, and a machine's console is read but not typed in.
+
+![Inside the linked cluster, the Links page](../img/14-conjuntas-dentro.jpg)
+
+If the linked cluster stops answering, the lists do not wait for it: they show what it last said, dimmed, with the time, and without buttons.
+
+![A linked cluster that does not answer, with what it last said](../img/14-conjuntas-callado.jpg)
+
+When the other cluster undoes the link or stops granting you anything, it leaves the list.
+
+With caimanos, the same lists:
+
+```bash
+caimanos everywhere clusters
+caimanos everywhere vms
+caimanos everywhere nodes
+```
+
 *The screenshots in this section were taken against a cluster of three nodes and another of one started on the same machine.*
+
+### Sending a machine to a linked cluster
+
+A switched-off machine can be moved to a linked cluster, or a copy of it left there. You need to be an operator here, and the other cluster must grant at least operator. It is asked of the cluster that has the machine, with a session of that cluster: in the machine's panel, the three-dot menu, **Send to another cluster**.
+
+![Send to another cluster in the machine's menu](../img/14-enviar-menu.jpg)
+
+The dialog asks which cluster it goes to, under what name, in which store and on which network there. The stores and networks it offers are the other cluster's, asked at that moment.
+
+![The dialog for sending a machine](../img/14-enviar.jpg)
+
+- **Give it a new address there**: unticked, the machine keeps its address, and the other cluster refuses if that address belongs to another machine or does not fit the network chosen. Ticked, it is given an address of that cluster.
+- **Keep it here too**: ticked, what arrives is a copy, with a new identifier and network card address (MAC), and the one here stays as it was. Unticked it is a move: the machine keeps its identifier and its MAC, and is deleted here.
+
+![Sending a copy](../img/14-enviar-copia.jpg)
+
+What happens on **Send**:
+
+1. The other cluster says whether it can have it: a free name, processors and memory, room in the store, the network, the address, and that the machine's firewall groups exist there under the same names. If anything is missing it says so and nothing is sent.
+2. The disks travel over the link in pieces, each with its sum. Empty pieces do not travel. The job shows in **Backups**, under *Going on now*, and can be cancelled there. While it lasts the machine cannot be started or changed.
+3. The other cluster reads each disk again, whole, and compares. Only if they match does it make the machine, switched off.
+4. In a move, and only then, the machine is deleted here. If anything fails before, it stays here as it was and nothing is left there.
+
+What does not travel: snapshots (delete them first), placement rules, and backups, which stay in their store. A running or suspended machine cannot be sent, nor one from or to a LUN store.
 
 ### Several clusters with caimanos
 
@@ -1726,6 +1829,7 @@ caimanos --api http://10.100.0.250:8765 vm list
 | `--api URL` | The API to talk to. Also in `CAIMANOS_API`. |
 | `--token TOKEN` | A token instead of the saved session. Better in `CAIMANOS_TOKEN`, which is not left in view. |
 | `--profile NAME` | The saved profile to use. |
+| `--cluster NAME` | A linked cluster to ask, through the one you talk to. |
 | `-o table`, `json`, `yaml`, `value` | How the answer is shown. `table` is for reading; the others, for programs. |
 | `-c COLUMN` | Only those columns. |
 | `-y` | Does not ask before deleting or changing. Needed in a script. |

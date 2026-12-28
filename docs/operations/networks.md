@@ -44,6 +44,12 @@ hangs from has to carry those VLANs tagged.
 A bridge with another name: start the API with
 `CAIMAN_EXTERNAL_BRIDGE=name`.
 
+What each node has is seen from any of them, without logging in to
+each: `caimanos node network` lists every node's cards, whether each has
+a link and how fast, the bond and the bridge it is in, and where the
+node's address sits. A node with no bridge for the machines is named
+under the list.
+
 ### A node that is itself a Caimanos virtual machine
 
 Versions before the fix of 2026-12-07 could hang such a node at boot when
@@ -78,6 +84,46 @@ cloud-init, so the guest has to read it. A guest that does not, such as an
 imported Windows, asks DHCP or is set by hand.
 
 Caimanos runs no DHCP on your networks.
+
+## Whether a network truly reaches a node
+
+That a node has the bridge says what the node is set up for. It does not
+say that the switch the node hangs from lets a VLAN through to it. So the
+nodes ask each other: every minute each one sends, out of the physical
+ports of its bridge and in each VLAN that has a network, a small frame of
+Caimanos' own (Ethernet type `0x88B5`), and every node that hears it
+answers. It asks once more with a frame as large as its port sends, to
+learn whether whole frames pass.
+
+- A node that **hears none of the other nodes** of a network, while those
+  hear each other, is **cut off** from it. No machine of that network is
+  created, moved or recovered there, an event says so, and the rule
+  `node-network` raises an alert after three minutes. Look at the port of
+  the switch that node hangs from: the VLAN is most likely not carried
+  on it.
+- Where **nobody hears anybody** nothing is held back and nothing is
+  raised: some sites keep the nodes from seeing each other on purpose,
+  and a cluster of one node has nobody to ask.
+- A node that hears the others **only with small frames** is told so in
+  an event: something on the way has a smaller frame size than the node's
+  port. Machines are still placed there.
+
+`GET /api/networks` says how each network stands on each node (`reach`:
+`reached`, `small-frames`, `cut-off`, `unknown`, `not-asked`), and
+
+```
+caimanos network check servers
+```
+
+asks now from the node it is said to and lists who answered, of this
+cluster and of any other that is on the same network.
+
+What it proves is that frames pass between the nodes at that moment. It
+does not prove that the network's gateway answers, nor that the switch
+will take the hardware address of one machine in particular.
+
+`CAIMAN_REACH=off` on every node turns the asking off, and the set-up
+alone decides again.
 
 ## When a machine changes node
 
@@ -144,9 +190,35 @@ What limits speed now: the card offers the guest no offloads, so every
 packet is handled one at a time (this is what holds the tunnel at about
 400 Mbit/s), and each batch still wakes a thread of the monitor.
 
+## A machine on more than one network
+
+A machine may have up to eight network cards: its first one, and up to
+seven more, each on a network of the site and no two on the same one.
+
+    caimanos vm nic add fw-1 --network v20 --ip 10.20.0.1
+    caimanos vm nic list fw-1
+    caimanos vm create fw-2 --firmware default --network default --network lab --network v20
+
+They are given with the machine stopped, to a machine that starts from
+its own disk. Each card has a tap of its own on the node's bridge
+(`caim`, six characters of the machine's id, a dash and the card's
+number), in its network's VLAN. The machine's seed tells its system of
+every card by its hardware address; only the first one brings a default
+route and name servers, so that the machine does not end with two ways
+out. A system that reads no seed sees the card and is set up from
+inside.
+
+The node that runs the machine must be reached by all of its networks:
+that is asked when it is created, moved and recovered, with what the
+nodes hear of each other (above).
+
 ## Limits
 
-- One network card per machine.
+- Up to eight network cards per machine; those beyond the first only on
+  networks of the site, not on the internal one.
+- What a machine had open through a card beyond its first is not carried
+  along when it moves to another node while running in a group: those
+  conversations are made again.
 - What a machine may be reached by is decided apart from its network:
   see [Rules between virtual machines](firewall.md).
 - A machine behind NAT cannot be changed to an external network, or back;

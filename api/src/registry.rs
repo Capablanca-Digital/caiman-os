@@ -362,7 +362,14 @@ pub async fn forget(cluster: &Cluster, id: &str) -> Result<()> {
     // knows them, and only while the machine is in the record.
     let own = crate::firewall::own_of(cluster, id).await;
     let reply = cluster.write(Command::Delete { key: format!("{VM}{id}") }).await?;
-    let ip = reply.previous.and_then(parse).and_then(|r| r.ip);
+    let was = reply.previous.and_then(parse);
+    // The addresses kept for its other cards, each in its card's name.
+    for card in crate::nics::cards_in(was.as_ref().and_then(|r| r.definition.as_ref())) {
+        if let Some(ip) = &card.ip {
+            release_ip(cluster, &crate::nics::card_id(id, card.n), ip).await?;
+        }
+    }
+    let ip = was.and_then(|r| r.ip);
     if let Some(ip) = &ip {
         release_ip(cluster, id, ip).await?;
     }
@@ -389,6 +396,30 @@ pub async fn reserve(id: &str) -> Result<Option<String>> {
     let Some(cluster) = crate::cluster::current().await else { return Ok(None) };
     must_have_majority(&cluster)?;
     Ok(Some(claim_ip(&cluster, id, None).await?))
+}
+
+/// Whether no machine of this cluster has `ip`; with `ours`, also
+/// whether it is of the machines' own network here.
+pub async fn address_is_free(cluster: &Cluster, ip: &str, ours: bool) -> std::result::Result<(), String> {
+    let Ok(parsed) = ip.parse::<Ipv4Addr>() else { return Err(format!("{ip} is not an address")) };
+    if ours {
+        let (first, last) = crate::vmnet::pool();
+        if !(first..=last).contains(&u32::from(parsed)) {
+            return Err(format!("{ip} is not of the machines' network of this cluster, which is {}", crate::vmnet::cidr()));
+        }
+    }
+    match cluster.get(&format!("{IP}{ip}")).await {
+        Some(_) => Err(format!("{ip} belongs to another machine of this cluster")),
+        None => Ok(()),
+    }
+}
+
+/// Claim, on the machines' own network, the address a machine had in
+/// the cluster it comes from.
+pub async fn reserve_this(id: &str, ip: &str) -> Result<Option<String>> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(None) };
+    must_have_majority(&cluster)?;
+    Ok(Some(claim_ip(&cluster, id, Some(ip)).await.map_err(|e| Refusal::Invalid(format!("{e:#}")))?))
 }
 
 /// Claim the address asked for a machine of an external network: any
@@ -440,21 +471,45 @@ pub async fn readdress(id: &str, old: Option<&str>, new: Option<&str>, internal:
     }
 }
 
-/// The external network of every machine that is on one, for counting.
+/// The external network of every machine that is on one, for counting:
+/// once for each card a machine has on it.
 pub async fn networks_in_use() -> Vec<String> {
     match crate::cluster::current().await {
-        Some(cluster) => stored(&cluster).await.into_iter().filter_map(|(_, r)| r.network).collect(),
-        None => VmState::list_all().into_iter().filter_map(|s| s.network).collect(),
+        Some(cluster) => stored(&cluster).await.into_iter().flat_map(|(_, r)| crate::nics::networks_in(r.definition.as_ref()).into_iter().chain(r.network)).collect(),
+        None => VmState::list_all().into_iter().flat_map(|s| s.nics.into_iter().map(|n| n.network).chain(s.network)).collect(),
     }
 }
 
+/// The machines that have cards beyond the first, by their ids: two of
+/// them must not name those cards' taps alike (see nics.rs).
+pub async fn ids_with_cards() -> Vec<String> {
+    match crate::cluster::current().await {
+        Some(cluster) => stored(&cluster).await.into_iter().filter(|(_, r)| !crate::nics::networks_in(r.definition.as_ref()).is_empty()).map(|(_, r)| r.id).collect(),
+        None => VmState::list_all().into_iter().filter(|s| !s.nics.is_empty()).map(|s| s.id).collect(),
+    }
+}
+
+/// For each of a machine's cards beyond the first, the members its
+/// network truly reaches. A network that is no longer there holds
+/// nothing back here: the machine is refused where it starts, with the
+/// card named.
+async fn carriers_of_cards(cluster: &Cluster, r: &VmRecord) -> Vec<BTreeSet<u64>> {
+    let mut all = Vec::new();
+    for name in crate::nics::networks_in(r.definition.as_ref()) {
+        if let Some(network) = crate::networks::find(&name).await {
+            all.push(crate::networks::carriers(cluster, &network).await);
+        }
+    }
+    all
+}
+
 /// After a machine was created here and is running.
-pub async fn created(state: &VmState, reserved: Option<&str>) {
+pub async fn created(state: &VmState, reserved: Option<&str>, stopped: bool) {
     let Some(cluster) = crate::cluster::current().await else { return };
     // The address in the record is the one claimed for it, whatever the
     // node's network set-up reported back.
     let ip = reserved.map(str::to_string).or_else(|| state.ip.clone());
-    let mut record = VmRecord::of(state, cluster.id(), Desired::Running, ip);
+    let mut record = VmRecord::of(state, cluster.id(), if stopped { Desired::Stopped } else { Desired::Running }, ip);
     // A clone is born in the groups of the machine it was made from.
     record.groups = crate::firewall::born_in(&state.id);
     // Not fatal: the machine runs, and the next pass of `run` enters it.
@@ -474,6 +529,10 @@ pub async fn abandoned(id: &str, ip: Option<&str>) {
 /// Before starting, stopping or deleting `id` on this node: it must be this
 /// node's, and this node must be with the majority.
 pub async fn may_change(id: &str) -> Result<()> {
+    // Being sent to another cluster: it is as it is until that ends.
+    if let Some(to) = crate::moving::leaving(id) {
+        return Err(Refusal::NotNow(format!("{id} is being sent to the cluster {to}: nothing else is done with it until that ends")).into());
+    }
     let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
     if let Some(record) = record(&cluster, id).await {
         if record.owner != cluster.id() {
@@ -578,8 +637,9 @@ pub(crate) async fn relay(addr: &str, method: reqwest::Method, path: &str, body:
         // Making one on a LUN writes its whole disk, which takes longer.
         // A snapshot copies every disk of a machine, whole where the file
         // system cannot share blocks. A backup reads every disk whole, and
-        // restoring one writes them.
-        .timeout(Duration::from_secs(if path == "/cluster/vms" || path.ends_with("/snapshots") || path.contains("/backups") { 6 * 3600 } else { 600 }));
+        // restoring one writes them. Sending one to another cluster sends
+        // every disk there.
+        .timeout(Duration::from_secs(if path == "/cluster/vms" || path.ends_with("/snapshots") || path.contains("/backups") || path.ends_with("/send") { 6 * 3600 } else { 600 }));
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -703,6 +763,10 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
         let carry = crate::networks::carriers(cluster, &network).await;
         able.retain(|id| carry.contains(id));
     }
+    // And where the network of each of its other cards is.
+    for carry in carriers_of_cards(cluster, r).await {
+        able.retain(|id| carry.contains(id));
+    }
     // One that is in a group, only where its rules can be loaded.
     if !r.groups.is_empty() {
         let filter = crate::firewall::able(cluster).await;
@@ -760,6 +824,9 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
             None => None,
         } {
             let carry = crate::networks::carriers(cluster, &network).await;
+            only_on = Some(only_on.map_or_else(|| carry.iter().copied().collect(), |tied| tied.into_iter().filter(|id| carry.contains(id)).collect()));
+        }
+        for carry in carriers_of_cards(cluster, r).await {
             only_on = Some(only_on.map_or_else(|| carry.iter().copied().collect(), |tied| tied.into_iter().filter(|id| carry.contains(id)).collect()));
         }
         if !r.groups.is_empty() {
@@ -919,13 +986,19 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
             able.retain(|id| carry.contains(id));
         }
     }
+    for name in &req.more_networks {
+        if let Some(network) = crate::networks::find(name.trim()).await {
+            let carry = crate::networks::carriers(&cluster, &network).await;
+            able.retain(|id| carry.contains(id));
+        }
+    }
     if able.is_empty() {
         // Room is not what is missing: no node was looked at for room.
         let named = crate::stores::name_of(&cluster, &store).await;
         return Err(Refusal::NotNow(format!(
             "no node can make this machine now: none is in service with the store {named} ready{}{}. A store just added takes up to half a minute to be ready on every node (see: caimanos store list)",
             if store == crate::stores::DEFAULT { "" } else { " and with the store shared, where its image is read from" },
-            if req.network.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && n != "default") { ", and carries its network" } else { "" },
+            if !req.more_networks.is_empty() { ", and carries all its networks" } else if req.network.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && n != "default") { ", and carries its network" } else { "" },
         ))
         .into());
     }
@@ -1017,10 +1090,25 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         if let Some(network) = crate::networks::find(name).await {
             if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
                 return Err(invalid(format!(
-                    "{} is on the network {name}, which {} cannot carry: it has no bridge for external networks{}",
+                    "{} is on the network {name}, which {} cannot carry: {}",
                     state.name,
                     host_of(&addr),
-                    if network.vlan.is_some() { ", or one that does not tell VLANs apart" } else { "" }
+                    crate::networks::why_not(&cluster, &network, target.id).await
+                )));
+            }
+        }
+    }
+    // Each of its other cards must find its network there too.
+    for nic in &state.nics {
+        if let Some(network) = crate::networks::find(&nic.network).await {
+            if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
+                return Err(invalid(format!(
+                    "the card {} of {} is on the network {}, which {} cannot carry: {}",
+                    nic.n,
+                    state.name,
+                    nic.network,
+                    host_of(&addr),
+                    crate::networks::why_not(&cluster, &network, target.id).await
                 )));
             }
         }
@@ -1993,6 +2081,11 @@ async fn take_over(cluster: &Cluster) {
                 None => able.clone(),
             },
         };
+        // And only where the network of each of its other cards is.
+        let mut able = able;
+        for carry in carriers_of_cards(cluster, &old).await {
+            able.retain(|id| carry.contains(id));
+        }
         // One that is in a group goes only where its rules can be loaded.
         let able = if old.groups.is_empty() {
             able

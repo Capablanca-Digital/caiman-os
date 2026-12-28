@@ -38,6 +38,58 @@ const ONE: &[Column] = &[
 ];
 
 #[derive(Subcommand)]
+pub enum Nic {
+    /// The network cards of a machine, its first one first.
+    #[command(visible_alias = "ls")]
+    List { vm: String },
+    /// One more network card for a stopped machine, on a network of the
+    /// site. Its first card stays the one its way out goes by.
+    Add {
+        vm: String,
+        /// The network of the site the card goes on (see: caimanos network list).
+        #[arg(long, value_name = "NAME")]
+        network: String,
+        /// A fixed address on that network. Without it the card asks the
+        /// site's DHCP.
+        #[arg(long, value_name = "ADDRESS")]
+        ip: Option<String>,
+    },
+    /// Take a card away from a stopped machine, by its number in
+    /// `vm nic list`. Never the first one.
+    #[command(visible_alias = "rm")]
+    Remove { vm: String, card: u8 },
+}
+
+const NICS: &[Column] = &[
+    ("card", &["n"]),
+    ("network", &["network"]),
+    ("address", &["ip"]),
+    ("mac", &["mac"]),
+    ("tap", &["tap"]),
+];
+
+/// The cards as the API gave them, with the words a person reads where
+/// it gave nothing.
+fn cards_shown(cards: &Value) -> Vec<Value> {
+    cards
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|card| {
+            let mut shown = card.clone();
+            let first = card["first"] == json!(true);
+            if card["network"].is_null() {
+                shown["network"] = json!("internal");
+            }
+            if card["ip"].is_null() {
+                shown["ip"] = json!(if first && card["network"].is_null() { "-" } else { "DHCP" });
+            }
+            shown
+        })
+        .collect()
+}
+
+#[derive(Subcommand)]
 pub enum Disk {
     /// The disks of a machine, the one it starts from first.
     #[command(visible_alias = "ls")]
@@ -267,6 +319,10 @@ pub enum Vm {
     /// The machine's disks: see them, give it one more, take one away.
     #[command(subcommand)]
     Disk(Disk),
+    /// The machine's network cards: see them, give it one more on a
+    /// network of the site, take one away.
+    #[command(subcommand)]
+    Nic(Nic),
     /// The machine as it was at a moment: keep it, go back to it.
     #[command(subcommand)]
     Snapshot(Snapshot),
@@ -308,6 +364,37 @@ pub enum Vm {
         #[arg(long)]
         no_compress: bool,
     },
+    /// Send a machine that is switched off to a cluster linked with this
+    /// one. Its disks go over the link and are read again there, whole,
+    /// before the machine is made, switched off; only then is it deleted
+    /// here. With --clone it stays here too.
+    Send {
+        vm: String,
+        /// The linked cluster it goes to, by its name (caimanos link list).
+        #[arg(long, value_name = "CLUSTER")]
+        to: String,
+        /// Keep it here too: what arrives there is a copy.
+        #[arg(long)]
+        clone: bool,
+        /// The name it has there. Its own unless said.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The store of that cluster its disks go to; local for the disk
+        /// of the node that takes it.
+        #[arg(long, value_name = "STORE")]
+        storage: Option<String>,
+        /// The network of that cluster it goes on; default for the
+        /// machines' own. The one of the same name unless said.
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
+        /// Let it be given an address there instead of keeping its own.
+        #[arg(long)]
+        new_address: bool,
+        /// It is running and goes on running: with --clone, the copy is
+        /// of it as it stood at one moment, as after a power cut.
+        #[arg(long)]
+        live: bool,
+    },
     /// What the machine has written to its console.
     Log {
         vm: String,
@@ -347,9 +434,13 @@ pub struct Create {
     #[arg(long, value_name = "GIB")]
     pub disk: Option<u64>,
     /// A named network of the site. Without it: the internal network.
+    /// Repeat it for a machine with more than one network card, one on
+    /// each network, the first one named being its first card's: the
+    /// one its way out goes by. `default` is the internal network, and
+    /// only the first card can be on it. More than one needs --firmware.
     #[arg(long, value_name = "NAME")]
-    pub network: Option<String>,
-    /// A fixed address on that network.
+    pub network: Vec<String>,
+    /// A fixed address on that network: the first one, when there are several.
     #[arg(long, value_name = "ADDRESS")]
     pub ip: Option<String>,
     /// The node to make it on. Without it: the one with most room, when
@@ -404,7 +495,8 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     };
     put("baseImage", c.image.as_ref().map(|v| json!(v)));
     put("diskGib", c.disk.map(|v| json!(v)));
-    put("network", c.network.as_ref().map(|v| json!(v)));
+    put("network", c.network.first().map(|v| json!(v)));
+    put("moreNetworks", (c.network.len() > 1).then(|| json!(c.network[1..])));
     put("ip", c.ip.as_ref().map(|v| json!(v)));
     put("node", c.node.as_ref().map(|v| json!(v)));
     put("storage", c.storage.as_ref().map(|v| json!(v)));
@@ -607,6 +699,28 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.out.say(format!("Took disk {disk} away from {}.", called(&found)));
             run.out.rows(&disks, &with_sizes(&disks), DISKS);
         }
+        Vm::Nic(Nic::List { vm }) => {
+            let found = find(run, &vm).await?;
+            let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
+            run.out.rows(&cards, &cards_shown(&cards), NICS);
+        }
+        Vm::Nic(Nic::Add { vm, network, ip }) => {
+            let mut body = Map::new();
+            body.insert("network".into(), json!(network));
+            if let Some(ip) = &ip {
+                body.insert("ip".into(), json!(ip));
+            }
+            let found = find(run, &vm).await?;
+            let done = run.api.post(&format!("/api/vms/{}/nics", id_of(&found)), Some(Value::Object(body))).await?;
+            run.out.say(format!("{} has one more network card, the card {} on the network {network}. {}", called(&found), done["card"]["n"], done["said"].as_str().unwrap_or("")));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
+        }
+        Vm::Nic(Nic::Remove { vm, card }) => {
+            let found = find(run, &vm).await?;
+            let done = run.api.delete(&format!("/api/vms/{}/nics/{card}", id_of(&found))).await?;
+            run.out.say(format!("Took the card {card} away from {}. {}", called(&found), done["said"].as_str().unwrap_or("")));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
+        }
         Vm::Snapshot(Snapshot::List { vm }) => {
             let found = find(run, &vm).await?;
             let all = run.api.get(&format!("/api/vms/{}/snapshots", id_of(&found))).await?;
@@ -668,6 +782,40 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.confirm(&format!("{} and its disk will be deleted{with}. This cannot be undone.", called(&found)), found["name"].as_str().unwrap_or("yes"))?;
             run.api.delete(&format!("/api/vms/{}", id_of(&found))).await?;
             run.out.say(format!("Deleted {}.", called(&found)));
+        }
+        Vm::Send { vm, to, clone, name, storage, network, new_address, live } => {
+            let found = find(run, &vm).await?;
+            let body = json!({ "cluster": to, "clone": clone, "name": name, "storage": storage, "network": network, "newAddress": new_address, "live": live });
+            let sent = run.api.post_long(&format!("/api/vms/{}/send", id_of(&found)), Some(body)).await?;
+            if run.out.format != crate::output::Format::Table {
+                run.out.one(&sent, &[("id", &["id"]), ("cluster", &["cluster"]), ("address", &["address"])]);
+                return Ok(());
+            }
+            let there = sent["cluster"].as_str().unwrap_or(&to);
+            let mib = |v: &Value| v.as_u64().unwrap_or(0) >> 20;
+            let figures = format!("{} MiB of disk, {} MiB sent, in {:.0} s", mib(&sent["bytes"]), mib(&sent["sentBytes"]), sent["seconds"].as_f64().unwrap_or(0.0));
+            let as_what = match (sent["id"].as_str(), sent["was"].as_str()) {
+                (Some(now), Some(was)) if now != was => format!(" There it is {now}."),
+                _ => String::new(),
+            };
+            let address = sent["address"].as_str().map(|ip| format!(" Its address there is {ip}.")).unwrap_or_default();
+            let address = match sent["rounds"].as_array() {
+                Some(rounds) => format!(
+                    "{address} {} went on running: {} round(s) for what it wrote meanwhile, and it stood still {} ms for the last.",
+                    called(&found),
+                    rounds.len(),
+                    sent["stoodStillMs"].as_u64().unwrap_or(0)
+                ),
+                None => address,
+            };
+            if clone {
+                run.out.say(format!("A copy of {} is in {there}, switched off: {figures}.{as_what}{address}", called(&found)));
+            } else if sent["deletedHere"] == json!(true) {
+                run.out.say(format!("{} is in {there} now, switched off, and was deleted here: {figures}.{as_what}{address}", called(&found)));
+            } else {
+                run.out.say(format!("{} is in {there} now, switched off: {figures}.{as_what}{address}", called(&found)));
+                run.out.say(format!("It could NOT be deleted here: {}. Delete it here by hand and do not start it.", sent["notDeletedBecause"].as_str().unwrap_or("no reason was given")));
+            }
         }
         Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing, no_compress } => {
             let found = find(run, &vm).await?;
@@ -793,6 +941,16 @@ mod tests {
         for bad in ["", "0", "two", "-1G", "1.5G"] {
             assert_eq!(mebibytes(bad).unwrap_err().code, fail::USAGE, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_machine_asked_for_on_several_networks_has_its_first_and_the_others() {
+        let one = request(&create(&["web", "--network", "lab"])).unwrap();
+        assert_eq!((one["network"].as_str(), one.get("moreNetworks")), (Some("lab"), None));
+        let three = request(&create(&["web", "--firmware", "default", "--network", "default", "--network", "lab", "--network", "v20"])).unwrap();
+        assert_eq!(three["network"], "default");
+        assert_eq!(three["moreNetworks"], json!(["lab", "v20"]));
+        assert!(request(&create(&["web"])).unwrap().get("network").is_none());
     }
 
     #[test]

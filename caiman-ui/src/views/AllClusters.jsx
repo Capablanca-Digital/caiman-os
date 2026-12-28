@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useApp } from '../store.jsx'
-import { fmtDate, useSort } from '../components/eds.jsx'
+import { fmtDate, fmtTime, useSort } from '../components/eds.jsx'
 import { jumpTo } from '../components/jump.js'
-import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate, tintOf, labelOf } from '../components/clusters/ClusterStore.js'
+import { setActiveCluster, setScope, fetchFrom, decodeTokenInfo, mayOperate, tintOf, labelOf, entryOf } from '../components/clusters/ClusterStore.js'
 
 // Every cluster this browser is signed in to, at once. Each is asked for
 // itself: one that does not answer takes nothing from what the others say.
@@ -31,7 +31,7 @@ function openVm(cluster, setView, vm) {
 // A cluster by its name, with the colour and the label it was given.
 function Of({ cluster }) {
   const label = labelOf(cluster)
-  return <div className="ac-of"><i style={{ background: tintOf(cluster) || 'var(--faint)' }} aria-hidden="true" />{cluster.name}{label && <em>{label}</em>}</div>
+  return <div className={'ac-of' + (cluster.staleAt ? ' stale' : '')}><i style={{ background: tintOf(cluster) || 'var(--faint)' }} aria-hidden="true" />{cluster.name}{label && <em>{label}</em>}{cluster.staleAt && <time title="It does not answer: this is what it last said">as of {fmtTime(new Date(cluster.staleAt))}</time>}</div>
 }
 
 function ago(at) {
@@ -86,7 +86,7 @@ export function AllOverview() {
               const leader = e.members?.members?.find(m => m.leader)
               return (
                 <tr key={e.cluster.id}>
-                  <td><Of cluster={e.cluster} /><span>{e.cluster.url.replace(/^https?:\/\//, '')}</span></td>
+                  <td><Of cluster={e.cluster} /><span>{e.cluster.via ? `linked with ${entryOf(e.cluster)?.name || 'a cluster signed in to'}` : e.cluster.url.replace(/^https?:\/\//, '')}</span></td>
                   <td><b className={`ac-pill ${tone}`}>{word}</b>{e.members && leader && <span>{e.members.members.length} members</span>}{e.state !== 'expired' && e.state !== 'silent' && !e.members && <span>one node, no cluster</span>}</td>
                   <td className="num">{e.nodes.length || ''}</td>
                   <td className="num">{e.vms.length ? `${e.vms.filter(v => v.status === 'RUNNING').length} of ${e.vms.length} running` : e.state === 'ok' ? 'none' : ''}</td>
@@ -113,7 +113,8 @@ export function AllVms() {
   const rows = everywhere.flatMap(e => e.vms.map(vm => ({ vm, cluster: e.cluster })))
     .filter(({ vm, cluster }) => !find || `${vm.name} ${cluster.name} ${labelOf(cluster)} ${vm.node} ${vm.ip}`.toLowerCase().includes(find.toLowerCase()))
     .sort((a, b) => a.vm.name.localeCompare(b.vm.name) || a.cluster.name.localeCompare(b.cluster.name))
-  const silent = everywhere.filter(e => e.state === 'silent' || e.state === 'expired')
+  const silent = everywhere.filter(e => (e.state === 'silent' && !e.cluster.staleAt) || e.state === 'expired')
+  const stale = everywhere.filter(e => e.cluster.staleAt)
 
   const act = async (cluster, vm, action, done) => {
     setBusy(`${cluster.id}/${vm.id}`)
@@ -125,6 +126,7 @@ export function AllVms() {
 
   return (
     <Shell title="Virtual machines" lead={`${rows.length} in ${everywhere.length} clusters.`}>
+      {stale.length > 0 && <p className="ac-warn">{stale.map(e => `${e.cluster.name} does not answer: its machines are shown as it last said, at ${fmtTime(new Date(e.cluster.staleAt))}.`).join(' ')}</p>}
       {silent.length > 0 && <p className="ac-warn">Not shown, because {silent.length === 1 ? 'it does' : 'they do'} not answer or the session ended: {silent.map(e => e.cluster.name).join(', ')}.</p>}
       <input className="ac-find" value={find} onChange={e => setFind(e.target.value)} placeholder="Find by name, cluster, label, node or address" aria-label="Find a virtual machine" />
       <div className="ac-panel">
@@ -133,7 +135,7 @@ export function AllVms() {
           <tbody>
             {rows.map(({ vm, cluster }) => {
               const [tone, word] = VM_STATE[vm.status] || ['wait', vm.status]
-              const admin = mayOperate(cluster)
+              const admin = mayOperate(cluster) && !cluster.staleAt
               const mine = busy === `${cluster.id}/${vm.id}`
               return (
                 <tr key={`${cluster.id}/${vm.id}`}>
@@ -326,6 +328,8 @@ const CSS = `
 .ac-acts { text-align: right; } .ac-acts .ac-btn { margin-left: 6px; }
 .ac-find { font: inherit; width: 100%; max-width: 420px; color: var(--text); background: var(--panel); border: 1px solid var(--line2, var(--line)); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
 .ac-warn { border-radius: 8px; padding: 10px 14px; margin-bottom: 12px !important; max-width: 86ch; border: 1px solid color-mix(in srgb, var(--amber, #c58a00) 60%, transparent); background: color-mix(in srgb, var(--amber, #c58a00) 10%, transparent); }
+.ac-of.stale time { color: var(--amber, #c58a00); font-size: 12px; margin-left: 6px; }
+.ac tr:has(.ac-of.stale) td { opacity: .6; }
 .ac-note { color: var(--dim); font-size: 13px; margin-top: 10px !important; max-width: 86ch; }
 .ac-empty, .ac-quiet { color: var(--dim); }
 .ac-empty { text-align: center; padding: 26px !important; }

@@ -52,6 +52,23 @@ pub struct ExtraDisk {
     pub volume: Option<String>,
 }
 
+/// A network card of a machine beyond its first one. It is on a network
+/// of the site: the internal network is the first card's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraNic {
+    /// 1 to 7: its place among the machine's cards, the first being 0.
+    /// It does not change when another card is taken away, so that the
+    /// guest finds each card where it was.
+    pub n: u8,
+    pub mac: String,
+    /// The network of the site it is on, by name.
+    pub network: String,
+    /// A fixed address on it; without one the guest asks the site's DHCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmState {
@@ -99,6 +116,10 @@ pub struct VmState {
     /// That network's VLAN when the machine was put on it.
     #[serde(default)]
     pub vlan:            Option<u16>,
+    /// Its network cards beyond the first, in the order the guest was
+    /// given them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nics:            Vec<ExtraNic>,
 
     // Host
     pub node_name:       String,

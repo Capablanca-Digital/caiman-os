@@ -692,10 +692,10 @@ struct Job {
 static JOBS: Mutex<Vec<Arc<Job>>> = Mutex::new(Vec::new());
 
 /// A job for as long as this is held.
-struct Doing(Arc<Job>);
+pub(crate) struct Doing(Arc<Job>);
 
 impl Doing {
-    fn going(&self) -> Arc<Going> {
+    pub(crate) fn going(&self) -> Arc<Going> {
         self.0.going.clone()
     }
 }
@@ -706,7 +706,7 @@ impl Drop for Doing {
     }
 }
 
-fn begin(what: &'static str, machine: &str, backup: Option<&str>, store: &str) -> Doing {
+pub(crate) fn begin(what: &'static str, machine: &str, backup: Option<&str>, store: &str) -> Doing {
     let job = Arc::new(Job {
         id: format!("job-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         what,
@@ -978,9 +978,9 @@ async fn at_a_moment(id: &str, s: &VmState, store: &str) -> Result<(PathBuf, Vec
     let paused = s.power_state == "Paused";
     let began = std::time::Instant::now();
     if !paused {
-        if let Err(e) = crate::vm::runner::order(id, "pause", Duration::from_secs(30)).await {
+        if let Err(e) = crate::stood::still(id, "a backup", "pause", Duration::from_secs(30)).await {
             // Whether or not it stopped: it is not left stopped for this.
-            let _ = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await;
+            let _ = crate::stood::go_on(id, Duration::from_secs(30)).await;
             gone(dir).await;
             return Err(e.context(format!("{} could not be stopped for the backup, and goes on as it was", s.name)));
         }
@@ -1025,7 +1025,7 @@ async fn at_a_moment(id: &str, s: &VmState, store: &str) -> Result<(PathBuf, Vec
     };
     // Whatever came of it, the machine goes on, unless it was paused before.
     if !paused {
-        if let Err(e) = crate::vm::runner::order(id, "resume", Duration::from_secs(30)).await {
+        if let Err(e) = crate::stood::go_on(id, Duration::from_secs(30)).await {
             let mut left = s.clone();
             left.power_state = "Paused".to_string();
             let _ = left.update();
@@ -1862,6 +1862,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         net_mode: was.net_mode.clone(),
         network: was.network.clone(),
         ip: None,
+        more_networks: vec![],
         nested_virt: Some(was.nested_virt),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
@@ -1869,6 +1870,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         clone_takes: true,
         groups,
         placed_because: None,
+        arriving: None,
     };
     let answer = crate::create_here(request).await;
     cleared(stage).await;

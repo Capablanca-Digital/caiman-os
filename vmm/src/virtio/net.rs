@@ -199,6 +199,8 @@ impl VirtioDeviceState for NetState {
 pub struct VirtioNet {
     pub state:  Arc<Mutex<NetState>>,
     pub irqfd:  EventFd,
+    /// How many more times this card is to tell the network it is here.
+    presence: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl VirtioNet {
@@ -222,7 +224,7 @@ impl VirtioNet {
             }
         }
 
-        Ok(Self { state, irqfd })
+        Ok(Self { state, irqfd, presence: Arc::new(std::sync::atomic::AtomicU32::new(0)) })
     }
 
     /// Start the TX/RX data plane threads.
@@ -236,16 +238,32 @@ impl VirtioNet {
         let irqfd   = self.irqfd.try_clone().context("clone irqfd")?;
         let kick    = self.state.lock().unwrap().kick().context("clone kick")?;
         let tap_name = tap_name.to_string();
+        let presence = Arc::clone(&self.presence);
 
         thread::Builder::new()
             .name("virtio-net-dp".into())
             .spawn(move || {
-                if let Err(e) = dataplane_loop(tap_name, state, irqfd, kick, mem) {
+                if let Err(e) = dataplane_loop(tap_name, state, irqfd, kick, mem, presence) {
                     warn!("virtio-net dataplane error: {e}");
                 }
             })
             .context("spawning dataplane thread")?;
         Ok(())
+    }
+
+    /// A machine that has just come from another node says where it is, as
+    /// if it had spoken itself: a frame with its address, to everyone, out of
+    /// its own card. The bridge it is plugged into learns the port, the
+    /// switches and the other nodes learn the way, and what is sent to it
+    /// stops going to where it was. Said a few times, a tenth of a second
+    /// apart, in case one is lost. A machine that says nothing of its own
+    /// would otherwise not be found until it did.
+    /// Each card says it for itself, on the network it is plugged into.
+    pub fn tell_presence(&self) {
+        self.presence.store(4, std::sync::atomic::Ordering::Release);
+        if let Ok(kick) = self.state.lock().unwrap().kick() {
+            let _ = kick.write(1);
+        }
     }
 
     /// Inject an interrupt into the guest (called after adding to used ring).
@@ -254,20 +272,6 @@ impl VirtioNet {
             warn!("inject_irq: {e}");
         }
     }
-}
-
-/// How many more times the machine's presence is to be told to the network.
-static TELL_PRESENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// A machine that has just come from another node says where it is, as
-/// if it had spoken itself: a frame with its address, to everyone, out of
-/// its own card. The bridge it is plugged into learns the port, the
-/// switches and the other nodes learn the way, and what is sent to it
-/// stops going to where it was. Said a few times, a tenth of a second
-/// apart, in case one is lost. A machine that says nothing of its own
-/// would otherwise not be found until it did.
-pub fn tell_presence() {
-    TELL_PRESENCE.store(4, std::sync::atomic::Ordering::Release);
 }
 
 /// A reverse-ARP request from `mac` to everyone: it asks for nothing
@@ -391,6 +395,7 @@ fn dataplane_loop(
     irqfd:    EventFd,
     kick:     EventFd,
     mem:      Arc<GuestMemory>,
+    presence: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<()> {
     let mut tap = Tap::new(&tap_name)?;
     tap.up()?;
@@ -424,13 +429,13 @@ fn dataplane_loop(
 
         {
             use std::sync::atomic::Ordering::AcqRel;
-            let left = TELL_PRESENCE.load(std::sync::atomic::Ordering::Acquire);
+            let left = presence.load(std::sync::atomic::Ordering::Acquire);
             // The first at once; the rest no closer than 80 ms apart.
             if left > 0 && (left == 4 || told_at.elapsed() >= std::time::Duration::from_millis(80)) {
                 let mac = state.lock().unwrap().mac;
                 let _ = tap.send(&presence_frame(mac));
                 told_at = std::time::Instant::now();
-                let _ = TELL_PRESENCE.compare_exchange(left, left - 1, AcqRel, std::sync::atomic::Ordering::Acquire);
+                let _ = presence.compare_exchange(left, left - 1, AcqRel, std::sync::atomic::Ordering::Acquire);
             }
         }
 

@@ -52,6 +52,110 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### The network cards of every node, seen from any of them
+
+- `caimanos node network [NODE]` (`GET /api/nodes/network`) lists each
+  node's cards, bonds and bridges: whether each has a link and how fast,
+  what it is in, its MTU, the node's addresses, which bridge the
+  machines are put on and through which link the node goes out. Each
+  node says what it has in the cluster's record; one that is not
+  responding is shown as it said last. Nothing is changed by it: it is
+  the first step towards making and changing a node's bridge from
+  Caimanos.
+
+### A machine on more than one network
+
+- A machine may have up to eight network cards. Beside its first one,
+  which is as it always was, it is given up to seven more, each on a
+  network of the site: `caimanos vm nic add|remove|list`
+  (`GET|POST /api/vms/:id/nics`, `DELETE /api/vms/:id/nics/:n`), with
+  the machine stopped, and `caimanos vm create --network A --network B`
+  for a machine born with several. Only machines that start from their
+  own disk take them.
+- Each card has its own tap on the node's bridge, its own hardware
+  address and, if asked, its own fixed address, kept in the cluster's
+  record. The seed tells the machine's system of every card; the way
+  out and the name servers stay the first card's.
+- A machine is created, moved and recovered only on a node that every
+  one of its networks reaches, and the refusal names the card. The
+  rules between machines hold for each card.
+- The monitor takes the cards with `--nic`, after the machine's other
+  disks on the PCI bus: nothing a machine had changes place.
+- Havana shows them in a **Network** tab of the machine's page, with
+  **Add a card** and **Take away**; a card whose network does not reach
+  the machine's node says so. The tabs of that page wrap onto a second
+  line.
+- Not yet: a card more on the internal network; sending a machine with
+  several cards to another cluster; a clone of one keeps only its first
+  card.
+
+### The nodes ask each other whether a network truly reaches them
+
+- A node was taken to carry a network of the site when it had the bridge
+  (and, for a VLAN, one that tells VLANs apart). Whether the switch it
+  hangs from lets that VLAN through was never looked at: a machine moved
+  or recovered to a node whose port did not carry its VLAN would have
+  started with nobody to talk to. Now every node asks the others each
+  minute, in each VLAN that has a network, with a frame of its own kind
+  sent as a machine's are, small and as large as its port sends.
+- A node that hears none of the others of a network while they hear each
+  other is cut off from it: no machine of that network is created, moved
+  or recovered there, an event says so, and the new rule `node-network`
+  (measure `network`) raises an alert after three minutes. Where nobody
+  hears anybody nothing is held back.
+- `caimanos network check NAME` (`POST /api/networks/:name/check`) asks
+  now from one node and lists who answered, of this cluster and of any
+  other. `GET /api/networks` and `caimanos network list` say which nodes
+  a network does not reach. `CAIMAN_REACH=off` turns it off.
+
+### A machine stopped for a moment is not left stopped when the API dies
+
+- A backup, a snapshot and a copy sent to another cluster stop a running
+  machine for a moment. If the API of its node died in that moment,
+  nothing let the machine go on when the API came back. Now a note is
+  left beside the machine before it is stopped (`stopped-for`, with why
+  and when) and taken away when it goes on; an API that starts lets go
+  on every machine it finds stopped with that note, and says so in an
+  event. A machine a person paused, or one without the note, is not
+  touched.
+- An API that starts also forgets the maps of written blocks of sends to
+  another cluster that died with the API before it.
+
+### A copy of a running machine sent to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER --clone --live` (`"live": true` in
+  `POST /api/vms/:id/send`): the machine goes on running while its disks
+  are sent, then the pieces it wrote meanwhile, round after round, with
+  the note its monitor already keeps for backups. The last pieces are
+  read with the machine stopped for a moment, and the copy is of it as
+  it stood then. It says how many rounds it took and how long the
+  machine stood still. A machine that writes faster than its disks get
+  there is left as it was after 8 rounds.
+- A running machine is not moved yet: `--live` without `--clone` is
+  refused.
+
+### A switched-off machine sent to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER [--clone] [--name] [--storage]
+  [--network] [--new-address]`, `POST /api/vms/:id/send`, and **Send to
+  another cluster** in the machine's menu in Havana. A move keeps the
+  machine's identifier, network card address and address, and deletes it
+  here only after the other cluster has made it; a clone leaves it here.
+  It arrives switched off.
+- The other cluster is asked first whether it can have it. The disks go
+  over the link in pieces of 4 MiB with a SHA-256 each, without the empty
+  ones, and the other cluster reads every disk again, whole, before it
+  makes the machine. The job shows with the backup jobs and can be
+  cancelled. What a node was taking when it stopped is swept when it
+  starts again.
+- The audit of the cluster that takes a machine notes the offer and the
+  end of the arrival, and of the pieces of disk only those that failed,
+  instead of a line for every piece.
+- Not yet: a running machine, snapshots, LUN stores at either end,
+  placement rules, the choice of the node that takes it.
+- Fixed: through a link, some routes with a parameter in their path
+  were refused with 400 or 500.
+
 ### Links between clusters
 
 - Two clusters are linked with an invitation that works once and for an
@@ -68,8 +172,43 @@ What follows is on `main` and in no ISO yet.
   nodes that join and leave. `caimanos link list` and the new Links page
   of Havana ask at that moment and say which clusters answer, which do
   not, and which undid the link on their side.
-- A grant gives nobody access yet: that is the next piece. If every node
-  of a cluster is replaced while the other is off, they must link again.
+- If every node of a cluster is replaced while the other is off, they
+  must link again.
+
+### Asking a linked cluster with the account of your own
+
+- `caimanos --cluster NAME …`, and `/api/at/NAME/…` in the API, ask a
+  linked cluster through the one you are signed in to. Your cluster
+  vouches for you with a pass signed with its own key (Ed25519), good for
+  five minutes and for that cluster alone. No user, password or token is
+  copied from one cluster to the other.
+- The cluster that receives it attends you with the lesser of your role
+  at home and what its link grants; with a grant of `none`, nothing. Its
+  audit and its events name you with your cluster, `madrid/ana`.
+- Never through a link: users, tokens, sign-in sources, passwords, the
+  join token and the links of the other cluster; a machine's console; a
+  cluster linked with that one and not with yours.
+
+### This cluster and the linked ones, in one list
+
+- `/api/everywhere/clusters`, `/vms`, `/nodes` and `/events` answer for
+  this cluster and for every cluster linked with it, each with what its
+  link lets you see. They are asked at once and a cluster is waited for
+  four seconds: one that does not answer delays nobody, and what it last
+  said is given with the time it said it. `caimanos everywhere clusters`,
+  `everywhere vms`, `everywhere nodes`.
+- In Havana the clusters linked with the one you signed in to appear by
+  themselves in the list of clusters, with that one session. All
+  clusters counts them, and each opens like any other: its machines,
+  nodes, networks, rules, stores, backups and alerts, with the lesser of
+  the two roles. They leave the list when the link is undone or stops
+  granting.
+- Not from there: the users, tokens, sign-in sources and links of a
+  linked cluster, which its pages say are managed by signing in to it,
+  and typing in a machine's console, which is read only.
+- What a node last heard from a linked cluster is kept in its memory,
+  not in the cluster: a node that has not asked yet has nothing to show
+  of a cluster that is silent.
 
 ### A cluster knows who it is: an identifier and a name
 
