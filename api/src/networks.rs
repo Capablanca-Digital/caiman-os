@@ -47,7 +47,21 @@ pub struct Network {
     pub cidr: Option<String>,
     #[serde(default)]
     pub gateway: Option<String>,
+    /// Set on an internal network: one Caimanos itself carries between
+    /// the nodes, on no bridge of the site (see inner.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal: Option<Internal>,
     pub created_at: DateTime<Utc>,
+}
+
+/// What an internal network has beyond its name and range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Internal {
+    /// The number its tunnel between the nodes goes by.
+    pub vni: u32,
+    /// Whether its machines go out through their node, behind NAT.
+    pub way_out: bool,
 }
 
 /// The bridge on this node that external networks go through.
@@ -91,8 +105,22 @@ fn carrier_key(id: u64) -> String {
     format!("node/{id}/external")
 }
 
-/// Whether a node with `carrier` can run a machine of `network`.
+/// What this node attaches a machine of `network` to: its bridge for the
+/// site's networks, or the network's own bridge for an internal one,
+/// which the node makes when it needs it.
+pub fn carrier_for(network: &Network) -> Option<Carrier> {
+    match &network.internal {
+        Some(internal) => Some(Carrier { bridge: crate::inner::bridge_of(internal.vni), vlans: false }),
+        None => carrier_here(),
+    }
+}
+
+/// Whether a node with `carrier` can run a machine of `network`. Of a
+/// network of the site: an internal one asks nothing of the node's bridge.
 pub fn can_carry(carrier: Option<&Carrier>, network: &Network) -> bool {
+    if network.internal.is_some() {
+        return true;
+    }
     match carrier {
         None => false,
         Some(c) => network.vlan.is_none() || c.vlans,
@@ -126,6 +154,15 @@ pub async fn find(name: &str) -> Option<Network> {
 /// bridge, and one that tells VLANs apart if the network is a VLAN.
 pub async fn set_up_for(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
     let mut ids = BTreeSet::new();
+    if network.internal.is_some() {
+        // Every node that knows what an internal network is.
+        for member in cluster.status().members {
+            if cluster.get(&crate::inner::key(member.id)).await.is_some() {
+                ids.insert(member.id);
+            }
+        }
+        return ids;
+    }
     for member in cluster.status().members {
         let carrier: Option<Carrier> = cluster.get(&carrier_key(member.id)).await.and_then(|v| serde_json::from_value(v).ok());
         if can_carry(carrier.as_ref(), network) {
@@ -139,6 +176,9 @@ pub async fn set_up_for(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
 /// less the ones the network was found not to reach.
 pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
     let mut ids = set_up_for(cluster, network).await;
+    if network.internal.is_some() {
+        return ids; // nothing of the site's to reach it through
+    }
     for node in crate::reach::cut_off(cluster, network, &ids).await {
         ids.remove(&node);
     }
@@ -148,6 +188,9 @@ pub async fn carriers(cluster: &Cluster, network: &Network) -> BTreeSet<u64> {
 /// Why `node` cannot run a machine of `network`, in words that follow
 /// "which NODE cannot carry: ".
 pub async fn why_not(cluster: &Cluster, network: &Network, node: u64) -> String {
+    if network.internal.is_some() {
+        return "it runs a version of Caimanos from before internal networks had names".into();
+    }
     if set_up_for(cluster, network).await.contains(&node) {
         return format!(
             "the network does not reach it{}: it hears none of the other nodes in it, and they hear each other. Look at the port of the switch that node hangs from",
@@ -167,6 +210,9 @@ pub struct Attach {
     /// `ip=<address>::<gateway>:<mask>::eth0:none`, or empty for a machine
     /// that asks the site's DHCP.
     pub ip_config: String,
+    /// The size of frames the machine is told, when it is not the usual:
+    /// an internal network crosses the nodes wrapped in a tunnel.
+    pub mtu: Option<u16>,
 }
 
 fn parse_cidr(cidr: &str) -> Option<(Ipv4Addr, u8)> {
@@ -203,6 +249,7 @@ pub fn attach(network: &Network, ip: Option<&str>, carrier: Option<&Carrier>) ->
         ));
     }
     let ip_config = match ip.map(str::trim).filter(|ip| !ip.is_empty()) {
+        None if network.internal.is_some() => return Err(format!("a machine of the internal network {} has an address of its range", network.name)),
         None => String::new(),
         Some(ip) => {
             let addr: Ipv4Addr = ip.parse().map_err(|_| format!("{ip} is not an IPv4 address"))?;
@@ -212,11 +259,16 @@ pub fn attach(network: &Network, ip: Option<&str>, carrier: Option<&Carrier>) ->
             if !inside(addr, net, len) {
                 return Err(format!("{ip} is not an address of the network {} ({})", network.name, network.cidr.as_deref().unwrap_or("")));
             }
+            if network.gateway.as_deref() == Some(addr.to_string().as_str()) {
+                return Err(format!("{ip} is the gateway of the network {}", network.name));
+            }
             let mask = Ipv4Addr::from(u32::MAX << (32 - len as u32));
-            format!("ip={addr}::{}:{mask}::eth0:none", network.gateway.as_deref().unwrap_or(""))
+            // A network with no way out has a node's address on it and no gateway.
+            let gateway = if network.internal.as_ref().is_some_and(|i| !i.way_out) { "" } else { network.gateway.as_deref().unwrap_or("") };
+            format!("ip={addr}::{gateway}:{mask}::eth0:none")
         }
     };
-    Ok(Attach { bridge: carrier.bridge.clone(), vlan: network.vlan, ip_config })
+    Ok(Attach { bridge: carrier.bridge.clone(), vlan: network.vlan, ip_config, mtu: network.internal.as_ref().and_then(|_| crate::inner::guest_mtu()) })
 }
 
 /// Tell the site's switches that a machine is on this node now, so that
@@ -397,7 +449,7 @@ pub async fn list() -> Json<Value> {
         match &cluster {
             Some(cluster) => {
                 let set_up = set_up_for(cluster, &network).await;
-                let states = crate::reach::states(cluster, &network, &set_up).await;
+                let states = if network.internal.is_some() { Default::default() } else { crate::reach::states(cluster, &network, &set_up).await };
                 let cut = if crate::reach::on() { states.iter().filter(|(_, s)| **s == crate::reach::State::CutOff).map(|(n, _)| *n).collect() } else { BTreeSet::new() };
                 for member in cluster.status().members {
                     let name = crate::timing::name_of(cluster, member.id).await;
@@ -430,6 +482,44 @@ pub struct NewNetwork {
     vlan: Option<u16>,
     cidr: Option<String>,
     gateway: Option<String>,
+    /// An internal network: carried by Caimanos between the nodes.
+    #[serde(default)]
+    internal: bool,
+    /// For an internal network: false for one whose machines reach each
+    /// other and nothing else.
+    way_out: Option<bool>,
+}
+
+/// An internal network as asked for, with its range and the number of its
+/// tunnel taken; or what is wrong with it.
+async fn made_internal(mut network: Network, way_out: bool, existing: &[Network]) -> Result<Network, String> {
+    let name = &network.name;
+    if network.vlan.is_some() {
+        return Err("a VLAN is of a network of the site: an internal network is carried by Caimanos between the nodes, on no VLAN".into());
+    }
+    if network.gateway.is_some() {
+        return Err("the gateway of an internal network is the first address of its range, the same on every node: it is not said".into());
+    }
+    if existing.iter().filter(|n| n.internal.is_some()).count() >= crate::inner::MOST {
+        return Err(format!("this cluster has {} internal networks already, which is as many as it has", crate::inner::MOST));
+    }
+    let taken = crate::inner::taken(existing).await;
+    let range = match network.cidr.as_deref() {
+        Some(cidr) => {
+            let (addr, len) = parse_cidr(cidr).ok_or(format!("{cidr} is not a network range such as 10.110.0.0/24"))?;
+            let range = (u32::from(addr), len);
+            if let Some(why) = crate::inner::range_refused(range, &taken) {
+                return Err(why);
+            }
+            range
+        }
+        None => crate::inner::free_range(&taken).ok_or("no range is free for it: say one with --cidr")?,
+    };
+    network.cidr = Some(format!("{}/{}", Ipv4Addr::from(range.0), range.1));
+    network.gateway = Some(Ipv4Addr::from(range.0 + 1).to_string());
+    let vni = crate::inner::take_vni(name, existing).await?;
+    network.internal = Some(Internal { vni, way_out });
+    Ok(network)
 }
 
 /// What is wrong with a network as asked for, if anything.
@@ -465,7 +555,7 @@ fn checked(new: NewNetwork) -> Result<Network, String> {
             None => return Err("a gateway needs the network's range too".into()),
         }
     }
-    Ok(Network { name, vlan: new.vlan, cidr, gateway, created_at: Utc::now() })
+    Ok(Network { name, vlan: new.vlan, cidr, gateway, internal: None, created_at: Utc::now() })
 }
 
 fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Response {
@@ -474,7 +564,8 @@ fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Respons
 
 /// `POST /api/networks`
 pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
-    let network = match checked(new) {
+    let (internal, way_out) = (new.internal, new.way_out);
+    let mut network = match checked(new) {
         Ok(network) => network,
         Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
     };
@@ -482,13 +573,32 @@ pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
     if existing.iter().any(|n| n.name == network.name) {
         return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name));
     }
+    if internal {
+        network = match made_internal(network, way_out.unwrap_or(true), &existing).await {
+            Ok(network) => network,
+            Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
+        };
+    } else if way_out.is_some() {
+        return refuse(StatusCode::BAD_REQUEST, "whether it has a way out is said of an internal network: a network of the site has the site's");
+    }
+    let vni = network.internal.as_ref().map(|i| i.vni);
     match crate::cluster::current().await {
         Some(cluster) => {
             let put = Command::Swap { key: format!("{PREFIX}{}", network.name), expect: None, value: Some(json!(network)) };
             match cluster.write(put).await {
                 Ok(reply) if reply.applied => {}
-                Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name)),
-                Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}")),
+                Ok(_) => {
+                    if let Some(vni) = vni {
+                        crate::inner::leave_vni(vni).await;
+                    }
+                    return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name));
+                }
+                Err(e) => {
+                    if let Some(vni) = vni {
+                        crate::inner::leave_vni(vni).await;
+                    }
+                    return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}"));
+                }
             }
         }
         None => {
@@ -502,16 +612,19 @@ pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
     note(
         Level::Info,
         None,
-        format!("An administrator made the network {}{}.", network.name, network.vlan.map(|v| format!(", VLAN {v}")).unwrap_or_default()),
+        match &network.internal {
+            Some(i) => format!("An administrator made the internal network {}, {}{}.", network.name, network.cidr.as_deref().unwrap_or("?"), if i.way_out { "" } else { ", with no way out" }),
+            None => format!("An administrator made the network {}{}.", network.name, network.vlan.map(|v| format!(", VLAN {v}")).unwrap_or_default()),
+        },
     );
     (StatusCode::CREATED, Json(json!(network))).into_response()
 }
 
 /// `DELETE /api/networks/:name`
 pub async fn delete(Path(name): Path<String>) -> axum::response::Response {
-    if find(&name).await.is_none() {
+    let Some(found) = find(&name).await else {
         return refuse(StatusCode::NOT_FOUND, format!("there is no network named {name}"));
-    }
+    };
     let using = crate::registry::networks_in_use().await.into_iter().filter(|n| *n == name).count();
     if using > 0 {
         return refuse(StatusCode::CONFLICT, format!("{using} virtual machine{} on the network {name}; delete or move them first", if using == 1 { " is" } else { "s are" }));
@@ -529,6 +642,9 @@ pub async fn delete(Path(name): Path<String>) -> axum::response::Response {
             }
         }
     }
+    if let Some(internal) = &found.internal {
+        crate::inner::leave_vni(internal.vni).await;
+    }
     note(Level::Info, None, format!("An administrator removed the network {name}."));
     Json(json!({ "deleted": name })).into_response()
 }
@@ -538,7 +654,26 @@ mod tests {
     use super::*;
 
     fn net(vlan: Option<u16>, cidr: Option<&str>, gateway: Option<&str>) -> Network {
-        Network { name: "servers".into(), vlan, cidr: cidr.map(str::to_string), gateway: gateway.map(str::to_string), created_at: Utc::now() }
+        Network { name: "servers".into(), vlan, cidr: cidr.map(str::to_string), gateway: gateway.map(str::to_string), internal: None, created_at: Utc::now() }
+    }
+
+    #[test]
+    fn a_machine_of_an_internal_network_goes_on_that_networks_own_bridge_with_an_address_of_its_range() {
+        let mut dev = net(None, Some("10.110.0.0/24"), Some("10.110.0.1"));
+        dev.internal = Some(Internal { vni: 1000, way_out: true });
+        // What it is attached to asks nothing of the node's bridge for the site.
+        let carrier = carrier_for(&dev).unwrap();
+        assert_eq!(carrier.bridge, "cibr1000");
+        assert!(can_carry(None, &dev));
+        let made = attach(&dev, Some("10.110.0.7"), Some(&carrier)).unwrap();
+        assert_eq!(made, Attach { bridge: "cibr1000".into(), vlan: None, ip_config: "ip=10.110.0.7::10.110.0.1:255.255.255.0::eth0:none".into(), mtu: Some(1450) });
+        // It always has an address, and never the gateway's or one of another range.
+        assert!(attach(&dev, None, Some(&carrier)).unwrap_err().contains("has an address of its range"));
+        assert!(attach(&dev, Some("10.110.0.1"), Some(&carrier)).unwrap_err().contains("is the gateway"));
+        assert!(attach(&dev, Some("10.111.0.7"), Some(&carrier)).unwrap_err().contains("not an address of the network"));
+        // With no way out it is told no gateway.
+        dev.internal = Some(Internal { vni: 1000, way_out: false });
+        assert_eq!(attach(&dev, Some("10.110.0.7"), Some(&carrier)).unwrap().ip_config, "ip=10.110.0.7:::255.255.255.0::eth0:none");
     }
 
     fn bridge(vlans: bool) -> Carrier {
@@ -549,7 +684,7 @@ mod tests {
     fn a_machine_with_no_address_asks_the_site_and_one_with_an_address_gets_it_whole() {
         let network = net(Some(20), Some("10.0.20.0/23"), Some("10.0.20.1"));
         let dhcp = attach(&network, None, Some(&bridge(true))).unwrap();
-        assert_eq!(dhcp, Attach { bridge: "vmbr0".into(), vlan: Some(20), ip_config: String::new() });
+        assert_eq!(dhcp, Attach { bridge: "vmbr0".into(), vlan: Some(20), ip_config: String::new(), mtu: None });
         let fixed = attach(&network, Some("10.0.21.7"), Some(&bridge(true))).unwrap();
         assert_eq!(fixed.ip_config, "ip=10.0.21.7::10.0.20.1:255.255.254.0::eth0:none");
         // What the seed for the guest is built from reads it back the same.
@@ -582,7 +717,7 @@ mod tests {
     #[test]
     fn a_network_as_asked_for_is_checked() {
         let ask = |name: &str, vlan, cidr: Option<&str>, gw: Option<&str>| {
-            checked(NewNetwork { name: name.into(), vlan, cidr: cidr.map(str::to_string), gateway: gw.map(str::to_string) })
+            checked(NewNetwork { name: name.into(), vlan, cidr: cidr.map(str::to_string), gateway: gw.map(str::to_string), internal: false, way_out: None })
         };
         let good = ask(" Servers-20 ", Some(20), Some("10.0.20.0/24"), Some("10.0.20.1")).unwrap();
         assert_eq!((good.name.as_str(), good.vlan), ("servers-20", Some(20)));

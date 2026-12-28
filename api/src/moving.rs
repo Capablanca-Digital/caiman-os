@@ -292,6 +292,9 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
         Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own")))?),
         None => None,
     };
+    if let Some(net) = found.as_ref().filter(|n| n.internal.is_some()) {
+        return Err(invalid(format!("{} is an internal network of this cluster, and a machine from another cluster is not put on one yet: say a network of the site (--network), or default for the machines' own", net.name)));
+    }
     // Its address: the one it has, if it is of that network and free.
     let keeps_ip = match (offer.new_address, was.ip.as_deref()) {
         (true, _) | (_, None) => None,
