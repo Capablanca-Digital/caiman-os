@@ -393,22 +393,33 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
     if let Some(nic) = network.and_then(|name| state.nics.iter().find(|nic| nic.network == name)) {
         return Err(invalid(format!("{} has its card {} on the network {} already: a machine has one card on each network", state.name, nic.n, nic.network)).into());
     }
+    // On an internal network with a name the machine always has an
+    // address of its range: the one asked for, or the first nobody has.
+    let mut claimed: Option<String> = None;
     let external = match network {
         None => None,
         Some(name) => {
             let found = crate::networks::find(name).await.ok_or_else(|| invalid(format!("there is no network named {name}")))?;
             if found.internal.is_some() {
-                return Err(invalid(format!("{name} is an internal network, and for now a machine is put on one when it is made: it is not moved to one afterwards")).into());
+                if let Some(ip) = ip {
+                    crate::networks::attach(&found, Some(ip), crate::networks::carrier_for(&found).as_ref()).map_err(invalid)?;
+                } else {
+                    claimed = Some(crate::inner::claim(&id, &found).await.map_err(invalid)?);
+                }
+                // The network itself, on this node, before the card goes on it.
+                if let Err(why) = crate::inner::ensure(&found).await {
+                    if claimed != state.ip {
+                        crate::registry::abandoned(&id, claimed.as_deref()).await;
+                    }
+                    return Err(anyhow::anyhow!(why));
+                }
             }
-            let attach = crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(invalid)?;
+            let carrier = crate::networks::carrier_for(&found);
+            let attach = crate::networks::attach(&found, claimed.as_deref().or(ip), carrier.as_ref()).map_err(invalid)?;
             Some((found.name, attach))
         }
     };
-    if let Some(now_on) = state.network.as_deref() {
-        if crate::networks::find(now_on).await.is_some_and(|n| n.internal.is_some()) {
-            return Err(invalid(format!("{} is on the internal network {now_on}, and for now a machine of one keeps the network and the address it was made with", state.name)).into());
-        }
-    }
+    let ip = claimed.as_deref().or(ip);
     if let (None, Some(ip)) = (&external, ip) {
         let n = ip.parse::<std::net::Ipv4Addr>().map(u32::from).map_err(|_| invalid(format!("{ip} is not an IPv4 address")))?;
         let (first, last) = crate::vmnet::pool();
@@ -430,7 +441,13 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
             // made again the way a start makes it.
             let _ = crate::registry::readdress(&id, fixed_ip.as_deref(), old_ip.as_deref(), !was_external).await;
             let before = match &state.network {
-                Some(_) => crate::networks::carrier_here().map(|c| crate::networks::Attach { bridge: c.bridge, vlan: state.vlan, ip_config: String::new(), mtu: None }),
+                Some(name) => {
+                    let was = crate::networks::find(name).await;
+                    if let Some(was) = was.as_ref().filter(|n| n.internal.is_some()) {
+                        let _ = crate::inner::ensure(was).await;
+                    }
+                    was.as_ref().map_or_else(crate::networks::carrier_here, crate::networks::carrier_for).map(|c| crate::networks::Attach { bridge: c.bridge, vlan: state.vlan, ip_config: String::new(), mtu: None })
+                }
                 None => None,
             };
             let _ = cni_add(&id, state.net_mode.as_deref().unwrap_or("nat"), &state.uplink, old_ip.as_deref(), before.as_ref()).await;
@@ -539,11 +556,6 @@ pub async fn spawn_vm_on(mut req: CreateVmRequest, node_name: &str, prepared: Op
     }
     // On an external network the address is the site's or the one asked
     // for; behind NAT it comes from the cluster's own range.
-    for name in req.more_networks.iter().map(|n| n.trim()) {
-        if crate::networks::find(name).await.is_some_and(|n| n.internal.is_some()) {
-            return Err(crate::registry::Refusal::Invalid(format!("{name} is an internal network, and for now a machine is on one through its first card only: a card beyond the first goes on a network of the site")).into());
-        }
-    }
     let mut claimed: Option<String> = None;
     let external = match req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default") {
         None => None,
@@ -676,7 +688,7 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
         for (at, name) in req.more_networks.iter().enumerate() {
             let name = name.trim();
             if name.is_empty() || name == "default" {
-                anyhow::bail!("a card beyond the first goes on a network of the site: the internal network is the first card's");
+                anyhow::bail!("a card beyond the first goes on a network with a name, of the site or internal: the machines' own network (default) is the first card's");
             }
             if first == Some(name) || req.more_networks[..at].iter().any(|other| other.trim() == name) {
                 anyhow::bail!("two cards on the network {name}: a machine has one card on each network");

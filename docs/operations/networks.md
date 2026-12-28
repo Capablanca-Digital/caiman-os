@@ -291,12 +291,28 @@ The one that was always there stays as it is and is called `default`.
 - **Not encrypted**, as `default`.
 - **Deleting one** is refused while a machine is on it.
 
-What is not there yet: a card beyond the first on an internal network,
-moving a machine to or from one after it was made (it keeps the network
-and the address it was made with), and sending a machine of one to
-another cluster. A cluster has at most 200 of them. With
-`CAIMAN_OVERLAY=off` they have no tunnel either: each node's machines of a
-network are then alone.
+**A card beyond the first** can be on an internal network too
+(`caimanos vm nic add web-1 --network vault`, or `--network` more than
+once when the machine is made). It always has an address of the range,
+the one asked for with `--ip` or the first nobody has, is told 1450, and
+brings no gateway nor name servers: those are the first card's, in the
+seed and in what the node's DHCP answers.
+
+**A stopped machine is moved** to an internal network, from one, or
+between two, as between any other networks: `caimanos vm set web-1
+--network dev [--ip ADDRESS]`, and `--network default` for the machines'
+own. It takes an address of the network it goes to and lets go of the one
+it had. `caimanos vm set web-1 --ip ADDRESS` gives it another address on
+the network it is on.
+
+**The rules between machines** (the firewall's groups) hold on these
+networks as on any other: they are about each machine's card, whatever
+bridge it is on.
+
+What is not there yet: sending a machine of an internal network to
+another cluster, or receiving one onto it. A cluster has at most 200 of
+them. With `CAIMAN_OVERLAY=off` they have no tunnel either: each node's
+machines of a network are then alone.
 
 A node running a version from before this cannot carry these networks:
 it is not chosen for their machines, and a move to it is refused.

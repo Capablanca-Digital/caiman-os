@@ -40,6 +40,10 @@ pub struct StaticNet {
     pub address: String,
     pub prefix: u8,
     pub gateway: Option<String>,
+    /// The frame size the card is told, when its network carries less
+    /// than the usual 1500. Of a card beyond the first: the first card's
+    /// is `SeedSpec.mtu`.
+    pub mtu: Option<u16>,
 }
 
 const NAMESERVERS: [&str; 2] = ["1.1.1.1", "9.9.9.9"];
@@ -61,7 +65,7 @@ pub fn parse_ip_config(ip_config: &str) -> Option<StaticNet> {
         }
         None => 24,
     };
-    Some(StaticNet { address, prefix, gateway })
+    Some(StaticNet { address, prefix, gateway, mtu: None })
 }
 
 /// A host name the guest will accept, derived from the VM name.
@@ -153,6 +157,9 @@ fn more_cards(more: &[(String, Option<StaticNet>)]) -> Vec<(String, Value)> {
             match net {
                 Some(net) => {
                     nic.insert("addresses".into(), json!([format!("{}/{}", net.address, net.prefix)]));
+                    if let Some(mtu) = net.mtu {
+                        nic.insert("mtu".into(), json!(mtu));
+                    }
                 }
                 None => {
                     nic.insert("dhcp4".into(), json!(true));
@@ -322,7 +329,7 @@ mod tests {
             hostname: "web-01".into(),
             mac: "02:aa:bb:00:1a:2b".into(),
             mtu: None,
-            net: Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()) }),
+            net: Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()), mtu: None }),
             root_password: Some("s3cret".into()),
             ssh_keys: vec!["ssh-ed25519 AAAA user@host".into()],
             more: vec![],
@@ -330,9 +337,21 @@ mod tests {
     }
 
     #[test]
+    fn a_card_beyond_the_first_is_told_its_frame_size_when_its_network_carries_less() {
+        let more = vec![
+            ("02:cb:00:00:00:01".to_string(), Some(StaticNet { address: "10.110.0.9".into(), prefix: 24, gateway: None, mtu: Some(1450) })),
+            ("02:cc:00:00:00:01".to_string(), Some(StaticNet { address: "10.20.0.9".into(), prefix: 24, gateway: None, mtu: None })),
+        ];
+        let net: Value = serde_json::from_str(&network_config(&SeedSpec { more, ..spec() })).unwrap();
+        assert_eq!(net["ethernets"]["nic1"]["mtu"], 1450);
+        assert!(net["ethernets"]["nic1"].get("gateway4").is_none());
+        assert!(net["ethernets"]["nic2"].get("mtu").is_none());
+    }
+
+    #[test]
     fn the_other_cards_are_told_apart_by_mac_and_bring_no_way_out() {
         let more = vec![
-            ("02:ca:00:00:00:01".to_string(), Some(StaticNet { address: "10.20.0.9".into(), prefix: 24, gateway: Some("10.20.0.1".into()) })),
+            ("02:ca:00:00:00:01".to_string(), Some(StaticNet { address: "10.20.0.9".into(), prefix: 24, gateway: Some("10.20.0.1".into()), mtu: None })),
             ("02:ca:00:00:00:02".to_string(), None),
         ];
         let net: Value = serde_json::from_str(&network_config(&SeedSpec { more, ..spec() })).unwrap();
@@ -389,7 +408,7 @@ mod tests {
     fn the_cni_string_becomes_an_address_and_a_gateway() {
         assert_eq!(
             parse_ip_config("ip=10.88.0.7::10.88.0.1:255.255.255.0::eth0:none"),
-            Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()) })
+            Some(StaticNet { address: "10.88.0.7".into(), prefix: 24, gateway: Some("10.88.0.1".into()), mtu: None })
         );
         assert_eq!(parse_ip_config("ip=10.0.0.9::10.0.0.1:255.255.0.0::eth0:none").unwrap().prefix, 16);
     }
@@ -478,7 +497,7 @@ mod tests {
         cfg.remove("updates");
         std::fs::write(dir.join("user-data"), format!("#cloud-config\n{}", render(&Value::Object(cfg)))).unwrap();
 
-        let net = |a: &str| Some(StaticNet { address: a.into(), prefix: 24, gateway: Some("10.100.0.1".into()) });
+        let net = |a: &str| Some(StaticNet { address: a.into(), prefix: 24, gateway: Some("10.100.0.1".into()), mtu: None });
         assert_eq!(renew(&dir, &old.instance_id, &old.mac, net("10.100.0.99"), None).unwrap(), Taken::SetUpAgain);
         let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("meta-data")).unwrap()).unwrap();
         assert_eq!(meta["instance-id"], json!(format!("{}-2", old.instance_id)));
