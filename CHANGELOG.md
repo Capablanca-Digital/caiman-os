@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: moving a running machine to a linked cluster
+
+- **Send to another cluster**, in a machine's menu, is offered for a
+  running machine too: **Move it as it runs**, or **Send a copy** while
+  this one goes on here. Moved as it runs, it keeps its name, network
+  and address, so the dialog offers no choice of them.
+- Before anything is sent the dialog says when the other cluster lacks
+  the machine's network, with the command that adds it there, or when
+  the machine is on an internal network or the VLAN differs.
+- The closing notice says how long the machine was stopped.
+- A machine handed over running is not kept stopped for more than 8 s
+  while the last it wrote crosses: if the other cluster does not take it
+  by then, the move is given up and the machine goes on where it was.
+- Manual, chapter 14, in Spanish and English.
+
 ### A running machine moved to a linked cluster
 
 - `caimanos vm send VM --to CLUSTER --live`, without `--clone`
