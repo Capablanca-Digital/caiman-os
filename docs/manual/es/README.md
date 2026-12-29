@@ -299,6 +299,71 @@ Una máquina con varias tarjetas solo se crea, se traslada o se recupera en un n
 
 Con `caimanos`: `caimanos vm nic list|add|remove`, y `caimanos vm create` con `--network` repetido para crearla ya con varias.
 
+#### Lo que lleva una tarjeta
+
+Con la máquina encendida, cada tarjeta dice lo que lleva ahora: **In** lo que entra en la máquina, **Out** lo que sale de ella, en Mbit/s, y **Dropped** las tramas tiradas (en rojo si hay alguna). El nodo lo cuenta cada cinco segundos y la pestaña se refresca sola.
+
+![Una tarjeta con su tráfico, su límite y su espejo](../img/04-tarjeta-trafico.jpg)
+
+Debajo de cada tarjeta un administrador tiene tres botones: **Limit**, **Capture** y **Mirror**.
+
+#### Limitar la velocidad de una tarjeta
+
+**Limit** sujeta la tarjeta a una velocidad, la primera incluida, por separado hacia dentro de la máquina y hacia fuera.
+
+![Poner un límite a una tarjeta](../img/04-tarjeta-limite.jpg)
+
+Escribe la velocidad en bits por segundo: `500K`, `200M`, `1G`. Un campo vacío es sin límite, y con los dos vacíos la tarjeta vuelve a ir todo lo rápido que puede. Vale desde el momento, con la máquina encendida o apagada, y va con la máquina al nodo que la lleve. Lo que pasa del límite espera un instante y después se tira: se ve en **Dropped**. La tarjeta dice **Held to…** mientras lo tenga.
+
+#### Capturar lo que lleva una tarjeta
+
+**Capture** guarda en un fichero para Wireshark todo lo que la tarjeta lleva, en los dos sentidos. Solo con la máquina encendida.
+
+- **For how long, in seconds**: hasta 300.
+- **At most, in megabytes**: 100 si no dices otra cosa. Acaba con lo que llegue antes.
+- **Only to or from this address** y **Only this TCP or UDP port**: para quedarse solo con una parte.
+
+Pulsa **Start capturing**. Mientras dura se ve la cuenta de tramas, y **Stop now** la corta.
+
+![Una captura en marcha](../img/04-tarjeta-capturando.jpg)
+
+Al acabar, **Download the file** baja el fichero (`máquina-nicN.pcap`). El nodo lo guarda una hora; al volver a abrir **Capture** en esa hora sigue ahí.
+
+![Una captura acabada, con su fichero](../img/04-tarjeta-captura-acabada.jpg)
+
+Una captura enseña lo que la máquina dice a otros: solo la hace un administrador, y quién la pidió queda en los sucesos del cluster. Una tarjeta tiene una captura a la vez. Si la máquina se traslada a medias, la captura acaba en el nodo de origen y su fichero no viaja.
+
+#### Copiar una tarjeta a otra máquina (espejo)
+
+**Mirror** copia todo lo que una tarjeta lleva, en los dos sentidos, a una tarjeta de otra máquina: un analizador o un detector de intrusos.
+
+![Copiar una tarjeta a otra máquina](../img/04-tarjeta-espejo.jpg)
+
+- **Copy it to the machine**: la lista trae solo las máquinas encendidas en el mismo nodo, porque la copia la hace el nodo.
+- **To its card number**: 0 es su primera tarjeta. Mejor una tarjeta que esa máquina no use para otra cosa.
+
+Pulsa **Start copying**. La tarjeta dice **Copied to…** mientras dure. Si la máquina que recibe se apaga, dice **To be copied to…** con el motivo, y vuelve sola cuando se enciende. Mientras haya un espejo, ninguna de las dos máquinas se traslada a otro nodo. Para quitarlo, pulsa **Mirror** otra vez y **Stop copying**. Solo administradores; queda en los sucesos.
+
+#### Un tronco: varias redes por una tarjeta
+
+Un router, un cortafuegos o una máquina que aloja otras puede necesitar más redes que tarjetas. En **Add a card**, elige **A trunk: several networks**: una sola tarjeta que lleva varias redes del sitio a la vez, cada una con su etiqueta de VLAN.
+
+![Dar un tronco a una máquina](../img/04-tarjeta-tronco-nuevo.jpg)
+
+- **Networks it carries with their VLAN tags**: marca las redes. Solo salen las redes del sitio que tienen VLAN.
+- **One network more, without a tag**: como mucho una red más cuyas tramas van sin etiqueta. Con **None**, lo que la máquina manda sin etiqueta no va a ninguna parte.
+
+Pulsa **Add the trunk**. Lo que cambia respecto a una tarjeta corriente:
+
+- La máquina se configura desde dentro, con una interfaz por VLAN. Caimanos no da dirección a un tronco.
+- **El cortafuegos de las máquinas no mira dentro de un tronco.** Filtrar ahí es trabajo de la propia máquina.
+- La máquina solo arranca y se traslada a nodos que lleven todas esas redes.
+- Un tronco no se cambia: se quita con **Take away** y se da otro con la lista nueva.
+
+![Una máquina con un tronco](../img/04-tarjeta-tronco.jpg)
+
+Con `caimanos`: `caimanos vm nic set` (límite), `caimanos vm nic capture`, `caimanos vm nic mirror` y `caimanos vm nic add --trunk`.
+
 ### Las instantáneas de una máquina
 
 Una instantánea guarda la máquina como está en un momento: todos sus discos, sus procesadores y su tamaño de memoria. Sirve para volver a ese momento, por ejemplo antes de una actualización. Están en la pestaña **Snapshots** del panel. Cada máquina puede tener hasta 32.

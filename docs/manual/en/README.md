@@ -299,6 +299,71 @@ A machine with several cards is only created, moved or recovered on a node that 
 
 With `caimanos`: `caimanos vm nic list|add|remove`, and `caimanos vm create` with `--network` repeated to create it with several.
 
+#### What a card carries
+
+With the machine running, each card says what it carries now: **In** what goes into the machine, **Out** what comes out of it, in Mbit/s, and **Dropped** the frames dropped (in red if there are any). The node counts every five seconds and the tab refreshes by itself.
+
+![A card with its traffic, its limit and its mirror](../img/04-tarjeta-trafico.jpg)
+
+Under each card an administrator has three buttons: **Limit**, **Capture** and **Mirror**.
+
+#### Holding a card to a speed
+
+**Limit** holds the card to a speed, the first one included, separately into the machine and out of it.
+
+![Setting a limit on a card](../img/04-tarjeta-limite.jpg)
+
+Write the speed in bits per second: `500K`, `200M`, `1G`. An empty field is no limit, and with both empty the card goes as fast as it can again. It takes effect at once, with the machine running or stopped, and goes with the machine to whatever node runs it. What goes over the limit waits a moment and then is dropped: it shows in **Dropped**. The card says **Held to…** while it has one.
+
+#### Capturing what a card carries
+
+**Capture** keeps in a file for Wireshark everything the card carries, both ways. Only with the machine running.
+
+- **For how long, in seconds**: up to 300.
+- **At most, in megabytes**: 100 unless you say otherwise. It ends at whichever comes first.
+- **Only to or from this address** and **Only this TCP or UDP port**: to keep only a part.
+
+Press **Start capturing**. While it lasts the count of frames is shown, and **Stop now** ends it.
+
+![A capture running](../img/04-tarjeta-capturando.jpg)
+
+When it ends, **Download the file** brings the file (`machine-nicN.pcap`). The node keeps it for an hour; opening **Capture** again within the hour finds it there.
+
+![A capture that ended, with its file](../img/04-tarjeta-captura-acabada.jpg)
+
+A capture shows what the machine says to others: only an administrator makes one, and who asked is noted in the cluster's events. A card has one capture at a time. If the machine is moved meanwhile, the capture ends on the node it left and its file does not come along.
+
+#### Copying a card to another machine (mirror)
+
+**Mirror** copies everything a card carries, both ways, to a card of another machine: an analyzer or an intrusion detector.
+
+![Copying a card to another machine](../img/04-tarjeta-espejo.jpg)
+
+- **Copy it to the machine**: the list has only the machines running on the same node, because the node makes the copy.
+- **To its card number**: 0 is its first card. Better a card that machine uses for nothing else.
+
+Press **Start copying**. The card says **Copied to…** while it lasts. If the receiving machine is shut down it says **To be copied to…** with the reason, and comes back by itself when that machine starts. While a mirror is set, neither machine is moved to another node. To take it away, press **Mirror** again and **Stop copying**. Administrators only; noted in the events.
+
+#### A trunk: several networks through one card
+
+A router, a firewall or a machine that hosts others may need more networks than cards. In **Add a card**, choose **A trunk: several networks**: one card that carries several networks of the site at once, each with its VLAN tag.
+
+![Giving a machine a trunk](../img/04-tarjeta-tronco-nuevo.jpg)
+
+- **Networks it carries with their VLAN tags**: tick the networks. Only networks of the site that have a VLAN are listed.
+- **One network more, without a tag**: at most one network more whose frames go untagged. With **None**, what the machine sends without a tag goes nowhere.
+
+Press **Add the trunk**. What differs from an ordinary card:
+
+- The machine is set up from inside, with an interface for each VLAN. Caimanos gives a trunk no address.
+- **The machines' firewall does not look into a trunk.** Filtering there is the machine's own work.
+- The machine only starts on, and moves to, nodes that carry every one of those networks.
+- A trunk is not changed: take it away with **Take away** and give another with the new list.
+
+![A machine with a trunk](../img/04-tarjeta-tronco.jpg)
+
+With `caimanos`: `caimanos vm nic set` (limit), `caimanos vm nic capture`, `caimanos vm nic mirror` and `caimanos vm nic add --trunk`.
+
 ### Snapshots of a machine
 
 A snapshot keeps the machine as it is at a moment: every disk of it, its processors and its memory size. It is for going back to that moment, before an upgrade for example. They are on the **Snapshots** tab of the panel. A machine can have up to 32.
