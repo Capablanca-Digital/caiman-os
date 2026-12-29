@@ -758,6 +758,21 @@ struct AddNicRequest {
     ip: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct AddTrunkRequest {
+    /// The networks of the site it carries with their VLAN tags, by name.
+    networks: Vec<String>,
+    /// The one it carries without a tag, if any.
+    #[serde(default)]
+    native: Option<String>,
+}
+
+/// `POST /api/vms/:id/nics/trunk`: a card that carries several networks
+/// of the site at once, for a stopped machine. An administrator's.
+async fn add_trunk_h(Path(id): Path<String>, Json(req): Json<AddTrunkRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::AddTrunk { networks: req.networks, native: req.native }).await
+}
+
 /// `GET /api/vms/:id/nics`: the machine's network cards, its first one first.
 async fn list_nics_h(Path(id): Path<String>) -> axum::response::Response {
     nics_asked(&id, nics::Ask::List).await
@@ -900,6 +915,10 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
             let others = registry::ids_with_cards().await;
             nics::add(&mut s, &network, ip.as_deref(), &others).await.map(|nic| (nic, true))
         }
+        nics::Ask::AddTrunk { networks, native } => {
+            let others = registry::ids_with_cards().await;
+            nics::add_trunk(&mut s, &networks, native.as_deref(), &others).await.map(|nic| (nic, true))
+        }
         nics::Ask::Remove { n } => nics::remove(&mut s, n).await.map(|nic| (nic, false)),
         nics::Ask::List | nics::Ask::Limit { .. } | nics::Ask::Mirror { .. } => unreachable!("answered above"),
     };
@@ -928,10 +947,17 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
         None => " It reads no seed: the card is set up from inside the machine.",
     };
     let address = nic.ip.as_deref().map(|ip| format!("with the address {ip}")).unwrap_or_else(|| "asking that network's DHCP".into());
-    events::note(events::Level::Info, Some((id, &s.name)), if added {
-        format!("Given a network card, the card {} on the network {}, {address}.{how}", nic.n, nic.network)
-    } else {
-        format!("The card {} taken away, which was on the network {}.{how}", nic.n, nic.network)
+    let how = if nic.trunk.is_some() && !added { "" } else if nic.trunk.is_some() { " A trunk is set up from inside the machine, and the machines' firewall does not look into it." } else { how };
+    events::note(if nic.trunk.is_some() && added { events::Level::Warn } else { events::Level::Info }, Some((id, &s.name)), match (&nic.trunk, added) {
+        (Some(trunk), true) => format!(
+            "Given a trunk, the card {}, carrying {} with their VLAN tags{}.{how}",
+            nic.n,
+            trunk.networks.join(", "),
+            if nic.network.is_empty() { String::new() } else { format!(" and {} without one", nic.network) }
+        ),
+        (Some(trunk), false) => format!("The card {} taken away, a trunk that carried {}.", nic.n, trunk.networks.join(", ")),
+        (None, true) => format!("Given a network card, the card {} on the network {}, {address}.{how}", nic.n, nic.network),
+        (None, false) => format!("The card {} taken away, which was on the network {}.{how}", nic.n, nic.network),
     });
     Json(json!({ "cards": nics::list(&s), "card": nic, "added": added, "said": how.trim() })).into_response()
 }
@@ -1957,6 +1983,7 @@ async fn main() {
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
             .route("/api/vms/:id/nics/:n",            delete(remove_nic_h).put(limit_nic_h))
+            .route("/api/vms/:id/nics/trunk",         post(add_trunk_h))
             .route("/api/vms/:id/nics/:n/mirror",     axum::routing::put(mirror_nic_h).delete(unmirror_nic_h))
             .route("/api/vms/:id/nics/:n/capture",    post(capture::start_h).get(capture::look_h).delete(capture::stop_h))
             .route("/api/vms/:id/nics/:n/capture/file", get(capture::file_h))

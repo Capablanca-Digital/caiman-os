@@ -73,6 +73,19 @@ pub struct ExtraNic {
     /// Where what it carries is copied to, when it is mirrored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<crate::mirrors::Mirror>,
+    /// The networks it carries with their VLAN tags, when it is a trunk.
+    /// `network` is then the one it carries without a tag, or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trunk: Option<Trunk>,
+}
+
+/// A card that carries several networks of the site at once, each with
+/// its VLAN tag, for a machine that routes or filters between them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trunk {
+    /// The networks whose frames reach the machine tagged.
+    pub networks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

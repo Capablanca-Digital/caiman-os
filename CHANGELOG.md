@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A trunk card: several networks through one card
+
+- `caimanos vm nic add MACHINE --trunk --networks v20,v30 [--native lab]`
+  (`POST /api/vms/:id/nics/trunk`) gives a stopped machine one card that
+  carries several networks of the site at once, each with its VLAN tag,
+  and at most one without a tag. For a router, a firewall or a machine
+  that hosts others.
+- The node's bridge lets through the card only the VLANs named. The
+  machine runs only on nodes that carry all of them.
+- Caimanos gives a trunk no address, and the machines' firewall does
+  not look into it: both are the machine's own work.
+- For administrators only; noted in the events.
+- Not in this step: changing a trunk's list without taking the card
+  away, and Havana.
+
 ### Mirroring a network card to another machine
 
 - `caimanos vm nic mirror MACHINE CARD --to OTHER [--to-card N]`

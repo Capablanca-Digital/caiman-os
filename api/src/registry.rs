@@ -476,7 +476,7 @@ pub async fn readdress(id: &str, old: Option<&str>, new: Option<&str>, internal:
 pub async fn networks_in_use() -> Vec<String> {
     match crate::cluster::current().await {
         Some(cluster) => stored(&cluster).await.into_iter().flat_map(|(_, r)| crate::nics::networks_in(r.definition.as_ref()).into_iter().chain(r.network)).collect(),
-        None => VmState::list_all().into_iter().flat_map(|s| s.nics.into_iter().map(|n| n.network).chain(s.network)).collect(),
+        None => VmState::list_all().into_iter().flat_map(|s| s.nics.iter().flat_map(crate::nics::networks_of).chain(s.network).collect::<Vec<_>>()).collect(),
     }
 }
 
@@ -1104,14 +1104,14 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         }
     }
     // Each of its other cards must find its network there too.
-    for nic in &state.nics {
-        if let Some(network) = crate::networks::find(&nic.network).await {
+    for (nic, name) in state.nics.iter().flat_map(|nic| crate::nics::networks_of(nic).into_iter().map(move |name| (nic, name))) {
+        if let Some(network) = crate::networks::find(&name).await {
             if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
                 return Err(invalid(format!(
                     "the card {} of {} is on the network {}, which {} cannot carry: {}",
                     nic.n,
                     state.name,
-                    nic.network,
+                    name,
                     host_of(&addr),
                     crate::networks::why_not(&cluster, &network, target.id).await
                 )));

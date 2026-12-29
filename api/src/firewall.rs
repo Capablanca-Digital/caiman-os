@@ -154,7 +154,9 @@ impl Member {
     fn all_of(r: &VmRecord) -> Vec<Self> {
         let Some(first) = Self::of(r) else { return Vec::new() };
         let mut all = Vec::new();
-        for card in crate::nics::cards_in(r.definition.as_ref()) {
+        // A trunk is not filtered: what it carries is tagged, addressed
+        // as the machine pleases, and the machine's own to filter.
+        for card in crate::nics::cards_in(r.definition.as_ref()).into_iter().filter(|card| card.trunk.is_none()) {
             if let Some(mac) = clean_mac(&card.mac) {
                 all.push(Member { id: crate::nics::card_id(&r.id, card.n), mac, ip: card.ip.as_deref().and_then(|ip| ip.trim().parse().ok()), groups: first.groups.clone() });
             }
