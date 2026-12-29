@@ -43,16 +43,29 @@ pub enum Nic {
     #[command(visible_alias = "ls")]
     List { vm: String },
     /// One more network card for a stopped machine, on a network of the
-    /// site. Its first card stays the one its way out goes by.
+    /// site. Its first card stays the one its way out goes by. With
+    /// --trunk the card carries several networks at once, each with its
+    /// VLAN tag, for a machine that routes or filters between them: an
+    /// administrator's to give, set up from inside the machine, and not
+    /// looked into by the machines' firewall.
     Add {
         vm: String,
         /// The network of the site the card goes on (see: caimanos network list).
-        #[arg(long, value_name = "NAME")]
-        network: String,
+        #[arg(long, value_name = "NAME", required_unless_present = "trunk", conflicts_with_all = ["trunk", "networks", "native"])]
+        network: Option<String>,
         /// A fixed address on that network. Without it the card asks the
         /// site's DHCP.
-        #[arg(long, value_name = "ADDRESS")]
+        #[arg(long, value_name = "ADDRESS", conflicts_with = "trunk")]
         ip: Option<String>,
+        /// Make it a trunk.
+        #[arg(long, requires = "networks")]
+        trunk: bool,
+        /// The networks a trunk carries with their VLAN tags: v20,dmz.
+        #[arg(long, value_name = "NAMES", value_delimiter = ',', requires = "trunk")]
+        networks: Vec<String>,
+        /// The one network a trunk carries without a tag, if any.
+        #[arg(long, value_name = "NAME", requires = "trunk")]
+        native: Option<String>,
     },
     /// Take a card away from a stopped machine, by its number in
     /// `vm nic list`. Never the first one.
@@ -164,13 +177,20 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
                 shown["network"] = json!("internal");
             }
             if card["ip"].is_null() {
-                shown["ip"] = json!(if first && card["network"].is_null() { "-" } else { "DHCP" });
+                shown["ip"] = json!(if (first && card["network"].is_null()) || card["trunk"].is_object() { "-" } else { "DHCP" });
             }
             // What it carries, as the machine sees it; a dash for a card
             // nobody is reading, which is one of a machine that is not running.
             for key in ["inMbps", "outMbps", "droppedIn", "droppedOut"] {
                 let read = &card["traffic"][key];
                 shown[key] = if read.is_null() { json!("-") } else { read.clone() };
+            }
+            if let Some(tagged) = card["trunk"]["networks"].as_array() {
+                let tagged = tagged.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(",");
+                shown["network"] = json!(match card["trunk"]["native"].as_str() {
+                    Some(native) => format!("trunk: {tagged} + {native} untagged"),
+                    None => format!("trunk: {tagged}"),
+                });
             }
             shown["mirroredTo"] = json!(match &card["mirror"] {
                 Value::Null => "-".to_string(),
@@ -908,7 +928,23 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             };
             run.out.say(format!("Card {card} of {}: {} into the machine, {} out of it. {when}", found["name"].as_str().unwrap_or(&vm), word(&said["limit"]["inKbps"]), word(&said["limit"]["outKbps"])));
         }
-        Vm::Nic(Nic::Add { vm, network, ip }) => {
+        Vm::Nic(Nic::Add { vm, trunk: true, networks, native, .. }) => {
+            let found = find(run, &vm).await?;
+            let done = run.api.post(&format!("/api/vms/{}/nics/trunk", id_of(&found)), Some(json!({ "networks": networks, "native": native }))).await?;
+            run.out.say(format!(
+                "{} has a trunk, the card {}, carrying {} with their VLAN tags{}. It is set up from inside the machine; Caimanos gives it no address, and the machines' firewall does not look into it.",
+                called(&found),
+                done["card"]["n"],
+                done["card"]["trunk"]["networks"].as_array().map(|n| n.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+                match done["card"]["network"].as_str().filter(|n| !n.is_empty()) {
+                    Some(native) => format!(" and {native} without one"),
+                    None => String::new(),
+                }
+            ));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
+        }
+        Vm::Nic(Nic::Add { vm, network, ip, .. }) => {
+            let network = network.unwrap_or_default();
             let mut body = Map::new();
             body.insert("network".into(), json!(network));
             if let Some(ip) = &ip {

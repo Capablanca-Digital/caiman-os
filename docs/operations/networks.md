@@ -540,6 +540,47 @@ Like a capture, a mirror shows what a machine says to others: only
 administrators may set or remove one, and each is noted in the
 cluster's events with who did it.
 
+## A trunk: several networks through one card
+
+A router, a firewall or a machine that hosts others may need many
+networks of the site, more than the eight cards a machine can have. A
+trunk is one card that carries several of them at once, each with its
+VLAN tag, as a switch port set to trunk does:
+
+    caimanos vm nic add fw-1 --trunk --networks v20,v30,dmz
+    caimanos vm nic add fw-1 --trunk --networks v20,v30 --native lab
+
+`--networks` names networks of the site that have a VLAN: their frames
+reach the machine with the tag, and the machine tags what it sends.
+`--native` names at most one network more whose frames go without a
+tag. Without it, what the machine sends untagged goes nowhere. The card
+carries those networks and no other VLAN: a tag that was not named is
+dropped at the node's bridge.
+
+What differs from an ordinary card:
+
+- The machine is set up from inside: an interface per VLAN
+  (`ip link add link eth1 name eth1.20 type vlan id 20`) with its
+  address. Caimanos gives a trunk no address and does not tell the
+  machine about it at first boot.
+- The machines' firewall does not look into tagged frames, so a trunk
+  stays out of it: the groups a machine is in do not hold its trunk.
+  Filtering there is the machine's own work.
+- It runs only on a node that carries every one of its networks, the
+  native one included, and whose bridge tells VLANs apart; moving,
+  restarting after a failure and balancing all keep to that.
+- A trunk is not changed: take the card away and give it again with
+  the other list. None of its networks is deleted while it carries them.
+- The machines' own network and the internal networks with a name are
+  not carried by a trunk; give the machine an ordinary card on those.
+- Only administrators may give one (`POST /api/vms/:id/nics/trunk`),
+  and it is noted in the cluster's events. Taking it away is as for any
+  card.
+
+`vm nic list` shows it as `trunk: v20,v30 + lab untagged`. Counters, a
+limit, a capture and a mirror work on a trunk as on any card: they see
+the frames with their tags.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on
