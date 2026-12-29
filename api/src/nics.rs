@@ -40,6 +40,17 @@ pub enum Ask {
         /// The card's place, 1 to 7.
         n: u8,
     },
+    /// How fast a card may go, the first one included: each direction
+    /// as a person writes it (`200M`, `none`), and left as it is when
+    /// nothing is said of it.
+    #[serde(rename_all = "camelCase")]
+    Limit {
+        n: u8,
+        #[serde(default)]
+        limit_in: Option<String>,
+        #[serde(default)]
+        limit_out: Option<String>,
+    },
 }
 
 /// The eight characters of a machine's id that name its tap, and the six
@@ -101,12 +112,13 @@ pub fn list(state: &VmState) -> Value {
         "mac": state.mac,
         "ip": state.ip,
         "traffic": crate::traffic::of(&first),
+        "limit": state.limit.filter(|l| !l.is_none()),
         "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
         let tap = tap_of(&state.id, nic.n);
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "tap": tap, "first": false }));
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }
@@ -177,10 +189,40 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         }
         ip.map(str::to_string)
     };
-    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip };
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip, limit: None };
     state.nics.push(nic.clone());
     state.nics.sort_by_key(|nic| nic.n);
     Ok(nic)
+}
+
+/// Change how fast the card `n` of a machine may go, running or not: a
+/// direction nothing is said of stays as it is. Gives what the card is
+/// held to now; holding the tap to it is the node's doing.
+pub fn limit(state: &mut VmState, n: u8, limit_in: Option<&str>, limit_out: Option<&str>) -> Result<crate::limits::Limit> {
+    if limit_in.is_none() && limit_out.is_none() {
+        bail!("say what to hold the card to: a limit into the machine, out of it, or both (none takes one away)");
+    }
+    let before = match n {
+        0 => state.limit,
+        n => match state.nics.iter().find(|nic| nic.n == n) {
+            Some(nic) => nic.limit,
+            None => bail!("{} has no card {n}: see caimanos vm nic list {}", state.name, state.name),
+        },
+    }
+    .unwrap_or_default();
+    let mut now = before;
+    if let Some(word) = limit_in {
+        now.in_kbps = crate::limits::parse(word)?;
+    }
+    if let Some(word) = limit_out {
+        now.out_kbps = crate::limits::parse(word)?;
+    }
+    let kept = (!now.is_none()).then_some(now);
+    match n {
+        0 => state.limit = kept,
+        n => state.nics.iter_mut().filter(|nic| nic.n == n).for_each(|nic| nic.limit = kept),
+    }
+    Ok(now)
 }
 
 /// Take a card away from a stopped machine: its tap on this node, and
@@ -341,7 +383,7 @@ mod tests {
         assert!(networks_in(Some(&old)).is_empty() && cards_in(Some(&old)).is_empty() && networks_in(None).is_empty());
         let new = serde_json::json!({ "nics": [{ "n": 1, "mac": "02:cb:00:00:00:01", "network": "v20" }, { "n": 3, "mac": "02:cd:00:00:00:01", "network": "lab", "ip": "10.100.0.210" }] });
         assert_eq!(networks_in(Some(&new)), ["v20", "lab"]);
-        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()) });
+        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()), limit: None });
     }
 
     #[test]

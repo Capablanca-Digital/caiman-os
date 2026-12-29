@@ -279,6 +279,7 @@ deletes its snapshots.
     caimanos vm nic list web-2
     caimanos vm nic add web-2 --network v20                  # asks that network's DHCP
     caimanos vm nic add web-2 --network lab --ip 10.100.0.210
+    caimanos vm nic set web-2 0 --limit-in 200M --limit-out 50M   # running or stopped; none takes it away
     caimanos vm nic remove web-2 2                           # by its number in the list
     caimanos vm create fw-1 --firmware default --network default --network lab --network v20
 

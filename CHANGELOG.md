@@ -9,6 +9,19 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A limit on how fast a network card may go
+
+- `caimanos vm nic set MACHINE CARD --limit-in RATE --limit-out RATE`
+  (`PUT /api/vms/:id/nics/:n`) holds a card to a speed, the first card
+  included, with the machine running or stopped. `none` takes it away.
+- The limit is kept with the card and goes with the machine. The node
+  that runs it holds the tap to it with `tc`: a `tbf` queue in each direction, the
+  one out of the machine on an `ifb` device beside the tap. It looks every five seconds, so
+  a machine started, moved or recovered elsewhere is held there too.
+- `vm nic list` shows the limits of each card.
+- Not in this step: a limit given when the machine is made, a default
+  for a whole network, and Havana.
+
 ### What each network card of a machine carries
 
 - Every node reads, each five seconds, the counters its kernel keeps of

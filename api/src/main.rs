@@ -75,6 +75,7 @@ mod reach;
 mod registry;
 mod shared;
 mod timing;
+mod limits;
 mod traffic;
 mod usage;
 mod usage_history;
@@ -772,6 +773,24 @@ async fn remove_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Resp
     nics_asked(&id, nics::Ask::Remove { n }).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LimitNicRequest {
+    /// What the machine may receive through the card: `200M`, `1G`,
+    /// `none`. Left as it is when not given.
+    #[serde(default)]
+    limit_in: Option<String>,
+    /// What it may send.
+    #[serde(default)]
+    limit_out: Option<String>,
+}
+
+/// `PUT /api/vms/:id/nics/:n`: how fast a card may go, the first one
+/// (0) included, with the machine running or stopped.
+async fn limit_nic_h(Path((id, n)): Path<(String, u8)>, Json(req): Json<LimitNicRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Limit { n, limit_in: req.limit_in, limit_out: req.limit_out }).await
+}
+
 async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(id, "nics", serde_json::to_value(&ask).ok()).await {
         return answer;
@@ -797,6 +816,28 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Err(e) = on_this_node(id, None).await {
         return refused(e);
     }
+    // How fast a card may go is changed with the machine running or not.
+    if let nics::Ask::Limit { n, limit_in, limit_out } = &ask {
+        let now = match nics::limit(&mut s, *n, limit_in.as_deref(), limit_out.as_deref()) {
+            Ok(now) => now,
+            Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        };
+        if let Err(e) = s.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+        }
+        if let Err(e) = registry::redefined(&s).await {
+            return refused(e.context("changed on this node, but the cluster's record still has the card as it was"));
+        }
+        // A running machine is held to it now, not at the next look.
+        let mut held = true;
+        if s.is_alive() {
+            let cards = limits::of(&s);
+            held = tokio::task::spawn_blocking(move || limits::keep_now(&cards)).await.unwrap_or(false);
+        }
+        let word = |k: Option<u64>| k.map(limits::shown).unwrap_or_else(|| "no limit".into());
+        events::note(events::Level::Info, Some((id, &s.name)), format!("The card {n} is held to {} into the machine and {} out of it.", word(now.in_kbps), word(now.out_kbps)));
+        return Json(json!({ "cards": nics::list(&s), "card": n, "limit": now, "running": s.is_alive(), "held": held })).into_response();
+    }
     if s.is_alive() {
         return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Network cards are given and taken away with the machine stopped", s.name)).into());
     }
@@ -809,7 +850,7 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
             nics::add(&mut s, &network, ip.as_deref(), &others).await.map(|nic| (nic, true))
         }
         nics::Ask::Remove { n } => nics::remove(&mut s, n).await.map(|nic| (nic, false)),
-        nics::Ask::List => unreachable!("answered above"),
+        nics::Ask::List | nics::Ask::Limit { .. } => unreachable!("answered above"),
     };
     let (nic, added) = match done {
         Ok(done) => done,
@@ -1863,7 +1904,7 @@ async fn main() {
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
-            .route("/api/vms/:id/nics/:n",            delete(remove_nic_h))
+            .route("/api/vms/:id/nics/:n",            delete(remove_nic_h).put(limit_nic_h))
             .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap",    delete(delete_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap/revert", post(revert_snapshot_h))
