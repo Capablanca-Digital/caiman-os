@@ -463,12 +463,13 @@ that runs it holds the card's tap to it with the kernel's traffic
 control, and looks again every five seconds. A machine that is started,
 moved or recovered on another node is held there within one look.
 
-The two directions are not held the same way. What goes into the
-machine is queued and let out at the rate, so it arrives smooth. What
-comes out of the machine beyond the rate is dropped: TCP slows down by
-itself and settles somewhat under the limit; a sender that does not
-slow down (UDP) loses what is over. The limit out needs the kernel's
-`flower` classifier on the node, the same the internal network uses.
+Both directions are queued and let out at the rate, so traffic arrives
+smooth and TCP settles close under the limit; a sender that does not
+slow down (UDP) loses what is over. What goes into the machine is
+queued on its tap. What comes out of it is sent through a small device
+of its own beside the tap (`cifb…`, made and taken away by Caimanos),
+because the kernel cannot queue traffic where it comes in. That needs
+the kernel's `ifb` device and `flower` classifier on the node.
 
 ## Limits
 

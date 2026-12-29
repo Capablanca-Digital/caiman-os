@@ -83,18 +83,10 @@ pub fn shown(kbps: u64) -> String {
     }
 }
 
-/// How much may go at once into the machine, in bytes: what the rate
-/// carries in 20 ms, and never less than a few frames.
-fn burst_in(kbps: u64) -> u64 {
+/// How much may go at once: 20 ms of the rate, and never less than a
+/// whole segment of the largest kind a card hands over.
+fn burst(kbps: u64) -> u64 {
     (kbps * 1000 / 8 / 50).clamp(32_000, 8_000_000)
-}
-
-/// How much may come at once out of the machine before it is dropped:
-/// what the rate carries in 100 ms, and never less than two of the
-/// largest segments a card hands over in one piece. With less, TCP is
-/// held well under the rate.
-fn burst_out(kbps: u64) -> u64 {
-    (kbps * 1000 / 8 / 10).clamp(131_072, 32_000_000)
 }
 
 /// One order for `tc`, and whether its failing matters: taking away what
@@ -109,43 +101,71 @@ fn order(must: bool, words: &str) -> Order {
     Order { args: words.split_whitespace().map(str::to_string).collect(), must }
 }
 
+/// The device that queues what a machine sends through `tap`: what
+/// comes in from a tap cannot be queued where it comes in, so it is
+/// sent through this one, which lets it out at the rate, and comes back
+/// as if it had just come in from the tap.
+pub fn queue_of(tap: &str) -> String {
+    format!("cifb{}", tap.strip_prefix("caim").unwrap_or(tap))
+}
+
 /// The orders that leave `tap` held to `limit`, whatever it was held to
-/// before: each direction is set or taken away.
+/// before: each direction is set or taken away. Both are queued and let
+/// out at the rate, so TCP settles close under it; dropping what is over
+/// (a `police` filter) left TCP at half the rate in the laboratory.
 pub fn orders(tap: &str, limit: &Limit) -> Vec<Order> {
     let mut all = Vec::new();
     match limit.in_kbps {
-        Some(k) => all.push(order(true, &format!("qdisc replace dev {tap} root tbf rate {k}kbit burst {} latency 50ms", burst_in(k)))),
-        None => all.push(order(false, &format!("qdisc del dev {tap} root"))),
+        Some(k) => all.push(order(true, &format!("tc qdisc replace dev {tap} root tbf rate {k}kbit burst {} latency 50ms", burst(k)))),
+        None => all.push(order(false, &format!("tc qdisc del dev {tap} root"))),
     }
+    let queue = queue_of(tap);
     match limit.out_kbps {
         Some(k) => {
-            // The queue of what comes in is there or is made; only the
-            // filter is ours to replace.
-            all.push(order(false, &format!("qdisc add dev {tap} handle ffff: ingress")));
+            // What is already there is not made again; the rest is ours
+            // to replace.
+            all.push(order(false, &format!("ip link add {queue} type ifb")));
+            all.push(order(true, &format!("ip link set {queue} up")));
+            all.push(order(true, &format!("tc qdisc replace dev {queue} root tbf rate {k}kbit burst {} latency 50ms", burst(k))));
+            all.push(order(false, &format!("tc qdisc add dev {tap} handle ffff: ingress")));
             all.push(order(true, &format!(
-                "filter replace dev {tap} parent ffff: protocol all prio 1 handle 1 flower action police rate {k}kbit burst {} mtu 131072 conform-exceed drop",
-                burst_out(k)
+                "tc filter replace dev {tap} parent ffff: protocol all prio 1 handle 1 flower action mirred egress redirect dev {queue}"
             )));
         }
-        None => all.push(order(false, &format!("filter del dev {tap} parent ffff: protocol all prio 1"))),
+        None => {
+            all.push(order(false, &format!("tc filter del dev {tap} parent ffff: protocol all prio 1")));
+            all.push(order(false, &format!("ip link del {queue}")));
+        }
     }
     all
 }
 
-fn tc(order: &Order) -> Result<()> {
-    let out = std::process::Command::new("tc").args(&order.args).output();
+fn run(order: &Order) -> Result<()> {
+    let out = std::process::Command::new(&order.args[0]).args(&order.args[1..]).output();
     match out {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) if order.must => bail!("tc {}: {}", order.args.join(" "), String::from_utf8_lossy(&out.stderr).trim()),
-        Err(e) if order.must => bail!("tc could not be run: {e}"),
+        Ok(out) if order.must => bail!("{}: {}", order.args.join(" "), String::from_utf8_lossy(&out.stderr).trim()),
+        Err(e) if order.must => bail!("{} could not be run: {e}", order.args[0]),
         _ => Ok(()),
+    }
+}
+
+/// Take away the queues of taps that are no longer here: a machine that
+/// stopped or left takes its tap with it, not the queue beside it.
+fn sweep() {
+    let Ok(all) = std::fs::read_dir(crate::networks::sys()) else { return };
+    for name in all.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        let Some(rest) = name.strip_prefix("cifb") else { continue };
+        if !std::path::Path::new(&format!("{}/caim{rest}", crate::networks::sys())).exists() {
+            let _ = run(&order(false, &format!("ip link del {name}")));
+        }
     }
 }
 
 /// Hold `tap` to `limit` now.
 pub fn apply(tap: &str, limit: &Limit) -> Result<()> {
     for order in orders(tap, limit) {
-        tc(&order)?;
+        run(&order)?;
     }
     Ok(())
 }
@@ -200,6 +220,7 @@ fn number_of(tap: &str) -> Option<u64> {
 /// (tap, what it says). What is not as it says is put right, and what
 /// could not be is said once in the log and tried again at the next look.
 pub fn keep(cards: &[(String, Limit)]) {
+    sweep();
     let mut held = held().lock().unwrap_or_else(|e| e.into_inner());
     held.retain(|tap, _| cards.iter().any(|(t, _)| t == tap));
     for (tap, wanted) in cards {
@@ -280,23 +301,33 @@ mod tests {
     fn each_direction_is_set_or_taken_away() {
         let both = orders("caim39590f52", &Limit { in_kbps: Some(200_000), out_kbps: Some(50_000) });
         let said: Vec<String> = both.iter().map(|o| o.args.join(" ")).collect();
-        assert_eq!(said[0], "qdisc replace dev caim39590f52 root tbf rate 200000kbit burst 500000 latency 50ms");
-        assert_eq!(said[1], "qdisc add dev caim39590f52 handle ffff: ingress");
-        assert_eq!(said[2], "filter replace dev caim39590f52 parent ffff: protocol all prio 1 handle 1 flower action police rate 50000kbit burst 625000 mtu 131072 conform-exceed drop");
-        // Making the queue that is already there may fail; the rest may not.
-        assert_eq!(both.iter().map(|o| o.must).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(said, [
+            "tc qdisc replace dev caim39590f52 root tbf rate 200000kbit burst 500000 latency 50ms",
+            "ip link add cifb39590f52 type ifb",
+            "ip link set cifb39590f52 up",
+            "tc qdisc replace dev cifb39590f52 root tbf rate 50000kbit burst 125000 latency 50ms",
+            "tc qdisc add dev caim39590f52 handle ffff: ingress",
+            "tc filter replace dev caim39590f52 parent ffff: protocol all prio 1 handle 1 flower action mirred egress redirect dev cifb39590f52",
+        ]);
+        // Making what is already there may fail; the rest may not.
+        assert_eq!(both.iter().map(|o| o.must).collect::<Vec<_>>(), [true, false, true, true, false, true]);
 
-        let none = orders("caim39590f52", &Limit::default());
-        assert_eq!(none.iter().map(|o| o.args.join(" ")).collect::<Vec<_>>(), ["qdisc del dev caim39590f52 root", "filter del dev caim39590f52 parent ffff: protocol all prio 1"]);
+        let none = orders("caim39590f-2", &Limit::default());
+        assert_eq!(none.iter().map(|o| o.args.join(" ")).collect::<Vec<_>>(), [
+            "tc qdisc del dev caim39590f-2 root",
+            "tc filter del dev caim39590f-2 parent ffff: protocol all prio 1",
+            "ip link del cifb39590f-2",
+        ]);
         assert!(none.iter().all(|o| !o.must));
+        // The queue's name fits where a device's must.
+        assert!(queue_of("caim39590f-7").len() <= 15);
     }
 
     #[test]
     fn a_slow_limit_still_lets_whole_segments_through() {
         // 1 Mbit/s: 20 ms of it is 2.5 kB, less than two frames.
-        assert_eq!(burst_in(1_000), 32_000);
-        assert_eq!(burst_out(1_000), 131_072);
-        assert_eq!(burst_out(1_000_000), 12_500_000);
+        assert_eq!(burst(1_000), 32_000);
+        assert_eq!(burst(1_000_000), 2_500_000);
     }
 
     #[test]
