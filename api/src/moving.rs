@@ -42,6 +42,9 @@ const SUM: &str = "x-caiman-sum";
 const ABANDONED: Duration = Duration::from_secs(3600);
 /// A question that is answered at once.
 const SOON: Duration = Duration::from_secs(60);
+/// How long a machine handed over running may stand still while the last
+/// it wrote crosses: past it, the move is given up and it goes on where it was.
+const STOPPED_FOR_THE_LAST: Duration = Duration::from_secs(8);
 /// The other cluster reads every disk again and makes the machine.
 const AT_THE_END: Duration = Duration::from_secs(4 * 3600);
 
@@ -1497,20 +1500,25 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
                 return Err(give_back(not_now(why)).await);
             }
             going.more(written.iter().zip(&disks).map(|(w, d)| w.iter().map(|n| PIECE.min(d.bytes - n * PIECE)).sum::<u64>()).sum());
-            for (at, pieces) in written.iter().enumerate() {
-                for n in pieces {
-                    let crossed = async {
+            // The machine stands still for as long as this takes: a cluster
+            // that does not take the pieces at once is not waited for.
+            let crossing = async {
+                let mut crossed = 0;
+                for (at, pieces) in written.iter().enumerate() {
+                    for n in pieces {
                         let (data, sum) = read(opened[at].clone(), disks[at].bytes, *n).await?;
                         let len = data.len() as u64;
-                        let sent = put(files[at].0.clone(), *n, data, sum, true).await?;
+                        crossed += put(files[at].0.clone(), *n, data, sum, true).await?;
                         going.done.fetch_add(len, Relaxed);
-                        Ok::<u64, anyhow::Error>(sent)
                     }
-                    .await;
-                    match crossed {
-                        Ok(sent) => sent_bytes += sent,
-                        Err(e) => return Err(give_back(e).await),
-                    }
+                }
+                Ok::<u64, anyhow::Error>(crossed)
+            };
+            match tokio::time::timeout(STOPPED_FOR_THE_LAST, crossing).await {
+                Ok(Ok(crossed)) => sent_bytes += crossed,
+                Ok(Err(e)) => return Err(give_back(e).await),
+                Err(_) => {
+                    return Err(give_back(not_now(format!("{to} did not take in {} s the last of what {} wrote, with the machine stopped for it. It goes on running here; send it again when {to} answers as it should", STOPPED_FOR_THE_LAST.as_secs(), s.name))).await)
                 }
             }
             // From the word to run on, its monitor here ends: that is no fall
