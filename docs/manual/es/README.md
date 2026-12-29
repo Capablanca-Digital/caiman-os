@@ -1815,7 +1815,7 @@ caimanos everywhere nodes
 
 ### Enviar una máquina a un cluster enlazado
 
-Una máquina apagada se puede trasladar a un cluster enlazado, o dejar allí una copia. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
+Una máquina se puede trasladar a un cluster enlazado, o dejar allí una copia. Lo que sigue es para una máquina apagada; el caso de la encendida está más abajo. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
 
 ![Send to another cluster en el menú de la máquina](../img/14-enviar-menu.jpg)
 
@@ -1835,7 +1835,35 @@ Qué pasa al pulsar **Send**:
 3. El otro cluster vuelve a leer cada disco entero y compara. Solo si coincide crea la máquina, apagada.
 4. En un traslado, y solo entonces, la máquina se borra aquí. Si algo falla antes, aquí queda como estaba y allí no queda nada.
 
-Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina encendida o suspendida, ni desde o hacia un almacén LUN.
+Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina suspendida o en pausa, ni desde o hacia un almacén LUN.
+
+#### Mover una máquina encendida
+
+Con la máquina encendida, el mismo diálogo ofrece dos caminos:
+
+- **Move it as it runs**: la máquina se traslada sin apagarla. Sigue corriendo allí con su nombre, su identificador, su tarjeta de red (MAC) y su dirección, y aquí se borra.
+- **Send a copy**: esta sigue corriendo aquí y al otro cluster llega una copia de sus discos como están ahora, apagada.
+
+![Mover una máquina encendida](../img/14-mover-encendida.jpg)
+
+Una máquina que se traslada encendida no cambia de red ni de dirección, porque quien habla con ella la perdería. Por eso solo se mueve por una red del sitio que los dos clusters tengan con el mismo nombre y la misma VLAN, y el diálogo no deja elegir red ni pedir dirección nueva. Antes de enviar nada, el otro cluster comprueba que por esa red oye al nodo que tiene la máquina.
+
+Si al otro cluster le falta la red, el diálogo lo dice antes de enviar nada y da la orden con la que un administrador de allí la añade, con los mismos datos que tiene aquí. Si la máquina está en una red interna de este cluster, o la red tiene otra VLAN allí, también lo dice: queda enviar una copia, o apagarla y enviarla.
+
+![El otro cluster no tiene la red de la máquina](../img/14-mover-falta-red.jpg)
+
+Qué pasa al pulsar **Move it running**:
+
+1. El otro cluster dice si la puede tener y comprueba la red, como arriba.
+2. Los discos viajan mientras la máquina corre. Lo que escribe entretanto se envía detrás, en rondas. El trabajo se ve en **Backups**, en *Going on now*, y desde ahí se puede cancelar.
+3. El otro cluster vuelve a leer cada disco entero y prepara la máquina.
+4. La máquina se detiene un instante, cruza lo último que escribió y su memoria, y sigue corriendo allí. Solo entonces se borra aquí. El aviso final dice cuántos milisegundos estuvo detenida.
+
+![La máquina ya corre en el otro cluster](../img/14-mover-hecho.jpg)
+
+El traslado se abandona, y la máquina sigue corriendo aquí como estaba, si escribe en sus discos más deprisa de lo que cruzan, si el otro cluster deja de contestar (no se la tiene detenida más de 8 segundos esperándolo) o si se cancela. Si se dio la orden de correr allí y nadie contestó, la máquina espera detenida hasta que el otro cluster diga dónde está: nunca corre en los dos.
+
+No se mueve encendida una máquina con más de una tarjeta de red, ni con un límite de velocidad o un espejo en su tarjeta: el aviso dice qué quitar antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
 
 ### Varios clusters con caimanos
 
