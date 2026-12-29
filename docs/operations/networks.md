@@ -504,6 +504,42 @@ And a capture shows what a machine says to others: only administrators
 may ask for one or fetch one, each is noted in the cluster's events
 with who asked, and `vm nic list` marks the card while it lasts.
 
+## Mirroring a card to another machine
+
+To have an analyzer or an intrusion detector see everything a machine
+says and hears, an administrator copies what one of its cards carries
+to a card of the machine that runs the analyzer:
+
+    caimanos vm nic mirror web-1 0 --to ids-1 --to-card 1
+    caimanos vm nic list web-1
+    caimanos vm nic mirror web-1 0 --off
+
+Every frame of the card, both ways, is copied until the mirror is taken
+away. `vm nic list` shows where each card is copied to and whether it
+is copying or waiting, and why.
+
+The copy is made by the kernel of the node, between the two cards'
+taps, so **both machines must be on the same node**. Setting a mirror
+between machines on different nodes is refused; and while one is set
+neither machine is moved to another node, by hand, by the balancer or
+when a node is emptied: take the mirror away first. If the node fails
+and the machines are started elsewhere, the mirror waits until both are
+on one node again. It also waits while the receiving machine is
+stopped, and comes back by itself.
+
+The receiving card gets frames that are not addressed to it: the
+analyzer must listen in promiscuous mode, as they all do. Give that
+machine a card of its own for this (`vm nic add`), on a network it
+needs for nothing else.
+
+A mirror and a limit may be on the same card: the copy is taken before
+the limit, so the analyzer sees what the machine tried to send. A
+mirror costs the node the copying, for as long as it is set.
+
+Like a capture, a mirror shows what a machine says to others: only
+administrators may set or remove one, and each is noted in the
+cluster's events with who did it.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on

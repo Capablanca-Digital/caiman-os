@@ -97,7 +97,7 @@ pub struct Order {
     pub must: bool,
 }
 
-fn order(must: bool, words: &str) -> Order {
+pub(crate) fn order(must: bool, words: &str) -> Order {
     Order { args: words.split_whitespace().map(str::to_string).collect(), must }
 }
 
@@ -127,24 +127,25 @@ pub fn orders(tap: &str, limit: &Limit) -> Vec<Order> {
             all.push(order(false, &format!("ip link add {queue} type ifb")));
             all.push(order(true, &format!("ip link set {queue} up")));
             all.push(order(true, &format!("tc qdisc replace dev {queue} root tbf rate {k}kbit burst {} latency 50ms", burst(k))));
-            all.push(order(false, &format!("tc qdisc add dev {tap} handle ffff: ingress")));
+            all.push(order(false, &format!("tc qdisc add dev {tap} clsact")));
+            // After a mirror's filter (prio 5), which lets the frame go on.
             all.push(order(true, &format!(
-                "tc filter replace dev {tap} parent ffff: protocol all prio 1 handle 1 flower action mirred egress redirect dev {queue}"
+                "tc filter replace dev {tap} ingress protocol all prio 10 handle 1 flower action mirred egress redirect dev {queue}"
             )));
         }
         None => {
-            all.push(order(false, &format!("tc filter del dev {tap} parent ffff: protocol all prio 1")));
+            all.push(order(false, &format!("tc filter del dev {tap} ingress protocol all prio 10")));
             all.push(order(false, &format!("ip link del {queue}")));
         }
     }
     all
 }
 
-fn run(order: &Order) -> Result<()> {
+pub(crate) fn run(order: &Order) -> Result<()> {
     let out = std::process::Command::new(&order.args[0]).args(&order.args[1..]).output();
     match out {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(out) if order.must => bail!("{}: {}", order.args.join(" "), String::from_utf8_lossy(&out.stderr).trim()),
+        Ok(out) if order.must => bail!("{}: {}", order.args.join(" "), String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim()),
         Err(e) if order.must => bail!("{} could not be run: {e}", order.args[0]),
         _ => Ok(()),
     }
@@ -306,8 +307,8 @@ mod tests {
             "ip link add cifb39590f52 type ifb",
             "ip link set cifb39590f52 up",
             "tc qdisc replace dev cifb39590f52 root tbf rate 50000kbit burst 125000 latency 50ms",
-            "tc qdisc add dev caim39590f52 handle ffff: ingress",
-            "tc filter replace dev caim39590f52 parent ffff: protocol all prio 1 handle 1 flower action mirred egress redirect dev cifb39590f52",
+            "tc qdisc add dev caim39590f52 clsact",
+            "tc filter replace dev caim39590f52 ingress protocol all prio 10 handle 1 flower action mirred egress redirect dev cifb39590f52",
         ]);
         // Making what is already there may fail; the rest may not.
         assert_eq!(both.iter().map(|o| o.must).collect::<Vec<_>>(), [true, false, true, true, false, true]);
@@ -315,7 +316,7 @@ mod tests {
         let none = orders("caim39590f-2", &Limit::default());
         assert_eq!(none.iter().map(|o| o.args.join(" ")).collect::<Vec<_>>(), [
             "tc qdisc del dev caim39590f-2 root",
-            "tc filter del dev caim39590f-2 parent ffff: protocol all prio 1",
+            "tc filter del dev caim39590f-2 ingress protocol all prio 10",
             "ip link del cifb39590f-2",
         ]);
         assert!(none.iter().all(|o| !o.must));

@@ -73,6 +73,26 @@ pub enum Nic {
         #[arg(long, value_name = "RATE")]
         limit_out: Option<String>,
     },
+    /// Copy everything a card carries to a card of another machine on the
+    /// same node, such as one that runs an analyzer, until taken away
+    /// with --off. For administrators. While it is set neither machine
+    /// is moved to another node.
+    Mirror {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// The machine that receives the copy.
+        #[arg(long, value_name = "MACHINE", required_unless_present = "off")]
+        to: Option<String>,
+        /// The card of that machine; its first when not said. One of its
+        /// own, on no network it needs, is best: it is filled with frames
+        /// meant for others.
+        #[arg(long, value_name = "CARD", default_value_t = 0)]
+        to_card: u8,
+        /// Stop copying.
+        #[arg(long, conflicts_with = "to")]
+        off: bool,
+    },
     /// Write down what a card carries, to be read with Wireshark: waits
     /// for it to end and fetches the pcap file. For administrators; the
     /// machine must be running. With no filter, everything is kept.
@@ -115,6 +135,7 @@ const NICS: &[Column] = &[
     ("limit in", &["limitIn"]),
     ("limit out", &["limitOut"]),
     ("capturing", &["capturing"]),
+    ("mirrored to", &["mirroredTo"]),
 ];
 
 /// A rate in kilobits a second as it is shown: 200M, 1.5G, 500K.
@@ -151,6 +172,15 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
                 let read = &card["traffic"][key];
                 shown[key] = if read.is_null() { json!("-") } else { read.clone() };
             }
+            shown["mirroredTo"] = json!(match &card["mirror"] {
+                Value::Null => "-".to_string(),
+                m => format!(
+                    "{}:{}{}",
+                    m["toName"].as_str().or(m["to"].as_str()).unwrap_or("?"),
+                    m["card"],
+                    if m["state"] == json!("copying") { String::new() } else { format!(" ({})", m["state"].as_str().unwrap_or("waiting")) }
+                ),
+            });
             shown["capturing"] = json!(if card["capturing"] == json!(true) { "YES" } else { "-" });
             for (key, from) in [("limitIn", "inKbps"), ("limitOut", "outKbps")] {
                 shown[key] = json!(card["limit"][from].as_u64().map(rate_shown).unwrap_or_else(|| "-".into()));
@@ -782,6 +812,33 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let found = find(run, &vm).await?;
             let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
             run.out.rows(&cards, &cards_shown(&cards), NICS);
+        }
+        Vm::Nic(Nic::Mirror { vm, card, to, to_card, off }) => {
+            let found = find(run, &vm).await?;
+            let name = found["name"].as_str().unwrap_or(&vm).to_string();
+            let path = format!("/api/vms/{}/nics/{card}/mirror", id_of(&found));
+            let said = match (&to, off) {
+                (Some(to), false) => {
+                    let other = find(run, to).await?;
+                    run.api.put(&path, Some(json!({ "to": id_of(&other), "toCard": to_card }))).await?
+                }
+                _ => run.api.delete(&path).await?,
+            };
+            if run.out.format != crate::output::Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            if said["mirror"].is_null() {
+                run.out.say(format!("What the card {card} of {name} carries is no longer copied."));
+                return Ok(());
+            }
+            let now = said["cards"].as_array().and_then(|cards| cards.iter().find(|c| c["n"] == json!(card))).map(|c| c["mirror"].clone()).unwrap_or_default();
+            run.out.say(format!(
+                "What the card {card} of {name} carries is copied to the card {} of {}: {}. Neither machine is moved to another node while this lasts.",
+                now["card"],
+                now["toName"].as_str().unwrap_or(to.as_deref().unwrap_or("?")),
+                now["state"].as_str().unwrap_or("set")
+            ));
         }
         Vm::Nic(Nic::Capture { vm, card, seconds, host, port, megabytes, write, stop }) => {
             let found = find(run, &vm).await?;

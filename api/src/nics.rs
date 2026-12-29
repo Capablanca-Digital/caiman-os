@@ -51,6 +51,16 @@ pub enum Ask {
         #[serde(default)]
         limit_out: Option<String>,
     },
+    /// Copy what a card carries to a card of another machine of the
+    /// same node, or stop copying it (`to` not given).
+    #[serde(rename_all = "camelCase")]
+    Mirror {
+        n: u8,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        to_card: Option<u8>,
+    },
 }
 
 /// The eight characters of a machine's id that name its tap, and the six
@@ -114,12 +124,13 @@ pub fn list(state: &VmState) -> Value {
         "traffic": crate::traffic::of(&first),
         "limit": state.limit.filter(|l| !l.is_none()),
         "capturing": crate::capture::is_running(&state.id, 0),
+        "mirror": mirror_shown(state.mirror.as_ref(), &first),
         "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
         let tap = tap_of(&state.id, nic.n);
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "tap": tap, "first": false }));
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "mirror": mirror_shown(nic.mirror.as_ref(), &tap), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }
@@ -190,10 +201,56 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         }
         ip.map(str::to_string)
     };
-    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip, limit: None };
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip, limit: None, mirror: None };
     state.nics.push(nic.clone());
     state.nics.sort_by_key(|nic| nic.n);
     Ok(nic)
+}
+
+/// A card's mirror as it is shown: where to, by name when the machine is
+/// on this node, and how it stands here.
+fn mirror_shown(mirror: Option<&crate::mirrors::Mirror>, tap: &str) -> Value {
+    let Some(mirror) = mirror else { return Value::Null };
+    let name = VmState::load(&mirror.to).map(|v| v.name).ok();
+    let running = std::path::Path::new(&format!("{}/{tap}", crate::networks::sys())).exists();
+    serde_json::json!({
+        "to": mirror.to,
+        "toName": name,
+        "card": mirror.card,
+        "state": if running { crate::mirrors::state_of(tap) } else { "waiting: the machine is not running".to_string() },
+    })
+}
+
+/// Set or take away the mirror of the card `n` of a machine, running or
+/// not. The machine that receives the copy must be on this node, be
+/// another machine, and have the card that is named.
+pub fn mirror(state: &mut VmState, n: u8, to: Option<(&str, u8)>) -> Result<Option<crate::mirrors::Mirror>> {
+    if n != 0 && !state.nics.iter().any(|nic| nic.n == n) {
+        bail!("{} has no card {n}: see caimanos vm nic list {}", state.name, state.name);
+    }
+    let kept = match to {
+        None => None,
+        Some((to, card)) => {
+            if to == state.id {
+                bail!("a machine's card is not mirrored to the machine itself: name another, such as the one that runs the analyzer");
+            }
+            let Ok(other) = VmState::load(to) else {
+                bail!(
+                    "the machine to copy to is not on the node that has {}. A mirror is made by one node's kernel: move one of the two so that both are on the same node, then set it",
+                    state.name
+                );
+            };
+            if !taps(&other).iter().any(|(c, _)| *c == card) {
+                bail!("{} has no card {card}: see caimanos vm nic list {}", other.name, other.name);
+            }
+            Some(crate::mirrors::Mirror { to: other.id.clone(), card })
+        }
+    };
+    match n {
+        0 => state.mirror = kept.clone(),
+        n => state.nics.iter_mut().filter(|nic| nic.n == n).for_each(|nic| nic.mirror = kept.clone()),
+    }
+    Ok(kept)
 }
 
 /// Change how fast the card `n` of a machine may go, running or not: a
@@ -384,7 +441,7 @@ mod tests {
         assert!(networks_in(Some(&old)).is_empty() && cards_in(Some(&old)).is_empty() && networks_in(None).is_empty());
         let new = serde_json::json!({ "nics": [{ "n": 1, "mac": "02:cb:00:00:00:01", "network": "v20" }, { "n": 3, "mac": "02:cd:00:00:00:01", "network": "lab", "ip": "10.100.0.210" }] });
         assert_eq!(networks_in(Some(&new)), ["v20", "lab"]);
-        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()), limit: None });
+        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()), limit: None, mirror: None });
     }
 
     #[test]

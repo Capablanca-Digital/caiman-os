@@ -77,6 +77,7 @@ mod shared;
 mod timing;
 mod capture;
 mod limits;
+mod mirrors;
 mod traffic;
 mod usage;
 mod usage_history;
@@ -792,6 +793,27 @@ async fn limit_nic_h(Path((id, n)): Path<(String, u8)>, Json(req): Json<LimitNic
     nics_asked(&id, nics::Ask::Limit { n, limit_in: req.limit_in, limit_out: req.limit_out }).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorNicRequest {
+    /// The machine that receives the copy, by its id.
+    to: String,
+    /// Its card; the first one when not given.
+    #[serde(default)]
+    to_card: Option<u8>,
+}
+
+/// `PUT /api/vms/:id/nics/:n/mirror`: copy what a card carries to a card
+/// of another machine of the same node.
+async fn mirror_nic_h(Path((id, n)): Path<(String, u8)>, Json(req): Json<MirrorNicRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Mirror { n, to: Some(req.to), to_card: req.to_card }).await
+}
+
+/// `DELETE /api/vms/:id/nics/:n/mirror`: stop copying it.
+async fn unmirror_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Mirror { n, to: None, to_card: None }).await
+}
+
 async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(id, "nics", serde_json::to_value(&ask).ok()).await {
         return answer;
@@ -839,6 +861,34 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
         events::note(events::Level::Info, Some((id, &s.name)), format!("The card {n} is held to {} into the machine and {} out of it.", word(now.in_kbps), word(now.out_kbps)));
         return Json(json!({ "cards": nics::list(&s), "card": n, "limit": now, "running": s.is_alive(), "held": held })).into_response();
     }
+    // A mirror too is set and taken away with the machine running or not.
+    if let nics::Ask::Mirror { n, to, to_card } = &ask {
+        let now = match nics::mirror(&mut s, *n, to.as_deref().map(|to| (to, to_card.unwrap_or(0)))) {
+            Ok(now) => now,
+            Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        };
+        if let Err(e) = s.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+        }
+        if let Err(e) = registry::redefined(&s).await {
+            return refused(e.context("changed on this node, but the cluster's record still has the card as it was"));
+        }
+        // Set now, not at the next look.
+        let _ = tokio::task::spawn_blocking(|| {
+            let here = VmState::list_all();
+            let running: Vec<VmState> = here.iter().filter(|v| v.status == vm::state::VmStatus::Active).cloned().collect();
+            mirrors::keep(&running, &here);
+        })
+        .await;
+        match &now {
+            Some(mirror) => {
+                let other = VmState::load(&mirror.to).map(|v| v.name).unwrap_or_else(|_| mirror.to.clone());
+                events::note(events::Level::Warn, Some((id, &s.name)), format!("What the card {n} carries is copied to the card {} of {other} from now on.", mirror.card));
+            }
+            None => events::note(events::Level::Info, Some((id, &s.name)), format!("What the card {n} carries is no longer copied to another machine.")),
+        }
+        return Json(json!({ "cards": nics::list(&s), "card": n, "mirror": now, "running": s.is_alive() })).into_response();
+    }
     if s.is_alive() {
         return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Network cards are given and taken away with the machine stopped", s.name)).into());
     }
@@ -851,7 +901,7 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
             nics::add(&mut s, &network, ip.as_deref(), &others).await.map(|nic| (nic, true))
         }
         nics::Ask::Remove { n } => nics::remove(&mut s, n).await.map(|nic| (nic, false)),
-        nics::Ask::List | nics::Ask::Limit { .. } => unreachable!("answered above"),
+        nics::Ask::List | nics::Ask::Limit { .. } | nics::Ask::Mirror { .. } => unreachable!("answered above"),
     };
     let (nic, added) = match done {
         Ok(done) => done,
@@ -1907,6 +1957,7 @@ async fn main() {
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
             .route("/api/vms/:id/nics/:n",            delete(remove_nic_h).put(limit_nic_h))
+            .route("/api/vms/:id/nics/:n/mirror",     axum::routing::put(mirror_nic_h).delete(unmirror_nic_h))
             .route("/api/vms/:id/nics/:n/capture",    post(capture::start_h).get(capture::look_h).delete(capture::stop_h))
             .route("/api/vms/:id/nics/:n/capture/file", get(capture::file_h))
             .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))

@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Mirroring a network card to another machine
+
+- `caimanos vm nic mirror MACHINE CARD --to OTHER [--to-card N]`
+  (`PUT /api/vms/:id/nics/:n/mirror`) copies everything a card carries,
+  both ways, to a card of another machine on the same node, for an
+  analyzer or an intrusion detector; `--off` (`DELETE`) stops it.
+- Made by the node's kernel (`tc`, `mirred`). While a mirror is set,
+  neither machine is moved to another node. It waits when the receiving
+  machine is stopped or not on the node, and says so in `vm nic list`.
+- It lives with a limit on the same card: the limit's filter now sits
+  after the mirror's on the tap's `clsact` hooks.
+- For administrators only; noted in the events.
+- Not in this step: a mirror between nodes, and Havana.
+
 ### Capturing what a network card carries
 
 - `caimanos vm nic capture MACHINE CARD [--seconds N] [--host ADDRESS]
