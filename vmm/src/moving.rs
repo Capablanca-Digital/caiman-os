@@ -38,6 +38,15 @@
 //! ready until it ends: if the disk can be taken, the receiver is gone
 //! and the machine goes on here; if it cannot for longer than a receiver
 //! waits for its GO, the receiver is running it.
+//!
+//! That is for two monitors on one disk. When the receiver has a copy of
+//! its own of every disk (`apart`: a machine moving to another cluster),
+//! the disk tells nothing: this side could always take its own. There a
+//! sender that hears nothing back stays stopped (`unsure`) until whoever
+//! runs the move has found out from the other side and says which it is:
+//! better stopped a while than running in two places. And the receiver
+//! waits for its GO as long as the sender says, for between ready and GO
+//! the last of the disks is taken across.
 
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -99,6 +108,10 @@ const HEARD_WITHIN: Duration = Duration::from_secs(2);
 /// And how long it then goes on trying the disk before taking the
 /// receiver to be running the machine: longer than `WAITS_FOR_GO`.
 const DISK_TELLS_WITHIN: Duration = Duration::from_secs(15);
+/// How long a sender whose receiver has disks of its own waits for the
+/// decision, and tells that receiver to wait for its GO a little longer:
+/// the last pieces of the disks cross in that time.
+const DECIDED_APART: Duration = Duration::from_secs(600);
 /// How long a sender told to hold waits for the decision: less than a
 /// receiver waits for its GO.
 const DECIDED_WITHIN: Duration = Duration::from_secs(8);
@@ -602,7 +615,9 @@ impl Arrival {
         self.out.flush()?;
         // Not for ever: a sender that is gone without a word must not
         // leave this monitor holding the disk.
-        self.wire.set_read_timeout(Some(WAITS_FOR_GO))?;
+        // A sender whose disks are not these says how long it may be.
+        let waits = self.state["apart"]["waitsForGoSecs"].as_u64().map(|secs| Duration::from_secs(secs.clamp(1, 3600))).unwrap_or(WAITS_FOR_GO);
+        self.wire.set_read_timeout(Some(waits))?;
         let mut tag = [0u8; 1];
         self.back.read_exact(&mut tag).context("the sender went away, or said nothing for too long, before saying to run")?;
         match tag[0] {
@@ -663,12 +678,17 @@ pub struct Options {
     pub allow_stop: bool,
     /// Pack pages on their way. Only for a receiver known to take them.
     pub pack: bool,
+    /// The receiver has a copy of its own of every disk, which whoever
+    /// runs the move brings up to date between ready and go. Then the
+    /// disk cannot say who has the machine: a hand-over in doubt leaves
+    /// it stopped here until told (`migrate-commit` or `migrate-abort`).
+    pub apart: bool,
 }
 
 /// How a move is going, for whoever asks.
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
-    /// copying | stopped | ready | done | failed
+    /// copying | stopped | ready | handing | unsure | done | failed
     pub phase: &'static str,
     pub round: u64,
     /// Pages that changed and have not been sent again yet.
@@ -749,15 +769,16 @@ impl Move {
     /// move fails at once and the machine goes on here. Not once it has
     /// been handed over.
     pub fn cut(&self) {
-        if !matches!(self.progress().phase, "handing" | "done" | "failed") {
+        if !matches!(self.progress().phase, "handing" | "unsure" | "done" | "failed") {
             self.wire.cut();
         }
     }
 
     /// With `hold`: let the receiver run (`true`) or keep the machine.
     pub fn decide(&self, go: bool) -> Result<()> {
-        let decide = self.decide.lock().unwrap().take().context("there is nothing to decide")?;
-        decide.send(go).ok().context("the move is already over")
+        // Not taken away: a hand-over left in doubt is decided a second time.
+        let decide = self.decide.lock().unwrap();
+        decide.as_ref().context("there is nothing to decide")?.send(go).ok().context("the move is already over")
     }
 }
 
@@ -966,6 +987,9 @@ fn copy_and_hand_over(
     // machine: nothing more is written here unless the move fails, and
     // then this monitor still has it all.
     state["changed"] = crate::changed::carried();
+    if options.apart {
+        state["apart"] = json!({ "waitsForGoSecs": DECIDED_APART.as_secs() + 30 });
+    }
     step("halt and state");
     join(&mut left, &mem.changed(vm)?);
     step("ask what changed");
@@ -1018,10 +1042,11 @@ fn copy_and_hand_over(
     progress.lock().unwrap().phase = "ready";
 
     if options.hold {
-        match decided.recv_timeout(DECIDED_WITHIN) {
+        let within = if options.apart { DECIDED_APART } else { DECIDED_WITHIN };
+        match decided.recv_timeout(within) {
             Ok(true) => {}
             Ok(false) => bail!("given up as asked, with the receiver ready"),
-            Err(_) => bail!("nobody said whether to go ahead within {} s of the receiver being ready", DECIDED_WITHIN.as_secs()),
+            Err(_) => bail!("nobody said whether to go ahead within {} s of the receiver being ready", within.as_secs()),
         }
     }
     step("wait to be told to go");
@@ -1033,7 +1058,17 @@ fn copy_and_hand_over(
     // Was it heard? Until that is known the machine is nobody's to run.
     wire.set_read_timeout(Some(HEARD_WITHIN))?;
     let mut heard = [0u8; 1];
-    if back.read_exact(&mut heard).is_err() {
+    let unheard = back.read_exact(&mut heard).is_err();
+    if unheard && options.apart {
+        // Its disks are not these: nothing here can tell. Stopped until told.
+        progress.lock().unwrap().phase = "unsure";
+        warn!("moving: told the receiver to run and heard nothing back; its disks are its own, so the machine waits stopped until whoever runs the move says where it is");
+        match decided.recv() {
+            Ok(true) => info!("moving: told that the receiver runs the machine"),
+            Ok(false) => bail!("the receiver did not run the machine (so said whoever runs the move, after the word to run went unanswered)"),
+            Err(_) => bail!("nobody is left to say where the machine is, after the word to run went unanswered"),
+        }
+    } else if unheard {
         progress.lock().unwrap().phase = "handing";
         warn!("moving: told the receiver to run and heard nothing back; asking the disk who has the machine");
         match &machine.disk {
@@ -1302,6 +1337,31 @@ mod tests {
         put(&mut theirs, 2).unwrap();
         theirs.write_all(b"no").unwrap();
         assert!(waiting.join().unwrap().unwrap_err().to_string().contains("kept the machine"));
+    }
+
+    #[test]
+    fn a_receiver_with_disks_of_its_own_waits_for_its_go_as_long_as_the_sender_says() {
+        let (mine, mut theirs) = UnixStream::pair().unwrap();
+        let waiting = std::thread::spawn(move || {
+            let began = Instant::now();
+            let ended = Arrival {
+                state: json!({ "apart": { "waitsForGoSecs": 1 } }),
+                wire: Wire::Unix(mine.try_clone().unwrap()),
+                out: Box::new(mine.try_clone().unwrap()),
+                back: Box::new(mine),
+                arrived: Instant::now(),
+                marks: Vec::new(),
+            }
+            .ready();
+            (ended, began.elapsed())
+        });
+        let mut ready = [0u8; 1];
+        theirs.read_exact(&mut ready).unwrap();
+        // The sender is there and says nothing: after the second it said, not the ten of a shared disk.
+        let (ended, took) = waiting.join().unwrap();
+        assert!(ended.is_err());
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(5), "{took:?}");
+        drop(theirs);
     }
 
     #[test]
