@@ -293,6 +293,7 @@ impl VmState {
         }
         // What it uses now is never kept on disk: it is read each time.
         crate::usage::fill(self);
+        crate::traffic::fill(self);
     }
 
     /// Grow a disk image to `gib` GiB. Never shrinks: an image already that

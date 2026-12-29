@@ -83,18 +83,30 @@ fn mac_of(vm_id: &str, n: u8) -> String {
     format!("02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", 0xcau8.wrapping_add(n), b[0], b[1], b[2], b[3])
 }
 
+/// The taps of a machine's cards, each with the card's place: the first
+/// one, then the others.
+pub fn taps(state: &VmState) -> Vec<(u8, String)> {
+    let mut taps = vec![(0, state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)))];
+    taps.extend(state.nics.iter().map(|nic| (nic.n, tap_of(&state.id, nic.n))));
+    taps
+}
+
 /// A machine's cards as they are shown: the first one, then the others.
+/// `traffic` is what each carries, when the machine runs on this node.
 pub fn list(state: &VmState) -> Value {
+    let first = state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id));
     let mut cards = vec![serde_json::json!({
         "n": 0,
         "network": state.network,
         "mac": state.mac,
         "ip": state.ip,
-        "tap": state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)),
+        "traffic": crate::traffic::of(&first),
+        "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "tap": tap_of(&state.id, nic.n), "first": false }));
+        let tap = tap_of(&state.id, nic.n);
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }

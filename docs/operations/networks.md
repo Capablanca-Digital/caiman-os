@@ -421,6 +421,29 @@ The node that runs the machine must be reached by all of its networks:
 that is asked when it is created, moved and recovered, with what the
 nodes hear of each other (above).
 
+## What each card carries
+
+The node counts what goes through every card of every machine that runs
+on it, whatever the card is to the machine's system. It is told as the
+machine sees it: `in` is what the machine received.
+
+    caimanos vm nic list web-1
+    caimanos vm usage web-1 --network
+    caimanos vm usage web-1 --network --card 1 --range day
+
+`vm nic list` shows megabits a second in and out over the last five
+seconds, and the frames the node had to drop since the card was put on
+this node: `dropped in` are frames for the machine that it was not
+taking fast enough. `-o json` adds packets, bytes and errors. A machine
+that is not running shows dashes. The counts start again when the
+machine moves to another node or is started again.
+
+`vm usage --network` is what was kept of it: the same hour, day, week
+and thirty days as processor and memory, joined from every node the
+machine ran on. A machine with one card keeps one series; with more,
+one for each card as well (`--card`). `GET /api/vms/ID` now gives
+`netRxMbps` and `netTxMbps`, which were always zero.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on
