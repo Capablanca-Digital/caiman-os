@@ -9,6 +9,16 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: what a card carries, limit, capture, mirror and trunk
+
+- The **Network** tab of a machine shows what each card carries now
+  (in, out, dropped), refreshed every five seconds.
+- Under each card an administrator has **Limit**, **Capture** (with a
+  live count, and the file to download when it ends) and **Mirror**
+  (to a machine running on the same node).
+- **Add a card** offers a trunk beside a card on one network.
+- Manual, chapter 4, in Spanish and English.
+
 ### A trunk card: several networks through one card
 
 - `caimanos vm nic add MACHINE --trunk --networks v20,v30 [--native lab]`
