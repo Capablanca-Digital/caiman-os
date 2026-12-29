@@ -33,8 +33,52 @@ const VIRTIO_VENDOR:    u32 = 0x554D4551; // "QEMU"
 
 const VIRTIO_NET_F_MAC: u64 = 1 << 5;
 const VIRTIO_F_VERSION_1: u64 = 1 << 32;
+/// Each side says from which index on it wants to be told, instead of
+/// being told every time: fewer notifications and fewer interrupts.
+const VIRTIO_F_EVENT_IDX: u64 = 1 << 29;
+/// The guest may hand over frames whose sum is still to be worked out.
+const VIRTIO_NET_F_CSUM: u64 = 1 << 0;
+/// The guest takes frames whose sum is still to be worked out.
+const VIRTIO_NET_F_GUEST_CSUM: u64 = 1 << 1;
+/// The guest takes TCP segments longer than a frame, over IPv4 and IPv6.
+const VIRTIO_NET_F_GUEST_TSO4: u64 = 1 << 7;
+const VIRTIO_NET_F_GUEST_TSO6: u64 = 1 << 8;
+/// The guest may hand over TCP segments longer than a frame.
+const VIRTIO_NET_F_HOST_TSO4: u64 = 1 << 11;
+const VIRTIO_NET_F_HOST_TSO6: u64 = 1 << 12;
+/// A received frame may be spread over several of the guest's buffers.
+const VIRTIO_NET_F_MRG_RXBUF: u64 = 1 << 15;
+/// Work the card and the guest leave to each other: all of it rests on the
+/// header that goes in front of every frame, to and from the TAP.
+const OFFLOADS: u64 = VIRTIO_NET_F_CSUM | VIRTIO_NET_F_GUEST_CSUM
+    | VIRTIO_NET_F_GUEST_TSO4 | VIRTIO_NET_F_GUEST_TSO6
+    | VIRTIO_NET_F_HOST_TSO4 | VIRTIO_NET_F_HOST_TSO6
+    | VIRTIO_NET_F_MRG_RXBUF;
 
-// MMIO register offsets
+/// Which monitor a card needs, by what its driver took: 1, any; 2, one
+/// that knows the event index; 3, one that knows the offloads. (4, one
+/// that knows interrupts by message, is not the driver's doing but the
+/// card's shape: see [`level_needed`].) It is the
+/// format a machine is saved and sent in, so that a monitor that does not
+/// know what the driver counts on refuses the machine at the first word
+/// instead of running it with a card that would hang or corrupt.
+fn level_of(features: u64) -> u8 {
+    if features & OFFLOADS != 0 { 3 } else if features & VIRTIO_F_EVENT_IDX != 0 { 2 } else { 1 }
+}
+
+/// How many cards of this machine stand at level 2 and at level 3.
+static CARDS_AT: [std::sync::atomic::AtomicU32; 2] =
+    [std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0)];
+
+/// The highest level any card of this machine stands at, as its drivers
+/// are now: the format to save and send it in.
+pub fn level_needed() -> u64 {
+    use std::sync::atomic::Ordering::Acquire;
+    // A card that shows the guest an MSI-X table: the guest may be
+    // counting on its vectors, or start to at any moment.
+    if super::msix::any_shown() { 4 } else if CARDS_AT[1].load(Acquire) > 0 { 3 } else if CARDS_AT[0].load(Acquire) > 0 { 2 } else { 1 }
+}
+
 const REG_MAGIC:          u64 = 0x000;
 const REG_VERSION:        u64 = 0x004;
 const REG_DEVICE_ID:      u64 = 0x008;
@@ -59,6 +103,38 @@ const REG_QUEUE_USED_LO:  u64 = 0x0A0;
 const REG_QUEUE_USED_HI:  u64 = 0x0A4;
 const REG_CONFIG:         u64 = 0x100; // MAC address starts here
 
+// -- What the cards have done ----------------------------------------------
+
+/// How often each thing that costs happened, for every network card of
+/// this machine together, since it started. It is there to tell where the
+/// time goes when the network is slow: a notification and a reading of
+/// the interrupt status are each a trip of the machine out to the monitor.
+pub mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    /// The driver said it had put something in a queue.
+    pub static NOTIFIED: AtomicU64 = AtomicU64::new(0);
+    /// The driver read why it was interrupted (PCI only).
+    pub static ISR_READS: AtomicU64 = AtomicU64::new(0);
+    /// The data plane interrupted the machine.
+    pub static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
+    /// Passes of the data plane over the queues, and those that found
+    /// nothing to do.
+    pub static PASSES: AtomicU64 = AtomicU64::new(0);
+    pub static IDLE_PASSES: AtomicU64 = AtomicU64::new(0);
+    /// Frames out of the machine and into it.
+    pub static SENT: AtomicU64 = AtomicU64::new(0);
+    pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add(what: &AtomicU64, n: u64) { what.fetch_add(n, Relaxed); }
+
+    /// One line for the control socket: `name=value` pairs.
+    pub fn said() -> String {
+        format!("notified={} isr_reads={} interrupts={} passes={} idle_passes={} sent={} received={}",
+            NOTIFIED.load(Relaxed), ISR_READS.load(Relaxed), INTERRUPTS.load(Relaxed),
+            PASSES.load(Relaxed), IDLE_PASSES.load(Relaxed), SENT.load(Relaxed), RECEIVED.load(Relaxed))
+    }
+}
+
 // -- Shared state ----------------------------------------------------------
 
 pub struct NetState {
@@ -67,6 +143,8 @@ pub struct NetState {
     // MMIO config registers
     device_features_sel: u32,
     driver_features:     u64,
+    /// Where this card is counted in CARDS_AT (see `level_of`).
+    level:               u8,
     queue_sel:           u32,
     status:              u32,
     irq_status:          u32,
@@ -84,6 +162,7 @@ impl NetState {
             mac,
             device_features_sel: 0,
             driver_features:     0,
+            level:               1,
             queue_sel:           0,
             status:              0,
             irq_status:          0,
@@ -165,7 +244,7 @@ impl NetState {
             REG_QUEUE_AVAIL_HI  => self.queues[q].set_avail_ring(0, val),
             REG_QUEUE_USED_LO   => self.queues[q].set_used_ring(val, 0),
             REG_QUEUE_USED_HI   => self.queues[q].set_used_ring(0, val),
-            REG_QUEUE_NOTIFY    => { let _ = self.kick.write(1); }
+            REG_QUEUE_NOTIFY    => { counts::add(&counts::NOTIFIED, 1); let _ = self.kick.write(1); }
             _ => {}
         }
     }
@@ -173,7 +252,20 @@ impl NetState {
 
 impl VirtioDeviceState for NetState {
     fn device_type(&self) -> u16 { VIRTIO_DEV_NET as u16 }
-    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 }
+    fn features(&self) -> u64 { VIRTIO_NET_F_MAC | VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX | OFFLOADS }
+    fn agreed(&mut self, features: u64) {
+        use std::sync::atomic::Ordering::AcqRel;
+        let (was, is) = (self.level, level_of(features));
+        self.level = is;
+        if was != is {
+            if is > 1 { CARDS_AT[is as usize - 2].fetch_add(1, AcqRel); }
+            if was > 1 { CARDS_AT[was as usize - 2].fetch_sub(1, AcqRel); }
+        }
+        self.driver_features = features;
+        for queue in &mut self.queues {
+            queue.event_idx = features & VIRTIO_F_EVENT_IDX != 0;
+        }
+    }
     fn queues(&mut self) -> &mut [Virtqueue] { &mut self.queues }
     fn status(&self) -> u8 { self.status as u8 }
     fn set_status(&mut self, status: u8) {
@@ -181,7 +273,7 @@ impl VirtioDeviceState for NetState {
         if status == 0 {
             self.queues.iter_mut().for_each(Virtqueue::reset);
             self.irq_status = 0;
-            self.driver_features = 0;
+            self.agreed(0);
         }
     }
     fn irq_status(&mut self) -> &mut u32 { &mut self.irq_status }
@@ -199,6 +291,8 @@ impl VirtioDeviceState for NetState {
 pub struct VirtioNet {
     pub state:  Arc<Mutex<NetState>>,
     pub irqfd:  EventFd,
+    /// Interrupts by message, which a card on PCI offers besides its line.
+    pub msix: Option<Arc<super::msix::Msix>>,
     /// How many more times this card is to tell the network it is here.
     presence: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -224,7 +318,9 @@ impl VirtioNet {
             }
         }
 
-        Ok(Self { state, irqfd, presence: Arc::new(std::sync::atomic::AtomicU32::new(0)) })
+        use std::os::unix::io::AsRawFd;
+        let msix = pci_gsi.map(|_| Arc::new(super::msix::Msix::new(vm_fd.as_raw_fd(), 2)));
+        Ok(Self { state, irqfd, msix, presence: Arc::new(std::sync::atomic::AtomicU32::new(0)) })
     }
 
     /// Start the TX/RX data plane threads.
@@ -239,11 +335,12 @@ impl VirtioNet {
         let kick    = self.state.lock().unwrap().kick().context("clone kick")?;
         let tap_name = tap_name.to_string();
         let presence = Arc::clone(&self.presence);
+        let msix = self.msix.clone();
 
         thread::Builder::new()
             .name("virtio-net-dp".into())
             .spawn(move || {
-                if let Err(e) = dataplane_loop(tap_name, state, irqfd, kick, mem, presence) {
+                if let Err(e) = dataplane_loop(tap_name, state, irqfd, msix, kick, mem, presence) {
                     warn!("virtio-net dataplane error: {e}");
                 }
             })
@@ -290,39 +387,56 @@ fn presence_frame(mac: [u8; 6]) -> Vec<u8> {
     f
 }
 
-/// virtio-net header for VIRTIO_F_VERSION_1 without offloads: all zeros.
+/// The virtio-net header in front of every frame, in the guest's buffers
+/// and in the TAP alike (the TAP is opened to carry it): flags, kind and
+/// size of segment, where the sum goes, and how many buffers the frame
+/// takes. All zeros for a frame with nothing left to do.
 const NET_HDR_LEN: usize = 12;
+/// Where the header says how many buffers the frame was spread over.
+const NUM_BUFFERS_AT: usize = 10;
 
-/// Copy the header and one received frame into the guest's receive buffers.
+/// The room for writing in a chain of the guest's buffers.
+fn room(chain: &[super::queue::Descriptor]) -> usize {
+    chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE != 0).map(|d| d.len as usize).sum()
+}
+
+/// Copy as much of `bytes` as fits into the writable buffers of a chain.
 /// Drivers lay those out differently: Linux posts one buffer for header and
 /// data, FreeBSD a 12-byte buffer for the header and a second one for the
-/// data. Returns the bytes written, or 0 if the frame does not fit.
-fn write_rx_frame(mem: &GuestMemory, chain: &[super::queue::Descriptor], frame: &[u8]) -> u32 {
-    let mut packet = vec![0u8; NET_HDR_LEN];
-    packet.extend_from_slice(frame);
-    let room: usize = chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE != 0).map(|d| d.len as usize).sum();
-    if room < packet.len() {
-        return 0;
-    }
+/// data. Returns the bytes written.
+fn fill(mem: &GuestMemory, chain: &[super::queue::Descriptor], bytes: &[u8]) -> u32 {
     let mut done = 0;
     for d in chain.iter().filter(|d| d.flags & VIRTQ_DESC_F_WRITE != 0) {
-        if done == packet.len() {
+        if done == bytes.len() {
             break;
         }
-        let n = (packet.len() - done).min(d.len as usize);
-        if mem.write_slice(&packet[done..done + n], d.addr).is_err() {
-            return 0;
+        let n = (bytes.len() - done).min(d.len as usize);
+        if mem.write_slice(&bytes[done..done + n], d.addr).is_err() {
+            break;
         }
         done += n;
     }
     done as u32
 }
 
+/// What the TAP may hand over undone, for what the driver took.
+fn undone_for(features: u64) -> u32 {
+    use super::tap::{TUN_F_CSUM, TUN_F_TSO4, TUN_F_TSO6};
+    // A long segment always comes with its sum to be worked out.
+    if features & VIRTIO_NET_F_GUEST_CSUM == 0 {
+        return 0;
+    }
+    let mut undone = TUN_F_CSUM;
+    if features & VIRTIO_NET_F_GUEST_TSO4 != 0 { undone |= TUN_F_TSO4; }
+    if features & VIRTIO_NET_F_GUEST_TSO6 != 0 { undone |= TUN_F_TSO6; }
+    undone
+}
+
 // -- Data plane ------------------------------------------------------------
 
 /// The largest frame handled, with its header: what a guest can send with
 /// any MTU it may set.
-const FRAME_MAX: usize = 65550;
+const FRAME_MAX: usize = 65536 + 64;
 /// Frames moved one way before looking the other way, so that neither
 /// direction starves the other.
 const BATCH: usize = 64;
@@ -333,7 +447,7 @@ const BATCH: usize = 64;
 const SAFETY_NET_MS: i32 = 100;
 
 /// Send what the guest has queued, at most `limit` frames, each handed to
-/// `out` without its virtio header. Returns how many buffers went back to
+/// `out` with its virtio header in front, as the TAP takes it. Returns how many buffers went back to
 /// the guest.
 fn send_queued(st: &mut NetState, mem: &GuestMemory, buf: &mut [u8], limit: usize, mut out: impl FnMut(&[u8])) -> usize {
     let mut done = 0;
@@ -355,7 +469,7 @@ fn send_queued(st: &mut NetState, mem: &GuestMemory, buf: &mut [u8], limit: usiz
             }
         }
         if whole && total > NET_HDR_LEN {
-            out(&buf[NET_HDR_LEN..total]);
+            out(&buf[..total]);
         }
         st.queues[1].add_used(mem, head, 0);
         done += 1;
@@ -363,17 +477,67 @@ fn send_queued(st: &mut NetState, mem: &GuestMemory, buf: &mut [u8], limit: usiz
     done
 }
 
-/// Give the guest one received frame. The caller has checked that the
-/// guest has a buffer waiting; without one the frame stays where it is.
-fn receive_one(st: &mut NetState, mem: &GuestMemory, frame: &[u8]) -> bool {
-    let Some(head) = st.queues[0].next_avail(mem) else { return false };
-    let chain = st.queues[0].read_chain(mem, head);
-    let written = write_rx_frame(mem, &chain, frame);
-    // Hand the buffer back even when the frame did not fit (length 0, the
-    // driver discards it); keeping it would leak one receive buffer per
-    // oversized frame.
-    st.queues[0].add_used(mem, head, written);
-    true
+/// What became of a frame offered to the guest.
+#[derive(Debug, PartialEq)]
+enum Given {
+    /// It is the guest's now (or it could never fit and is gone).
+    Yes,
+    /// The guest has not enough buffers waiting; nothing was touched and
+    /// the frame is to be offered again when it has.
+    NoRoom,
+}
+
+/// Give the guest one received frame, `packet`: its header as it came from
+/// the TAP, then the frame. With mergeable buffers it is spread over as
+/// many of the guest's buffers as it takes, handed back all at once;
+/// without, it goes whole into one.
+fn give(st: &mut NetState, mem: &GuestMemory, packet: &mut [u8]) -> Given {
+    let merge = st.driver_features & VIRTIO_NET_F_MRG_RXBUF != 0;
+    let mut taken = Vec::new();
+    let mut space = 0;
+    while space < packet.len() {
+        let Some(head) = st.queues[0].next_avail(mem) else {
+            st.queues[0].give_back(taken.len() as u16);
+            return Given::NoRoom;
+        };
+        let chain = st.queues[0].read_chain(mem, head);
+        space += room(&chain);
+        taken.push((head, chain));
+        if space >= packet.len() {
+            break;
+        }
+        if !merge {
+            // Hand the buffer back even though the frame did not fit
+            // (length 0, the driver discards it); keeping it would leak
+            // one receive buffer per oversized frame.
+            st.queues[0].add_used(mem, head, 0);
+            return Given::Yes;
+        }
+        if taken.len() >= st.queues[0].size as usize {
+            // Every buffer there can be and still no room: no waiting
+            // will make it fit.
+            st.queues[0].give_back(taken.len() as u16);
+            return Given::Yes;
+        }
+    }
+    packet[NUM_BUFFERS_AT..NUM_BUFFERS_AT + 2].copy_from_slice(&(taken.len() as u16).to_le_bytes());
+    let mut done = 0;
+    let mut used = Vec::with_capacity(taken.len());
+    for (head, chain) in &taken {
+        let n = fill(mem, chain, &packet[done..]);
+        done += n as usize;
+        used.push((*head, n));
+    }
+    st.queues[0].add_used_many(mem, &used);
+    Given::Yes
+}
+
+/// Whether the driver is told not to notify, on both queues: yes while a
+/// pass of the data plane is under way, no at every other moment.
+fn hush(st: &NetState, mem: &GuestMemory, quiet: bool) {
+    for queue in &st.queues {
+        queue.quiet(mem, quiet);
+    }
 }
 
 /// Sleep until the driver notifies, a frame arrives (looked for only when
@@ -393,12 +557,18 @@ fn dataplane_loop(
     tap_name: String,
     state:    Arc<Mutex<NetState>>,
     irqfd:    EventFd,
+    msix:     Option<Arc<super::msix::Msix>>,
     kick:     EventFd,
     mem:      Arc<GuestMemory>,
     presence: Arc<std::sync::atomic::AtomicU32>,
 ) -> Result<()> {
-    let mut tap = Tap::new(&tap_name)?;
+    let mut tap = Tap::with_header(&tap_name, NET_HDR_LEN as i32)?;
     tap.up()?;
+    // What the TAP was last told it may hand over undone.
+    let mut undone = 0u32;
+    // A frame taken from the TAP that the guest had no room for yet: its
+    // length in `rx_buf`.
+    let mut waiting: Option<usize> = None;
 
     let mut rx_buf = vec![0u8; FRAME_MAX];
     let mut tx_buf = vec![0u8; FRAME_MAX];
@@ -433,7 +603,9 @@ fn dataplane_loop(
             // The first at once; the rest no closer than 80 ms apart.
             if left > 0 && (left == 4 || told_at.elapsed() >= std::time::Duration::from_millis(80)) {
                 let mac = state.lock().unwrap().mac;
-                let _ = tap.send(&presence_frame(mac));
+                let mut said = vec![0u8; NET_HDR_LEN];
+                said.extend_from_slice(&presence_frame(mac));
+                let _ = tap.send(&said);
                 told_at = std::time::Instant::now();
                 let _ = presence.compare_exchange(left, left - 1, AcqRel, std::sync::atomic::Ordering::Acquire);
             }
@@ -441,6 +613,24 @@ fn dataplane_loop(
 
         let (interrupt, more, frames_wanted) = {
             let mut st = state.lock().unwrap();
+
+            // The TAP hands over undone only what this driver takes. When
+            // that changes (another driver after a restart, a machine just
+            // arrived) what waits in the TAP was made for the other one:
+            // it is thrown away, as a wire loses frames when a card resets.
+            let wanted = undone_for(st.driver_features);
+            if wanted != undone {
+                match tap.takes(wanted) {
+                    Ok(()) => undone = wanted,
+                    Err(e) => warn!("virtio-net: {e}"),
+                }
+                waiting = None;
+                while tap.recv(&mut rx_buf).is_some() {}
+            }
+
+            // For the length of this pass the driver need not say what it
+            // queues: it is seen here. See `hush`.
+            hush(&st, &mem, true);
 
             // The guest's frames out to the TAP.
             let sent = send_queued(&mut st, &mem, &mut tx_buf, BATCH, |frame| {
@@ -451,23 +641,66 @@ fn dataplane_loop(
             // has somewhere to put them. A frame is not taken from the TAP
             // without a buffer waiting for it: it would be lost.
             let mut received = 0;
-            while received < BATCH && st.queues[0].has_avail(&mem) {
-                let Some(n) = tap.recv(&mut rx_buf) else { break };
-                receive_one(&mut st, &mem, &rx_buf[..n]);
+            while received < BATCH {
+                let n = match waiting {
+                    Some(n) => n,
+                    None => {
+                        if !st.queues[0].has_avail(&mem) { break }
+                        let Some(n) = tap.recv(&mut rx_buf) else { break };
+                        if n <= NET_HDR_LEN { continue }
+                        n
+                    }
+                };
+                // A frame the guest has not all the buffers for yet is
+                // kept and offered again when it adds some.
+                if give(&mut st, &mem, &mut rx_buf[..n]) == Given::NoRoom {
+                    waiting = Some(n);
+                    break;
+                }
+                waiting = None;
                 received += 1;
             }
 
             // One interrupt for all of it, and only if the driver is not
             // already at work on the queue that changed.
-            let interrupt = (sent > 0 && st.queues[1].wants_interrupt(&mem)) || (received > 0 && st.queues[0].wants_interrupt(&mem));
-            if interrupt {
+            // Both are asked, each for its own buffers: asking is also
+            // what moves on the mark the event index is judged from.
+            let for_sent = sent > 0 && st.queues[1].should_interrupt(&mem);
+            let for_received = received > 0 && st.queues[0].should_interrupt(&mem);
+            let interrupt = for_sent || for_received;
+            // By message, each queue with its own vector and nothing for
+            // the guest to read; or by the line, with the reason in the ISR.
+            let by_message = msix.as_ref().is_some_and(|m| m.enabled());
+            if interrupt && !by_message {
                 st.irq_status |= 0x1;
             }
             debug!("virtio-net: {sent} sent, {received} received");
-            (interrupt, sent == BATCH || received == BATCH, st.queues[0].has_avail(&mem))
+            counts::add(&counts::PASSES, 1);
+            if sent == 0 && received == 0 { counts::add(&counts::IDLE_PASSES, 1); }
+            counts::add(&counts::SENT, sent as u64);
+            counts::add(&counts::RECEIVED, received as u64);
+            if interrupt { counts::add(&counts::INTERRUPTS, 1); }
+            // Notifications are wanted again before the queues are looked
+            // at for the last time, so that nothing queued in between is
+            // left waiting; and before the machine can be saved or sent
+            // (that waits for `working`), so that what is saved never says
+            // "do not notify" to a monitor that would not take it back.
+            hush(&st, &mem, false);
+            let more = sent == BATCH || received == BATCH || st.queues[1].has_avail(&mem);
+            let how = match (interrupt, by_message) {
+                (false, _) => (false, false, false),
+                (true, false) => (true, false, false),
+                (true, true) => (false, for_received, for_sent),
+            };
+            (how, more, waiting.is_none() && st.queues[0].has_avail(&mem))
         };
-        if interrupt {
+        let (by_line, for_received, for_sent) = interrupt;
+        if by_line {
             let _ = irqfd.write(1);
+        }
+        if let Some(m) = &msix {
+            if for_received { m.interrupt_queue(0); }
+            if for_sent { m.interrupt_queue(1); }
         }
         drop(working);
         // A full batch either way: there is probably more, so no sleep.
@@ -482,6 +715,20 @@ mod tests {
     use super::*;
     use crate::virtio::queue::Descriptor;
     use crate::kvm::memory::GuestMemory;
+
+    /// A frame as it would come without anything undone: a header of
+    /// zeros in front. True if the guest had a buffer for it.
+    fn receive_one(st: &mut NetState, mem: &GuestMemory, frame: &[u8]) -> bool {
+        let mut packet = vec![0u8; NET_HDR_LEN];
+        packet.extend_from_slice(frame);
+        give(st, mem, &mut packet) == Given::Yes
+    }
+
+    fn write_rx_frame(mem: &GuestMemory, chain: &[Descriptor], frame: &[u8]) -> u32 {
+        let mut packet = vec![0u8; NET_HDR_LEN];
+        packet.extend_from_slice(frame);
+        if room(chain) < packet.len() { 0 } else { fill(mem, chain, &packet) }
+    }
 
     fn wbuf(addr: u64, len: u32) -> Descriptor {
         Descriptor { addr, len, flags: VIRTQ_DESC_F_WRITE, next: 0 }
@@ -596,7 +843,7 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, BATCH, |f| out.push(f.to_vec())), 5);
         assert_eq!(out.len(), 5);
-        assert_eq!(out[3], vec![4u8; 100]);
+        assert_eq!(out[3][NET_HDR_LEN..], vec![4u8; 100]);
         assert_eq!(g.used(1), 5, "every buffer went back to the guest");
         // And no more than the batch at a time, so receiving gets its turn.
         for n in 5..9u16 {
@@ -624,7 +871,8 @@ mod tests {
         let mut buf = vec![0u8; FRAME_MAX];
         let mut out = Vec::new();
         send_queued(&mut g.st, &g.mem, &mut buf, BATCH, |f| out.push(f.to_vec()));
-        assert_eq!(out, [jumbo]);
+        assert_eq!(out.len(), 1);
+        assert!(out[0][NET_HDR_LEN..] == jumbo[..], "the frame is not what the guest queued");
     }
 
     #[test]
@@ -656,6 +904,180 @@ mod tests {
         assert!(!g.st.queues[0].has_avail(&g.mem));
         assert!(!receive_one(&mut g.st, &g.mem, &[9; 60]));
         assert_eq!(g.used(0), 3);
+    }
+
+    #[test]
+    fn the_driver_is_told_not_to_notify_only_while_a_pass_is_under_way() {
+        let g = Guest::new();
+        let flags = |q: usize| u16::from_le_bytes(g.mem.read_slice(USED[q], 2).unwrap()[..2].try_into().unwrap());
+        assert_eq!((flags(0), flags(1)), (0, 0));
+        hush(&g.st, &g.mem, true);
+        assert_eq!((flags(0), flags(1)), (1, 1), "VRING_USED_F_NO_NOTIFY on both queues");
+        // What the driver queues meanwhile is still found afterwards.
+        g.queue_frame(0, b"queued while hushed");
+        hush(&g.st, &g.mem, false);
+        assert_eq!((flags(0), flags(1)), (0, 0), "and never left set: a saved machine must not carry it");
+        assert!(g.st.queues[1].has_avail(&g.mem));
+    }
+
+    #[test]
+    fn a_queue_the_driver_has_not_set_up_is_not_written_to() {
+        let mut g = Guest::new();
+        g.st.queues[1].ready = false;
+        g.mem.write_slice(&0xABCDu16.to_le_bytes(), USED[1]).unwrap();
+        hush(&g.st, &g.mem, true);
+        assert_eq!(g.mem.read_slice(USED[1], 2).unwrap()[..2], 0xABCDu16.to_le_bytes());
+    }
+
+    /// What the driver waits for: the used index written after its
+    /// available ring (queue of 256 entries).
+    fn waits_for(g: &Guest, q: usize, index: u16) {
+        g.mem.write_slice(&index.to_le_bytes(), AVAIL[q] + 4 + 256 * 2).unwrap();
+    }
+
+    #[test]
+    fn with_the_event_index_the_driver_is_interrupted_when_its_mark_is_passed() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_EVENT_IDX | VIRTIO_F_VERSION_1);
+        assert!(g.st.queues[1].event_idx && g.st.queues[0].event_idx);
+        for n in 0..6 { g.queue_frame(n, b"frame"); }
+        let mut buf = vec![0u8; 4096];
+        // The first time nothing is known of where the driver stands: it is told.
+        assert_eq!(send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {}), 2);
+        assert!(g.st.queues[1].should_interrupt(&g.mem));
+        // It waits for the buffer that makes the used index 5: two more (to 4) are not it.
+        waits_for(&g, 1, 4);
+        send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {});
+        assert!(!g.st.queues[1].should_interrupt(&g.mem), "used index 4 has not passed the mark");
+        send_queued(&mut g.st, &g.mem, &mut buf, 1, |_| {});
+        assert!(g.st.queues[1].should_interrupt(&g.mem), "used index 5 has");
+        // Passed already and nothing new asked for: silence.
+        send_queued(&mut g.st, &g.mem, &mut buf, 1, |_| {});
+        assert!(!g.st.queues[1].should_interrupt(&g.mem));
+    }
+
+    #[test]
+    fn with_the_event_index_notifications_are_asked_for_by_index_and_the_flag_is_left_alone() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_EVENT_IDX);
+        g.queue_frame(0, b"one"); g.queue_frame(1, b"two");
+        let mut buf = vec![0u8; 4096];
+        hush(&g.st, &g.mem, true);
+        send_queued(&mut g.st, &g.mem, &mut buf, 2, |_| {});
+        hush(&g.st, &g.mem, false);
+        let at = |q: usize| u16::from_le_bytes(g.mem.read_slice(USED[q] + 4 + 256 * 8, 2).unwrap()[..2].try_into().unwrap());
+        assert_eq!(at(1), 2, "tell me when you queue the buffer after the two I took");
+        assert_eq!(g.mem.read_slice(USED[1], 2).unwrap()[..2], [0, 0], "the flag is not used");
+    }
+
+    #[test]
+    fn what_the_driver_took_says_which_monitor_the_machine_needs() {
+        assert_eq!(level_of(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MAC), 1, "what every monitor offered");
+        assert_eq!(level_of(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX), 2);
+        assert_eq!(level_of(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MRG_RXBUF), 3);
+        assert_eq!(level_of(VIRTIO_F_EVENT_IDX | VIRTIO_NET_F_CSUM), 3);
+        // Other tests agree on features too, so only the difference is looked at.
+        use std::sync::atomic::Ordering::Acquire;
+        let mut g = Guest::new();
+        let before = (CARDS_AT[0].load(Acquire), CARDS_AT[1].load(Acquire));
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX);
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX);
+        assert!(CARDS_AT[0].load(Acquire) > before.0 || level_needed() >= 2);
+        assert!(level_needed() >= 2);
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_F_EVENT_IDX | VIRTIO_NET_F_HOST_TSO4 | VIRTIO_NET_F_CSUM);
+        assert!(level_needed() >= 3);
+        assert_eq!(g.st.level, 3);
+        g.st.set_status(0); // the driver resets the card
+        assert_eq!(g.st.level, 1);
+        assert!(!g.st.queues[0].event_idx);
+    }
+
+    #[test]
+    fn a_frame_goes_to_the_tap_with_the_header_the_guest_put_on_it() {
+        let mut g = Guest::new();
+        let at = 0x100000u64;
+        // "work out the sum, it starts at 34 and goes 16 further on; a TCP segment over IPv4 of 1448"
+        let header = [1u8, 1, 54, 0, 0xa8, 0x05, 34, 0, 16, 0, 0, 0];
+        g.mem.write_slice(&header, at).unwrap();
+        g.mem.write_slice(&[7u8; 3000], at + 12).unwrap();
+        g.offer(1, 0, at, 3012, false);
+        let mut buf = vec![0u8; FRAME_MAX];
+        let mut out = Vec::new();
+        send_queued(&mut g.st, &g.mem, &mut buf, BATCH, |f| out.push(f.to_vec()));
+        assert_eq!(out[0][..12], header);
+        assert_eq!(out[0].len(), 3012);
+    }
+
+    fn used_entry(g: &Guest, n: u64) -> (u32, u32) {
+        let e = g.mem.read_slice(USED[0] + 4 + n * 8, 8).unwrap();
+        (u32::from_le_bytes(e[..4].try_into().unwrap()), u32::from_le_bytes(e[4..8].try_into().unwrap()))
+    }
+
+    #[test]
+    fn a_long_frame_is_spread_over_the_guests_buffers_and_handed_back_at_once() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MRG_RXBUF);
+        for n in 0..4u16 {
+            g.offer(0, n, 0x200000 + n as u64 * 0x1000, 1536, true);
+        }
+        let mut packet = vec![0u8; NET_HDR_LEN];
+        packet.extend((0..4000u32).map(|i| i as u8));
+        assert_eq!(give(&mut g.st, &g.mem, &mut packet), Given::Yes);
+        assert_eq!(g.used(0), 3, "4012 bytes over buffers of 1536: three of them");
+        assert_eq!(used_entry(&g, 0), (0, 1536));
+        assert_eq!(used_entry(&g, 1), (1, 1536));
+        assert_eq!(used_entry(&g, 2), (2, 4012 - 2 * 1536));
+        let first = g.mem.read_slice(0x200000, 1536).unwrap();
+        assert_eq!(first[NUM_BUFFERS_AT..NUM_BUFFERS_AT + 2], [3, 0], "the header says how many");
+        assert_eq!(first[12..], packet[12..1536]);
+        assert_eq!(g.mem.read_slice(0x201000, 1536).unwrap(), packet[1536..3072]);
+        assert_eq!(g.mem.read_slice(0x202000, 940).unwrap(), packet[3072..]);
+        // A short one takes one buffer and says so.
+        let mut short = vec![0u8; NET_HDR_LEN + 60];
+        assert_eq!(give(&mut g.st, &g.mem, &mut short), Given::Yes);
+        assert_eq!(g.used(0), 4);
+        assert_eq!(g.mem.read_slice(0x203000 + NUM_BUFFERS_AT as u64, 2).unwrap(), [1, 0]);
+    }
+
+    #[test]
+    fn a_frame_the_guest_has_not_all_the_buffers_for_waits_and_touches_nothing() {
+        let mut g = Guest::new();
+        g.st.agreed(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_MRG_RXBUF);
+        g.offer(0, 0, 0x200000, 1536, true);
+        g.offer(0, 1, 0x201000, 1536, true);
+        let mut packet = vec![5u8; NET_HDR_LEN + 4000];
+        assert_eq!(give(&mut g.st, &g.mem, &mut packet), Given::NoRoom);
+        assert_eq!(g.used(0), 0, "nothing handed back");
+        assert_eq!(g.mem.read_slice(0x200000, 16).unwrap(), [0u8; 16], "nothing written");
+        // The guest adds a buffer: the same frame now goes, from the first buffer on.
+        g.offer(0, 2, 0x202000, 1536, true);
+        assert_eq!(give(&mut g.st, &g.mem, &mut packet), Given::Yes);
+        assert_eq!(g.used(0), 3);
+        assert_eq!(used_entry(&g, 0), (0, 1536));
+    }
+
+    #[test]
+    fn without_mergeable_buffers_a_frame_goes_whole_into_one_or_not_at_all() {
+        let mut g = Guest::new();
+        g.offer(0, 0, 0x200000, 1536, true);
+        g.offer(0, 1, 0x201000, 1536, true);
+        let mut packet = vec![5u8; NET_HDR_LEN + 4000];
+        assert_eq!(give(&mut g.st, &g.mem, &mut packet), Given::Yes);
+        assert_eq!(g.used(0), 1, "its buffer goes back");
+        assert_eq!(used_entry(&g, 0), (0, 0), "empty");
+        let mut fits = vec![6u8; NET_HDR_LEN + 100];
+        assert_eq!(give(&mut g.st, &g.mem, &mut fits), Given::Yes);
+        assert_eq!(used_entry(&g, 1), (1, 112));
+        assert_eq!(g.mem.read_slice(0x201000 + NUM_BUFFERS_AT as u64, 2).unwrap(), [1, 0]);
+    }
+
+    #[test]
+    fn the_tap_hands_over_undone_only_what_the_driver_takes() {
+        use crate::virtio::tap::{TUN_F_CSUM, TUN_F_TSO4, TUN_F_TSO6};
+        assert_eq!(undone_for(VIRTIO_F_VERSION_1 | VIRTIO_NET_F_CSUM | VIRTIO_NET_F_HOST_TSO4), 0, "what the guest may send says nothing of what it takes");
+        assert_eq!(undone_for(VIRTIO_NET_F_GUEST_CSUM), TUN_F_CSUM);
+        assert_eq!(undone_for(VIRTIO_NET_F_GUEST_CSUM | VIRTIO_NET_F_GUEST_TSO4 | VIRTIO_NET_F_GUEST_TSO6), TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6);
+        assert_eq!(undone_for(VIRTIO_NET_F_GUEST_TSO4), 0, "long segments without sums are not a thing");
     }
 
     #[test]

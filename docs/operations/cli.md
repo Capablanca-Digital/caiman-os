@@ -194,8 +194,9 @@ cloud images of Linux, for one, often carry no e1000. Setting it back to
 
 The new address is claimed in the cluster's record before the old one is
 let go. Another network without `--ip` takes what that network gives: an
-address of the cluster's range on the internal network, the site's DHCP
-on a named one. A machine that starts from the Caimanos kernel is told
+address of the cluster's range on the internal network, an address of
+its range on an internal network with a name, the site's DHCP on a
+network of the site. A machine that starts from the Caimanos kernel is told
 its address at its next start. One that starts from its own disk reads it
 from its seed, and cloud-init reads a seed's network once for each
 instance. So the first change of network or address makes the machine a
@@ -278,12 +279,17 @@ deletes its snapshots.
     caimanos vm nic list web-2
     caimanos vm nic add web-2 --network v20                  # asks that network's DHCP
     caimanos vm nic add web-2 --network lab --ip 10.100.0.210
+    caimanos vm nic set web-2 0 --limit-in 200M --limit-out 50M   # running or stopped; none takes it away
+    caimanos vm nic capture web-2 0 --seconds 30 --port 443       # a pcap file for Wireshark; administrators
+    caimanos vm nic mirror web-2 0 --to ids-1 --to-card 1         # copy all it carries to an analyzer on the same node; --off stops
+    caimanos vm nic add fw-1 --trunk --networks v20,v30 --native lab   # one card carrying several networks with their VLAN tags; administrators
     caimanos vm nic remove web-2 2                           # by its number in the list
     caimanos vm create fw-1 --firmware default --network default --network lab --network v20
 
 A machine has up to eight network cards. Its first one is the one it
 always had, on the internal network or on a network of the site; each
-card more goes on a network of the site, one card on each network, and
+card more goes on a network with a name, of the site or internal, one
+card on each network, and
 only a machine that starts from its own disk (`--firmware`) takes them.
 The machine's way out and its name servers stay the first card's: the
 others are given their address and nothing else. A card keeps its
@@ -293,7 +299,9 @@ its system learns of the change at its next start, from its seed.
 A machine goes only to a node that every one of its networks reaches:
 a move there is refused naming the card and the network, and the
 machine is not recovered there. The rules between machines hold for
-each of its cards. Not yet: a card more on the internal network, a
+each of its cards. A card on an internal network with a name always
+has an address of its range. Not yet: a card more on the machines' own
+network (`default`), a
 machine with several cards sent to another cluster (take them away
 first), and a clone of one, which is made with the first card only.
 
@@ -519,6 +527,38 @@ Each node tells the others what it has; a node that is not responding is
 shown as it said last, with when. It only looks: nothing is changed
 (`GET /api/nodes/network`).
 
+**Making a node's bridge.** On a node installed without the bridge the
+machines of the site's networks hang from:
+
+    caimanos node bridge plan nodo-4            # the orders and the file, nothing touched
+    caimanos node bridge plan nodo-4 --card eno2
+    caimanos node bridge make nodo-4            # do it, and wait to see it kept or undone
+    caimanos node bridge show nodo-4            # what became of the last change
+    caimanos node bridge keep nodo-4            # only on a node that is alone
+    caimanos node bridge back nodo-4            # undo it now
+
+`make` moves the node's address from the card to the bridge under a guard
+that undoes everything after 60 seconds unless the node hears a majority
+of the members by then (a node that is alone waits for `keep`). It ends
+with an error when the bridge was not kept. A node whose network is not
+set up as the installer leaves it is not changed: `plan` says why. See
+the networks guide, "Making the bridge from Caimanos" (`GET` and `POST
+/api/nodes/NODE/bridge`, `POST /api/nodes/NODE/bridge/keep` and `/back`;
+making, keeping and undoing are an administrator's).
+
+**A second card and the size of the frames.** On a node that has its
+bridge:
+
+    caimanos node bond plan nodo-4 --card eno2                # nothing touched
+    caimanos node bond make nodo-4 --card eno2 [--mode lacp]  # a bond of the two under the bridge
+    caimanos node mtu plan nodo-4 9000
+    caimanos node mtu make nodo-4 9000
+
+Both are done under the guard of `node bridge make`, and `node bridge
+show`, `keep` and `back` speak of whichever change is under way. See the
+networks guide, "A second card: a bond under the bridge" and "The size of
+the frames" (`GET` and `POST /api/nodes/NODE/bond` and `/mtu`).
+
 **What was used, over time.** Each node keeps, on its own disk, how busy
 its processors were and how much memory was in use, for itself and for each
 machine that runs on it: a point every 20 seconds for the last hour, every
@@ -531,6 +571,7 @@ stopped) stays empty.
     caimanos node usage nodo-2 --range day  # hour, day, week or month
     caimanos vm usage web-1 --range week
     caimanos vm usage web-1 -n 0            # every point, not the last 20
+    caimanos vm usage web-1 --network       # what its cards carried, in megabits a second
     caimanos cluster usage --range month    # all the nodes added up
     caimanos node usage --range month -o json
 
@@ -575,6 +616,16 @@ name, the same for everyone who opens it:
     caimanos cluster mark --label "" --colour none
 
 Anyone signed in reads them; only an administrator changes them.
+
+What the internal networks carry between nodes can go encrypted, for the
+whole cluster (see [networks.md](networks.md#encrypting-what-goes-between-nodes)):
+
+    caimanos cluster encryption          # on or off, and each node's state
+    caimanos cluster encryption on       # refused while a node cannot
+    caimanos cluster encryption off
+
+A node is `clear`, `changing`, `encrypted`, or `cannot` with the reason.
+Machines notice nothing while it changes.
 
 **Links with other clusters.** Two clusters are linked by an invitation:
 an administrator of one asks for it and an administrator of the other
@@ -704,6 +755,14 @@ network needs no naming: it is there, and `cluster network` shows it.
     caimanos network create v20 --vlan 20 --cidr 10.20.0.0/24
     caimanos network delete v20
     caimanos network check v20               # who answers on it, asked now from this node
+    caimanos network create dev --internal                 # an internal network: Caimanos carries it
+    caimanos network create big --internal --cidr 10.130.0.0/20
+    caimanos network create vault --internal --no-way-out  # its machines reach each other and nothing else
+
+With `--internal` the network is the cluster's own, not the site's: a
+range of its own, kept apart from every other network, and the same on
+whichever node a machine of it runs. `network list` says which kind each
+is. See the networks guide.
 
 Without `--cidr`, machines on the network take their address from the
 site's DHCP. See [networks.md](networks.md).

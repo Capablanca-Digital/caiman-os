@@ -68,7 +68,7 @@ fn key(id: u64) -> String {
 /// Links that are not the node's way out: its own loop, the machines'
 /// taps, the internal network between nodes and what containers make.
 fn is_left_out(name: &str) -> bool {
-    name == "lo" || ["caim", "vxlan", "veth", "docker", "br-", "tap", "sit", "wg", "dummy", "bonding_masters"].iter().any(|p| name.starts_with(p))
+    name == "lo" || ["caim", "cibr", "civx", "ciwg", "vxlan", "veth", "docker", "br-", "tap", "sit", "wg", "dummy", "bonding_masters"].iter().any(|p| name.starts_with(p))
 }
 
 fn said(dir: &str, what: &str) -> Option<String> {
@@ -267,7 +267,7 @@ mod tests {
         put(&sys, "vmbr0/speed", "10");
         put(&sys, "vmbr0/bridge/vlan_filtering", "1\n");
         // Not the node's way out: none of these is told of.
-        for other in ["lo", "caim12345678", "caim123456-1", "caiman0", "vxlan77", "bonding_masters"] {
+        for other in ["lo", "caim12345678", "caim123456-1", "caiman0", "cibr1000", "civx1000", "ciwg0", "vxlan77", "bonding_masters"] {
             put(&sys, &format!("{other}/mtu"), "1500");
         }
 

@@ -50,6 +50,7 @@ mod demo;
 mod disks;
 mod nics;
 mod uplink;
+mod rewire;
 mod snapshots;
 mod snapshots_lun;
 mod volumes;
@@ -67,11 +68,17 @@ mod guard;
 mod monitor;
 mod networks;
 mod overlay;
+mod crypt;
+mod inner;
 mod placement;
 mod reach;
 mod registry;
 mod shared;
 mod timing;
+mod capture;
+mod limits;
+mod mirrors;
+mod traffic;
 mod usage;
 mod usage_history;
 mod vmnet;
@@ -751,6 +758,21 @@ struct AddNicRequest {
     ip: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct AddTrunkRequest {
+    /// The networks of the site it carries with their VLAN tags, by name.
+    networks: Vec<String>,
+    /// The one it carries without a tag, if any.
+    #[serde(default)]
+    native: Option<String>,
+}
+
+/// `POST /api/vms/:id/nics/trunk`: a card that carries several networks
+/// of the site at once, for a stopped machine. An administrator's.
+async fn add_trunk_h(Path(id): Path<String>, Json(req): Json<AddTrunkRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::AddTrunk { networks: req.networks, native: req.native }).await
+}
+
 /// `GET /api/vms/:id/nics`: the machine's network cards, its first one first.
 async fn list_nics_h(Path(id): Path<String>) -> axum::response::Response {
     nics_asked(&id, nics::Ask::List).await
@@ -766,6 +788,45 @@ async fn add_nic_h(Path(id): Path<String>, Json(req): Json<AddNicRequest>) -> ax
 /// machine. Never its first one.
 async fn remove_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Response {
     nics_asked(&id, nics::Ask::Remove { n }).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LimitNicRequest {
+    /// What the machine may receive through the card: `200M`, `1G`,
+    /// `none`. Left as it is when not given.
+    #[serde(default)]
+    limit_in: Option<String>,
+    /// What it may send.
+    #[serde(default)]
+    limit_out: Option<String>,
+}
+
+/// `PUT /api/vms/:id/nics/:n`: how fast a card may go, the first one
+/// (0) included, with the machine running or stopped.
+async fn limit_nic_h(Path((id, n)): Path<(String, u8)>, Json(req): Json<LimitNicRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Limit { n, limit_in: req.limit_in, limit_out: req.limit_out }).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorNicRequest {
+    /// The machine that receives the copy, by its id.
+    to: String,
+    /// Its card; the first one when not given.
+    #[serde(default)]
+    to_card: Option<u8>,
+}
+
+/// `PUT /api/vms/:id/nics/:n/mirror`: copy what a card carries to a card
+/// of another machine of the same node.
+async fn mirror_nic_h(Path((id, n)): Path<(String, u8)>, Json(req): Json<MirrorNicRequest>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Mirror { n, to: Some(req.to), to_card: req.to_card }).await
+}
+
+/// `DELETE /api/vms/:id/nics/:n/mirror`: stop copying it.
+async fn unmirror_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Response {
+    nics_asked(&id, nics::Ask::Mirror { n, to: None, to_card: None }).await
 }
 
 async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
@@ -793,6 +854,56 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Err(e) = on_this_node(id, None).await {
         return refused(e);
     }
+    // How fast a card may go is changed with the machine running or not.
+    if let nics::Ask::Limit { n, limit_in, limit_out } = &ask {
+        let now = match nics::limit(&mut s, *n, limit_in.as_deref(), limit_out.as_deref()) {
+            Ok(now) => now,
+            Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        };
+        if let Err(e) = s.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+        }
+        if let Err(e) = registry::redefined(&s).await {
+            return refused(e.context("changed on this node, but the cluster's record still has the card as it was"));
+        }
+        // A running machine is held to it now, not at the next look.
+        let mut held = true;
+        if s.is_alive() {
+            let cards = limits::of(&s);
+            held = tokio::task::spawn_blocking(move || limits::keep_now(&cards)).await.unwrap_or(false);
+        }
+        let word = |k: Option<u64>| k.map(limits::shown).unwrap_or_else(|| "no limit".into());
+        events::note(events::Level::Info, Some((id, &s.name)), format!("The card {n} is held to {} into the machine and {} out of it.", word(now.in_kbps), word(now.out_kbps)));
+        return Json(json!({ "cards": nics::list(&s), "card": n, "limit": now, "running": s.is_alive(), "held": held })).into_response();
+    }
+    // A mirror too is set and taken away with the machine running or not.
+    if let nics::Ask::Mirror { n, to, to_card } = &ask {
+        let now = match nics::mirror(&mut s, *n, to.as_deref().map(|to| (to, to_card.unwrap_or(0)))) {
+            Ok(now) => now,
+            Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        };
+        if let Err(e) = s.save() {
+            return err(StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+        }
+        if let Err(e) = registry::redefined(&s).await {
+            return refused(e.context("changed on this node, but the cluster's record still has the card as it was"));
+        }
+        // Set now, not at the next look.
+        let _ = tokio::task::spawn_blocking(|| {
+            let here = VmState::list_all();
+            let running: Vec<VmState> = here.iter().filter(|v| v.status == vm::state::VmStatus::Active).cloned().collect();
+            mirrors::keep(&running, &here);
+        })
+        .await;
+        match &now {
+            Some(mirror) => {
+                let other = VmState::load(&mirror.to).map(|v| v.name).unwrap_or_else(|_| mirror.to.clone());
+                events::note(events::Level::Warn, Some((id, &s.name)), format!("What the card {n} carries is copied to the card {} of {other} from now on.", mirror.card));
+            }
+            None => events::note(events::Level::Info, Some((id, &s.name)), format!("What the card {n} carries is no longer copied to another machine.")),
+        }
+        return Json(json!({ "cards": nics::list(&s), "card": n, "mirror": now, "running": s.is_alive() })).into_response();
+    }
     if s.is_alive() {
         return refused(registry::Refusal::NotNow(format!("{} is running: shut it down first. Network cards are given and taken away with the machine stopped", s.name)).into());
     }
@@ -804,8 +915,12 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
             let others = registry::ids_with_cards().await;
             nics::add(&mut s, &network, ip.as_deref(), &others).await.map(|nic| (nic, true))
         }
+        nics::Ask::AddTrunk { networks, native } => {
+            let others = registry::ids_with_cards().await;
+            nics::add_trunk(&mut s, &networks, native.as_deref(), &others).await.map(|nic| (nic, true))
+        }
         nics::Ask::Remove { n } => nics::remove(&mut s, n).await.map(|nic| (nic, false)),
-        nics::Ask::List => unreachable!("answered above"),
+        nics::Ask::List | nics::Ask::Limit { .. } | nics::Ask::Mirror { .. } => unreachable!("answered above"),
     };
     let (nic, added) = match done {
         Ok(done) => done,
@@ -832,10 +947,17 @@ async fn nics_here(id: &str, ask: nics::Ask) -> axum::response::Response {
         None => " It reads no seed: the card is set up from inside the machine.",
     };
     let address = nic.ip.as_deref().map(|ip| format!("with the address {ip}")).unwrap_or_else(|| "asking that network's DHCP".into());
-    events::note(events::Level::Info, Some((id, &s.name)), if added {
-        format!("Given a network card, the card {} on the network {}, {address}.{how}", nic.n, nic.network)
-    } else {
-        format!("The card {} taken away, which was on the network {}.{how}", nic.n, nic.network)
+    let how = if nic.trunk.is_some() && !added { "" } else if nic.trunk.is_some() { " A trunk is set up from inside the machine, and the machines' firewall does not look into it." } else { how };
+    events::note(if nic.trunk.is_some() && added { events::Level::Warn } else { events::Level::Info }, Some((id, &s.name)), match (&nic.trunk, added) {
+        (Some(trunk), true) => format!(
+            "Given a trunk, the card {}, carrying {} with their VLAN tags{}.{how}",
+            nic.n,
+            trunk.networks.join(", "),
+            if nic.network.is_empty() { String::new() } else { format!(" and {} without one", nic.network) }
+        ),
+        (Some(trunk), false) => format!("The card {} taken away, a trunk that carried {}.", nic.n, trunk.networks.join(", ")),
+        (None, true) => format!("Given a network card, the card {} on the network {}, {address}.{how}", nic.n, nic.network),
+        (None, false) => format!("The card {} taken away, which was on the network {}.{how}", nic.n, nic.network),
     });
     Json(json!({ "cards": nics::list(&s), "card": nic, "added": added, "said": how.trim() })).into_response()
 }
@@ -1426,6 +1548,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
     }
     volumes::http::machine_gone(going).await;
     usage_history::forget_everywhere(&id).await;
+    capture::forget(&id);
     alerts::forget(&id);
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
@@ -1695,6 +1818,12 @@ async fn main() {
         println!("caiman-api {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // The guard of a change to the node's network: no server, no runtime
+    // of the API's, nothing that needs the network.
+    if std::env::args().nth(1).as_deref() == Some("net-guard") {
+        let dir = std::env::args().nth(2).unwrap_or_default();
+        std::process::exit(tokio::task::spawn_blocking(move || rewire::guard(&dir)).await.unwrap_or(1));
+    }
     if std::env::args().nth(1).as_deref() == Some("set-admin-password") {
         // On a thread of its own: it waits for the API, and must not do so
         // on the runtime.
@@ -1789,6 +1918,8 @@ async fn main() {
         // And the clusters linked with this one are asked how they are.
         tokio::spawn(links::run());
         tokio::spawn(usage::run());
+        // What each card of each machine carries.
+        tokio::spawn(traffic::run());
         // What is too much for too long, said once and until it is over.
         tokio::spawn(alerts::run());
         // And told outside, to whoever is not looking at the console.
@@ -1806,8 +1937,11 @@ async fn main() {
         tokio::spawn(networks::run());
         tokio::spawn(reach::run());
         tokio::spawn(uplink::run());
+        tokio::spawn(rewire::run());
         // The machines' own network, joined to the other nodes'.
         tokio::spawn(overlay::run());
+        tokio::spawn(inner::run());
+        tokio::spawn(crypt::run());
         // What may reach each machine: the table of rules, as the record says.
         tokio::spawn(firewall::run());
         // A machine whose monitor died on a healthy node is started again.
@@ -1848,7 +1982,11 @@ async fn main() {
             .route("/api/vms/:id/disks",              get(list_disks_h).post(add_disk_h))
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
-            .route("/api/vms/:id/nics/:n",            delete(remove_nic_h))
+            .route("/api/vms/:id/nics/:n",            delete(remove_nic_h).put(limit_nic_h))
+            .route("/api/vms/:id/nics/trunk",         post(add_trunk_h))
+            .route("/api/vms/:id/nics/:n/mirror",     axum::routing::put(mirror_nic_h).delete(unmirror_nic_h))
+            .route("/api/vms/:id/nics/:n/capture",    post(capture::start_h).get(capture::look_h).delete(capture::stop_h))
+            .route("/api/vms/:id/nics/:n/capture/file", get(capture::file_h))
             .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap",    delete(delete_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap/revert", post(revert_snapshot_h))
@@ -1872,6 +2010,11 @@ async fn main() {
             .route("/api/nodes/:node/drain",          get(drain::status).post(drain::drain))
             .route("/api/nodes/:node/drain/stop",     post(drain::stop))
             .route("/api/nodes/:node/resume",         post(drain::resume))
+            .route("/api/nodes/:node/bridge",         get(rewire::show).post(rewire::make))
+            .route("/api/nodes/:node/bridge/keep",    post(rewire::keep))
+            .route("/api/nodes/:node/bridge/back",    post(rewire::back))
+            .route("/api/nodes/:node/bond",           get(rewire::show_bond).post(rewire::make_bond))
+            .route("/api/nodes/:node/mtu",            get(rewire::show_mtu).post(rewire::make_mtu))
             .route("/api/nodes/:node/restart",        post(power::restart))
             .route("/api/nodes/:node/shutdown",       post(power::shutdown))
             .route("/api/nodes/:node",                axum::routing::delete(power::remove))
@@ -1888,6 +2031,7 @@ async fn main() {
             .route("/api/events",                     get(events::list))
             .route("/api/usage/nodes/:node",          get(usage_history::node))
             .route("/api/usage/vms/:id",              get(usage_history::vm))
+            .route("/api/usage/vms/:id/network",      get(usage_history::vm_network))
             .route("/api/usage/cluster",              get(usage_history::cluster))
             .route("/api/alerts",                     get(alerts::list))
             .route("/api/alerts/seen",                post(alerts::mark_seen))
@@ -1940,6 +2084,7 @@ async fn main() {
             .route("/api/firewall/machines/:id/dropped", get(firewall::dropped))
             .route("/api/cluster/security",           get(cluster::security).put(cluster::make_secure))
             .route("/api/cluster/overlay",            get(overlay::get))
+            .route("/api/cluster/encryption",         get(crypt::get).put(crypt::put))
             .route("/api/cluster/placement",          get(placement_h))
             .route("/api/drs",                        get(drs::get).put(drs::put))
             .route("/api/drs/apply",                  post(drs::apply))
@@ -1990,6 +2135,8 @@ async fn main() {
             .route("/cluster/vms/:id/send", post(moving::send_for_peers))
             .route("/cluster/drain/:action", post(drain::for_peers))
             .route("/cluster/power/:how", post(power::for_peers))
+            .route("/cluster/bridge/:what", post(rewire::for_older_peers))
+            .route("/cluster/rewire/:kind/:what", post(rewire::for_peers))
             .route("/cluster/vms/:id/resize", post(vm_resize_for_peers))
             .route("/cluster/fit", get(fit_for_peers))
             .route("/cluster/vms/:id/saved", post(vm_saved_for_peers))
@@ -2002,6 +2149,8 @@ async fn main() {
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
             .route("/cluster/vms/:id/nics", post(vm_nics_for_peers))
+            .route("/cluster/vms/:id/capture", post(capture::for_peers))
+            .route("/cluster/vms/:id/capture/:n/file", get(capture::file_for_peers))
             .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
             .route("/cluster/vms/:id/backups", post(backups::take_for_peers))
             .route("/cluster/backups/:id/restore", post(backups::restore_for_peers))

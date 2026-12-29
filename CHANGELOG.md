@@ -56,6 +56,222 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+### Havana: what a card carries, limit, capture, mirror and trunk
+
+- The **Network** tab of a machine shows what each card carries now
+  (in, out, dropped), refreshed every five seconds.
+- Under each card an administrator has **Limit**, **Capture** (with a
+  live count, and the file to download when it ends) and **Mirror**
+  (to a machine running on the same node).
+- **Add a card** offers a trunk beside a card on one network.
+- Manual, chapter 4, in Spanish and English.
+
+### A trunk card: several networks through one card
+
+- `caimanos vm nic add MACHINE --trunk --networks v20,v30 [--native lab]`
+  (`POST /api/vms/:id/nics/trunk`) gives a stopped machine one card that
+  carries several networks of the site at once, each with its VLAN tag,
+  and at most one without a tag. For a router, a firewall or a machine
+  that hosts others.
+- The node's bridge lets through the card only the VLANs named. The
+  machine runs only on nodes that carry all of them.
+- Caimanos gives a trunk no address, and the machines' firewall does
+  not look into it: both are the machine's own work.
+- For administrators only; noted in the events.
+- Not in this step: changing a trunk's list without taking the card
+  away, and Havana.
+
+### Mirroring a network card to another machine
+
+- `caimanos vm nic mirror MACHINE CARD --to OTHER [--to-card N]`
+  (`PUT /api/vms/:id/nics/:n/mirror`) copies everything a card carries,
+  both ways, to a card of another machine on the same node, for an
+  analyzer or an intrusion detector; `--off` (`DELETE`) stops it.
+- Made by the node's kernel (`tc`, `mirred`). While a mirror is set,
+  neither machine is moved to another node. It waits when the receiving
+  machine is stopped or not on the node, and says so in `vm nic list`.
+- It lives with a limit on the same card: the limit's filter now sits
+  after the mirror's on the tap's `clsact` hooks.
+- For administrators only; noted in the events.
+- Not in this step: a mirror between nodes, and Havana.
+
+### Capturing what a network card carries
+
+- `caimanos vm nic capture MACHINE CARD [--seconds N] [--host ADDRESS]
+  [--port N] [-w FILE]` writes down what a card of a running machine
+  carries and leaves a pcap file for Wireshark. The node's API listens
+  on the card's tap; nothing is installed.
+- It ends after its seconds (300 at most), at 100 MB, when stopped, or
+  when the card leaves the node, and says why and how many frames it
+  could not write.
+- For administrators only. Each capture is noted in the events with who
+  asked, and `vm nic list` marks the card while it lasts.
+- `POST|GET|DELETE /api/vms/:id/nics/:n/capture` and
+  `GET /api/vms/:id/nics/:n/capture/file`.
+- Not in this step: mirroring a card to another machine, and Havana.
+
+### A limit on how fast a network card may go
+
+- `caimanos vm nic set MACHINE CARD --limit-in RATE --limit-out RATE`
+  (`PUT /api/vms/:id/nics/:n`) holds a card to a speed, the first card
+  included, with the machine running or stopped. `none` takes it away.
+- The limit is kept with the card and goes with the machine. The node
+  that runs it holds the tap to it with `tc`: a `tbf` queue in each direction, the
+  one out of the machine on an `ifb` device beside the tap. It looks every five seconds, so
+  a machine started, moved or recovered elsewhere is held there too.
+- `vm nic list` shows the limits of each card.
+- Not in this step: a limit given when the machine is made, a default
+  for a whole network, and Havana.
+
+### What each network card of a machine carries
+
+- Every node reads, each five seconds, the counters its kernel keeps of
+  the tap of each card of each running machine: bytes, packets, drops
+  and errors, told as the machine sees them. It works the same for a
+  virtio card and an e1000 one, and asks nothing of the monitor.
+- `caimanos vm nic list` shows megabits a second in and out and the
+  frames dropped, per card. `GET /api/vms/:id/nics` carries it under
+  `traffic`, with packets, bytes and errors.
+- `netRxMbps` and `netTxMbps` of a machine were always zero; they are
+  now the sum of its cards.
+- What the cards carried is kept with the history of processor and
+  memory: `caimanos vm usage MACHINE --network [--card N]`,
+  `GET /api/usage/vms/:id/network`. A machine deleted takes it along.
+- Not in this step: the alert on drops, and Havana.
+
+### A machine's network card: fewer trips out to the monitor
+
+- While the monitor is at work on the queues of a machine's network
+  card it tells the driver not to notify (`VRING_USED_F_NO_NOTIFY`), and
+  takes that back before it looks at them for the last time. Each
+  notification cost the machine a trip out to the monitor, one per
+  packet when packets were sent one by one. Nothing new is agreed with
+  the machine, so a running machine moves between a node with the
+  monitor of before and one with this. The flag is never left set
+  between passes, so a saved or sent machine does not carry it.
+- The card offers the event index (`VIRTIO_F_EVENT_IDX`): the driver and
+  the monitor each say from which buffer on they want to be told, so a
+  machine that sends packets one by one notifies and is interrupted far
+  less. A machine takes it the next time it is started.
+- A machine whose driver took it can only go on under a monitor that
+  knows it. It is saved and sent marked as such (format 2), so a node
+  with a monitor of before refuses it at once, the machine stays where
+  it is and goes on. A machine that took nothing new is saved and sent
+  as before and goes to any node; one coming from an older monitor is
+  taken and served as it was.
+- The card and the machine leave work to each other (`VIRTIO_NET_F_CSUM`,
+  `GUEST_CSUM`, `HOST_TSO4/6`, `GUEST_TSO4/6`, `MRG_RXBUF`): a machine
+  hands over TCP segments of up to 64 KB with their sum still to be
+  worked out, and takes them the same way, instead of one frame of 1500
+  bytes at a time. Between two machines of a node they are never cut up;
+  towards the wire the node, or its card, cuts them. A machine takes it
+  the next time it is started; such a machine is saved and sent in
+  format 3, which the monitors of before refuse.
+- When a machine cannot be moved because the other node's monitor is
+  older, the refusal says so instead of "Connection reset by peer".
+- The card offers interrupts by message (MSI-X) besides its line: one
+  vector for each queue and one for the configuration. The guest is told
+  which queue has something without reading the card's ISR register,
+  which was a trip out to the monitor for every interrupt. A machine
+  started under this monitor is saved and sent in format 4; one that
+  comes from a monitor of before keeps the card it knew, with its line.
+
+### Encryption between nodes in Havana
+
+- The Networks page has a **Between the nodes** panel: whether what the
+  internal networks send from node to node goes encrypted, node by node,
+  and, for administrators, a button to turn it on or off with a question
+  first that says what it costs. It is disabled, with the reason, while
+  a node cannot encrypt. The row of `default` says whether its tunnel is
+  encrypted. The manual describes it (chapter 6, Spanish and English).
+
+### Internal networks with a name
+
+- `caimanos network create NAME --internal [--cidr RANGE] [--no-way-out]`
+  (`POST /api/networks` with `internal`) makes an internal network: one
+  of the cluster's own beside the one there always was, which stays as
+  it is and is called `default`. Each has its own range, its own bridge
+  on the nodes that run its machines and its own tunnel between them,
+  with the same gateway on every node, so a machine keeps its address
+  wherever it runs. `vm create --network NAME` puts a machine on one.
+- Nothing passes between two internal networks, nor between one and
+  `default`: rules on each node forbid it, and a node that cannot load
+  them puts no machine on the network. With `--no-way-out` a network's
+  machines reach each other and nothing else.
+- A node sets a network up when it has a machine of it and takes it away
+  when it has none left.
+- `network list` has a column for the kind of each network.
+- An address that is its network's gateway is refused for a machine.
+- A card beyond the first can be on an internal network (`vm nic add
+  --network NAME [--ip]`, or `vm create` with `--network` more than
+  once): it has an address of the range, is told 1450, and brings no
+  gateway nor name servers, in the seed and from the node's DHCP.
+- A stopped machine is moved to an internal network, from one or
+  between two with `vm set --network NAME [--ip]`, and given another
+  address on the one it is on with `vm set --ip`.
+
+### Encryption between nodes
+
+- `caimanos cluster encryption on|off` (`PUT /api/cluster/encryption`)
+  encrypts with WireGuard what the internal networks carry from one node
+  to another, for the whole cluster. Off until turned on. Each node makes
+  its own keys; the private one never leaves it. Nothing of the machines
+  changes, and turning it on or off cuts nothing: the nodes change one
+  by one. `caimanos cluster encryption` says how each node stands.
+- It needs WireGuard in the kernel, `wg` (`wireguard-tools`) and UDP
+  51820 between the nodes, and is refused while a node cannot. A node
+  that cannot once it is on is shut out of the tunnels by the others.
+- Not encrypted by it: the site's networks, a machine being moved,
+  storage.
+
+### Internal networks in Havana
+
+- Networks has a table for the internal networks, `default` and the ones
+  with a name: range, gateway, way out, machines and nodes. The form to
+  add a network asks its kind first, and an internal one takes a name,
+  an optional range and **No way out**. The site table no longer lists
+  internal networks, which it offered to ask the site about.
+- New VM, Edit and the cards of a machine say the kind of each network,
+  and offer the internal ones; an address left empty there is the first
+  of the range that is free. The networks offered for sending a machine
+  to another cluster leave the internal ones out.
+
+### A node's network in Havana
+
+- The detail of a node in Nodes has a section, **Its network**: its cards,
+  bond and bridge as the node says them, and for the administrator
+  **Make the bridge**, **Add a second card** and **Change the size of the
+  frames**. The node's plan is shown whole before anything is touched, and
+  the change under way with its countdown; a node alone is told to keep
+  it or to undo it from there. The API does not change.
+
+### A second card and the size of the frames, under the same guard
+
+- `caimanos node bond plan|make NODE --card CARD [--mode active-backup|lacp]`
+  (`/api/nodes/NODE/bond`) puts a second card beside the one the node's
+  bridge goes out by: a bond of the two under the bridge. The second card
+  is put to work first and the node has to hear a majority of the members
+  through it, or the change is undone: a spare that is not plugged where
+  it should be is found when it is made, not when it is needed.
+- `caimanos node mtu plan|make NODE SIZE` (`/api/nodes/NODE/mtu`) changes
+  the size of the frames on the bridge and on what it goes out by.
+- `node bridge show|keep|back` speak of whichever change is under way.
+
+### A node's bridge, made from Caimanos with a way back
+
+- `caimanos node bridge plan|make|keep|back|show NODE` (`/api/nodes/NODE/bridge`)
+  makes the bridge of a node that was installed without one, while it
+  runs. The plan shows every order, the orders that undo them and the
+  file as it would be left, and touches nothing. Making it is done by a
+  guard outside the API that undoes everything after 60 seconds unless
+  the node, over the network as it then is, reaches a majority of the
+  members; a node that is alone waits to be told to keep it. The file is
+  written only once the change is kept. One node at a time, and only with
+  every member answering.
+- Only a node whose network is as the installer of the ISO leaves it is
+  changed (`/etc/network/interfaces`, a fixed IPv4 address on the card).
+  Anywhere else the plan says why not, and nothing is touched.
+
 ### The network cards of every node, seen from any of them
 
 - `caimanos node network [NODE]` (`GET /api/nodes/network`) lists each

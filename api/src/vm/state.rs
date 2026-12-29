@@ -67,6 +67,25 @@ pub struct ExtraNic {
     /// A fixed address on it; without one the guest asks the site's DHCP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
+    /// How fast it may go, when it is held to something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<crate::limits::Limit>,
+    /// Where what it carries is copied to, when it is mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<crate::mirrors::Mirror>,
+    /// The networks it carries with their VLAN tags, when it is a trunk.
+    /// `network` is then the one it carries without a tag, or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trunk: Option<Trunk>,
+}
+
+/// A card that carries several networks of the site at once, each with
+/// its VLAN tag, for a machine that routes or filters between them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trunk {
+    /// The networks whose frames reach the machine tagged.
+    pub networks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +139,12 @@ pub struct VmState {
     /// given them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nics:            Vec<ExtraNic>,
+    /// How fast its first card may go, when it is held to something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit:           Option<crate::limits::Limit>,
+    /// Where what its first card carries is copied to, when mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror:          Option<crate::mirrors::Mirror>,
 
     // Host
     pub node_name:       String,
@@ -293,6 +318,7 @@ impl VmState {
         }
         // What it uses now is never kept on disk: it is read each time.
         crate::usage::fill(self);
+        crate::traffic::fill(self);
     }
 
     /// Grow a disk image to `gib` GiB. Never shrinks: an image already that

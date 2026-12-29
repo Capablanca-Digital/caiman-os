@@ -21,7 +21,9 @@
 //!   New machines are told a size that fits from the start ([`GUEST_MTU`]).
 //!
 //! Nothing here is encrypted: what machines on different nodes say to each
-//! other crosses the cluster's network as they sent it.
+//! other crosses the cluster's network as they sent it, unless the cluster
+//! is told to encrypt it (crypt.rs), which changes nothing in this file but
+//! whom the tunnel's port takes packets from.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -69,19 +71,19 @@ pub fn guest_mtu() -> Option<u16> {
 
 /// The hardware address of the gateway, the same on every node: made from
 /// the gateway's address, so no node has to ask another.
-fn gateway_mac(gateway: Ipv4Addr) -> String {
+pub(crate) fn gateway_mac(gateway: Ipv4Addr) -> String {
     let [a, b, c, d] = gateway.octets();
     format!("02:c0:{a:02x}:{b:02x}:{c:02x}:{d:02x}")
 }
 
 /// The address in a member's URL, `http://10.0.0.7:8765`.
-fn address_of(url: &str) -> Option<Ipv4Addr> {
+pub(crate) fn address_of(url: &str) -> Option<Ipv4Addr> {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', ':']).next()?.parse().ok()
 }
 
 /// Where the tunnel starts on this node, and where it leads.
-fn ends(members: &[Member], me: u64) -> Option<(Ipv4Addr, BTreeSet<Ipv4Addr>)> {
+pub(crate) fn ends(members: &[Member], me: u64) -> Option<(Ipv4Addr, BTreeSet<Ipv4Addr>)> {
     let mine = members.iter().find(|m| m.id == me).and_then(|m| address_of(&m.addr))?;
     let others = members.iter().filter(|m| m.id != me).filter_map(|m| address_of(&m.addr)).filter(|a| *a != mine).collect();
     Some((mine, others))
@@ -97,28 +99,39 @@ fn far_ends(fdb: &Value) -> BTreeSet<Ipv4Addr> {
         .collect()
 }
 
-/// The rules for the tunnel's port, for `iptables-restore --noflush`: the
-/// chain is replaced whole, in one step, so there is no moment with half of
-/// it.
-fn port_rules(others: &BTreeSet<Ipv4Addr>) -> String {
-    let mut text = format!("*filter\n:{CHAIN} - [0:0]\n");
-    for other in others {
-        text.push_str(&format!("-A {CHAIN} -s {other} -j ACCEPT\n"));
+/// What the tunnels' port takes: each member's packets, only through the
+/// encrypted interface from those in `strict`, and none from those in
+/// `shut_out` (crypt.rs); nobody else's.
+fn port_lines(others: &BTreeSet<Ipv4Addr>, strict: &BTreeSet<Ipv4Addr>, shut_out: &BTreeSet<Ipv4Addr>) -> Vec<String> {
+    let mut lines: Vec<String> = others
+        .iter()
+        .filter(|o| !shut_out.contains(o))
+        .map(|o| if strict.contains(o) { format!("-s {o}/32 -i {} -j ACCEPT", crate::crypt::LINK) } else { format!("-s {o}/32 -j ACCEPT") })
+        .collect();
+    lines.push("-j DROP".into());
+    lines
+}
+
+/// The rules of a chain, for `iptables-restore --noflush`: the chain is
+/// replaced whole, in one step, so there is no moment with half of it.
+fn chain_rules(chain: &str, lines: &[String]) -> String {
+    let mut text = format!("*filter\n:{chain} - [0:0]\n");
+    for line in lines {
+        text.push_str(&format!("-A {chain} {line}\n"));
     }
-    text.push_str(&format!("-A {CHAIN} -j DROP\nCOMMIT\n"));
+    text.push_str("COMMIT\n");
     text
 }
 
 /// Whether the chain, as `iptables -S` lists it, already says exactly this:
 /// then it is left alone, and its counters go on counting.
-fn port_rules_stand(listing: &str, others: &BTreeSet<Ipv4Addr>) -> bool {
+fn chain_stands(chain: &str, listing: &str, lines: &[String]) -> bool {
     let rules: Vec<&str> = listing.lines().filter(|l| l.starts_with("-A ")).collect();
-    let mut wanted: Vec<String> = others.iter().map(|o| format!("-A {CHAIN} -s {o}/32 -j ACCEPT")).collect();
-    wanted.push(format!("-A {CHAIN} -j DROP"));
+    let wanted: Vec<String> = lines.iter().map(|l| format!("-A {chain} {l}")).collect();
     rules == wanted
 }
 
-async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
     let out = tokio::process::Command::new(program).args(args).output().await.map_err(|e| format!("running {program}: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -127,11 +140,11 @@ async fn run_it(program: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-fn exists(interface: &str) -> bool {
+pub(crate) fn exists(interface: &str) -> bool {
     std::path::Path::new(&format!("/sys/class/net/{interface}")).exists()
 }
 
-fn mac_of(interface: &str) -> Option<String> {
+pub(crate) fn mac_of(interface: &str) -> Option<String> {
     std::fs::read_to_string(format!("/sys/class/net/{interface}/address")).ok().map(|m| m.trim().to_lowercase())
 }
 
@@ -201,40 +214,51 @@ fn same_network_elsewhere(held: &[(String, Ipv4Addr)], gateway: Ipv4Addr) -> Opt
 
 /// The tunnel itself, starting at `mine`, as a port of the bridge.
 async fn tunnel(mine: Ipv4Addr) -> Result<(), String> {
+    tunnel_on(TUNNEL, BRIDGE, VNI, mine).await
+}
+
+/// A tunnel by the number `VNI`, starting at `mine`, as a port of `BRIDGE`:
+/// the one of the machines' own network, or of an internal network with a
+/// name (inner.rs).
+pub(crate) async fn tunnel_on(tunnel: &str, bridge: &str, vni: &str, mine: Ipv4Addr) -> Result<(), String> {
     let mine_text = mine.to_string();
-    if exists(TUNNEL) {
-        let shown = run_it("ip", &["-d", "-j", "link", "show", TUNNEL]).await?;
+    if exists(tunnel) {
+        let shown = run_it("ip", &["-d", "-j", "link", "show", tunnel]).await?;
         let shown: Value = serde_json::from_str(&shown).unwrap_or_default();
         if shown[0]["linkinfo"]["info_data"]["local"].as_str() != Some(&mine_text) {
-            run_it("ip", &["link", "del", TUNNEL]).await?; // this node's address changed
+            run_it("ip", &["link", "del", tunnel]).await?; // this node's address changed
         }
     }
-    if !exists(TUNNEL) {
-        run_it("ip", &["link", "add", TUNNEL, "type", "vxlan", "id", VNI, "local", &mine_text, "dstport", PORT]).await?;
-        info!("overlay: made the tunnel {TUNNEL} from {mine}");
+    if !exists(tunnel) {
+        run_it("ip", &["link", "add", tunnel, "type", "vxlan", "id", vni, "local", &mine_text, "dstport", PORT]).await?;
+        info!("overlay: made the tunnel {tunnel} from {mine}");
     }
     // Full-size frames: with less, the bridge would take the smaller size
     // for itself and machines that send 1500 bytes would lose them.
-    if std::fs::read_to_string(format!("/sys/class/net/{TUNNEL}/mtu")).ok().as_deref().map(str::trim) != Some("1500") {
-        run_it("ip", &["link", "set", TUNNEL, "mtu", "1500"]).await?;
+    if std::fs::read_to_string(format!("/sys/class/net/{tunnel}/mtu")).ok().as_deref().map(str::trim) != Some("1500") {
+        run_it("ip", &["link", "set", tunnel, "mtu", "1500"]).await?;
     }
-    if !exists(&format!("{TUNNEL}/master")) {
-        run_it("ip", &["link", "set", TUNNEL, "master", BRIDGE]).await?;
+    if !exists(&format!("{tunnel}/master")) {
+        run_it("ip", &["link", "set", tunnel, "master", bridge]).await?;
     }
-    run_it("ip", &["link", "set", TUNNEL, "up"]).await.map(|_| ())
+    run_it("ip", &["link", "set", tunnel, "up"]).await.map(|_| ())
 }
 
 /// The other members as the tunnel's far ends: what is for everyone, or
 /// for a machine not seen yet, goes to each of them.
 async fn far_ends_are(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
-    let shown = run_it("bridge", &["-j", "fdb", "show", "dev", TUNNEL]).await?;
+    far_ends_on(TUNNEL, others).await
+}
+
+pub(crate) async fn far_ends_on(tunnel: &str, others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
+    let shown = run_it("bridge", &["-j", "fdb", "show", "dev", tunnel]).await?;
     let have = far_ends(&serde_json::from_str(&shown).unwrap_or_default());
     for gone in have.difference(others) {
-        run_it("bridge", &["fdb", "del", EVERYONE, "dev", TUNNEL, "dst", &gone.to_string()]).await?;
+        run_it("bridge", &["fdb", "del", EVERYONE, "dev", tunnel, "dst", &gone.to_string()]).await?;
         info!("overlay: {gone} is no longer at the far end of the tunnel");
     }
     for new in others.difference(&have) {
-        run_it("bridge", &["fdb", "append", EVERYONE, "dev", TUNNEL, "dst", &new.to_string()]).await?;
+        run_it("bridge", &["fdb", "append", EVERYONE, "dev", tunnel, "dst", &new.to_string()]).await?;
         info!("overlay: {new} is at the far end of the tunnel");
     }
     Ok(())
@@ -244,19 +268,30 @@ async fn far_ends_are(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
 /// in or goes out through the tunnel. Without this every node would answer
 /// for the gateway and a machine would go out through whichever spoke last.
 async fn gateway_stays_home(gateway: Ipv4Addr) -> Result<(), String> {
+    gateway_stays_home_on(TUNNEL, gateway).await
+}
+
+pub(crate) async fn gateway_stays_home_on(tunnel: &str, gateway: Ipv4Addr) -> Result<(), String> {
     let mac = gateway_mac(gateway);
-    let _ = run_it("tc", &["qdisc", "add", "dev", TUNNEL, "clsact"]).await; // already there: fine
+    let _ = run_it("tc", &["qdisc", "add", "dev", tunnel, "clsact"]).await; // already there: fine
     for way in ["ingress", "egress"] {
-        run_it("tc", &["filter", "replace", "dev", TUNNEL, way, "pref", "10", "handle", "1", "protocol", "all", "flower", "src_mac", &mac, "action", "drop"]).await?;
+        run_it("tc", &["filter", "replace", "dev", tunnel, way, "pref", "10", "handle", "1", "protocol", "all", "flower", "src_mac", &mac, "action", "drop"]).await?;
     }
     Ok(())
 }
 
 /// The tunnel's port open to the members and to nobody else.
-async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
+pub(crate) async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
+    let (strict, shut_out) = crate::crypt::gate();
+    chain_is(CHAIN, PORT, &port_lines(others, &strict, &shut_out)).await
+}
+
+/// What comes in for the UDP port `port` goes through `chain`, which says
+/// exactly `lines`.
+pub(crate) async fn chain_is(chain: &str, port: &str, lines: &[String]) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
-    let jump = ["INPUT", "-p", "udp", "--dport", PORT, "-j", CHAIN];
-    let stands = run_it("iptables", &["-S", CHAIN]).await.is_ok_and(|listing| port_rules_stand(&listing, others));
+    let jump = ["INPUT", "-p", "udp", "--dport", port, "-j", chain];
+    let stands = run_it("iptables", &["-S", chain]).await.is_ok_and(|listing| chain_stands(chain, &listing, lines));
     if stands && run_it("iptables", &[&["-C"], &jump[..]].concat()).await.is_ok() {
         return Ok(());
     }
@@ -267,7 +302,7 @@ async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("running iptables-restore: {e}"))?;
     if let Some(mut stdin) = restore.stdin.take() {
-        stdin.write_all(port_rules(others).as_bytes()).await.map_err(|e| e.to_string())?;
+        stdin.write_all(chain_rules(chain, lines).as_bytes()).await.map_err(|e| e.to_string())?;
     }
     let out = restore.wait_with_output().await.map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -277,6 +312,16 @@ async fn port_is_for(others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
         run_it("iptables", &[&["-I"], &jump[..]].concat()).await?;
     }
     Ok(())
+}
+
+/// The chain of the UDP port `port` taken away, if it is there.
+pub(crate) async fn chain_gone(chain: &str, port: &str) {
+    let jump = ["INPUT", "-p", "udp", "--dport", port, "-j", chain];
+    if run_it("iptables", &[&["-C"], &jump[..]].concat()).await.is_ok() {
+        let _ = run_it("iptables", &[&["-D"], &jump[..]].concat()).await;
+        let _ = run_it("iptables", &["-F", chain]).await;
+        let _ = run_it("iptables", &["-X", chain]).await;
+    }
 }
 
 async fn put_up(mine: Ipv4Addr, others: &BTreeSet<Ipv4Addr>) -> Result<(), String> {
@@ -293,12 +338,7 @@ async fn take_down() {
         let _ = run_it("ip", &["link", "del", TUNNEL]).await;
         info!("overlay: removed the tunnel {TUNNEL}");
     }
-    let jump = ["INPUT", "-p", "udp", "--dport", PORT, "-j", CHAIN];
-    if run_it("iptables", &[&["-C"], &jump[..]].concat()).await.is_ok() {
-        let _ = run_it("iptables", &[&["-D"], &jump[..]].concat()).await;
-        let _ = run_it("iptables", &["-F", CHAIN]).await;
-        let _ = run_it("iptables", &["-X", CHAIN]).await;
-    }
+    chain_gone(CHAIN, PORT).await;
 }
 
 /// Tell the other nodes that a machine is on this one now, so that what
@@ -377,7 +417,10 @@ pub async fn get() -> axum::Json<Value> {
         "gateway": gateway,
         "gateway_mac": gateway_mac(gateway),
         "guest_mtu": GUEST_MTU,
-        "encrypted": false,
+        "encrypted": match crate::cluster::current().await {
+            Some(cluster) => crate::crypt::whole(&cluster).await,
+            None => false,
+        },
         "nodes": nodes,
     }))
 }
@@ -439,22 +482,34 @@ mod tests {
 
     #[test]
     fn the_port_is_open_to_members_and_shut_to_the_rest() {
-        let rules = port_rules(&BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3)]));
+        let none = BTreeSet::new();
+        let two = BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3)]);
+        let rules = chain_rules(CHAIN, &port_lines(&two, &none, &none));
         let lines: Vec<&str> = rules.lines().collect();
-        assert_eq!(lines, ["*filter", ":CAIMAN-OVERLAY - [0:0]", "-A CAIMAN-OVERLAY -s 10.0.0.2 -j ACCEPT", "-A CAIMAN-OVERLAY -s 10.0.0.3 -j ACCEPT", "-A CAIMAN-OVERLAY -j DROP", "COMMIT"]);
+        assert_eq!(lines, ["*filter", ":CAIMAN-OVERLAY - [0:0]", "-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT", "-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT", "-A CAIMAN-OVERLAY -j DROP", "COMMIT"]);
         // With nobody else in the cluster, nobody gets in.
-        assert_eq!(port_rules(&BTreeSet::new()).lines().nth(2), Some("-A CAIMAN-OVERLAY -j DROP"));
+        assert_eq!(chain_rules(CHAIN, &port_lines(&none, &none, &none)).lines().nth(2), Some("-A CAIMAN-OVERLAY -j DROP"));
+    }
+
+    #[test]
+    fn a_node_that_encrypts_gets_in_only_encrypted_and_one_shut_out_not_at_all() {
+        let three = BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3), Ipv4Addr::new(10, 0, 0, 4)]);
+        let lines = port_lines(&three, &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2)]), &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 4)]));
+        assert_eq!(lines, ["-s 10.0.0.2/32 -i ciwg0 -j ACCEPT", "-s 10.0.0.3/32 -j ACCEPT", "-j DROP"]);
+        // As iptables lists it back.
+        assert!(chain_stands(CHAIN, "-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -i ciwg0 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n-A CAIMAN-OVERLAY -j DROP\n", &lines));
     }
 
     #[test]
     fn rules_that_already_say_it_are_left_alone() {
-        let two = BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3)]);
+        let none = BTreeSet::new();
+        let lines = |of: &[u8]| port_lines(&of.iter().map(|n| Ipv4Addr::new(10, 0, 0, *n)).collect(), &none, &none);
         let listing = "-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n-A CAIMAN-OVERLAY -j DROP\n";
-        assert!(port_rules_stand(listing, &two));
+        assert!(chain_stands(CHAIN, listing, &lines(&[2, 3])));
         // A member gone, a member more, or the closing rule missing: written again.
-        assert!(!port_rules_stand(listing, &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2)])));
-        assert!(!port_rules_stand(listing, &BTreeSet::from([Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3), Ipv4Addr::new(10, 0, 0, 4)])));
-        assert!(!port_rules_stand("-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n", &two));
-        assert!(!port_rules_stand("", &two));
+        assert!(!chain_stands(CHAIN, listing, &lines(&[2])));
+        assert!(!chain_stands(CHAIN, listing, &lines(&[2, 3, 4])));
+        assert!(!chain_stands(CHAIN, "-N CAIMAN-OVERLAY\n-A CAIMAN-OVERLAY -s 10.0.0.2/32 -j ACCEPT\n-A CAIMAN-OVERLAY -s 10.0.0.3/32 -j ACCEPT\n", &lines(&[2, 3])));
+        assert!(!chain_stands(CHAIN, "", &lines(&[2, 3])));
     }
 }

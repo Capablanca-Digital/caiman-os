@@ -275,6 +275,18 @@ pub fn note(node: Option<(f64, f64)>, machines: &[(String, f64, f64)]) {
     }
 }
 
+/// More readings of the same kind, kept the same way under keys of their
+/// own: what the cards of the machines carry (megabits a second in and
+/// out), from `traffic`. They are written with the rest.
+pub fn note_more(readings: &[(String, f64, f64)]) {
+    let at = chrono::Utc::now().timestamp();
+    let dir = dir();
+    let mut k = kept().lock().unwrap_or_else(|e| e.into_inner());
+    for (key, a, b) in readings {
+        take_in(&mut k, &dir, key, at, *a, *b);
+    }
+}
+
 /// What is in memory of the last `secs` for the node (`None`) or a
 /// machine read here: one (processor %, memory MiB) per 20 s, oldest
 /// first, nothing where there was no reading. The point being filled now
@@ -292,14 +304,20 @@ pub fn lately(machine: Option<&str>, secs: i64, now: i64) -> Vec<Option<(f64, f6
 /// The machines read on this node within the last minute.
 pub fn machines_read(now: i64) -> Vec<String> {
     let k = kept().lock().unwrap_or_else(|e| e.into_inner());
-    k.series.iter().filter(|(key, s)| key.as_str() != NODE && now - s.read_at < WRITE_EVERY).map(|(key, _)| key.clone()).collect()
+    k.series.iter().filter(|(key, s)| key.as_str() != NODE && !crate::traffic::is_key(key) && now - s.read_at < WRITE_EVERY).map(|(key, _)| key.clone()).collect()
 }
 
 /// A machine was deleted: what it used goes with it.
 pub fn forget(id: &str) {
     if !plain(id) || id == NODE { return; }
-    kept().lock().unwrap_or_else(|e| e.into_inner()).series.remove(id);
-    let _ = std::fs::remove_file(file_of(&dir(), id));
+    // And what its cards carried, kept under keys made from its id.
+    let mut keys = vec![id.to_string(), crate::traffic::key_of(id, None)];
+    keys.extend((0..crate::nics::MOST as u8).map(|n| crate::traffic::key_of(id, Some(n))));
+    let mut k = kept().lock().unwrap_or_else(|e| e.into_inner());
+    for key in keys {
+        k.series.remove(&key);
+        let _ = std::fs::remove_file(file_of(&dir(), &key));
+    }
 }
 
 /// (total, in use) memory of the node in MiB, from /proc/meminfo: in use
@@ -549,13 +567,69 @@ pub async fn node(InPath(wanted): InPath<String>, Query(asked): Query<Asked>) ->
 /// answer, whose piece, if they have one, is not in the answer.
 pub async fn vm(InPath(id): InPath<String>, Query(asked): Query<Asked>) -> Response {
     let which = match tier_asked(&asked) { Ok(w) => w, Err(r) => return r };
+    match everywhere(&id, which).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AskedOfNetwork {
+    range: Option<String>,
+    /// One card, by its place (0 is the first); without it, all together.
+    card: Option<u8>,
+}
+
+/// The columns of what a machine's cards carried, in megabits a second.
+const NETWORK_COLUMNS: [&str; 5] = ["at", "inMbps", "inMbpsMax", "outMbps", "outMbpsMax"];
+
+/// What is kept under a network key, named for what it is: the same
+/// points, with megabits a second where a machine has percent and MiB.
+fn as_network(mut answer: Value, id: &str, card: Option<u8>, name: Option<String>) -> Value {
+    if let Some(a) = answer.as_object_mut() {
+        a.insert("columns".into(), json!(NETWORK_COLUMNS));
+        a.insert("kind".into(), json!("vm-network"));
+        a.insert("id".into(), json!(id));
+        a.insert("name".into(), json!(name));
+        a.insert("card".into(), json!(card));
+        a.remove("memTotalMib");
+        a.remove("cpus");
+    }
+    answer
+}
+
+/// `GET /api/usage/vms/:id/network?range=…&card=N`: what a machine's
+/// cards carried, in megabits a second into the machine and out of it,
+/// wherever it ran. All its cards together, or one with `card`. A machine
+/// with one card keeps nothing apart for it: ask without `card`.
+pub async fn vm_network(InPath(id): InPath<String>, Query(asked): Query<AskedOfNetwork>) -> Response {
+    let which = match tier_asked(&Asked { range: asked.range }) { Ok(w) => w, Err(r) => return r };
+    if asked.card.is_some_and(|n| n as usize >= crate::nics::MOST) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("a machine has cards 0 to {}", crate::nics::MOST - 1) }))).into_response();
+    }
+    // Its name, when this node knows the machine.
+    let name = VmState::load(&id).ok().map(|state| state.name);
+    match everywhere(&crate::traffic::key_of(&id, asked.card), which).await {
+        Ok(answer) => Json(as_network(answer, &id, asked.card, name)).into_response(),
+        // The refusal names the key; say it in the machine's terms.
+        Err(refused) if refused.status() == StatusCode::NOT_FOUND => not_here(match asked.card {
+            Some(n) => format!("nothing is kept apart for card {n} of {id}: a card is kept on its own only while the machine has more than one. Ask without a card for all of them together"),
+            None => format!("nothing is kept of what the cards of {id} carried: it has not run in the last thirty days, or only on nodes of an earlier version"),
+        }),
+        Err(refused) => refused,
+    }
+}
+
+/// What every node keeps under `id`, joined.
+async fn everywhere(id: &str, which: usize) -> Result<Value, Response> {
+    let id = id.to_string();
     let now = chrono::Utc::now().timestamp();
     let Some(cluster) = crate::cluster::current().await else {
         let key = id.clone();
         return match tokio::task::spawn_blocking(move || of_a_machine_here(&key, which, now)).await {
-            Ok(Some(answer)) => Json(with(answer.clone(), json!({ "nodes": [answer["node"]], "missing": [] }))).into_response(),
-            Ok(None) => not_here(format!("nothing is kept of what {id} used: it has not run in the last thirty days")),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            Ok(Some(answer)) => Ok(with(answer.clone(), json!({ "nodes": [answer["node"]], "missing": [] }))),
+            Ok(None) => Err(not_here(format!("nothing is kept of what {id} used: it has not run in the last thirty days"))),
+            Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         };
     };
     let all = peers(&cluster).await;
@@ -571,12 +645,12 @@ pub async fn vm(InPath(id): InPath<String>, Query(asked): Query<Asked>) -> Respo
     if parts.is_empty() {
         let also = if missing.is_empty() { String::new() } else { format!(" ({} did not answer)", missing.join(", ")) };
         let code = if missing.is_empty() { StatusCode::NOT_FOUND } else { StatusCode::SERVICE_UNAVAILABLE };
-        return (code, Json(json!({ "error": format!("no node keeps anything of what {id} used in the last thirty days{also}"), "missing": missing }))).into_response();
+        return Err((code, Json(json!({ "error": format!("no node keeps anything of what {id} used in the last thirty days{also}"), "missing": missing }))).into_response());
     }
     // Its name and size come from whichever node knows it as it is now.
     let known = parts.iter().find(|p| !p["name"].is_null()).unwrap_or(&parts[0]).clone();
     let points = joined(&parts);
-    Json(with(known, json!({ "points": points, "node": null, "nodes": nodes, "missing": missing }))).into_response()
+    Ok(with(known, json!({ "points": points, "node": null, "nodes": nodes, "missing": missing })))
 }
 
 /// `GET /api/usage/cluster?range=…`: the nodes' readings added up.

@@ -393,14 +393,33 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
     if let Some(nic) = network.and_then(|name| state.nics.iter().find(|nic| nic.network == name)) {
         return Err(invalid(format!("{} has its card {} on the network {} already: a machine has one card on each network", state.name, nic.n, nic.network)).into());
     }
+    // On an internal network with a name the machine always has an
+    // address of its range: the one asked for, or the first nobody has.
+    let mut claimed: Option<String> = None;
     let external = match network {
         None => None,
         Some(name) => {
             let found = crate::networks::find(name).await.ok_or_else(|| invalid(format!("there is no network named {name}")))?;
-            let attach = crate::networks::attach(&found, ip, crate::networks::carrier_here().as_ref()).map_err(invalid)?;
+            if found.internal.is_some() {
+                if let Some(ip) = ip {
+                    crate::networks::attach(&found, Some(ip), crate::networks::carrier_for(&found).as_ref()).map_err(invalid)?;
+                } else {
+                    claimed = Some(crate::inner::claim(&id, &found).await.map_err(invalid)?);
+                }
+                // The network itself, on this node, before the card goes on it.
+                if let Err(why) = crate::inner::ensure(&found).await {
+                    if claimed != state.ip {
+                        crate::registry::abandoned(&id, claimed.as_deref()).await;
+                    }
+                    return Err(anyhow::anyhow!(why));
+                }
+            }
+            let carrier = crate::networks::carrier_for(&found);
+            let attach = crate::networks::attach(&found, claimed.as_deref().or(ip), carrier.as_ref()).map_err(invalid)?;
             Some((found.name, attach))
         }
     };
+    let ip = claimed.as_deref().or(ip);
     if let (None, Some(ip)) = (&external, ip) {
         let n = ip.parse::<std::net::Ipv4Addr>().map(u32::from).map_err(|_| invalid(format!("{ip} is not an IPv4 address")))?;
         let (first, last) = crate::vmnet::pool();
@@ -422,7 +441,13 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
             // made again the way a start makes it.
             let _ = crate::registry::readdress(&id, fixed_ip.as_deref(), old_ip.as_deref(), !was_external).await;
             let before = match &state.network {
-                Some(_) => crate::networks::carrier_here().map(|c| crate::networks::Attach { bridge: c.bridge, vlan: state.vlan, ip_config: String::new() }),
+                Some(name) => {
+                    let was = crate::networks::find(name).await;
+                    if let Some(was) = was.as_ref().filter(|n| n.internal.is_some()) {
+                        let _ = crate::inner::ensure(was).await;
+                    }
+                    was.as_ref().map_or_else(crate::networks::carrier_here, crate::networks::carrier_for).map(|c| crate::networks::Attach { bridge: c.bridge, vlan: state.vlan, ip_config: String::new(), mtu: None })
+                }
                 None => None,
             };
             let _ = cni_add(&id, state.net_mode.as_deref().unwrap_or("nat"), &state.uplink, old_ip.as_deref(), before.as_ref()).await;
@@ -443,7 +468,7 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
     if state.firmware.is_some() {
         let dir = std::path::PathBuf::from(seed_dir_for(&id, state.disk_path.as_deref()));
         let (mac, net) = (state.mac.clone(), super::seed::parse_ip_config(&ip_config));
-        let mtu = if external.is_none() { crate::overlay::guest_mtu() } else { None };
+        let mtu = match &external { None => crate::overlay::guest_mtu(), Some((_, attach)) => attach.mtu };
         // On the shared store for a shared machine: not on a serving thread.
         // Of a machine on a LUN this node may not have read the seed yet.
         crate::lvm::fetch_seed(state).await?;
@@ -506,7 +531,7 @@ pub fn new_vm_id() -> String {
     format!("vm-{}", &Uuid::new_v4().to_string()[..8])
 }
 
-pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
+pub async fn spawn_vm_on(mut req: CreateVmRequest, node_name: &str, prepared: Option<PreparedDisk>) -> Result<VmState> {
     check_request(&req).map_err(|e| crate::registry::Refusal::Invalid(format!("{e:#}")))?;
     if let Some(missing) = missing_to_boot(&req, std::path::Path::new(KERNELS_DIR)) {
         return Err(crate::registry::Refusal::Invalid(missing).into());
@@ -531,12 +556,31 @@ pub async fn spawn_vm_on(req: CreateVmRequest, node_name: &str, prepared: Option
     }
     // On an external network the address is the site's or the one asked
     // for; behind NAT it comes from the cluster's own range.
+    let mut claimed: Option<String> = None;
     let external = match req.network.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != "default") {
         None => None,
         Some(name) => {
             let invalid = |why: String| crate::registry::Refusal::Invalid(why);
             let network = crate::networks::find(name).await.ok_or_else(|| invalid(format!("there is no network named {name}")))?;
-            let attach = crate::networks::attach(&network, req.ip.as_deref(), crate::networks::carrier_here().as_ref()).map_err(invalid)?;
+            if network.internal.is_some() {
+                // An address of its range: the one asked for, or the first
+                // nobody has. And the network itself, on this node.
+                if req.ip.as_deref().map(str::trim).filter(|ip| !ip.is_empty()).is_none() {
+                    req.ip = Some(crate::inner::claim(&id, &network).await.map_err(invalid)?);
+                    claimed = req.ip.clone();
+                }
+                if let Err(why) = crate::inner::ensure(&network).await {
+                    crate::registry::abandoned(&id, claimed.as_deref()).await;
+                    return Err(anyhow::anyhow!(why));
+                }
+            }
+            let attach = match crate::networks::attach(&network, req.ip.as_deref(), crate::networks::carrier_for(&network).as_ref()) {
+                Ok(attach) => attach,
+                Err(why) => {
+                    crate::registry::abandoned(&id, claimed.as_deref()).await;
+                    return Err(invalid(why).into());
+                }
+            };
             Some((network.name, attach))
         }
     };
@@ -644,7 +688,7 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
         for (at, name) in req.more_networks.iter().enumerate() {
             let name = name.trim();
             if name.is_empty() || name == "default" {
-                anyhow::bail!("a card beyond the first goes on a network of the site: the internal network is the first card's");
+                anyhow::bail!("a card beyond the first goes on a network with a name, of the site or internal: the machines' own network (default) is the first card's");
             }
             if first == Some(name) || req.more_networks[..at].iter().any(|other| other.trim() == name) {
                 anyhow::bail!("two cards on the network {name}: a machine has one card on each network");
@@ -809,6 +853,8 @@ async fn spawn_reserved(
         volumes:       vec![],
         disks:         more_disks,
         nics:          vec![],
+        limit:         None,
+        mirror:        None,
         ip:            None,
         tap:           Some(tap_name.clone()),
         pty:           None,
@@ -878,7 +924,7 @@ async fn spawn_reserved(
                 net:           super::seed::parse_ip_config(&ip_config),
                 // On the internal network of a cluster a frame has to fit
                 // in the tunnel between nodes.
-                mtu:           if external.is_none() { crate::overlay::guest_mtu() } else { None },
+                mtu:           match &external { None => crate::overlay::guest_mtu(), Some((_, attach)) => attach.mtu },
                 root_password: req.root_password.clone(),
                 ssh_keys:      req.ssh_keys.clone().unwrap_or_default(),
                 more:          crate::nics::for_seed(&state.nics).await,
@@ -947,6 +993,7 @@ async fn spawn_reserved(
     }
     crate::networks::here_now(&mac, &tap_name, external.as_ref().and_then(|(_, attach)| attach.vlan));
     match &external {
+        Some((_, attach)) if attach.bridge.starts_with("cibr") => crate::inner::announce(&attach.bridge, &mac),
         Some((_, attach)) => crate::networks::announce(&mac, attach.vlan),
         None => crate::overlay::announce(&mac),
     }
@@ -1014,7 +1061,11 @@ pub fn announce(state: &VmState) {
         std::thread::sleep(std::time::Duration::from_secs(1));
         crate::networks::here_now(&mac, &tap, vlan);
     });
-    if state.network.is_some() {
+    // An internal network with a name is told through its own tunnel.
+    let bridge = std::fs::read_link(format!("/sys/class/net/{}/master", state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)))).ok().and_then(|m| m.file_name().map(|n| n.to_string_lossy().into_owned()));
+    if let Some(bridge) = bridge.filter(|b| b.starts_with("cibr")) {
+        crate::inner::announce(&bridge, &state.mac);
+    } else if state.network.is_some() {
         crate::networks::announce(&state.mac, state.vlan);
     } else {
         crate::overlay::announce(&state.mac);
@@ -1082,12 +1133,23 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         // The same address as before: caiman-cni remembers it per machine.
         // A machine of an external network goes back on the bridge, in
         // its VLAN; its address is already in its seed.
+        let internal = match &state.network {
+            Some(name) => crate::networks::find(name).await.filter(|n| n.internal.is_some()),
+            None => None,
+        };
         let external = match &state.network {
+            Some(_) if internal.is_some() => {
+                // The network itself first: this node may have had no
+                // machine of it until now.
+                let network = internal.as_ref().unwrap();
+                crate::inner::ensure(network).await.map_err(|why| anyhow::anyhow!(why))?;
+                crate::networks::carrier_for(network).map(|c| crate::networks::Attach { bridge: c.bridge, vlan: None, ip_config: String::new(), mtu: None })
+            }
             Some(name) => {
                 let Some(carrier) = crate::networks::carrier_here() else {
                     anyhow::bail!("{} is on the network {name}, and this node has no bridge named {} to reach it through", state.name, crate::networks::bridge_name());
                 };
-                Some(crate::networks::Attach { bridge: carrier.bridge, vlan: state.vlan, ip_config: String::new() })
+                Some(crate::networks::Attach { bridge: carrier.bridge, vlan: state.vlan, ip_config: String::new(), mtu: None })
             }
             None => None,
         };
@@ -1107,7 +1169,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     if ip_config.is_empty() && state.firmware.is_none() {
         if let (Some(name), Some(ip)) = (&state.network, &state.ip) {
             if let Some(network) = crate::networks::find(name).await {
-                if let Ok(attach) = crate::networks::attach(&network, Some(ip), crate::networks::carrier_here().as_ref()) {
+                if let Ok(attach) = crate::networks::attach(&network, Some(ip), crate::networks::carrier_for(&network).as_ref()) {
                     ip_config = attach.ip_config;
                 }
             }

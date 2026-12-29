@@ -654,7 +654,7 @@ fn cut() -> &'static Mutex<HashMap<String, i64>> {
 /// For how long some network of the site has not reached each member.
 async fn unreached(cluster: &caiman_cluster::Cluster, now: i64) -> HashMap<String, Option<i64>> {
     let mut cut_off = std::collections::BTreeSet::new();
-    for network in crate::networks::all().await {
+    for network in crate::networks::all().await.into_iter().filter(|n| n.internal.is_none()) {
         let set_up = crate::networks::set_up_for(cluster, &network).await;
         cut_off.extend(crate::reach::cut_off(cluster, &network, &set_up).await);
     }

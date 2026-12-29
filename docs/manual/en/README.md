@@ -148,7 +148,7 @@ Press **New VM**.
 |---|---|
 | **Name** | The machine's name. Letters, digits, hyphens, underscores and dots. |
 | **Node** | The node it is created on. By default, the node you signed in to. |
-| **Network** | The node's own network behind NAT, or one of the site's networks (see [Networks](#6-networks)). |
+| **Network** | The machines' own network (`default`), behind NAT, an internal network with a name, or one of the site's networks (see [Networks](#6-networks)). On an internal network with a name the address can be left empty: it takes the first of its range that is free. |
 | **Size** | Small, Medium or Large fill in vCPUs and memory; you can also type them in **vCPU** and **Memory, MiB**. |
 | **Boot from** | **Its own disk (UEFI)**: it boots from its disk, cloned from an image. **Caimanos kernel**: it boots with the kernel Caimanos provides. |
 | **Image** | A file from the image store. It is cloned for this machine and booted unmodified. |
@@ -273,8 +273,8 @@ A machine can be on several networks at once: it has up to eight cards. They are
 
 ![The Network tab of a machine with three cards](../img/04-maquina-tarjetas.jpg)
 
-- **First card** is the card it always had, on the internal network or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
-- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
+- **First card** is the card it always had, on the machines' own network, on an internal network with a name or on a network of the site. The gateway and the name servers come through it. Its network or address is changed with **Edit**, not here, and it cannot be taken away.
+- **Card 1**, **Card 2**… are the cards beside it. Each goes on a [network of the site or an internal network with a name](#6-networks), and a machine has one card on each network. They bring their address and nothing else: the way out stays the first card's, so that the machine does not end with two gateways.
 
 Each card shows its network, with its VLAN if it has one, its address (or **From that network's DHCP** when none was fixed) and its MAC. If a card's network does not reach the node the machine is on, the card says so in red (see [When a network does not reach a node](#when-a-network-does-not-reach-a-node)).
 
@@ -284,18 +284,85 @@ With the machine stopped, press **Add a card**.
 
 ![Adding a network card to a machine](../img/04-maquina-tarjeta-nueva.jpg)
 
-- **Network**: a network of the site on which the machine has no card yet.
-- **Address**: an address of that network's range, or empty for the machine to ask that network's DHCP. Caimanos gives out no addresses on the networks of the site: if that network has no DHCP, fix the address.
+- **Network**: a network of the site or an internal network with a name on which the machine has no card yet. The list says the kind of each.
+- **Address**: an address of that network's range. On a network of the site, empty makes the machine ask that network's DHCP; Caimanos gives out no addresses on the networks of the site, so if that network has no DHCP, fix the address. On an internal network with a name, empty gives it the first address of the range that is free.
+
+![Adding a card on an internal network with no way out](../img/04-maquina-tarjeta-interna.jpg)
 
 Press **Add**. If the address is not of that network or belongs to another machine, the node says so and nothing is added. The machine's system takes the card at its next start, from its seed (cloud-init); a system that reads no seed sees the card and has to be set up from inside.
 
 **Take away** removes a card beside the first, after asking; its address is free again. The others keep their number and their place in the machine, so inside they do not change name.
 
-The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network of the site is left.
+The **Add a card** button is off, and says why on hover, when the machine is running or suspended, when it starts from the Caimanos kernel (those machines have one card), when it has eight already or when no network is left.
 
-A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the internal network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
+A machine with several cards is only created, moved or recovered on a node that **all** of its networks reach; a move refused names the card and the network. The rules of the [Firewall](#7-firewall-rules-between-machines) hold for each of its cards. Not yet possible: a card beside the first on the `default` network, sending a machine with several cards to another cluster (take them away first), and a clone is made with the first card only.
 
 With `caimanos`: `caimanos vm nic list|add|remove`, and `caimanos vm create` with `--network` repeated to create it with several.
+
+#### What a card carries
+
+With the machine running, each card says what it carries now: **In** what goes into the machine, **Out** what comes out of it, in Mbit/s, and **Dropped** the frames dropped (in red if there are any). The node counts every five seconds and the tab refreshes by itself.
+
+![A card with its traffic, its limit and its mirror](../img/04-tarjeta-trafico.jpg)
+
+Under each card an administrator has three buttons: **Limit**, **Capture** and **Mirror**.
+
+#### Holding a card to a speed
+
+**Limit** holds the card to a speed, the first one included, separately into the machine and out of it.
+
+![Setting a limit on a card](../img/04-tarjeta-limite.jpg)
+
+Write the speed in bits per second: `500K`, `200M`, `1G`. An empty field is no limit, and with both empty the card goes as fast as it can again. It takes effect at once, with the machine running or stopped, and goes with the machine to whatever node runs it. What goes over the limit waits a moment and then is dropped: it shows in **Dropped**. The card says **Held to…** while it has one.
+
+#### Capturing what a card carries
+
+**Capture** keeps in a file for Wireshark everything the card carries, both ways. Only with the machine running.
+
+- **For how long, in seconds**: up to 300.
+- **At most, in megabytes**: 100 unless you say otherwise. It ends at whichever comes first.
+- **Only to or from this address** and **Only this TCP or UDP port**: to keep only a part.
+
+Press **Start capturing**. While it lasts the count of frames is shown, and **Stop now** ends it.
+
+![A capture running](../img/04-tarjeta-capturando.jpg)
+
+When it ends, **Download the file** brings the file (`machine-nicN.pcap`). The node keeps it for an hour; opening **Capture** again within the hour finds it there.
+
+![A capture that ended, with its file](../img/04-tarjeta-captura-acabada.jpg)
+
+A capture shows what the machine says to others: only an administrator makes one, and who asked is noted in the cluster's events. A card has one capture at a time. If the machine is moved meanwhile, the capture ends on the node it left and its file does not come along.
+
+#### Copying a card to another machine (mirror)
+
+**Mirror** copies everything a card carries, both ways, to a card of another machine: an analyzer or an intrusion detector.
+
+![Copying a card to another machine](../img/04-tarjeta-espejo.jpg)
+
+- **Copy it to the machine**: the list has only the machines running on the same node, because the node makes the copy.
+- **To its card number**: 0 is its first card. Better a card that machine uses for nothing else.
+
+Press **Start copying**. The card says **Copied to…** while it lasts. If the receiving machine is shut down it says **To be copied to…** with the reason, and comes back by itself when that machine starts. While a mirror is set, neither machine is moved to another node. To take it away, press **Mirror** again and **Stop copying**. Administrators only; noted in the events.
+
+#### A trunk: several networks through one card
+
+A router, a firewall or a machine that hosts others may need more networks than cards. In **Add a card**, choose **A trunk: several networks**: one card that carries several networks of the site at once, each with its VLAN tag.
+
+![Giving a machine a trunk](../img/04-tarjeta-tronco-nuevo.jpg)
+
+- **Networks it carries with their VLAN tags**: tick the networks. Only networks of the site that have a VLAN are listed.
+- **One network more, without a tag**: at most one network more whose frames go untagged. With **None**, what the machine sends without a tag goes nowhere.
+
+Press **Add the trunk**. What differs from an ordinary card:
+
+- The machine is set up from inside, with an interface for each VLAN. Caimanos gives a trunk no address.
+- **The machines' firewall does not look into a trunk.** Filtering there is the machine's own work.
+- The machine only starts on, and moves to, nodes that carry every one of those networks.
+- A trunk is not changed: take it away with **Take away** and give another with the new list.
+
+![A machine with a trunk](../img/04-tarjeta-tronco.jpg)
+
+With `caimanos`: `caimanos vm nic set` (limit), `caimanos vm nic capture`, `caimanos vm nic mirror` and `caimanos vm nic add --trunk`.
 
 ### Snapshots of a machine
 
@@ -497,6 +564,38 @@ Under the facts, **What it used** draws that node's CPU and memory with the same
 
 Machines whose disk is on the node itself stay on it when it is emptied, and are not started on another node if this one is lost.
 
+### A node's network
+
+In the node's detail, **Its network** shows what the node itself says of its network: each card, the bond and the bridge, with their state (**Up** with the speed, **No cable**, **Down**), the size of the frames, what each is inside and which address it holds. The sentence on top sums it up: which bridge the machines go out through, over which card or bond, and what the node's way out is. A node with a single card under the bridge says so plainly: if that card or its cable fails, the node is cut off.
+
+![A node's network, with a bond under the bridge](../img/05-nodo-red.jpg)
+
+The administrator has up to three buttons below, depending on what the node has:
+
+- **Make the bridge**, on a node that was installed without one.
+- **Add a second card**, when the bridge goes out by a single card and another one is free (in no bridge and with no address). The two end up in a bond under the bridge. **One works, the other waits** asks nothing of the switch; **LACP** needs the switch to have the two ports set as one LACP group.
+- **Change the size of the frames**, from 1500 to 9216 bytes, on the bridge and on what it goes out by.
+
+On pressing one, the node works out the plan and the console shows it whole before anything is touched: what it will do, which address and way out it keeps, the orders one by one and the file as it will be left.
+
+![The plan for the bridge, with its orders](../img/05-nodo-red-plan.jpg)
+
+![Adding a second card](../img/05-nodo-red-segunda.jpg)
+
+**Make it** does it. The node's network stops for a moment. Then the node has 60 seconds to hear the majority of the cluster over the network as it now is: if it does, the change is kept by itself and written for the next start; if it does not, the node undoes it by itself and is left as it was. Nobody has to be watching. A node that is not part of a cluster has nobody to hear: the console shows the countdown with **Keep it** and **Undo it now**, and if nothing is pressed the change is undone.
+
+![A node alone waits to be told to keep it](../img/05-nodo-red-espera.jpg)
+
+The last change stays in sight with what became of it: kept, undone (with the reason) or could not be made.
+
+Three things worth knowing:
+
+- One node is changed at a time, and only with every member answering. Otherwise the node refuses and says why.
+- Caimanos only changes the network of nodes that have it as its installer leaves it. On a node set up another way (with netplan, for instance) the plan says why not and nothing is touched.
+- That the node still hears the cluster after raising the size of the frames does not prove the switches carry big frames. That is asked afterwards, network by network, with **Ask now** in [Networks](#6-networks).
+
+The same is done from the command line with `caimanos node network`, `caimanos node bridge`, `caimanos node bond` and `caimanos node mtu`.
+
 ### Emptying a node for maintenance
 
 Press **Empty** in the node's row.
@@ -599,18 +698,20 @@ caimanos auth passwd
 
 ## 6. Networks
 
-![Networks](../img/06-redes.jpg)
+![Networks](../img/06-redes-internas.jpg)
 
-The cards at the top give how many site networks there are and how many are on a VLAN, how many machines are on them, on how many nodes the internal network is, and whether the site bridge is ready on the node the console is connected to.
+The cards at the top give how many site networks there are and how many are on a VLAN, how many internal networks with a name there are and how many have no way out, how many machines are on either, on how many nodes the `default` network is, and whether the site bridge is ready on the node the console is connected to.
 
-There are two kinds of network:
+There are two kinds of network, each in its own table:
 
-- **The internal network** (`default`). It is the same on every node. Each machine reaches the outside through the node it is on, behind NAT. Between nodes it travels through a VXLAN tunnel, unencrypted.
+- **Internal networks.** Caimanos carries them between the nodes, with nothing to set up on the site. The first is `default`, the machines' own: a machine is on it when no network is said, and it cannot be removed. The others are the ones you make, each with its name and its range. On all of them a machine keeps its address whichever node runs it, and the gateway is the same on every node. Between nodes they travel through a VXLAN tunnel, which is why their frames are of 1450 bytes; that tunnel goes in the clear unless it is encrypted (below, "Encrypting what goes between nodes"). The table gives the range, the gateway, the **Way out**, how many machines there are and which nodes can carry it; a node sets an internal network with a name up only while it has a machine of it.
 - **The site's networks.** A machine on one of them is on your own network, with an address that is the same whichever node runs it. The table gives the name, the VLAN, the range, the gateway, how many machines are on it and which nodes carry it.
 
 ### Adding a network
 
-Fill in **Add a network** and press **Add the network**:
+In **Add a network** choose the kind first: **Of the site** or **Internal**.
+
+For a network of the site, fill it in and press **Add the network**:
 
 | Field | What it is |
 |---|---|
@@ -623,7 +724,48 @@ The new network appears in the table and every node carries it:
 
 ![A network just added](../img/06-red-creada.jpg)
 
-**Remove** removes a network. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
+#### An internal network with a name
+
+Choose **Internal**:
+
+![Making an internal network](../img/06-red-interna-nueva.jpg)
+
+| Field | What it is |
+|---|---|
+| **Name** | The network's name. |
+| **Range** | Optional. A private range, from /16 to /28, for example `10.130.0.0/20`. Empty, Caimanos picks a free one. |
+| **No way out** | Ticked, the network's machines reach each other and nothing else: not the outside, not the node, not other networks. |
+
+Press **Make the internal network**. If the range runs into that of another network, the `default` network or the nodes' network, the node says so and nothing is made.
+
+Nothing passes between two internal networks, nor between one of them and `default`: each network is apart from the others, and that cannot be changed yet. A network without **No way out** reaches the outside through the node each machine is on, behind NAT, as `default` does. The rules of the [Firewall](#7-firewall-rules-between-machines) hold just the same for the machines of these networks.
+
+To put a machine on one, choose it in **Network** when creating it, or with **Edit** while it is stopped; it can also have a card beside the first on it (see [The network cards of a machine](#the-network-cards-of-a-machine)). A machine on an internal network with a name cannot be sent to another cluster.
+
+#### Removing a network
+
+**Remove** removes a network, of the site or internal. It is disabled while the network has machines. Careful: it removes the network at once, without asking for confirmation.
+
+### Encrypting what goes between nodes
+
+What the machines of an internal network say to each other from one node to another crosses the cluster's network as they sent it: anyone who can listen on that network can read it. The **Between the nodes** panel, under the internal networks, says how it stands and lets you change it.
+
+![Between the nodes: the question before encrypting](../img/06-cifrado-pregunta.jpg)
+
+**Encrypt it…** (administrators only) first shows what it means and, with **Encrypt**, turns it on for the whole cluster and for every internal network at once, `default` included. The nodes change one by one, in seconds, and the machines keep talking meanwhile: they change neither address nor frame size, and nothing has to be touched inside them. **Leave it** closes the question and changes nothing.
+
+![Between the nodes: encrypted](../img/06-cifrado-puesto.jpg)
+
+The label goes from **Not encrypted** to **Changing** and to **Encrypted** once every node encrypts to every other. The table gives it node by node: what it sends (**In the clear**, **Changing**, **Encrypted**, **Cannot encrypt**) and to how many of the others it encrypts. **Stop encrypting…** turns it off the same way, also with no cut.
+
+What is worth knowing first:
+
+- **It costs speed and processor.** The encryption is WireGuard, between the nodes, on UDP port 51820, which has to be open between them. Where it was measured, an encrypted tunnel carried a little under half of what it carries in the clear.
+- **Every node has to be able to.** If one lacks the `wg` tool (package `wireguard-tools`) or the kernel module, the button is disabled and the panel says which node and why.
+- **A node added later that cannot** is kept out of the internal networks while encryption is on: the others close the tunnels with it rather than talk to it in the clear.
+- **It encrypts what goes between nodes, no more.** What a machine sends to the site or the internet leaves as always, and the site's networks do not pass through here.
+
+With `caimanos`: `caimanos cluster encryption` shows it, and `caimanos cluster encryption on` and `off` change it.
 
 ### When a network does not reach a node
 
@@ -637,7 +779,7 @@ That a node has the bridge does not say that the switch it hangs from carries a 
 
 Where no node hears any other, nothing is said and nothing is held back: some sites keep the nodes from seeing each other on purpose.
 
-The administrator has **Ask now** on each network: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
+The administrator has **Ask now** on each network of the site: the node the console is connected to asks at that moment, and the row says who answered, nodes of other clusters on the same network too.
 
 ![Ask now: who answered on each network](../img/06-red-preguntar.jpg)
 
@@ -648,6 +790,8 @@ What this checks is that frames pass between the nodes. It does not check that t
 ```bash
 caimanos network list
 caimanos network create manual-red --vlan 99 --cidr 10.99.0.0/24 --gateway 10.99.0.1
+caimanos network create pruebas --internal               # internal network, range picked by Caimanos
+caimanos network create caja --internal --cidr 10.120.0.0/28 --no-way-out
 caimanos network delete manual-red       # refused while machines are on it
 caimanos network check v20               # asks now who answers on that network
 ```

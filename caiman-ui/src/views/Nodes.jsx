@@ -4,6 +4,7 @@ import { getActiveCluster, isAdministrator, keepSession, whereWords } from '../c
 import { draw, ICON, Trend, Card, EDS_CSS, useSort, fmtTime } from '../components/eds.jsx'
 import UsageChart, { RangePicker, useUsage, USAGE_CSS } from '../components/UsageChart.jsx'
 import { AlertMark, useAlertRules, marksFor } from './Alerts.jsx'
+import NodeNetwork from './NodeNetwork.jsx'
 
 // An address without its scheme. A member that cannot be asked its name is
 // known only by its address.
@@ -327,7 +328,7 @@ function AdminPassword({ clustered }) {
 
 // One node looked at closely: what it has, what its machines were given,
 // and which machines those are.
-function NodeDetail({ node, member, clustered, onClose }) {
+function NodeDetail({ node, member, clustered, admin, onClose }) {
   const { rules } = useAlertRules()
   const { vms, isLive } = useApp()
   const [given, setGiven] = useState(null)
@@ -374,6 +375,7 @@ function NodeDetail({ node, member, clustered, onClose }) {
       </header>
       {gone && <p className="nd-small">It is not answering, so what follows is what the cluster last knew of it.</p>}
       <dl>{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+      <NodeNetwork name={bare(node.name)} addr={bare(member?.addr || node.addr || node.name)} clustered={clustered} admin={admin} gone={gone} />
       <h3 className="nd-used">What it used<RangePicker value={range} onChange={setRange} /></h3>
       <div className="nd-usage"><UsageChart answer={usage.answer} failed={usage.failed} range={range} what={bare(node.name)} marks={marksFor(rules, 'node', [bare(node.name)])} /></div>
       <h3>{mine.length === 0 ? 'No machine is on it' : mine.length === 1 ? 'One machine' : `${mine.length} machines`}{mine.length > 0 && `, ${mine.filter(on).length} running`}</h3>
@@ -558,7 +560,7 @@ export default function Nodes() {
       </div>
 
       {rows.filter(r => keyOf(r.node) === looking).map(({ node, member }) => (
-        <NodeDetail key={looking} node={node} member={member} clustered={!!membership} onClose={() => setLooking(null)} />
+        <NodeDetail key={looking} node={node} member={member} clustered={!!membership} admin={admin} onClose={() => setLooking(null)} />
       ))}
 
       {asking && (

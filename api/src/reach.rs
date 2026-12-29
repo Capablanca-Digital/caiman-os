@@ -575,7 +575,7 @@ pub async fn run() {
             let networks = crate::networks::all().await;
             let here = crate::networks::carrier_here();
             let mut hears = Hears { at: now(), vlans: BTreeMap::new() };
-            for network in networks.iter().filter(|n| crate::networks::can_carry(here.as_ref(), n)) {
+            for network in networks.iter().filter(|n| n.internal.is_none() && crate::networks::can_carry(here.as_ref(), n)) {
                 let vlan = network.vlan.unwrap_or(0);
                 if hears.vlans.contains_key(&vlan) {
                     continue;
@@ -590,7 +590,7 @@ pub async fn run() {
                 last_said = Some(hears);
             }
             // What became of each network here, said once when it changes.
-            for network in &networks {
+            for network in networks.iter().filter(|n| n.internal.is_none()) {
                 let set_up = crate::networks::set_up_for(&cluster, network).await;
                 if !set_up.contains(&cluster.id()) {
                     was.remove(&network.name);
@@ -627,6 +627,9 @@ pub async fn check(Path(name): Path<String>) -> axum::response::Response {
     let Some(network) = crate::networks::find(&name).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("there is no network named {name}") }))).into_response();
     };
+    if network.internal.is_some() {
+        return (StatusCode::CONFLICT, Json(json!({ "error": format!("{name} is an internal network: Caimanos carries it between the nodes itself, and there is no switch of the site to ask about it") }))).into_response();
+    }
     if let Err(why) = crate::networks::attach(&network, None, crate::networks::carrier_here().as_ref()) {
         return (StatusCode::CONFLICT, Json(json!({ "error": why }))).into_response();
     }

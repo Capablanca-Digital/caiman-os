@@ -126,16 +126,42 @@ enum Deliver {
     Broadcast,
 }
 
+/// One network this node answers DHCP on: the machines' own, on the
+/// node's bridge, or an internal network with a name, on that network's.
+#[derive(Clone, Debug)]
+pub struct Net {
+    pub bridge: String,
+    /// The name of the internal network; none for the machines' own.
+    pub network: Option<String>,
+    /// The node's address there, which is who answers.
+    pub server: Ipv4Addr,
+    pub netmask: Ipv4Addr,
+    /// The way out its machines are told; none for a network without one.
+    pub router: Option<Ipv4Addr>,
+    /// The size of frames they are told, where frames have to fit a tunnel.
+    pub mtu: Option<u16>,
+}
+
+/// The machines' own network.
+fn own() -> Net {
+    Net { bridge: BRIDGE.into(), network: None, server: *SERVER, netmask: NETMASK, router: Some(*SERVER), mtu: crate::overlay::guest_mtu() }
+}
+
 /// The answer to a request from a client whose reservation is `reserved`,
 /// and how to deliver it. `None`: stay silent.
+#[cfg(test)]
 fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
+    answer_on(&own(), request, reserved)
+}
+
+fn answer_on(net: &Net, request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
     if request.giaddr != Ipv4Addr::UNSPECIFIED {
         return None; // relayed from another network: not ours to answer
     }
     let (kind, yiaddr) = match request.kind {
         DISCOVER => (OFFER, reserved),
         REQUEST => {
-            if request.server_id.is_some_and(|id| id != *SERVER) {
+            if request.server_id.is_some_and(|id| id != net.server) {
                 return None; // the client chose another server's offer
             }
             // The address the client is asking to use, or to keep.
@@ -160,7 +186,7 @@ fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
     if kind != NAK {
         reply[12..16].copy_from_slice(&request.ciaddr.octets());
         reply[16..20].copy_from_slice(&yiaddr.octets());
-        reply[20..24].copy_from_slice(&SERVER.octets()); // siaddr
+        reply[20..24].copy_from_slice(&net.server.octets()); // siaddr
     }
     reply[28..44].copy_from_slice(&request.chaddr);
     reply.extend_from_slice(&MAGIC);
@@ -171,19 +197,23 @@ fn answer(request: &Request, reserved: Ipv4Addr) -> Option<(Vec<u8>, Deliver)> {
         reply.extend_from_slice(value);
     };
     option(OPT_TYPE, &[kind]);
-    option(OPT_SERVER_ID, &SERVER.octets());
+    option(OPT_SERVER_ID, &net.server.octets());
     if kind != NAK {
         if request.kind != INFORM {
             option(OPT_LEASE, &LEASE_SECS.to_be_bytes());
             option(OPT_RENEWAL, &(LEASE_SECS / 2).to_be_bytes());
             option(OPT_REBINDING, &(LEASE_SECS / 8 * 7).to_be_bytes());
         }
-        option(OPT_NETMASK, &NETMASK.octets());
-        option(OPT_ROUTER, &SERVER.octets());
-        let dns: Vec<u8> = NAMESERVERS.iter().flat_map(|a| a.octets()).collect();
-        option(OPT_DNS, &dns);
+        option(OPT_NETMASK, &net.netmask.octets());
+        // A network with no way out has no router to tell of, and nobody
+        // to ask for names.
+        if let Some(router) = net.router {
+            option(OPT_ROUTER, &router.octets());
+            let dns: Vec<u8> = NAMESERVERS.iter().flat_map(|a| a.octets()).collect();
+            option(OPT_DNS, &dns);
+        }
         // Interface MTU (option 26), where frames have to fit a tunnel.
-        if let Some(mtu) = crate::overlay::guest_mtu() {
+        if let Some(mtu) = net.mtu {
             option(26, &mtu.to_be_bytes());
         }
     }
@@ -212,15 +242,24 @@ fn parse_mac(text: &str) -> Option<[u8; 6]> {
     parts.next().is_none().then_some(mac)
 }
 
-/// The address reserved for the VM with this MAC, from the VM list.
-fn reservation(mac: [u8; 6], vms: &[VmState]) -> Option<Ipv4Addr> {
-    vms.iter()
-        .find(|vm| parse_mac(&vm.mac) == Some(mac))
-        .and_then(|vm| vm.ip.as_deref()?.parse().ok())
+/// The address reserved for the VM with this MAC, from the VM list, and
+/// whether the card is the machine's first. On an internal network with
+/// a name: for the card the machine has on that network, its first or
+/// another.
+fn reservation(mac: [u8; 6], vms: &[VmState], network: Option<&str>) -> Option<(Ipv4Addr, bool)> {
+    let Some(network) = network else {
+        return vms.iter().find(|vm| parse_mac(&vm.mac) == Some(mac)).and_then(|vm| Some((vm.ip.as_deref()?.parse().ok()?, true)));
+    };
+    vms.iter().find_map(|vm| {
+        if vm.network.as_deref() == Some(network) && parse_mac(&vm.mac) == Some(mac) {
+            return Some((vm.ip.as_deref()?.parse().ok()?, true));
+        }
+        vm.nics.iter().find(|nic| nic.network == network && parse_mac(&nic.mac) == Some(mac)).and_then(|nic| Some((nic.ip.as_deref()?.parse().ok()?, false)))
+    })
 }
 
 /// A UDP socket on port 67 that only sees and uses the bridge.
-fn open() -> std::io::Result<UdpSocket> {
+fn open(bridge: &str) -> std::io::Result<UdpSocket> {
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
@@ -239,7 +278,7 @@ fn open() -> std::io::Result<UdpSocket> {
         set(libc::SOL_SOCKET, libc::SO_BROADCAST, &on as *const _ as *const _, int)?;
         // Bound to the bridge: requests from anywhere else never arrive, and
         // broadcasts go out on the bridge and nowhere else.
-        set(libc::SOL_SOCKET, libc::SO_BINDTODEVICE, BRIDGE.as_ptr() as *const _, BRIDGE.len() as libc::socklen_t)?;
+        set(libc::SOL_SOCKET, libc::SO_BINDTODEVICE, bridge.as_ptr() as *const _, bridge.len() as libc::socklen_t)?;
 
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
@@ -254,7 +293,7 @@ fn open() -> std::io::Result<UdpSocket> {
 /// Tell the kernel which hardware address `ip` is at on the bridge, so that
 /// a packet for it goes out without an ARP question the client, which does
 /// not have the address yet, could not answer.
-fn pin_neighbour(socket: &UdpSocket, ip: Ipv4Addr, mac: [u8; 6]) -> std::io::Result<()> {
+fn pin_neighbour(socket: &UdpSocket, bridge: &str, ip: Ipv4Addr, mac: [u8; 6]) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe {
         let mut entry: libc::arpreq = std::mem::zeroed();
@@ -266,7 +305,7 @@ fn pin_neighbour(socket: &UdpSocket, ip: Ipv4Addr, mac: [u8; 6]) -> std::io::Res
             *to = from as libc::c_char;
         }
         entry.arp_flags = libc::ATF_COM;
-        for (to, from) in entry.arp_dev.iter_mut().zip(BRIDGE.bytes()) {
+        for (to, from) in entry.arp_dev.iter_mut().zip(bridge.bytes()) {
             *to = from as libc::c_char;
         }
         if libc::ioctl(socket.as_raw_fd(), libc::SIOCSARP as _, &entry) != 0 {
@@ -276,13 +315,67 @@ fn pin_neighbour(socket: &UdpSocket, ip: Ipv4Addr, mac: [u8; 6]) -> std::io::Res
     Ok(())
 }
 
+/// Answer on one network until its bridge is gone, if it is one that goes.
+fn serve(net: Net, socket: UdpSocket) {
+    let bridge = net.bridge.clone();
+    // A bridge that may be taken away is looked for now and then.
+    if net.network.is_some() {
+        let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    }
+    let mut packet = [0u8; 1500];
+    loop {
+        let len = match socket.recv_from(&mut packet) {
+            Ok((len, _)) => len,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if !std::path::Path::new(&format!("/sys/class/net/{bridge}")).exists() {
+                    return;
+                }
+                continue;
+            }
+            Err(e) => {
+                if net.network.is_some() && !std::path::Path::new(&format!("/sys/class/net/{bridge}")).exists() {
+                    return;
+                }
+                warn!("dhcp: receive failed on {bridge}: {e}");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue;
+            }
+        };
+        let Some(request) = parse(&packet[..len]) else { continue };
+        let mac = request.mac.map(|b| format!("{b:02x}")).join(":");
+        let Some((reserved, first)) = reservation(request.mac, &VmState::list_all(), net.network.as_deref()) else {
+            debug!("dhcp: {mac} is not one of this node's VMs on {bridge}; no answer");
+            continue;
+        };
+        // A card beyond the first brings no way out: the machine's
+        // gateway and name servers are its first card's.
+        let told = if first { None } else { Some(Net { router: None, ..net.clone() }) };
+        let Some((reply, deliver)) = answer_on(told.as_ref().unwrap_or(&net), &request, reserved) else { continue };
+        let to = match deliver {
+            Deliver::Configured(ip) => ip,
+            Deliver::Broadcast => Ipv4Addr::BROADCAST,
+            Deliver::Hardware(ip, mac) => match pin_neighbour(&socket, &bridge, ip, mac) {
+                Ok(()) => ip,
+                Err(e) => {
+                    debug!("dhcp: no neighbour entry for {ip} ({e}); broadcasting");
+                    Ipv4Addr::BROADCAST
+                }
+            },
+        };
+        match socket.send_to(&reply, SocketAddrV4::new(to, 68)) {
+            Ok(_) => debug!("dhcp: {mac} type {} -> {reserved}", request.kind),
+            Err(e) => warn!("dhcp: answering {mac}: {e}"),
+        }
+    }
+}
+
 /// Serve DHCP on the bridge for as long as the process lives. The bridge is
 /// created with the first VM, so its absence is waited out, not an error.
 pub fn spawn() {
     let serve = || {
         let mut told = false;
         let socket = loop {
-            match open() {
+            match open(BRIDGE) {
                 Ok(socket) => break socket,
                 Err(e) => {
                     if !told {
@@ -294,43 +387,40 @@ pub fn spawn() {
             }
         };
         info!("dhcp: answering on {BRIDGE} with each VM's reserved address");
-
-        let mut packet = [0u8; 1500];
-        loop {
-            let len = match socket.recv_from(&mut packet) {
-                Ok((len, _)) => len,
-                Err(e) => {
-                    warn!("dhcp: receive failed: {e}");
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    continue;
-                }
-            };
-            let Some(request) = parse(&packet[..len]) else { continue };
-            let mac = request.mac.map(|b| format!("{b:02x}")).join(":");
-            let Some(reserved) = reservation(request.mac, &VmState::list_all()) else {
-                debug!("dhcp: {mac} is not one of this node's VMs; no answer");
-                continue;
-            };
-            let Some((reply, deliver)) = answer(&request, reserved) else { continue };
-            let to = match deliver {
-                Deliver::Configured(ip) => ip,
-                Deliver::Broadcast => Ipv4Addr::BROADCAST,
-                Deliver::Hardware(ip, mac) => match pin_neighbour(&socket, ip, mac) {
-                    Ok(()) => ip,
-                    Err(e) => {
-                        debug!("dhcp: no neighbour entry for {ip} ({e}); broadcasting");
-                        Ipv4Addr::BROADCAST
-                    }
-                },
-            };
-            match socket.send_to(&reply, SocketAddrV4::new(to, 68)) {
-                Ok(_) => debug!("dhcp: {mac} type {} -> {reserved}", request.kind),
-                Err(e) => warn!("dhcp: answering {mac}: {e}"),
-            }
-        }
+        serve(own(), socket);
     };
     if let Err(e) = std::thread::Builder::new().name("dhcp".into()).spawn(serve) {
         warn!("dhcp: could not start: {e}");
+    }
+}
+
+/// Answer on the bridge of an internal network with a name, from now and
+/// until that bridge is taken away. Asked again while it is being
+/// answered, it does nothing.
+pub fn serve_on(net: Net) {
+    static ANSWERING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let bridge = net.bridge.clone();
+    if !ANSWERING.lock().unwrap_or_else(|e| e.into_inner()).insert(bridge.clone()) {
+        return;
+    }
+    let done = bridge.clone();
+    let run = move || {
+        match open(&net.bridge) {
+            Ok(socket) => {
+                info!("dhcp: answering on {} with the addresses of the network {}", net.bridge, net.network.as_deref().unwrap_or("?"));
+                serve(net, socket);
+            }
+            Err(e) => {
+                warn!("dhcp: cannot answer on {}: {e}", net.bridge);
+                // Not asked for again at once.
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        }
+        ANSWERING.lock().unwrap_or_else(|e| e.into_inner()).remove(&done);
+    };
+    if let Err(e) = std::thread::Builder::new().name(format!("dhcp-{bridge}")).spawn(run) {
+        warn!("dhcp: could not start on {bridge}: {e}");
+        ANSWERING.lock().unwrap_or_else(|e| e.into_inner()).remove(&bridge);
     }
 }
 
