@@ -444,6 +444,32 @@ machine ran on. A machine with one card keeps one series; with more,
 one for each card as well (`--card`). `GET /api/vms/ID` now gives
 `netRxMbps` and `netTxMbps`, which were always zero.
 
+## How fast a card may go
+
+A card may be held to a speed into the machine, out of it, or both:
+
+    caimanos vm nic set web-1 0 --limit-in 200M --limit-out 50M
+    caimanos vm nic set web-1 0 --limit-out none
+    caimanos vm nic list web-1
+
+The card is named by its number in `vm nic list`; 0 is the first. A
+rate is written `200M`, `1G`, `500K`, or `none` to take it away, and a
+direction that is not named stays as it is. The least is 64 kilobits a
+second. It is set with the machine running or stopped and takes effect
+at once; no restart, and nothing is asked of the machine's system.
+
+The limit is kept with the card, so it goes with the machine: the node
+that runs it holds the card's tap to it with the kernel's traffic
+control, and looks again every five seconds. A machine that is started,
+moved or recovered on another node is held there within one look.
+
+The two directions are not held the same way. What goes into the
+machine is queued and let out at the rate, so it arrives smooth. What
+comes out of the machine beyond the rate is dropped: TCP slows down by
+itself and settles somewhat under the limit; a sender that does not
+slow down (UDP) loses what is over. The limit out needs the kernel's
+`flower` classifier on the node, the same the internal network uses.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on

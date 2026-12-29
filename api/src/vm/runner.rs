@@ -853,6 +853,7 @@ async fn spawn_reserved(
         volumes:       vec![],
         disks:         more_disks,
         nics:          vec![],
+        limit:         None,
         ip:            None,
         tap:           Some(tap_name.clone()),
         pty:           None,

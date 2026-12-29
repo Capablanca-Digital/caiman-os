@@ -58,6 +58,21 @@ pub enum Nic {
     /// `vm nic list`. Never the first one.
     #[command(visible_alias = "rm")]
     Remove { vm: String, card: u8 },
+    /// Hold a card to a speed, the first one (0) included, with the
+    /// machine running or stopped. It goes with the machine wherever it
+    /// runs. A direction not named stays as it is.
+    Set {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// The most the machine may receive through it: 200M, 1G, 500K,
+        /// or none to take the limit away.
+        #[arg(long, value_name = "RATE")]
+        limit_in: Option<String>,
+        /// The most the machine may send through it.
+        #[arg(long, value_name = "RATE")]
+        limit_out: Option<String>,
+    },
 }
 
 const NICS: &[Column] = &[
@@ -70,7 +85,21 @@ const NICS: &[Column] = &[
     ("out mbit/s", &["outMbps"]),
     ("dropped in", &["droppedIn"]),
     ("dropped out", &["droppedOut"]),
+    ("limit in", &["limitIn"]),
+    ("limit out", &["limitOut"]),
 ];
+
+/// A rate in kilobits a second as it is shown: 200M, 1.5G, 500K.
+fn rate_shown(kbps: u64) -> String {
+    let trim = |v: f64| format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string();
+    if kbps >= 1_000_000 {
+        format!("{}G", trim(kbps as f64 / 1_000_000.0))
+    } else if kbps >= 1_000 {
+        format!("{}M", trim(kbps as f64 / 1_000.0))
+    } else {
+        format!("{kbps}K")
+    }
+}
 
 /// The cards as the API gave them, with the words a person reads where
 /// it gave nothing.
@@ -93,6 +122,9 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
             for key in ["inMbps", "outMbps", "droppedIn", "droppedOut"] {
                 let read = &card["traffic"][key];
                 shown[key] = if read.is_null() { json!("-") } else { read.clone() };
+            }
+            for (key, from) in [("limitIn", "inKbps"), ("limitOut", "outKbps")] {
+                shown[key] = json!(card["limit"][from].as_u64().map(rate_shown).unwrap_or_else(|| "-".into()));
             }
             shown
         })
@@ -721,6 +753,26 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let found = find(run, &vm).await?;
             let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
             run.out.rows(&cards, &cards_shown(&cards), NICS);
+        }
+        Vm::Nic(Nic::Set { vm, card, limit_in, limit_out }) => {
+            if limit_in.is_none() && limit_out.is_none() {
+                return Err(crate::fail::Fail::usage("say what to hold the card to: --limit-in RATE, --limit-out RATE, or both (none takes a limit away)"));
+            }
+            let found = find(run, &vm).await?;
+            let said = run.api.put(&format!("/api/vms/{}/nics/{card}", id_of(&found)), Some(json!({ "limitIn": limit_in, "limitOut": limit_out }))).await?;
+            if run.out.format != crate::output::Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            let word = |v: &Value| v.as_u64().map(rate_shown).unwrap_or_else(|| "no limit".into());
+            let when = if said["running"] != json!(true) {
+                "It is held to it when the machine starts."
+            } else if said["held"] == json!(true) {
+                "It is held to it from now."
+            } else {
+                "It is noted, but this node could not hold the card to it now: see the node's log. It tries again every few seconds."
+            };
+            run.out.say(format!("Card {card} of {}: {} into the machine, {} out of it. {when}", found["name"].as_str().unwrap_or(&vm), word(&said["limit"]["inKbps"]), word(&said["limit"]["outKbps"])));
         }
         Vm::Nic(Nic::Add { vm, network, ip }) => {
             let mut body = Map::new();

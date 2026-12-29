@@ -67,6 +67,9 @@ pub struct ExtraNic {
     /// A fixed address on it; without one the guest asks the site's DHCP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
+    /// How fast it may go, when it is held to something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<crate::limits::Limit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +123,9 @@ pub struct VmState {
     /// given them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nics:            Vec<ExtraNic>,
+    /// How fast its first card may go, when it is held to something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit:           Option<crate::limits::Limit>,
 
     // Host
     pub node_name:       String,
