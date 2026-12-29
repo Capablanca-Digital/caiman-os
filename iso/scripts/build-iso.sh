@@ -185,7 +185,7 @@ DEB_PACKAGES=(
     firmware-linux-free firmware-bnx2 firmware-bnx2x firmware-realtek
     firmware-misc-nonfree intel-microcode amd64-microcode
     # network of the node: addresses, the bridge of the site, time, SSH
-    ifupdown isc-dhcp-client bridge-utils iproute2 iputils-ping
+    ifupdown isc-dhcp-client bridge-utils iproute2 wireguard-tools iputils-ping
     systemd-timesyncd openssh-server ca-certificates curl
     # networks and rules of the machines
     iptables nftables conntrack
@@ -291,10 +291,16 @@ for b in "${BINARIES[@]}"; do
 done
 # Every tool the API runs has to be there: a node that lacks one fails
 # later and far from here.
-for tool in ip bridge iptables iptables-restore nft conntrack mount.nfs iscsiadm multipath multipathd \
+for tool in ip bridge tc wg systemd-run iptables iptables-restore nft conntrack mount.nfs iscsiadm multipath multipathd \
             sg_persist lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk journalctl \
             mkfs.ext4 mkfs.vfat update-initramfs grub-install agetty chpasswd; do
     in_root sh -c "command -v $tool >/dev/null || [ -x /lib/udev/$tool ]" || die "the system lacks '$tool'"
+done
+# The kernel modules Caimanos loads on demand must be in the image.
+for module in kvm_intel kvm_amd vxlan wireguard nf_conntrack_bridge softdog tun bridge 8021q; do
+    find "$ROOTFS/lib/modules" -name "$module.ko*" | grep -q . \
+        || grep -qsE "/$module\.ko" "$ROOTFS"/lib/modules/*/modules.builtin \
+        || die "the kernel of the system lacks the module '$module'"
 done
 ok "binaries and tools start inside the system"
 
