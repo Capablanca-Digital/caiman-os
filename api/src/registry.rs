@@ -1158,6 +1158,12 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
 /// stopped. A running one is carried: suspended here, taken to the other
 /// node and resumed there, where it goes on from where it was.
 pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
+    // A mirror is made by this node's kernel between two of its taps.
+    if let Ok(state) = VmState::load(id) {
+        if let Some(why) = crate::mirrors::holds(&state, &VmState::list_all()) {
+            return Err(Refusal::NotNow(format!("{} stays on this node: {why}", state.name)).into());
+        }
+    }
     let d = destination(id, to).await?;
     if d.state.is_alive() {
         return carry(d, how).await;

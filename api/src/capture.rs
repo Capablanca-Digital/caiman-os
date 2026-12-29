@@ -724,8 +724,8 @@ mod tests {
     #[test]
     fn only_an_administrator_captures_or_reads_a_capture() {
         use axum::http::Method;
-        for path in ["/api/vms/vm-1/nics/0/capture", "/api/vms/vm-1/nics/0/capture/file"] {
-            for method in [Method::GET, Method::POST, Method::DELETE] {
+        for path in ["/api/vms/vm-1/nics/0/capture", "/api/vms/vm-1/nics/0/capture/file", "/api/vms/vm-1/nics/0/mirror"] {
+            for method in [Method::GET, Method::POST, Method::PUT, Method::DELETE] {
                 assert!(crate::auth::is_allowed(crate::auth::ROLE_ADMIN, &method, path));
                 assert!(!crate::auth::is_allowed("operator", &method, path), "operator {method} {path}");
                 assert!(!crate::auth::is_allowed("viewer", &method, path), "viewer {method} {path}");

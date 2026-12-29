@@ -130,6 +130,7 @@ fn look() {
     let running: Vec<VmState> = VmState::list_all().into_iter().filter(|v| v.status == VmStatus::Active).collect();
     // The same look holds every card to what it may carry.
     crate::capture::sweep();
+    crate::mirrors::keep(&running, &VmState::list_all());
     crate::limits::keep(&running.iter().flat_map(crate::limits::of).collect::<Vec<_>>());
     let machines: Vec<(String, Vec<(u8, String)>)> = running.iter().map(|v| (v.id.clone(), crate::nics::taps(v))).collect();
     let read: Vec<(String, Counted)> = machines.iter()

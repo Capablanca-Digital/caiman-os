@@ -609,8 +609,9 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
         return false;
     }
     // What a card carries is what a machine says to others: writing it
-    // down, and reading what was written, is the administrator's.
-    if path.starts_with("/api/vms/") && (path.ends_with("/capture") || path.ends_with("/capture/file")) {
+    // down, reading what was written, and copying it to another machine
+    // are the administrator's.
+    if path.starts_with("/api/vms/") && (path.ends_with("/capture") || path.ends_with("/capture/file") || path.ends_with("/mirror")) {
         return false;
     }
     let reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);

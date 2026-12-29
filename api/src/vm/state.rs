@@ -70,6 +70,9 @@ pub struct ExtraNic {
     /// How fast it may go, when it is held to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<crate::limits::Limit>,
+    /// Where what it carries is copied to, when it is mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<crate::mirrors::Mirror>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +129,9 @@ pub struct VmState {
     /// How fast its first card may go, when it is held to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit:           Option<crate::limits::Limit>,
+    /// Where what its first card carries is copied to, when mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror:          Option<crate::mirrors::Mirror>,
 
     // Host
     pub node_name:       String,
