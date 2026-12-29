@@ -113,12 +113,13 @@ pub fn list(state: &VmState) -> Value {
         "ip": state.ip,
         "traffic": crate::traffic::of(&first),
         "limit": state.limit.filter(|l| !l.is_none()),
+        "capturing": crate::capture::is_running(&state.id, 0),
         "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
         let tap = tap_of(&state.id, nic.n);
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "tap": tap, "first": false }));
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }

@@ -121,6 +121,31 @@ impl Api {
         self.call_within(Method::POST, path, body, Some(std::time::Duration::from_secs(6 * 3600))).await
     }
 
+    /// Fetch what `path` gives into the file `to`, piece by piece: how
+    /// many bytes were written.
+    pub async fn fetch(&mut self, path: &str, to: &std::path::Path) -> Done<u64> {
+        use std::io::Write;
+        let token = self.token().await?;
+        let sent = self.http.get(self.url(path)).bearer_auth(token).send().await;
+        let mut response = match sent {
+            Ok(response) if response.status().is_success() => response,
+            // What went wrong is said as for any other call.
+            other => return self.read(other, path).await.map(|_| 0),
+        };
+        let mut file = std::fs::File::create(to).map_err(|e| Fail::other(format!("{} could not be written: {e}", to.display())))?;
+        let mut written = 0u64;
+        loop {
+            match response.chunk().await {
+                Ok(Some(piece)) => {
+                    file.write_all(&piece).map_err(|e| Fail::other(format!("{} could not be written: {e}", to.display())))?;
+                    written += piece.len() as u64;
+                }
+                Ok(None) => return Ok(written),
+                Err(e) => return Err(Fail::new(fail::UNREACHABLE, format!("the file stopped coming after {written} bytes: {}", root_of(&e)))),
+            }
+        }
+    }
+
     async fn call(&mut self, method: Method, path: &str, body: Option<Value>) -> Done<Value> {
         self.call_within(method, path, body, None).await
     }

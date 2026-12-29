@@ -73,7 +73,34 @@ pub enum Nic {
         #[arg(long, value_name = "RATE")]
         limit_out: Option<String>,
     },
+    /// Write down what a card carries, to be read with Wireshark: waits
+    /// for it to end and fetches the pcap file. For administrators; the
+    /// machine must be running. With no filter, everything is kept.
+    Capture {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// How long, at most 300.
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        /// Only what goes to or comes from this address.
+        #[arg(long, value_name = "ADDRESS")]
+        host: Option<String>,
+        /// Only TCP and UDP to or from this port.
+        #[arg(long)]
+        port: Option<u16>,
+        /// The most its file may hold, at most 100.
+        #[arg(long, default_value_t = 100)]
+        megabytes: u64,
+        /// Where to leave the file. MACHINE-nicN.pcap here when not said.
+        #[arg(long, short = 'w', value_name = "FILE")]
+        write: Option<std::path::PathBuf>,
+        /// End the one that is running now, and fetch what it has.
+        #[arg(long, conflicts_with_all = ["host", "port"])]
+        stop: bool,
+    },
 }
+
 
 const NICS: &[Column] = &[
     ("card", &["n"]),
@@ -87,6 +114,7 @@ const NICS: &[Column] = &[
     ("dropped out", &["droppedOut"]),
     ("limit in", &["limitIn"]),
     ("limit out", &["limitOut"]),
+    ("capturing", &["capturing"]),
 ];
 
 /// A rate in kilobits a second as it is shown: 200M, 1.5G, 500K.
@@ -123,6 +151,7 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
                 let read = &card["traffic"][key];
                 shown[key] = if read.is_null() { json!("-") } else { read.clone() };
             }
+            shown["capturing"] = json!(if card["capturing"] == json!(true) { "YES" } else { "-" });
             for (key, from) in [("limitIn", "inKbps"), ("limitOut", "outKbps")] {
                 shown[key] = json!(card["limit"][from].as_u64().map(rate_shown).unwrap_or_else(|| "-".into()));
             }
@@ -753,6 +782,54 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let found = find(run, &vm).await?;
             let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
             run.out.rows(&cards, &cards_shown(&cards), NICS);
+        }
+        Vm::Nic(Nic::Capture { vm, card, seconds, host, port, megabytes, write, stop }) => {
+            let found = find(run, &vm).await?;
+            let name = found["name"].as_str().unwrap_or(&vm).to_string();
+            let path = format!("/api/vms/{}/nics/{card}/capture", id_of(&found));
+            let mut now = if stop {
+                run.api.delete(&path).await?
+            } else {
+                let begun = run.api.post(&path, Some(json!({ "seconds": seconds, "megabytes": megabytes, "host": host, "port": port }))).await?;
+                if run.out.format == crate::output::Format::Table {
+                    eprintln!("Capturing the card {card} of {name} for up to {seconds} seconds. It is noted in the cluster's events who asked.");
+                }
+                begun
+            };
+            // It ends by itself; a look every second says when.
+            let mut looks = 0;
+            while now["capture"]["running"] == json!(true) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                looks += 1;
+                if looks > seconds + 30 {
+                    return Err(crate::fail::Fail::other("the capture did not end when it should have: see caimanos vm nic list, and stop it with --stop"));
+                }
+                now = run.api.get(&path).await?;
+            }
+            let to = write.unwrap_or_else(|| format!("{name}-nic{card}.pcap").into());
+            let bytes = run.api.fetch(&format!("{path}/file"), &to).await?;
+            let c = &now["capture"];
+            if run.out.format != crate::output::Format::Table {
+                let mut said = now.clone();
+                said["file"] = json!(to.display().to_string());
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            run.out.say(format!(
+                "{} frames in {} ({} bytes), {} s. It ended because {}.",
+                c["packets"],
+                to.display(),
+                bytes,
+                c["lastedSeconds"],
+                c["ended"].as_str().unwrap_or("it was over")
+            ));
+            if c["passedOver"].as_u64().unwrap_or(0) > 0 {
+                run.out.say(format!("{} other frames went by that were not asked for.", c["passedOver"]));
+            }
+            match c["missed"].as_u64().unwrap_or(0) {
+                0 => run.out.say("None was missed.".to_string()),
+                missed => run.out.say(format!("{missed} frames were MISSED: they came faster than they could be written. The file does not have them.")),
+            }
         }
         Vm::Nic(Nic::Set { vm, card, limit_in, limit_out }) => {
             if limit_in.is_none() && limit_out.is_none() {

@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Capturing what a network card carries
+
+- `caimanos vm nic capture MACHINE CARD [--seconds N] [--host ADDRESS]
+  [--port N] [-w FILE]` writes down what a card of a running machine
+  carries and leaves a pcap file for Wireshark. The node's API listens
+  on the card's tap; nothing is installed.
+- It ends after its seconds (300 at most), at 100 MB, when stopped, or
+  when the card leaves the node, and says why and how many frames it
+  could not write.
+- For administrators only. Each capture is noted in the events with who
+  asked, and `vm nic list` marks the card while it lasts.
+- `POST|GET|DELETE /api/vms/:id/nics/:n/capture` and
+  `GET /api/vms/:id/nics/:n/capture/file`.
+- Not in this step: mirroring a card to another machine, and Havana.
+
 ### A limit on how fast a network card may go
 
 - `caimanos vm nic set MACHINE CARD --limit-in RATE --limit-out RATE`
