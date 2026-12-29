@@ -421,6 +421,166 @@ The node that runs the machine must be reached by all of its networks:
 that is asked when it is created, moved and recovered, with what the
 nodes hear of each other (above).
 
+## What each card carries
+
+The node counts what goes through every card of every machine that runs
+on it, whatever the card is to the machine's system. It is told as the
+machine sees it: `in` is what the machine received.
+
+    caimanos vm nic list web-1
+    caimanos vm usage web-1 --network
+    caimanos vm usage web-1 --network --card 1 --range day
+
+`vm nic list` shows megabits a second in and out over the last five
+seconds, and the frames the node had to drop since the card was put on
+this node: `dropped in` are frames for the machine that it was not
+taking fast enough. `-o json` adds packets, bytes and errors. A machine
+that is not running shows dashes. The counts start again when the
+machine moves to another node or is started again.
+
+`vm usage --network` is what was kept of it: the same hour, day, week
+and thirty days as processor and memory, joined from every node the
+machine ran on. A machine with one card keeps one series; with more,
+one for each card as well (`--card`). `GET /api/vms/ID` now gives
+`netRxMbps` and `netTxMbps`, which were always zero.
+
+## How fast a card may go
+
+A card may be held to a speed into the machine, out of it, or both:
+
+    caimanos vm nic set web-1 0 --limit-in 200M --limit-out 50M
+    caimanos vm nic set web-1 0 --limit-out none
+    caimanos vm nic list web-1
+
+The card is named by its number in `vm nic list`; 0 is the first. A
+rate is written `200M`, `1G`, `500K`, or `none` to take it away, and a
+direction that is not named stays as it is. The least is 64 kilobits a
+second. It is set with the machine running or stopped and takes effect
+at once; no restart, and nothing is asked of the machine's system.
+
+The limit is kept with the card, so it goes with the machine: the node
+that runs it holds the card's tap to it with the kernel's traffic
+control, and looks again every five seconds. A machine that is started,
+moved or recovered on another node is held there within one look.
+
+Both directions are queued and let out at the rate, so traffic arrives
+smooth and TCP settles close under the limit; a sender that does not
+slow down (UDP) loses what is over. What goes into the machine is
+queued on its tap. What comes out of it is sent through a small device
+of its own beside the tap (`cifb…`, made and taken away by Caimanos),
+because the kernel cannot queue traffic where it comes in. That needs
+the kernel's `ifb` device and `flower` classifier on the node.
+
+## Capturing what a card carries
+
+An administrator can have the node write down what a card of a running
+machine carries, and read it with Wireshark:
+
+    caimanos vm nic capture web-1 0 --seconds 30
+    caimanos vm nic capture web-1 0 --host 10.0.0.5 --port 443 -w web-1.pcap
+    caimanos vm nic capture web-1 0 --stop
+
+The command waits for the capture to end and leaves a pcap file where
+it was run (`MACHINE-nicN.pcap` when `-w` is not given). With no
+filter every frame is kept, both ways; `--host` keeps what goes to or
+from one address, `--port` what goes to or from one TCP or UDP port.
+
+A capture ends by itself: after its seconds (30 when not said, 300 at
+most), when its file reaches its size (100 MB at most), when it is
+stopped, or when the card leaves the node because the machine stopped
+or was moved. It always says why it ended, and how many frames came
+faster than they could be written: those are not in the file. Four may
+run on a node at once, one for each card.
+
+Nothing is installed on the node and nothing is asked of the machine:
+the node's API listens on the card's tap. The file stays on the node
+that made it for an hour after it ends, and is lost if that node's API
+restarts; a new capture of the same card replaces it.
+
+Two things to know when reading it. Frames are seen as the node hands
+them over, so TCP segments may be far longer than 1500 bytes and their
+checksums may look wrong; that is the cards sharing work, not a fault.
+And a capture shows what a machine says to others: only administrators
+may ask for one or fetch one, each is noted in the cluster's events
+with who asked, and `vm nic list` marks the card while it lasts.
+
+## Mirroring a card to another machine
+
+To have an analyzer or an intrusion detector see everything a machine
+says and hears, an administrator copies what one of its cards carries
+to a card of the machine that runs the analyzer:
+
+    caimanos vm nic mirror web-1 0 --to ids-1 --to-card 1
+    caimanos vm nic list web-1
+    caimanos vm nic mirror web-1 0 --off
+
+Every frame of the card, both ways, is copied until the mirror is taken
+away. `vm nic list` shows where each card is copied to and whether it
+is copying or waiting, and why.
+
+The copy is made by the kernel of the node, between the two cards'
+taps, so **both machines must be on the same node**. Setting a mirror
+between machines on different nodes is refused; and while one is set
+neither machine is moved to another node, by hand, by the balancer or
+when a node is emptied: take the mirror away first. If the node fails
+and the machines are started elsewhere, the mirror waits until both are
+on one node again. It also waits while the receiving machine is
+stopped, and comes back by itself.
+
+The receiving card gets frames that are not addressed to it: the
+analyzer must listen in promiscuous mode, as they all do. Give that
+machine a card of its own for this (`vm nic add`), on a network it
+needs for nothing else.
+
+A mirror and a limit may be on the same card: the copy is taken before
+the limit, so the analyzer sees what the machine tried to send. A
+mirror costs the node the copying, for as long as it is set.
+
+Like a capture, a mirror shows what a machine says to others: only
+administrators may set or remove one, and each is noted in the
+cluster's events with who did it.
+
+## A trunk: several networks through one card
+
+A router, a firewall or a machine that hosts others may need many
+networks of the site, more than the eight cards a machine can have. A
+trunk is one card that carries several of them at once, each with its
+VLAN tag, as a switch port set to trunk does:
+
+    caimanos vm nic add fw-1 --trunk --networks v20,v30,dmz
+    caimanos vm nic add fw-1 --trunk --networks v20,v30 --native lab
+
+`--networks` names networks of the site that have a VLAN: their frames
+reach the machine with the tag, and the machine tags what it sends.
+`--native` names at most one network more whose frames go without a
+tag. Without it, what the machine sends untagged goes nowhere. The card
+carries those networks and no other VLAN: a tag that was not named is
+dropped at the node's bridge.
+
+What differs from an ordinary card:
+
+- The machine is set up from inside: an interface per VLAN
+  (`ip link add link eth1 name eth1.20 type vlan id 20`) with its
+  address. Caimanos gives a trunk no address and does not tell the
+  machine about it at first boot.
+- The machines' firewall does not look into tagged frames, so a trunk
+  stays out of it: the groups a machine is in do not hold its trunk.
+  Filtering there is the machine's own work.
+- It runs only on a node that carries every one of its networks, the
+  native one included, and whose bridge tells VLANs apart; moving,
+  restarting after a failure and balancing all keep to that.
+- A trunk is not changed: take the card away and give it again with
+  the other list. None of its networks is deleted while it carries them.
+- The machines' own network and the internal networks with a name are
+  not carried by a trunk; give the machine an ordinary card on those.
+- Only administrators may give one (`POST /api/vms/:id/nics/trunk`),
+  and it is noted in the cluster's events. Taking it away is as for any
+  card.
+
+`vm nic list` shows it as `trunk: v20,v30 + lab untagged`. Counters, a
+limit, a capture and a mirror work on a trunk as on any card: they see
+the frames with their tags.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on

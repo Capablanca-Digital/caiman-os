@@ -1081,6 +1081,13 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     if !s.nics.is_empty() {
         return Some(format!("{name} has {} network cards, and a machine with more than one is not sent to another cluster yet: take the others away first (caimanos vm nic remove {name} N) and give them again there", s.nics.len() + 1));
     }
+    // What is set on its card here is of this cluster: the other would not have it.
+    if !req.clone && s.mirror.is_some() {
+        return Some(format!("what the card of {name} carries is mirrored to another machine of this cluster, and that does not go with it: take the mirror away first, or send a clone"));
+    }
+    if !req.clone && s.limit.is_some() {
+        return Some(format!("the card of {name} is held to a speed here, and that limit does not go with it to another cluster yet: take the limit away first and set it again there, or send a clone"));
+    }
     if snapshots > 0 {
         return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));
     }

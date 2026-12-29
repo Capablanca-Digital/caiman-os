@@ -43,22 +43,97 @@ pub enum Nic {
     #[command(visible_alias = "ls")]
     List { vm: String },
     /// One more network card for a stopped machine, on a network of the
-    /// site. Its first card stays the one its way out goes by.
+    /// site. Its first card stays the one its way out goes by. With
+    /// --trunk the card carries several networks at once, each with its
+    /// VLAN tag, for a machine that routes or filters between them: an
+    /// administrator's to give, set up from inside the machine, and not
+    /// looked into by the machines' firewall.
     Add {
         vm: String,
         /// The network of the site the card goes on (see: caimanos network list).
-        #[arg(long, value_name = "NAME")]
-        network: String,
+        #[arg(long, value_name = "NAME", required_unless_present = "trunk", conflicts_with_all = ["trunk", "networks", "native"])]
+        network: Option<String>,
         /// A fixed address on that network. Without it the card asks the
         /// site's DHCP.
-        #[arg(long, value_name = "ADDRESS")]
+        #[arg(long, value_name = "ADDRESS", conflicts_with = "trunk")]
         ip: Option<String>,
+        /// Make it a trunk.
+        #[arg(long, requires = "networks")]
+        trunk: bool,
+        /// The networks a trunk carries with their VLAN tags: v20,dmz.
+        #[arg(long, value_name = "NAMES", value_delimiter = ',', requires = "trunk")]
+        networks: Vec<String>,
+        /// The one network a trunk carries without a tag, if any.
+        #[arg(long, value_name = "NAME", requires = "trunk")]
+        native: Option<String>,
     },
     /// Take a card away from a stopped machine, by its number in
     /// `vm nic list`. Never the first one.
     #[command(visible_alias = "rm")]
     Remove { vm: String, card: u8 },
+    /// Hold a card to a speed, the first one (0) included, with the
+    /// machine running or stopped. It goes with the machine wherever it
+    /// runs. A direction not named stays as it is.
+    Set {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// The most the machine may receive through it: 200M, 1G, 500K,
+        /// or none to take the limit away.
+        #[arg(long, value_name = "RATE")]
+        limit_in: Option<String>,
+        /// The most the machine may send through it.
+        #[arg(long, value_name = "RATE")]
+        limit_out: Option<String>,
+    },
+    /// Copy everything a card carries to a card of another machine on the
+    /// same node, such as one that runs an analyzer, until taken away
+    /// with --off. For administrators. While it is set neither machine
+    /// is moved to another node.
+    Mirror {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// The machine that receives the copy.
+        #[arg(long, value_name = "MACHINE", required_unless_present = "off")]
+        to: Option<String>,
+        /// The card of that machine; its first when not said. One of its
+        /// own, on no network it needs, is best: it is filled with frames
+        /// meant for others.
+        #[arg(long, value_name = "CARD", default_value_t = 0)]
+        to_card: u8,
+        /// Stop copying.
+        #[arg(long, conflicts_with = "to")]
+        off: bool,
+    },
+    /// Write down what a card carries, to be read with Wireshark: waits
+    /// for it to end and fetches the pcap file. For administrators; the
+    /// machine must be running. With no filter, everything is kept.
+    Capture {
+        vm: String,
+        /// The card's number in `vm nic list`.
+        card: u8,
+        /// How long, at most 300.
+        #[arg(long, default_value_t = 30)]
+        seconds: u64,
+        /// Only what goes to or comes from this address.
+        #[arg(long, value_name = "ADDRESS")]
+        host: Option<String>,
+        /// Only TCP and UDP to or from this port.
+        #[arg(long)]
+        port: Option<u16>,
+        /// The most its file may hold, at most 100.
+        #[arg(long, default_value_t = 100)]
+        megabytes: u64,
+        /// Where to leave the file. MACHINE-nicN.pcap here when not said.
+        #[arg(long, short = 'w', value_name = "FILE")]
+        write: Option<std::path::PathBuf>,
+        /// End the one that is running now, and fetch what it has.
+        #[arg(long, conflicts_with_all = ["host", "port"])]
+        stop: bool,
+    },
 }
+
 
 const NICS: &[Column] = &[
     ("card", &["n"]),
@@ -66,7 +141,27 @@ const NICS: &[Column] = &[
     ("address", &["ip"]),
     ("mac", &["mac"]),
     ("tap", &["tap"]),
+    ("in mbit/s", &["inMbps"]),
+    ("out mbit/s", &["outMbps"]),
+    ("dropped in", &["droppedIn"]),
+    ("dropped out", &["droppedOut"]),
+    ("limit in", &["limitIn"]),
+    ("limit out", &["limitOut"]),
+    ("capturing", &["capturing"]),
+    ("mirrored to", &["mirroredTo"]),
 ];
+
+/// A rate in kilobits a second as it is shown: 200M, 1.5G, 500K.
+fn rate_shown(kbps: u64) -> String {
+    let trim = |v: f64| format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string();
+    if kbps >= 1_000_000 {
+        format!("{}G", trim(kbps as f64 / 1_000_000.0))
+    } else if kbps >= 1_000 {
+        format!("{}M", trim(kbps as f64 / 1_000.0))
+    } else {
+        format!("{kbps}K")
+    }
+}
 
 /// The cards as the API gave them, with the words a person reads where
 /// it gave nothing.
@@ -82,7 +177,33 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
                 shown["network"] = json!("internal");
             }
             if card["ip"].is_null() {
-                shown["ip"] = json!(if first && card["network"].is_null() { "-" } else { "DHCP" });
+                shown["ip"] = json!(if (first && card["network"].is_null()) || card["trunk"].is_object() { "-" } else { "DHCP" });
+            }
+            // What it carries, as the machine sees it; a dash for a card
+            // nobody is reading, which is one of a machine that is not running.
+            for key in ["inMbps", "outMbps", "droppedIn", "droppedOut"] {
+                let read = &card["traffic"][key];
+                shown[key] = if read.is_null() { json!("-") } else { read.clone() };
+            }
+            if let Some(tagged) = card["trunk"]["networks"].as_array() {
+                let tagged = tagged.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(",");
+                shown["network"] = json!(match card["trunk"]["native"].as_str() {
+                    Some(native) => format!("trunk: {tagged} + {native} untagged"),
+                    None => format!("trunk: {tagged}"),
+                });
+            }
+            shown["mirroredTo"] = json!(match &card["mirror"] {
+                Value::Null => "-".to_string(),
+                m => format!(
+                    "{}:{}{}",
+                    m["toName"].as_str().or(m["to"].as_str()).unwrap_or("?"),
+                    m["card"],
+                    if m["state"] == json!("copying") { String::new() } else { format!(" ({})", m["state"].as_str().unwrap_or("waiting")) }
+                ),
+            });
+            shown["capturing"] = json!(if card["capturing"] == json!(true) { "YES" } else { "-" });
+            for (key, from) in [("limitIn", "inKbps"), ("limitOut", "outKbps")] {
+                shown[key] = json!(card["limit"][from].as_u64().map(rate_shown).unwrap_or_else(|| "-".into()));
             }
             shown
         })
@@ -410,6 +531,14 @@ pub enum Vm {
         vm: String,
         #[command(flatten)]
         asked: super::usage::Asked,
+        /// What its network cards carried, in megabits a second, instead
+        /// of processor and memory.
+        #[arg(long)]
+        network: bool,
+        /// With --network: one card alone, by its number in `vm nic list`.
+        /// A machine with one card has nothing kept apart for it.
+        #[arg(long, value_name = "N", requires = "network")]
+        card: Option<u8>,
     },
     /// What has happened to this machine.
     History {
@@ -706,7 +835,118 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let cards = run.api.get(&format!("/api/vms/{}/nics", id_of(&found))).await?;
             run.out.rows(&cards, &cards_shown(&cards), NICS);
         }
-        Vm::Nic(Nic::Add { vm, network, ip }) => {
+        Vm::Nic(Nic::Mirror { vm, card, to, to_card, off }) => {
+            let found = find(run, &vm).await?;
+            let name = found["name"].as_str().unwrap_or(&vm).to_string();
+            let path = format!("/api/vms/{}/nics/{card}/mirror", id_of(&found));
+            let said = match (&to, off) {
+                (Some(to), false) => {
+                    let other = find(run, to).await?;
+                    run.api.put(&path, Some(json!({ "to": id_of(&other), "toCard": to_card }))).await?
+                }
+                _ => run.api.delete(&path).await?,
+            };
+            if run.out.format != crate::output::Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            if said["mirror"].is_null() {
+                run.out.say(format!("What the card {card} of {name} carries is no longer copied."));
+                return Ok(());
+            }
+            let now = said["cards"].as_array().and_then(|cards| cards.iter().find(|c| c["n"] == json!(card))).map(|c| c["mirror"].clone()).unwrap_or_default();
+            run.out.say(format!(
+                "What the card {card} of {name} carries is copied to the card {} of {}: {}. Neither machine is moved to another node while this lasts.",
+                now["card"],
+                now["toName"].as_str().unwrap_or(to.as_deref().unwrap_or("?")),
+                now["state"].as_str().unwrap_or("set")
+            ));
+        }
+        Vm::Nic(Nic::Capture { vm, card, seconds, host, port, megabytes, write, stop }) => {
+            let found = find(run, &vm).await?;
+            let name = found["name"].as_str().unwrap_or(&vm).to_string();
+            let path = format!("/api/vms/{}/nics/{card}/capture", id_of(&found));
+            let mut now = if stop {
+                run.api.delete(&path).await?
+            } else {
+                let begun = run.api.post(&path, Some(json!({ "seconds": seconds, "megabytes": megabytes, "host": host, "port": port }))).await?;
+                if run.out.format == crate::output::Format::Table {
+                    eprintln!("Capturing the card {card} of {name} for up to {seconds} seconds. It is noted in the cluster's events who asked.");
+                }
+                begun
+            };
+            // It ends by itself; a look every second says when.
+            let mut looks = 0;
+            while now["capture"]["running"] == json!(true) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                looks += 1;
+                if looks > seconds + 30 {
+                    return Err(crate::fail::Fail::other("the capture did not end when it should have: see caimanos vm nic list, and stop it with --stop"));
+                }
+                now = run.api.get(&path).await?;
+            }
+            let to = write.unwrap_or_else(|| format!("{name}-nic{card}.pcap").into());
+            let bytes = run.api.fetch(&format!("{path}/file"), &to).await?;
+            let c = &now["capture"];
+            if run.out.format != crate::output::Format::Table {
+                let mut said = now.clone();
+                said["file"] = json!(to.display().to_string());
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            run.out.say(format!(
+                "{} frames in {} ({} bytes), {} s. It ended because {}.",
+                c["packets"],
+                to.display(),
+                bytes,
+                c["lastedSeconds"],
+                c["ended"].as_str().unwrap_or("it was over")
+            ));
+            if c["passedOver"].as_u64().unwrap_or(0) > 0 {
+                run.out.say(format!("{} other frames went by that were not asked for.", c["passedOver"]));
+            }
+            match c["missed"].as_u64().unwrap_or(0) {
+                0 => run.out.say("None was missed.".to_string()),
+                missed => run.out.say(format!("{missed} frames were MISSED: they came faster than they could be written. The file does not have them.")),
+            }
+        }
+        Vm::Nic(Nic::Set { vm, card, limit_in, limit_out }) => {
+            if limit_in.is_none() && limit_out.is_none() {
+                return Err(crate::fail::Fail::usage("say what to hold the card to: --limit-in RATE, --limit-out RATE, or both (none takes a limit away)"));
+            }
+            let found = find(run, &vm).await?;
+            let said = run.api.put(&format!("/api/vms/{}/nics/{card}", id_of(&found)), Some(json!({ "limitIn": limit_in, "limitOut": limit_out }))).await?;
+            if run.out.format != crate::output::Format::Table {
+                run.out.whatever(&said);
+                return Ok(());
+            }
+            let word = |v: &Value| v.as_u64().map(rate_shown).unwrap_or_else(|| "no limit".into());
+            let when = if said["running"] != json!(true) {
+                "It is held to it when the machine starts."
+            } else if said["held"] == json!(true) {
+                "It is held to it from now."
+            } else {
+                "It is noted, but this node could not hold the card to it now: see the node's log. It tries again every few seconds."
+            };
+            run.out.say(format!("Card {card} of {}: {} into the machine, {} out of it. {when}", found["name"].as_str().unwrap_or(&vm), word(&said["limit"]["inKbps"]), word(&said["limit"]["outKbps"])));
+        }
+        Vm::Nic(Nic::Add { vm, trunk: true, networks, native, .. }) => {
+            let found = find(run, &vm).await?;
+            let done = run.api.post(&format!("/api/vms/{}/nics/trunk", id_of(&found)), Some(json!({ "networks": networks, "native": native }))).await?;
+            run.out.say(format!(
+                "{} has a trunk, the card {}, carrying {} with their VLAN tags{}. It is set up from inside the machine; Caimanos gives it no address, and the machines' firewall does not look into it.",
+                called(&found),
+                done["card"]["n"],
+                done["card"]["trunk"]["networks"].as_array().map(|n| n.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default(),
+                match done["card"]["network"].as_str().filter(|n| !n.is_empty()) {
+                    Some(native) => format!(" and {native} without one"),
+                    None => String::new(),
+                }
+            ));
+            run.out.rows(&done["cards"], &cards_shown(&done["cards"]), NICS);
+        }
+        Vm::Nic(Nic::Add { vm, network, ip, .. }) => {
+            let network = network.unwrap_or_default();
             let mut body = Map::new();
             body.insert("network".into(), json!(network));
             if let Some(ip) = &ip {
@@ -896,9 +1136,14 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.plain(line);
             }
         }
-        Vm::Usage { vm, asked } => {
+        Vm::Usage { vm, asked, network, card } => {
             let found = find(run, &vm).await?;
-            super::usage::show(run, &format!("/api/usage/vms/{}", id_of(&found)), &asked).await?;
+            if network {
+                let name = found["name"].as_str().unwrap_or(&vm).to_string();
+                super::usage::show_network(run, &format!("/api/usage/vms/{}/network", id_of(&found)), &name, card, &asked).await?;
+            } else {
+                super::usage::show(run, &format!("/api/usage/vms/{}", id_of(&found)), &asked).await?;
+            }
         }
         Vm::History { vm, limit } => {
             let found = find(run, &vm).await?;

@@ -66,13 +66,68 @@ pub fn read(answer: &Value) -> (Vec<Value>, Option<[f64; 4]>) {
     (rows, Some(all))
 }
 
-pub async fn show(run: &mut Run, path: &str, asked: &Asked) -> Done {
-    let range = match asked.range {
+fn word(range: Range) -> &'static str {
+    match range {
         Range::Hour => "hour",
         Range::Day => "day",
         Range::Week => "week",
         Range::Month => "month",
-    };
+    }
+}
+
+const NETWORK_POINTS: &[Column] = &[("when", &["at"]), ("in mbit/s", &["inMbps"]), ("in peak", &["inMbpsMax"]), ("out mbit/s", &["outMbps"]), ("out peak", &["outMbpsMax"])];
+
+/// The points of a machine's network that have a reading, as rows; and of
+/// all of them the average and the peak, into the machine and out of it.
+pub fn read_network(answer: &Value) -> (Vec<Value>, Option<[f64; 4]>) {
+    let rows: Vec<Value> = answer["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p[1].is_number())
+        .map(|p| json!({ "at": when(p[0].as_i64().unwrap_or(0)), "inMbps": p[1], "inMbpsMax": p[2], "outMbps": p[3], "outMbpsMax": p[4] }))
+        .collect();
+    if rows.is_empty() {
+        return (rows, None);
+    }
+    let of = |key: &str| -> Vec<f64> { rows.iter().filter_map(|r| r[key].as_f64()).collect() };
+    let n = rows.len() as f64;
+    let all = [of("inMbps").iter().sum::<f64>() / n, of("inMbpsMax").into_iter().fold(0.0, f64::max), of("outMbps").iter().sum::<f64>() / n, of("outMbpsMax").into_iter().fold(0.0, f64::max)];
+    (rows, Some(all))
+}
+
+/// `caimanos vm usage MACHINE --network [--card N]`.
+pub async fn show_network(run: &mut Run, path: &str, name: &str, card: Option<u8>, asked: &Asked) -> Done {
+    let range = word(asked.range);
+    let of_card = card.map(|n| format!("&card={n}")).unwrap_or_default();
+    let answer = run.api.get(&format!("{path}?range={range}{of_card}")).await?;
+    let (rows, all) = read_network(&answer);
+    if run.out.format == Format::Table {
+        let who = name;
+        let what = card.map(|n| format!("card {n} of {who}")).unwrap_or_else(|| format!("the network of {who}"));
+        let kept_by = answer["nodes"].as_array().map(|nodes| nodes.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        let missing: Vec<&str> = answer["missing"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+        if !missing.is_empty() {
+            run.out.say(format!("NOT ANSWERING: {}. What {} kept is not in what follows.", missing.join(", "), if missing.len() == 1 { "it" } else { "they" }));
+        }
+        let total = answer["points"].as_array().map_or(0, Vec::len);
+        match all {
+            Some([into, into_peak, out, out_peak]) => {
+                run.out.say(format!("{what}, last {range}, kept by {kept_by}: {} of {total} points have a reading (one every {} s). Times are UTC.", rows.len(), answer["stepSecs"]));
+                run.out.say(format!("Into the machine: {into:.2} Mbit/s on average, {into_peak:.2} at its peak. Out of it: {out:.2} Mbit/s on average, {out_peak:.2} at its peak."));
+            }
+            None => run.out.say(format!("{what}: no reading in the last {range}.")),
+        }
+    }
+    let from = if asked.last == 0 { 0 } else { rows.len().saturating_sub(asked.last) };
+    if !rows.is_empty() || run.out.format != Format::Table {
+        run.out.rows(&answer, &rows[from..], NETWORK_POINTS);
+    }
+    Ok(())
+}
+
+pub async fn show(run: &mut Run, path: &str, asked: &Asked) -> Done {
+    let range = word(asked.range);
     let answer = run.api.get(&format!("{path}?range={range}")).await?;
     let (rows, all) = read(&answer);
     if run.out.format == Format::Table {
@@ -126,5 +181,14 @@ mod tests {
         assert_eq!(rows[0]["at"], "1970-01-01 00:00:20");
         assert_eq!(all, Some([20.0, 90.0, 1500.0, 2500.0]));
         assert_eq!(read(&json!({ "points": [[0, null, null, null, null]] })).1, None);
+    }
+
+    #[test]
+    fn the_network_is_read_in_megabits() {
+        let answer = json!({ "points": [[0, null, null, null, null], [20, 1.5, 4.0, 0.5, 1.0], [40, 2.5, 9.0, 1.5, 2.0]] });
+        let (rows, all) = read_network(&answer);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["outMbpsMax"], 2.0);
+        assert_eq!(all, Some([2.0, 9.0, 1.0, 2.0]));
     }
 }

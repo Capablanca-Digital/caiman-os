@@ -36,9 +36,38 @@ pub enum Ask {
         #[serde(default)]
         ip: Option<String>,
     },
+    /// A card that carries several networks of the site with their VLAN
+    /// tags, and at most one without.
+    #[serde(rename_all = "camelCase")]
+    AddTrunk {
+        networks: Vec<String>,
+        #[serde(default)]
+        native: Option<String>,
+    },
     Remove {
         /// The card's place, 1 to 7.
         n: u8,
+    },
+    /// How fast a card may go, the first one included: each direction
+    /// as a person writes it (`200M`, `none`), and left as it is when
+    /// nothing is said of it.
+    #[serde(rename_all = "camelCase")]
+    Limit {
+        n: u8,
+        #[serde(default)]
+        limit_in: Option<String>,
+        #[serde(default)]
+        limit_out: Option<String>,
+    },
+    /// Copy what a card carries to a card of another machine of the
+    /// same node, or stop copying it (`to` not given).
+    #[serde(rename_all = "camelCase")]
+    Mirror {
+        n: u8,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        to_card: Option<u8>,
     },
 }
 
@@ -83,18 +112,33 @@ fn mac_of(vm_id: &str, n: u8) -> String {
     format!("02:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", 0xcau8.wrapping_add(n), b[0], b[1], b[2], b[3])
 }
 
+/// The taps of a machine's cards, each with the card's place: the first
+/// one, then the others.
+pub fn taps(state: &VmState) -> Vec<(u8, String)> {
+    let mut taps = vec![(0, state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)))];
+    taps.extend(state.nics.iter().map(|nic| (nic.n, tap_of(&state.id, nic.n))));
+    taps
+}
+
 /// A machine's cards as they are shown: the first one, then the others.
+/// `traffic` is what each carries, when the machine runs on this node.
 pub fn list(state: &VmState) -> Value {
+    let first = state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id));
     let mut cards = vec![serde_json::json!({
         "n": 0,
         "network": state.network,
         "mac": state.mac,
         "ip": state.ip,
-        "tap": state.tap.clone().unwrap_or_else(|| crate::firewall::tap_of(&state.id)),
+        "traffic": crate::traffic::of(&first),
+        "limit": state.limit.filter(|l| !l.is_none()),
+        "capturing": crate::capture::is_running(&state.id, 0),
+        "mirror": mirror_shown(state.mirror.as_ref(), &first, state.is_alive()),
+        "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "tap": tap_of(&state.id, nic.n), "first": false }));
+        let tap = tap_of(&state.id, nic.n);
+        cards.push(serde_json::json!({ "n": nic.n, "trunk": nic.trunk.as_ref().map(|t| serde_json::json!({ "networks": t.networks, "native": Some(&nic.network).filter(|n| !n.is_empty()) })), "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "mirror": mirror_shown(nic.mirror.as_ref(), &tap, state.is_alive()), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }
@@ -102,10 +146,17 @@ pub fn list(state: &VmState) -> Value {
 /// The networks of the site a machine with this definition needs from
 /// the node that runs it, for its cards beyond the first.
 pub fn networks_in(definition: Option<&Value>) -> Vec<String> {
-    definition
-        .and_then(|d| d["nics"].as_array())
-        .map(|nics| nics.iter().filter_map(|n| n["network"].as_str()).map(str::to_string).collect())
-        .unwrap_or_default()
+    cards_in(definition).iter().flat_map(networks_of).collect()
+}
+
+/// Every network a card needs from the node that runs its machine: its
+/// own, and for a trunk each one it carries.
+pub fn networks_of(nic: &ExtraNic) -> Vec<String> {
+    let mut all: Vec<String> = Some(nic.network.clone()).into_iter().filter(|n| !n.is_empty()).collect();
+    if let Some(trunk) = &nic.trunk {
+        all.extend(trunk.networks.iter().cloned());
+    }
+    all
 }
 
 /// The cards beyond the first that a definition has.
@@ -122,7 +173,7 @@ fn refused(state: &VmState, network: &str) -> Option<String> {
     if state.nics.len() + 1 >= MOST {
         return Some(format!("{} has {MOST} cards already, and a machine takes no more", state.name));
     }
-    if state.network.as_deref() == Some(network) || state.nics.iter().any(|n| n.network == network) {
+    if !network.is_empty() && (state.network.as_deref() == Some(network) || state.nics.iter().any(|n| n.network == network)) {
         return Some(format!("{} has a card on the network {network} already", state.name));
     }
     None
@@ -165,10 +216,164 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         }
         ip.map(str::to_string)
     };
-    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip };
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: found.name.clone(), ip, limit: None, mirror: None, trunk: None };
     state.nics.push(nic.clone());
     state.nics.sort_by_key(|nic| nic.n);
     Ok(nic)
+}
+
+/// Give a stopped machine a trunk: a card that carries `networks`, each
+/// with its VLAN tag, and `native` without one if it is named. They are
+/// networks of the site, by name, so that the machine is only run where
+/// all of them reach. Caimanos gives no address on a trunk and does not
+/// know which the machine uses inside it.
+pub async fn add_trunk(state: &mut VmState, networks: &[String], native: Option<&str>, others: &[String]) -> Result<ExtraNic> {
+    let native = native.map(str::trim).filter(|n| !n.is_empty());
+    let mut names: Vec<&str> = networks.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+    names.dedup();
+    if names.is_empty() {
+        bail!("a trunk carries networks with their VLAN tags: name them (--networks v20,dmz). For one network with no tag, give the machine an ordinary card");
+    }
+    if let Some(why) = refused(state, "") {
+        bail!(why);
+    }
+    if let Some(other) = others.iter().find(|other| same_taps(&state.id, other)) {
+        bail!("{} cannot be given another card: its identifier ({}) is too like that of the machine {other}, which has cards of its own, and their taps would be the same", state.name, state.id);
+    }
+    let mut vlans: Vec<(u16, String)> = Vec::new();
+    let mut tagged = Vec::new();
+    for name in names.iter().copied().chain(native) {
+        if name == "default" {
+            bail!("the machines' own network (default) is not carried by a trunk: only networks of the site are");
+        }
+        let Some(found) = crate::networks::find(name).await else { bail!("there is no network named {name}") };
+        if found.internal.is_some() {
+            bail!("{name} is an internal network, and a trunk carries only networks of the site: give the machine an ordinary card on it");
+        }
+        let is_native = native == Some(name);
+        if is_native && names.contains(&name) {
+            bail!("{name} is named both with a tag and without: it goes one way or the other");
+        }
+        match found.vlan {
+            Some(vlan) => {
+                if let Some((_, other)) = vlans.iter().find(|(v, _)| *v == vlan) {
+                    bail!("{name} and {other} are the same VLAN ({vlan}): a trunk carries each once");
+                }
+                vlans.push((vlan, found.name.clone()));
+            }
+            None if is_native => {}
+            None => bail!("{name} has no VLAN, so it cannot be carried with a tag: it can only be the one without (--native {name})"),
+        }
+        if !is_native {
+            tagged.push(found.name.clone());
+        }
+    }
+    let native = match native {
+        Some(name) => crate::networks::find(name).await.map(|n| n.name).unwrap_or_default(),
+        None => String::new(),
+    };
+    let n = (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card")?;
+    let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: native, ip: None, limit: None, mirror: None, trunk: Some(crate::vm::state::Trunk { networks: tagged }) };
+    state.nics.push(nic.clone());
+    state.nics.sort_by_key(|nic| nic.n);
+    Ok(nic)
+}
+
+/// The orders for `bridge` that make the tap of a trunk carry the VLANs
+/// `tagged`, and let them out of the node through `uplinks`. `native`
+/// says whether the helper already put the tap in a VLAN of its own for
+/// frames with no tag; without one, the bridge's own (1) is taken away,
+/// so that frames with no tag go nowhere.
+pub fn trunk_orders(tap: &str, tagged: &[u16], has_native: bool, native_is_vlan: bool, uplinks: &[String]) -> Vec<Vec<String>> {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut all = Vec::new();
+    for vlan in tagged {
+        let vid = vlan.to_string();
+        all.push(words(&["vlan", "add", "dev", tap, "vid", &vid]));
+        for port in uplinks {
+            all.push(words(&["vlan", "add", "dev", port, "vid", &vid]));
+        }
+    }
+    // With a native network that is a VLAN, the helper took 1 away already.
+    if !has_native && !native_is_vlan {
+        all.push(words(&["vlan", "del", "dev", tap, "vid", "1"]));
+    }
+    all
+}
+
+/// A card's mirror as it is shown: where to, by name when the machine is
+/// on this node, and how it stands here.
+fn mirror_shown(mirror: Option<&crate::mirrors::Mirror>, tap: &str, running: bool) -> Value {
+    let Some(mirror) = mirror else { return Value::Null };
+    let name = VmState::load(&mirror.to).map(|v| v.name).ok();
+    serde_json::json!({
+        "to": mirror.to,
+        "toName": name,
+        "card": mirror.card,
+        "state": if running { crate::mirrors::state_of(tap) } else { "waiting: the machine is not running".to_string() },
+    })
+}
+
+/// Set or take away the mirror of the card `n` of a machine, running or
+/// not. The machine that receives the copy must be on this node, be
+/// another machine, and have the card that is named.
+pub fn mirror(state: &mut VmState, n: u8, to: Option<(&str, u8)>) -> Result<Option<crate::mirrors::Mirror>> {
+    if n != 0 && !state.nics.iter().any(|nic| nic.n == n) {
+        bail!("{} has no card {n}: see caimanos vm nic list {}", state.name, state.name);
+    }
+    let kept = match to {
+        None => None,
+        Some((to, card)) => {
+            if to == state.id {
+                bail!("a machine's card is not mirrored to the machine itself: name another, such as the one that runs the analyzer");
+            }
+            let Ok(other) = VmState::load(to) else {
+                bail!(
+                    "the machine to copy to is not on the node that has {}. A mirror is made by one node's kernel: move one of the two so that both are on the same node, then set it",
+                    state.name
+                );
+            };
+            if !taps(&other).iter().any(|(c, _)| *c == card) {
+                bail!("{} has no card {card}: see caimanos vm nic list {}", other.name, other.name);
+            }
+            Some(crate::mirrors::Mirror { to: other.id.clone(), card })
+        }
+    };
+    match n {
+        0 => state.mirror = kept.clone(),
+        n => state.nics.iter_mut().filter(|nic| nic.n == n).for_each(|nic| nic.mirror = kept.clone()),
+    }
+    Ok(kept)
+}
+
+/// Change how fast the card `n` of a machine may go, running or not: a
+/// direction nothing is said of stays as it is. Gives what the card is
+/// held to now; holding the tap to it is the node's doing.
+pub fn limit(state: &mut VmState, n: u8, limit_in: Option<&str>, limit_out: Option<&str>) -> Result<crate::limits::Limit> {
+    if limit_in.is_none() && limit_out.is_none() {
+        bail!("say what to hold the card to: a limit into the machine, out of it, or both (none takes one away)");
+    }
+    let before = match n {
+        0 => state.limit,
+        n => match state.nics.iter().find(|nic| nic.n == n) {
+            Some(nic) => nic.limit,
+            None => bail!("{} has no card {n}: see caimanos vm nic list {}", state.name, state.name),
+        },
+    }
+    .unwrap_or_default();
+    let mut now = before;
+    if let Some(word) = limit_in {
+        now.in_kbps = crate::limits::parse(word)?;
+    }
+    if let Some(word) = limit_out {
+        now.out_kbps = crate::limits::parse(word)?;
+    }
+    let kept = (!now.is_none()).then_some(now);
+    match n {
+        0 => state.limit = kept,
+        n => state.nics.iter_mut().filter(|nic| nic.n == n).for_each(|nic| nic.limit = kept),
+    }
+    Ok(now)
 }
 
 /// Take a card away from a stopped machine: its tap on this node, and
@@ -190,7 +395,8 @@ pub async fn remove(state: &mut VmState, n: u8) -> Result<ExtraNic> {
 /// address and the size of its network, or left on DHCP.
 pub async fn for_seed(nics: &[ExtraNic]) -> Vec<(String, Option<StaticNet>)> {
     let mut all = Vec::new();
-    for nic in nics {
+    // A trunk is the machine's own to set up: nothing is said of it.
+    for nic in nics.iter().filter(|nic| nic.trunk.is_none()) {
         let net = match (&nic.ip, crate::networks::find(&nic.network).await) {
             // A card on an internal network is told its frame size, as the first one is.
             (Some(ip), Some(network)) => network.cidr.as_deref().and_then(prefix_of).map(|prefix| StaticNet { address: ip.clone(), prefix, gateway: None, mtu: network.internal.as_ref().and_then(|_| crate::inner::guest_mtu()) }),
@@ -237,6 +443,10 @@ pub async fn connect(state: &VmState) -> Result<()> {
         if std::path::Path::new(&format!("{}/{tap}/master", crate::networks::sys())).exists() {
             continue;
         }
+        if let Some(trunk) = &nic.trunk {
+            connect_trunk(state, nic, trunk, &tap).await?;
+            continue;
+        }
         let Some(network) = crate::networks::find(&nic.network).await else {
             bail!("the card {} of {} is on the network {}, which is no longer there: take the card away (caimanos vm nic remove {} {}) or make the network again", nic.n, state.name, nic.network, state.name, nic.n);
         };
@@ -258,6 +468,40 @@ pub async fn connect(state: &VmState) -> Result<()> {
     Ok(())
 }
 
+/// Make the tap of a trunk: on the bridge, in its native network's VLAN
+/// if it has one, and carrying each of its networks' VLANs tagged.
+async fn connect_trunk(state: &VmState, nic: &ExtraNic, trunk: &crate::vm::state::Trunk, tap: &str) -> Result<()> {
+    let say = |why: String| anyhow::anyhow!("the card {} of {}, a trunk: {why}", nic.n, state.name);
+    let Some(carrier) = crate::networks::carrier_here() else {
+        return Err(say(format!("this node has no bridge named {} to reach the site's networks through", crate::networks::bridge_name())));
+    };
+    if !carrier.vlans {
+        return Err(say(format!("the bridge {b} on this node does not tell VLANs apart; turn it on with: ip link set {b} type bridge vlan_filtering 1", b = carrier.bridge)));
+    }
+    let native = match nic.network.as_str() {
+        "" => None,
+        name => Some(crate::networks::find(name).await.ok_or_else(|| say(format!("its network {name} is no longer there: take the card away and give it again")))?),
+    };
+    let mut tagged = Vec::new();
+    for name in &trunk.networks {
+        let found = crate::networks::find(name).await.ok_or_else(|| say(format!("its network {name} is no longer there: take the card away and give it again")))?;
+        tagged.push(found.vlan.ok_or_else(|| say(format!("its network {name} no longer has a VLAN")))?);
+    }
+    let native_vlan = native.as_ref().and_then(|n| n.vlan);
+    let attach = crate::networks::Attach { bridge: carrier.bridge.clone(), vlan: native_vlan, ip_config: String::new(), mtu: None };
+    crate::vm::runner::cni_add_card(&card_id(&state.id, nic.n), &state.uplink, &attach).await.map_err(|e| say(format!("{e:#}")))?;
+    let uplinks = crate::networks::uplinks(&carrier.bridge);
+    for order in trunk_orders(tap, &tagged, native.is_some(), native_vlan.is_some(), &uplinks) {
+        let out = tokio::process::Command::new("bridge").args(&order).output().await.map_err(|e| say(format!("bridge could not be run: {e}")))?;
+        // Taking away what is not there is as it should be.
+        if !out.status.success() && order[1] != "del" {
+            crate::vm::runner::cni_del_one(&card_id(&state.id, nic.n)).await;
+            return Err(say(format!("bridge {}: {}", order.join(" "), String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim())));
+        }
+    }
+    Ok(())
+}
+
 /// What the monitor is told of the machine's other cards.
 pub fn monitor_args(state: &VmState) -> Vec<String> {
     state.nics.iter().flat_map(|nic| ["--nic".to_string(), format!("{},mac={}", tap_of(&state.id, nic.n), nic.mac)]).collect()
@@ -267,6 +511,11 @@ pub fn monitor_args(state: &VmState) -> Vec<String> {
 /// node's bridge, and the site's switches.
 pub async fn announce(state: &VmState) {
     for nic in &state.nics {
+        // What a trunk says in its tagged networks is the machine's own
+        // to announce; with no network without a tag there is nothing.
+        if nic.trunk.is_some() && nic.network.is_empty() {
+            continue;
+        }
         let network = crate::networks::find(&nic.network).await;
         let vlan = network.as_ref().and_then(|n| n.vlan);
         crate::networks::here_now(&nic.mac, &tap_of(&state.id, nic.n), vlan);
@@ -308,6 +557,34 @@ mod tests {
     }
 
     #[test]
+    fn a_trunk_carries_its_vlans_tagged_and_lets_them_out_of_the_node() {
+        let said = |orders: Vec<Vec<String>>| orders.iter().map(|o| o.join(" ")).collect::<Vec<_>>();
+        // No network without a tag: the bridge's own VLAN goes.
+        assert_eq!(said(trunk_orders("caim39590f-1", &[20, 30], false, false, &["enp1s0".into()])), [
+            "vlan add dev caim39590f-1 vid 20",
+            "vlan add dev enp1s0 vid 20",
+            "vlan add dev caim39590f-1 vid 30",
+            "vlan add dev enp1s0 vid 30",
+            "vlan del dev caim39590f-1 vid 1",
+        ]);
+        // With one, whatever the helper left for frames with no tag stays.
+        assert_eq!(said(trunk_orders("caim39590f-1", &[20], true, true, &[])), ["vlan add dev caim39590f-1 vid 20"]);
+        assert_eq!(said(trunk_orders("caim39590f-1", &[20], true, false, &[])), ["vlan add dev caim39590f-1 vid 20"]);
+    }
+
+    #[test]
+    fn a_trunk_needs_every_network_it_carries_from_its_node() {
+        let d = serde_json::json!({ "nics": [
+            { "n": 1, "mac": "02:cb:00:00:00:01", "network": "lab" },
+            { "n": 2, "mac": "02:cc:00:00:00:01", "network": "", "trunk": { "networks": ["v20", "dmz"] } },
+            { "n": 3, "mac": "02:cd:00:00:00:01", "network": "mgmt", "trunk": { "networks": ["v30"] } },
+        ] });
+        assert_eq!(networks_in(Some(&d)), ["lab", "v20", "dmz", "mgmt", "v30"]);
+        // A card of before trunks is read as it was.
+        assert_eq!(cards_in(Some(&d))[0].trunk, None);
+    }
+
+    #[test]
     fn two_machines_whose_cards_would_share_taps_are_told() {
         assert!(same_taps("vm-39590f52", "vm-39590fa1"));
         assert!(!same_taps("vm-39590f52", "vm-39591f52"));
@@ -329,7 +606,7 @@ mod tests {
         assert!(networks_in(Some(&old)).is_empty() && cards_in(Some(&old)).is_empty() && networks_in(None).is_empty());
         let new = serde_json::json!({ "nics": [{ "n": 1, "mac": "02:cb:00:00:00:01", "network": "v20" }, { "n": 3, "mac": "02:cd:00:00:00:01", "network": "lab", "ip": "10.100.0.210" }] });
         assert_eq!(networks_in(Some(&new)), ["v20", "lab"]);
-        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()) });
+        assert_eq!(cards_in(Some(&new))[1], ExtraNic { n: 3, mac: "02:cd:00:00:00:01".into(), network: "lab".into(), ip: Some("10.100.0.210".into()), limit: None, mirror: None, trunk: None });
     }
 
     #[test]

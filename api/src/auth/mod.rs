@@ -608,6 +608,13 @@ pub fn is_allowed(role: &str, method: &axum::http::Method, path: &str) -> bool {
     if path == "/api/users" || path.starts_with("/api/users/") || path == "/api/cluster/token" || path.starts_with("/api/auth/sources") || path.starts_with("/api/auth/tokens") {
         return false;
     }
+    // What a card carries is what a machine says to others: writing it
+    // down, reading what was written, and copying it to another machine
+    // are the administrator's. So is a trunk, which reaches several
+    // networks at once and stays out of the machines' firewall.
+    if path.starts_with("/api/vms/") && (path.ends_with("/capture") || path.ends_with("/capture/file") || path.ends_with("/mirror") || path.ends_with("/nics/trunk")) {
+        return false;
+    }
     let reads = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     if role == ROLE_OPERATOR {
         return reads || is_the_operator_s(path);
@@ -743,6 +750,12 @@ mod tests {
     #[test]
     fn viewers_read_and_administrators_do_everything() {
         assert!(is_allowed(ROLE_ADMIN, &Method::DELETE, "/api/vms/vm-1"));
+        // A trunk reaches several networks at once and stays out of the
+        // machines' firewall: the administrator's to give. An ordinary
+        // card is the operator's too.
+        assert!(is_allowed(ROLE_ADMIN, &Method::POST, "/api/vms/vm-1/nics/trunk"));
+        assert!(!is_allowed(ROLE_OPERATOR, &Method::POST, "/api/vms/vm-1/nics/trunk"));
+        assert!(is_allowed(ROLE_OPERATOR, &Method::POST, "/api/vms/vm-1/nics"));
         assert!(is_allowed(ROLE_ADMIN, &Method::GET, "/api/vms/vm-1/console"));
         assert!(is_allowed(ROLE_VIEWER, &Method::GET, "/api/vms"));
         assert!(is_allowed(ROLE_VIEWER, &Method::GET, "/api/cluster"));

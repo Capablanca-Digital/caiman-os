@@ -476,7 +476,7 @@ pub async fn readdress(id: &str, old: Option<&str>, new: Option<&str>, internal:
 pub async fn networks_in_use() -> Vec<String> {
     match crate::cluster::current().await {
         Some(cluster) => stored(&cluster).await.into_iter().flat_map(|(_, r)| crate::nics::networks_in(r.definition.as_ref()).into_iter().chain(r.network)).collect(),
-        None => VmState::list_all().into_iter().flat_map(|s| s.nics.into_iter().map(|n| n.network).chain(s.network)).collect(),
+        None => VmState::list_all().into_iter().flat_map(|s| s.nics.iter().flat_map(crate::nics::networks_of).chain(s.network).collect::<Vec<_>>()).collect(),
     }
 }
 
@@ -1104,14 +1104,14 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         }
     }
     // Each of its other cards must find its network there too.
-    for nic in &state.nics {
-        if let Some(network) = crate::networks::find(&nic.network).await {
+    for (nic, name) in state.nics.iter().flat_map(|nic| crate::nics::networks_of(nic).into_iter().map(move |name| (nic, name))) {
+        if let Some(network) = crate::networks::find(&name).await {
             if !crate::networks::carriers(&cluster, &network).await.contains(&target.id) {
                 return Err(invalid(format!(
                     "the card {} of {} is on the network {}, which {} cannot carry: {}",
                     nic.n,
                     state.name,
-                    nic.network,
+                    name,
                     host_of(&addr),
                     crate::networks::why_not(&cluster, &network, target.id).await
                 )));
@@ -1158,6 +1158,12 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
 /// stopped. A running one is carried: suspended here, taken to the other
 /// node and resumed there, where it goes on from where it was.
 pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
+    // A mirror is made by this node's kernel between two of its taps.
+    if let Ok(state) = VmState::load(id) {
+        if let Some(why) = crate::mirrors::holds(&state, &VmState::list_all()) {
+            return Err(Refusal::NotNow(format!("{} stays on this node: {why}", state.name)).into());
+        }
+    }
     let d = destination(id, to).await?;
     if d.state.is_alive() {
         return carry(d, how).await;

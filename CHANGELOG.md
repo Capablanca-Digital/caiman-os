@@ -37,6 +37,89 @@ What follows is on `main` and in no ISO yet.
 - A send of a running machine is given up sooner: rounds that, at the
   pace of the last one, would not get under the last round's size in the
   rounds that are left are not begun.
+### Havana: what a card carries, limit, capture, mirror and trunk
+
+- The **Network** tab of a machine shows what each card carries now
+  (in, out, dropped), refreshed every five seconds.
+- Under each card an administrator has **Limit**, **Capture** (with a
+  live count, and the file to download when it ends) and **Mirror**
+  (to a machine running on the same node).
+- **Add a card** offers a trunk beside a card on one network.
+- Manual, chapter 4, in Spanish and English.
+
+### A trunk card: several networks through one card
+
+- `caimanos vm nic add MACHINE --trunk --networks v20,v30 [--native lab]`
+  (`POST /api/vms/:id/nics/trunk`) gives a stopped machine one card that
+  carries several networks of the site at once, each with its VLAN tag,
+  and at most one without a tag. For a router, a firewall or a machine
+  that hosts others.
+- The node's bridge lets through the card only the VLANs named. The
+  machine runs only on nodes that carry all of them.
+- Caimanos gives a trunk no address, and the machines' firewall does
+  not look into it: both are the machine's own work.
+- For administrators only; noted in the events.
+- Not in this step: changing a trunk's list without taking the card
+  away, and Havana.
+
+### Mirroring a network card to another machine
+
+- `caimanos vm nic mirror MACHINE CARD --to OTHER [--to-card N]`
+  (`PUT /api/vms/:id/nics/:n/mirror`) copies everything a card carries,
+  both ways, to a card of another machine on the same node, for an
+  analyzer or an intrusion detector; `--off` (`DELETE`) stops it.
+- Made by the node's kernel (`tc`, `mirred`). While a mirror is set,
+  neither machine is moved to another node. It waits when the receiving
+  machine is stopped or not on the node, and says so in `vm nic list`.
+- It lives with a limit on the same card: the limit's filter now sits
+  after the mirror's on the tap's `clsact` hooks.
+- For administrators only; noted in the events.
+- Not in this step: a mirror between nodes, and Havana.
+
+### Capturing what a network card carries
+
+- `caimanos vm nic capture MACHINE CARD [--seconds N] [--host ADDRESS]
+  [--port N] [-w FILE]` writes down what a card of a running machine
+  carries and leaves a pcap file for Wireshark. The node's API listens
+  on the card's tap; nothing is installed.
+- It ends after its seconds (300 at most), at 100 MB, when stopped, or
+  when the card leaves the node, and says why and how many frames it
+  could not write.
+- For administrators only. Each capture is noted in the events with who
+  asked, and `vm nic list` marks the card while it lasts.
+- `POST|GET|DELETE /api/vms/:id/nics/:n/capture` and
+  `GET /api/vms/:id/nics/:n/capture/file`.
+- Not in this step: mirroring a card to another machine, and Havana.
+
+### A limit on how fast a network card may go
+
+- `caimanos vm nic set MACHINE CARD --limit-in RATE --limit-out RATE`
+  (`PUT /api/vms/:id/nics/:n`) holds a card to a speed, the first card
+  included, with the machine running or stopped. `none` takes it away.
+- The limit is kept with the card and goes with the machine. The node
+  that runs it holds the tap to it with `tc`: a `tbf` queue in each direction, the
+  one out of the machine on an `ifb` device beside the tap. It looks every five seconds, so
+  a machine started, moved or recovered elsewhere is held there too.
+- `vm nic list` shows the limits of each card.
+- Not in this step: a limit given when the machine is made, a default
+  for a whole network, and Havana.
+
+### What each network card of a machine carries
+
+- Every node reads, each five seconds, the counters its kernel keeps of
+  the tap of each card of each running machine: bytes, packets, drops
+  and errors, told as the machine sees them. It works the same for a
+  virtio card and an e1000 one, and asks nothing of the monitor.
+- `caimanos vm nic list` shows megabits a second in and out and the
+  frames dropped, per card. `GET /api/vms/:id/nics` carries it under
+  `traffic`, with packets, bytes and errors.
+- `netRxMbps` and `netTxMbps` of a machine were always zero; they are
+  now the sum of its cards.
+- What the cards carried is kept with the history of processor and
+  memory: `caimanos vm usage MACHINE --network [--card N]`,
+  `GET /api/usage/vms/:id/network`. A machine deleted takes it along.
+- Not in this step: the alert on drops, and Havana.
+
 ### A machine's network card: fewer trips out to the monitor
 
 - While the monitor is at work on the queues of a machine's network
