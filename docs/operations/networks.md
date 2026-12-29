@@ -471,6 +471,39 @@ of its own beside the tap (`cifb…`, made and taken away by Caimanos),
 because the kernel cannot queue traffic where it comes in. That needs
 the kernel's `ifb` device and `flower` classifier on the node.
 
+## Capturing what a card carries
+
+An administrator can have the node write down what a card of a running
+machine carries, and read it with Wireshark:
+
+    caimanos vm nic capture web-1 0 --seconds 30
+    caimanos vm nic capture web-1 0 --host 10.0.0.5 --port 443 -w web-1.pcap
+    caimanos vm nic capture web-1 0 --stop
+
+The command waits for the capture to end and leaves a pcap file where
+it was run (`MACHINE-nicN.pcap` when `-w` is not given). With no
+filter every frame is kept, both ways; `--host` keeps what goes to or
+from one address, `--port` what goes to or from one TCP or UDP port.
+
+A capture ends by itself: after its seconds (30 when not said, 300 at
+most), when its file reaches its size (100 MB at most), when it is
+stopped, or when the card leaves the node because the machine stopped
+or was moved. It always says why it ended, and how many frames came
+faster than they could be written: those are not in the file. Four may
+run on a node at once, one for each card.
+
+Nothing is installed on the node and nothing is asked of the machine:
+the node's API listens on the card's tap. The file stays on the node
+that made it for an hour after it ends, and is lost if that node's API
+restarts; a new capture of the same card replaces it.
+
+Two things to know when reading it. Frames are seen as the node hands
+them over, so TCP segments may be far longer than 1500 bytes and their
+checksums may look wrong; that is the cards sharing work, not a fault.
+And a capture shows what a machine says to others: only administrators
+may ask for one or fetch one, each is noted in the cluster's events
+with who asked, and `vm nic list` marks the card while it lasts.
+
 ## Limits
 
 - Up to eight network cards per machine; those beyond the first only on

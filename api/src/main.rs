@@ -75,6 +75,7 @@ mod reach;
 mod registry;
 mod shared;
 mod timing;
+mod capture;
 mod limits;
 mod traffic;
 mod usage;
@@ -1471,6 +1472,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
     }
     volumes::http::machine_gone(going).await;
     usage_history::forget_everywhere(&id).await;
+    capture::forget(&id);
     alerts::forget(&id);
     // Its tap and its address on this node. They used to stay behind.
     vm::runner::cni_del(&id).await;
@@ -1905,6 +1907,8 @@ async fn main() {
             .route("/api/vms/:id/disks/:disk",        delete(remove_disk_h))
             .route("/api/vms/:id/nics",               get(list_nics_h).post(add_nic_h))
             .route("/api/vms/:id/nics/:n",            delete(remove_nic_h).put(limit_nic_h))
+            .route("/api/vms/:id/nics/:n/capture",    post(capture::start_h).get(capture::look_h).delete(capture::stop_h))
+            .route("/api/vms/:id/nics/:n/capture/file", get(capture::file_h))
             .route("/api/vms/:id/snapshots",          get(list_snapshots_h).post(take_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap",    delete(delete_snapshot_h))
             .route("/api/vms/:id/snapshots/:snap/revert", post(revert_snapshot_h))
@@ -2067,6 +2071,8 @@ async fn main() {
             .route("/cluster/vms/:id/clone", post(vm_clone_for_peers))
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
             .route("/cluster/vms/:id/nics", post(vm_nics_for_peers))
+            .route("/cluster/vms/:id/capture", post(capture::for_peers))
+            .route("/cluster/vms/:id/capture/:n/file", get(capture::file_for_peers))
             .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
             .route("/cluster/vms/:id/backups", post(backups::take_for_peers))
             .route("/cluster/backups/:id/restore", post(backups::restore_for_peers))
