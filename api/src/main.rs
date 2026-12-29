@@ -75,6 +75,7 @@ mod reach;
 mod registry;
 mod shared;
 mod timing;
+mod traffic;
 mod usage;
 mod usage_history;
 mod vmnet;
@@ -1798,6 +1799,8 @@ async fn main() {
         // And the clusters linked with this one are asked how they are.
         tokio::spawn(links::run());
         tokio::spawn(usage::run());
+        // What each card of each machine carries.
+        tokio::spawn(traffic::run());
         // What is too much for too long, said once and until it is over.
         tokio::spawn(alerts::run());
         // And told outside, to whoever is not looking at the console.
@@ -1905,6 +1908,7 @@ async fn main() {
             .route("/api/events",                     get(events::list))
             .route("/api/usage/nodes/:node",          get(usage_history::node))
             .route("/api/usage/vms/:id",              get(usage_history::vm))
+            .route("/api/usage/vms/:id/network",      get(usage_history::vm_network))
             .route("/api/usage/cluster",              get(usage_history::cluster))
             .route("/api/alerts",                     get(alerts::list))
             .route("/api/alerts/seen",                post(alerts::mark_seen))

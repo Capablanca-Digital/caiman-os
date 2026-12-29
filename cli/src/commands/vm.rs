@@ -66,6 +66,10 @@ const NICS: &[Column] = &[
     ("address", &["ip"]),
     ("mac", &["mac"]),
     ("tap", &["tap"]),
+    ("in mbit/s", &["inMbps"]),
+    ("out mbit/s", &["outMbps"]),
+    ("dropped in", &["droppedIn"]),
+    ("dropped out", &["droppedOut"]),
 ];
 
 /// The cards as the API gave them, with the words a person reads where
@@ -83,6 +87,12 @@ fn cards_shown(cards: &Value) -> Vec<Value> {
             }
             if card["ip"].is_null() {
                 shown["ip"] = json!(if first && card["network"].is_null() { "-" } else { "DHCP" });
+            }
+            // What it carries, as the machine sees it; a dash for a card
+            // nobody is reading, which is one of a machine that is not running.
+            for key in ["inMbps", "outMbps", "droppedIn", "droppedOut"] {
+                let read = &card["traffic"][key];
+                shown[key] = if read.is_null() { json!("-") } else { read.clone() };
             }
             shown
         })
@@ -408,6 +418,14 @@ pub enum Vm {
         vm: String,
         #[command(flatten)]
         asked: super::usage::Asked,
+        /// What its network cards carried, in megabits a second, instead
+        /// of processor and memory.
+        #[arg(long)]
+        network: bool,
+        /// With --network: one card alone, by its number in `vm nic list`.
+        /// A machine with one card has nothing kept apart for it.
+        #[arg(long, value_name = "N", requires = "network")]
+        card: Option<u8>,
     },
     /// What has happened to this machine.
     History {
@@ -880,9 +898,14 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.plain(line);
             }
         }
-        Vm::Usage { vm, asked } => {
+        Vm::Usage { vm, asked, network, card } => {
             let found = find(run, &vm).await?;
-            super::usage::show(run, &format!("/api/usage/vms/{}", id_of(&found)), &asked).await?;
+            if network {
+                let name = found["name"].as_str().unwrap_or(&vm).to_string();
+                super::usage::show_network(run, &format!("/api/usage/vms/{}/network", id_of(&found)), &name, card, &asked).await?;
+            } else {
+                super::usage::show(run, &format!("/api/usage/vms/{}", id_of(&found)), &asked).await?;
+            }
         }
         Vm::History { vm, limit } => {
             let found = find(run, &vm).await?;

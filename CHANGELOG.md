@@ -9,6 +9,22 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### What each network card of a machine carries
+
+- Every node reads, each five seconds, the counters its kernel keeps of
+  the tap of each card of each running machine: bytes, packets, drops
+  and errors, told as the machine sees them. It works the same for a
+  virtio card and an e1000 one, and asks nothing of the monitor.
+- `caimanos vm nic list` shows megabits a second in and out and the
+  frames dropped, per card. `GET /api/vms/:id/nics` carries it under
+  `traffic`, with packets, bytes and errors.
+- `netRxMbps` and `netTxMbps` of a machine were always zero; they are
+  now the sum of its cards.
+- What the cards carried is kept with the history of processor and
+  memory: `caimanos vm usage MACHINE --network [--card N]`,
+  `GET /api/usage/vms/:id/network`. A machine deleted takes it along.
+- Not in this step: the alert on drops, and Havana.
+
 ### A machine's network card: fewer trips out to the monitor
 
 - While the monitor is at work on the queues of a machine's network

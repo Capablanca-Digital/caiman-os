@@ -567,6 +567,7 @@ stopped) stays empty.
     caimanos node usage nodo-2 --range day  # hour, day, week or month
     caimanos vm usage web-1 --range week
     caimanos vm usage web-1 -n 0            # every point, not the last 20
+    caimanos vm usage web-1 --network       # what its cards carried, in megabits a second
     caimanos cluster usage --range month    # all the nodes added up
     caimanos node usage --range month -o json
 
