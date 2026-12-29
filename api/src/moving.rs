@@ -42,6 +42,9 @@ const SUM: &str = "x-caiman-sum";
 const ABANDONED: Duration = Duration::from_secs(3600);
 /// A question that is answered at once.
 const SOON: Duration = Duration::from_secs(60);
+/// How long a machine handed over running may stand still while the last
+/// it wrote crosses: past it, the move is given up and it goes on where it was.
+const STOPPED_FOR_THE_LAST: Duration = Duration::from_secs(8);
 /// The other cluster reads every disk again and makes the machine.
 const AT_THE_END: Duration = Duration::from_secs(4 * 3600);
 
@@ -137,6 +140,63 @@ pub struct Offer {
     /// It stays here too: what arrives is another machine.
     #[serde(default)]
     pub clone: bool,
+    /// It runs, and is to be handed over running: it keeps its
+    /// identifier and its address, on a network of the site that both
+    /// clusters reach.
+    #[serde(default)]
+    pub live: bool,
+    /// The node that has the machine, and the network it is on as that
+    /// cluster names it: the cluster that receives it asks for that node
+    /// on the network before anything is sent.
+    #[serde(default)]
+    pub sender: Option<Sender>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sender {
+    pub cluster: String,
+    pub node: u64,
+    pub name: String,
+    #[serde(default)]
+    pub network: Option<crate::networks::Network>,
+}
+
+/// How to name here the network a machine is on in the cluster it comes from.
+fn to_name_it(net: &crate::networks::Network) -> String {
+    let mut order = format!("caimanos network create {}", net.name);
+    if let Some(vlan) = net.vlan {
+        order.push_str(&format!(" --vlan {vlan}"));
+    }
+    if let Some(cidr) = &net.cidr {
+        order.push_str(&format!(" --cidr {cidr}"));
+    }
+    if let Some(gateway) = &net.gateway {
+        order.push_str(&format!(" --gateway {gateway}"));
+    }
+    order
+}
+
+/// Whether the node that has the machine is heard here on `net`: a
+/// network of the same name in both clusters is the same network only
+/// if frames cross between their nodes. Says why not, and what to do.
+async fn hears(net: &crate::networks::Network, sender: &Sender, from: &str) -> Result<(), String> {
+    if !crate::reach::on() {
+        return Ok(());
+    }
+    let heard = crate::reach::ask(net.vlan).await;
+    let wire = net.vlan.map(|v| format!("VLAN {v}")).unwrap_or_else(|| "untagged".into());
+    match heard.iter().find(|a| a.who.cluster == sender.cluster && a.who.node == sender.node) {
+        Some(_) => Ok(()),
+        None => {
+            let others: Vec<String> = heard.iter().map(|a| a.who.name.clone()).collect();
+            let who = if others.is_empty() { "nobody answered on it".to_string() } else { format!("on it this node hears only {}", others.join(", ")) };
+            Err(format!(
+                "the network {n} is named in both clusters, but this node asked for {node} of {from} on it ({wire}) and it did not answer; {who}. The two clusters are not on the same wire for that network: see that the bridge of every node of both has a port on it and that the switch ports between them carry it ({wire}); caimanos network check {n}, in each cluster, says who is heard on it. Then send the machine again",
+                n = net.name,
+                node = sender.name,
+            ))
+        }
+    }
 }
 
 // ---- there: a machine arrives ---------------------------------------------------------------
@@ -153,6 +213,84 @@ struct Arrival {
     keeps_id: Option<String>,
     keeps_ip: Option<String>,
     touched: Mutex<Instant>,
+    /// Once the machine is made and a monitor waits for it to be handed
+    /// over running: what it is here, and where each of its disks is now.
+    landing: Mutex<Option<Landing>>,
+}
+
+/// The note left beside a machine made to be handed over running, for
+/// as long as nobody has said that it runs: an API that starts and finds
+/// one has forgotten the arrival it was of.
+const HALFWAY: &str = "arriving-running.json";
+
+/// Whether the machines this API found half way here as it started have
+/// been seen to. Until then it cannot say that an arrival it does not
+/// know left nothing.
+static RESETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// As the API starts: a machine that was being handed over running when
+/// the last one ended either runs, and is this cluster's, or does not,
+/// and is deleted. The cluster it came from asks which.
+async fn resettle() {
+    for _ in 0..120 {
+        if crate::cluster::current().await.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    loop {
+        let mut left_over = false;
+        for s in VmState::list_all() {
+            let file = VmState::dir(&s.id).join(HALFWAY);
+            let Some(left) = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            else {
+                continue;
+            };
+            let from = left["from"]
+                .as_str()
+                .unwrap_or("another cluster")
+                .to_string();
+            let runs = s.is_alive()
+                && crate::vm::runner::order(&s.id, "status", MONITOR)
+                    .await
+                    .is_ok_and(|said| said == "running");
+            if runs {
+                crate::monitor::started_by_hand(&s.id);
+                let _ = registry::wanted(&s.id, registry::Desired::Running).await;
+                if let Some(tag) = left["arrival"].as_str() {
+                    let _ = crate::vm::runner::order(
+                        &s.id,
+                        &format!("changed forget send-{tag}"),
+                        MONITOR,
+                    )
+                    .await;
+                }
+                crate::vm::runner::announce(&s);
+                let _ = std::fs::remove_file(&file);
+                note(Level::Warn, Some((&s.id, &s.name)), format!("It was being handed over running by the cluster {from} when the API of this node ended, and it runs: it is taken as this cluster's."));
+            } else if crate::delete_here(&s.id).await.status().is_success()
+                && !VmState::dir(&s.id).exists()
+            {
+                note(Level::Warn, Some((&s.id, &s.name)), format!("It was being handed over running by the cluster {from} when the API of this node ended, and it never ran here: what had been made of it was deleted. It is still in {from}."));
+            } else {
+                // Until it is gone this node does not say that it is.
+                left_over = true;
+            }
+        }
+        if !left_over {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    RESETTLED.store(true, Relaxed);
+}
+
+#[derive(Clone)]
+struct Landing {
+    machine: String,
+    disks: BTreeMap<String, PathBuf>,
 }
 
 static ARRIVING: Mutex<Vec<Arc<Arrival>>> = Mutex::new(Vec::new());
@@ -172,6 +310,11 @@ fn forget(id: &str) -> Option<Arc<Arrival>> {
 }
 
 async fn discard(a: Arc<Arrival>) {
+    // A machine made to be handed over running, and never handed over.
+    let landing = a.landing.lock().unwrap().take();
+    if let Some(landing) = landing {
+        let _ = crate::delete_here(&landing.machine).await;
+    }
     let stage = a.stage.clone();
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(stage)).await;
 }
@@ -185,6 +328,12 @@ async fn sweep() {
         left
     };
     for a in left {
+        // One that was handed over and runs, with nobody having come to say so, is kept.
+        if runs_here(&a).await {
+            note(Level::Warn, None, format!("The machine {} arrived running from {}, which never came back to say so: it is taken as this cluster's.", a.name, a.from));
+            let _ = settled(&a).await;
+            continue;
+        }
         note(Level::Warn, None, format!("The machine {} was arriving from {} and nothing more of it came for an hour: what had arrived was discarded.", a.name, a.from));
         discard(a).await;
     }
@@ -214,6 +363,7 @@ fn stage_for(home: Option<&Path>, node: u64, id: &str) -> PathBuf {
 /// stopped is nobody's now, and is removed from this node and from the
 /// stores it reaches.
 pub async fn run() {
+    resettle().await;
     tokio::time::sleep(Duration::from_secs(90)).await;
     let Some(cluster) = crate::cluster::current().await else { return };
     let mine = format!(".arriving-{}-", cluster.id());
@@ -289,11 +439,45 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     // Its network: the one named, or the one of the same name.
     let network = offer.network.clone().or_else(|| was.network.clone()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != "default");
     let found = match &network {
-        Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own")))?),
+        Some(asked) => Some(crate::networks::find(asked).await.ok_or_else(|| {
+            // The one it is on, missing here: how to add it, as it is there.
+            let add = offer.sender.as_ref().and_then(|s| s.network.as_ref()).filter(|n| &n.name == asked && n.internal.is_none()).map(|n| format!(". To have the same network here, an administrator of this cluster adds it with: {}; this cluster then checks that it hears the node of {from} on it before the machine is sent", to_name_it(n))).unwrap_or_default();
+            invalid(format!("this cluster has no network named {asked}: say which of its networks the machine goes on (--network), or default for the machines' own{add}"))
+        })?),
         None => None,
     };
     if let Some(net) = found.as_ref().filter(|n| n.internal.is_some()) {
         return Err(invalid(format!("{} is an internal network of this cluster, and a machine from another cluster is not put on one yet: say a network of the site (--network), or default for the machines' own", net.name)));
+    }
+    // It stays on the network it is on: that network must truly reach here.
+    // (One that comes from an internal network of its cluster was on no wire of the site.)
+    let was_inside = offer.sender.as_ref().and_then(|s| s.network.as_ref()).is_some_and(|n| n.internal.is_some());
+    if offer.live && was_inside {
+        return Err(invalid(format!("{name} runs on an internal network of its cluster, which does not reach this one: a running machine is moved only on a network of the site that both clusters have. Send a copy of it (--clone --live), or send it switched off")));
+    }
+    if let (Some(net), Some(sender)) = (&found, &offer.sender) {
+        if !was_inside && was.network.as_deref() == Some(net.name.as_str()) && net.vlan == was.vlan {
+            hears(net, sender, &from).await.map_err(invalid)?;
+        }
+    }
+    if offer.live {
+        // Handed over running, it goes on with the network card it has: on
+        // the same wire, with the same address, or what it speaks to loses it.
+        let Some(net) = &found else {
+            return Err(invalid(format!("{name} runs on the machines' own network of its cluster, which does not reach this one: a running machine is moved only on a network of the site that both clusters have. Send a copy of it (--clone --live), or send it switched off")));
+        };
+        if net.vlan != was.vlan {
+            let said = |v: Option<u16>| {
+                v.map(|v| format!("VLAN {v}"))
+                    .unwrap_or_else(|| "no VLAN".into())
+            };
+            return Err(invalid(format!("the network {} is {} here and {} where {name} runs: a running machine is moved only where its network is the same one", net.name, said(net.vlan), said(was.vlan))));
+        }
+        if offer.clone || offer.new_address {
+            return Err(invalid(
+                "a machine handed over running keeps its address and is not a copy",
+            ));
+        }
     }
     // Its address: the one it has, if it is of that network and free.
     let keeps_ip = match (offer.new_address, was.ip.as_deref()) {
@@ -329,6 +513,9 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     };
     // Its identifier, if nothing here has it.
     let keeps_id = (!offer.clone && registry::record(&cluster, &was.id).await.is_none() && !VmState::dir(&was.id).exists() && was.id.starts_with("vm-") && was.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| was.id.clone());
+    if offer.live && keeps_id.is_none() {
+        return Err(invalid(format!("this cluster has a machine with the identifier {} already, and one handed over running keeps its own: its network card's address comes from it", was.id)));
+    }
     let id = format!("arr-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let stage = stage_for(home.as_deref(), cluster.id(), &id);
     let needed: u64 = offer.disks.iter().map(|d| d.bytes).sum();
@@ -358,7 +545,7 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
         "arrival": id, "name": name, "storage": storage, "network": network, "keepsId": keeps_id, "keepsAddress": keeps_ip,
         "node": crate::alerts::this_node(), "fingerprint": at, "piece": PIECE,
     });
-    ARRIVING.lock().unwrap().push(Arc::new(Arrival { id, from, stage, offer, was, name, storage, network, keeps_id, keeps_ip, touched: Mutex::new(Instant::now()) }));
+    ARRIVING.lock().unwrap().push(Arc::new(Arrival { id, from, stage, offer, was, name, storage, network, keeps_id, keeps_ip, touched: Mutex::new(Instant::now()), landing: Mutex::new(None) }));
     Ok(answer)
 }
 
@@ -375,13 +562,29 @@ pub async fn put_piece(Extension(me): Extension<Claims>, UrlPath((id, disk, n)):
         return failed(StatusCode::BAD_REQUEST, "that piece is not of the size its place in the disk has");
     }
     let said = headers.get(SUM).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-    let file = a.stage.join(format!("{disk}.img"));
+    // Once the machine is made its disks are where it keeps them.
+    let landed = a.landing.lock().unwrap().as_ref().map(|l| l.disks.get(&disk).cloned());
+    let again = landed.is_some();
+    let file = match landed {
+        Some(Some(file)) => file,
+        Some(None) => return failed(StatusCode::NOT_FOUND, "the machine as it was made here has no such disk"),
+        None => a.stage.join(format!("{disk}.img")),
+    };
     let written = off(move || {
         if sha256(&body) != said {
             return Err(invalid("the piece that arrived is not the piece that was sent: its sum is another"));
         }
-        let file = std::fs::OpenOptions::new().write(true).open(&file).map_err(|e| anyhow::anyhow!("the disk being received cannot be opened: {e}"))?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&file).map_err(|e| anyhow::anyhow!("the disk being received cannot be opened: {e}"))?;
         file.write_all_at(&body, at).map_err(|e| anyhow::anyhow!("the piece could not be written: {e}"))?;
+        if again {
+            // The disk is not read whole again after this: the piece is, now.
+            file.sync_data().map_err(|e| anyhow::anyhow!("the piece could not be made sure of on its store: {e}"))?;
+            let mut back = vec![0u8; body.len()];
+            file.read_exact_at(&mut back, at).map_err(|e| anyhow::anyhow!("the piece could not be read again: {e}"))?;
+            if sha256(&back) != said {
+                return Err(anyhow::anyhow!("the piece as it is on the disk here, read again, is not the piece that was sent"));
+            }
+        }
         Ok(())
     })
     .await;
@@ -408,7 +611,7 @@ pub async fn finish(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<Strin
     // To the end, whoever asked or not: the cluster that sent it deletes
     // its own on this answer.
     let done = crate::events::spawn_for_who_asked(async move {
-        let made = finished(&a, said).await;
+        let made = finished(&a, said, false).await;
         if let Some(a) = forget(&a.id) {
             discard(a).await;
         }
@@ -422,7 +625,7 @@ pub async fn finish(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<Strin
     }
 }
 
-async fn finished(a: &Arc<Arrival>, said: Finish) -> anyhow::Result<Value> {
+async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Result<Value> {
     let began = Instant::now();
     for d in &a.offer.disks {
         let Some(expected) = said.sums.get(&d.id).cloned() else {
@@ -498,11 +701,13 @@ async fn finished(a: &Arc<Arrival>, said: Finish) -> anyhow::Result<Value> {
     let bytes: u64 = a.offer.disks.iter().map(|d| d.bytes).sum();
     let as_what = if a.offer.clone { format!("A copy of the machine {} of the cluster {}", was.name, a.from) } else { format!("The machine {} of the cluster {}", was.name, a.from) };
     let named = if id == was.id { String::new() } else { format!(" There it is {}.", was.id) };
-    note(
-        Level::Info,
-        Some((&id, &a.name)),
-        format!("{as_what} arrived here, switched off: {} disk(s) of {} in all, each read again whole after it came ({} s).{named}", a.offer.disks.len(), size(bytes), began.elapsed().as_secs()),
-    );
+    if !to_run {
+        note(
+            Level::Info,
+            Some((&id, &a.name)),
+            format!("{as_what} arrived here, switched off: {} disk(s) of {} in all, each read again whole after it came ({} s).{named}", a.offer.disks.len(), size(bytes), began.elapsed().as_secs()),
+        );
+    }
     let address = match crate::cluster::current().await {
         Some(cluster) => registry::record(&cluster, &id).await.and_then(|r| r.ip),
         None => None,
@@ -510,15 +715,268 @@ async fn finished(a: &Arc<Arrival>, said: Finish) -> anyhow::Result<Value> {
     Ok(json!({ "id": id, "name": a.name, "was": was.id, "address": address.or_else(|| made["ip"].as_str().map(str::to_string)), "node": crate::alerts::this_node(), "storage": a.storage, "network": a.network }))
 }
 
-/// `DELETE /api/arrivals/:id`: the cluster that was sending gives up.
-pub async fn give_up(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<String>) -> Response {
-    let Some(from) = from_a_link(&me) else { return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this") };
-    if arrival(&id).is_some_and(|a| a.from == from) {
-        if let Some(a) = forget(&id) {
-            discard(a).await;
+#[derive(Deserialize)]
+pub struct Receive {
+    /// Of each disk, what its pieces sum to as they were sent so far.
+    sums: BTreeMap<String, String>,
+    /// The key of this move alone, for the two monitors to speak straight.
+    key: String,
+}
+
+/// `POST /api/arrivals/:id/receive`: nearly all of a running machine's
+/// disks is here. Each is read again whole; the machine is made, not yet
+/// wanted running, and a monitor is started that waits for it to be
+/// handed over. What comes back says where that monitor listens. The
+/// pieces written since still come, to the disks where they are now.
+pub async fn receive(
+    Extension(me): Extension<Claims>,
+    UrlPath(id): UrlPath<String>,
+    Json(said): Json<Receive>,
+) -> Response {
+    let Some(from) = from_a_link(&me) else {
+        return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this");
+    };
+    let Some(a) = arrival(&id).filter(|a| a.from == from) else {
+        return failed(
+            StatusCode::NOT_FOUND,
+            "this node is not waiting for that machine",
+        );
+    };
+    if !a.offer.live || a.landing.lock().unwrap().is_some() {
+        return failed(
+            StatusCode::CONFLICT,
+            "that machine was not said to come running, or a monitor waits for it already",
+        );
+    }
+    if said.key.len() != 64 || !said.key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return failed(
+            StatusCode::BAD_REQUEST,
+            "the key of the move is 64 hexadecimal digits",
+        );
+    }
+    let done = crate::events::spawn_for_who_asked(async move { received(&a, said).await }).await;
+    match done {
+        Ok(Ok(answer)) => (StatusCode::CREATED, Json(answer)).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => failed(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("getting ready to receive the machine ended badly: {e}"),
+        ),
+    }
+}
+
+async fn received(a: &Arc<Arrival>, said: Receive) -> anyhow::Result<Value> {
+    let Some(cluster) = crate::cluster::current().await else {
+        return Err(not_now("this node is in no cluster"));
+    };
+    let Ok(ip) = registry::host_of(cluster.addr()).parse::<std::net::IpAddr>() else {
+        return Err(not_now("this node is not known to its cluster by an address, and the monitor that has the machine comes to one"));
+    };
+    let mut made = finished(a, Finish { sums: said.sums }, true).await?;
+    let id = made["id"].as_str().unwrap_or_default().to_string();
+    let made_here = async {
+        let s = VmState::load(&id)
+            .map_err(|_| not_now("the machine was made and this node does not find it"))?;
+        let mut disks = BTreeMap::new();
+        disks.insert(
+            "boot".to_string(),
+            PathBuf::from(s.disk_path.clone().unwrap_or_default()),
+        );
+        for d in &s.disks {
+            disks.insert(d.id.clone(), PathBuf::from(&d.path));
+        }
+        if a.offer
+            .disks
+            .iter()
+            .any(|d| !disks.get(&d.id).is_some_and(|p| p.is_file()))
+        {
+            return Err(not_now(
+                "the machine as it was made here does not have every disk that came",
+            ));
+        }
+        std::fs::write(
+            VmState::dir(&id).join(HALFWAY),
+            json!({ "arrival": a.id, "from": a.from }).to_string(),
+        )
+        .map_err(|e| {
+            not_now(format!(
+                "this node could not note that the machine is half way here: {e}"
+            ))
+        })?;
+        *a.landing.lock().unwrap() = Some(Landing {
+            machine: id.clone(),
+            disks,
+        });
+        let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
+        crate::vm::runner::await_vm(&id, &hostname, Some((ip, said.key.clone())))
+            .await
+            .map_err(|e| {
+                not_now(format!(
+                    "the monitor that was to receive the machine could not be started: {e:#}"
+                ))
+            })?;
+        // It says which port it took once it has built the machine.
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(port) = std::fs::read_to_string(crate::vm::runner::incoming_port_path(&id))
+                .ok()
+                .and_then(|p| p.trim().parse::<u16>().ok())
+            {
+                return Ok(std::net::SocketAddr::new(ip, port).to_string());
+            }
+            if !VmState::load(&id).is_ok_and(|s| s.is_alive()) || Instant::now() >= until {
+                let log = std::fs::read_to_string(format!(
+                    "{}/{id}.vmm.log",
+                    crate::vm::state::STATE_DIR
+                ))
+                .unwrap_or_default();
+                let why = log
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("Error") || l.contains("error"))
+                    .unwrap_or("its log says nothing")
+                    .to_string();
+                return Err(not_now(format!(
+                    "the monitor that was to receive the machine did not get to wait for it: {why}"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-    StatusCode::NO_CONTENT.into_response()
+    .await;
+    match made_here {
+        Ok(direct) => {
+            made["direct"] = json!(direct);
+            Ok(made)
+        }
+        Err(e) => {
+            // Nothing of it stays: neither the machine nor what came.
+            if let Some(a) = forget(&a.id) {
+                if a.landing.lock().unwrap().is_none() {
+                    let _ = crate::delete_here(&id).await;
+                }
+                discard(a).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Whether the machine that was to be handed over running runs here.
+async fn runs_here(a: &Arc<Arrival>) -> bool {
+    let landing = a.landing.lock().unwrap().clone();
+    match landing {
+        Some(l) => crate::vm::runner::order(&l.machine, "status", MONITOR)
+            .await
+            .is_ok_and(|said| said == "running"),
+        None => false,
+    }
+}
+
+/// The machine was handed over and runs here: it is this cluster's now.
+async fn settled(a: &Arc<Arrival>) -> anyhow::Result<Value> {
+    let Some(landing) = a.landing.lock().unwrap().take() else {
+        return Err(not_now("no monitor waits for that machine"));
+    };
+    let id = landing.machine;
+    let _ = std::fs::remove_file(VmState::dir(&id).join(HALFWAY));
+    crate::monitor::started_by_hand(&id);
+    let wanted = registry::wanted(&id, registry::Desired::Running).await;
+    // The map of what its disks were sent by is no backup's.
+    let _ = crate::vm::runner::order(&id, &format!("changed forget send-{}", a.id), MONITOR).await;
+    if let Ok(s) = VmState::load(&id) {
+        crate::vm::runner::announce(&s);
+    }
+    note(Level::Info, Some((&id, &a.name)), format!("The machine {} of the cluster {} arrived here running, handed over by the monitor it ran on there: {} disk(s) of {} in all.", a.was.name, a.from, a.offer.disks.len(), size(a.offer.disks.iter().map(|d| d.bytes).sum())));
+    if let Err(e) = &wanted {
+        note(Level::Error, Some((&id, &a.name)), format!("It arrived running and the cluster's record could not be made to say that it should run: {e:#}. If its node fails it is not started elsewhere until it is started once by hand."));
+    }
+    if let Some(a) = forget(&a.id) {
+        discard(a).await;
+    }
+    Ok(json!({ "runs": true, "id": id }))
+}
+
+/// `POST /api/arrivals/:id/landed`: the cluster that had the machine asks
+/// whether it runs here, having told the monitor here to run it. If it
+/// does, it is this cluster's from now on.
+pub async fn landed(
+    Extension(me): Extension<Claims>,
+    UrlPath(id): UrlPath<String>,
+    body: Bytes,
+) -> Response {
+    let Some(from) = from_a_link(&me) else {
+        return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this");
+    };
+    let Some(a) = arrival(&id).filter(|a| a.from == from) else {
+        // An arrival this API does not know: it started after it, or it was
+        // settled already. What this node has on its own disk says the rest,
+        // once what was left half way has been seen to.
+        let machine = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|v| v["machine"].as_str().map(str::to_string));
+        let Some(machine) = machine.filter(|m| {
+            m.starts_with("vm-") && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        }) else {
+            return failed(
+                StatusCode::NOT_FOUND,
+                "this node is not waiting for that machine",
+            );
+        };
+        if !RESETTLED.load(Relaxed) {
+            return failed(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this node has just started and has not yet looked at what was arriving",
+            );
+        }
+        let there = VmState::dir(&machine).exists();
+        let half_way = VmState::dir(&machine).join(HALFWAY).exists();
+        let runs = there
+            && !half_way
+            && crate::vm::runner::order(&machine, "status", MONITOR)
+                .await
+                .is_ok_and(|said| said == "running");
+        return Json(json!({ "runs": runs, "known": false, "there": there })).into_response();
+    };
+    if !runs_here(&a).await {
+        return Json(json!({ "runs": false })).into_response();
+    }
+    match crate::events::spawn_for_who_asked(async move { settled(&a).await }).await {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(e)) => refused(e),
+        Err(e) => failed(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("taking the machine ended badly: {e}"),
+        ),
+    }
+}
+
+/// `DELETE /api/arrivals/:id`: the cluster that was sending gives up.
+/// What comes back says whether anything was discarded here, and so
+/// whether the machine can no longer run here: one that runs already is
+/// not killed for this.
+pub async fn give_up(Extension(me): Extension<Claims>, UrlPath(id): UrlPath<String>) -> Response {
+    let Some(from) = from_a_link(&me) else {
+        return failed(StatusCode::FORBIDDEN, "only a linked cluster sends this");
+    };
+    let Some(a) = arrival(&id).filter(|a| a.from == from) else {
+        // Not known here. Once what an API that ended left half way has been
+        // seen to, the machine itself says the rest: it is here, or it is not.
+        if !RESETTLED.load(Relaxed) {
+            return failed(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "this node has just started and has not yet looked at what was arriving",
+            );
+        }
+        return Json(json!({ "discarded": false, "known": false })).into_response();
+    };
+    if runs_here(&a).await {
+        return Json(json!({ "discarded": false, "known": true, "runs": true })).into_response();
+    }
+    if let Some(a) = forget(&id) {
+        discard(a).await;
+    }
+    Json(json!({ "discarded": true, "known": true })).into_response()
 }
 
 // ---- here: a machine leaves -----------------------------------------------------------------
@@ -601,8 +1059,13 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     let name = &s.name;
     match (s.is_alive(), req.live, req.clone) {
         (true, false, _) => return Some(format!("{name} is running: shut it down first, or send a copy of it as it runs (--clone --live). A machine goes to another cluster switched off")),
-        (true, true, false) => return Some(format!("{name} is running, and a running machine is not moved to another cluster yet: a copy of it can be sent as it runs (--clone --live)")),
-        (true, true, true) if s.power_state == "Paused" => return Some(format!("{name} is paused: continue it first")),
+        (true, true, _) if s.power_state == "Paused" => return Some(format!("{name} is paused: continue it first")),
+        (true, true, false) if s.network.is_none() => {
+            return Some(format!("{name} runs on the machines' own network of this cluster, which does not reach another: a running machine is moved only on a network of the site that both clusters have. Send a copy of it as it runs (--clone --live), or send it switched off"))
+        }
+        (true, true, false) if req.new_address || req.network.as_deref().is_some_and(|n| Some(n.trim()) != s.network.as_deref()) => {
+            return Some(format!("{name} is handed over running with the network and the address it has: leave --network and --new-address out, or send it switched off"))
+        }
         (false, true, _) => return Some(format!("{name} is not running: send it without --live")),
         _ => {}
     }
@@ -621,6 +1084,13 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     if !s.nics.is_empty() {
         return Some(format!("{name} has {} network cards, and a machine with more than one is not sent to another cluster yet: take the others away first (caimanos vm nic remove {name} N) and give them again there", s.nics.len() + 1));
     }
+    // What is set on its card here is of this cluster: the other would not have it.
+    if !req.clone && s.mirror.is_some() {
+        return Some(format!("what the card of {name} carries is mirrored to another machine of this cluster, and that does not go with it: take the mirror away first, or send a clone"));
+    }
+    if !req.clone && s.limit.is_some() {
+        return Some(format!("the card of {name} is held to a speed here, and that limit does not go with it to another cluster yet: take the limit away first and set it again there, or send a clone"));
+    }
     if snapshots > 0 {
         return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));
     }
@@ -633,6 +1103,18 @@ const LAST_ROUND: u64 = 32;
 /// Rounds a running machine's disks are given to fall to that. They are
 /// given fewer when it writes as much in a round as the round sent.
 const ROUNDS: u32 = 8;
+
+/// Whether rounds that each leave the share this one left of the one
+/// before (`left` of `before` pieces) would still be above the last
+/// round's size once the `rounds_to_come` are done: then they are not
+/// begun, and the machine is not stopped again for them.
+fn never_there(left: u64, before: u64, rounds_to_come: u32) -> bool {
+    if before == 0 || left <= LAST_ROUND {
+        return false;
+    }
+    let share = left as f64 / before as f64;
+    left as f64 * share.powi(rounds_to_come as i32) > LAST_ROUND as f64
+}
 const MONITOR: Duration = Duration::from_secs(30);
 
 /// A running machine stopped for a moment, to take what was written to
@@ -764,7 +1246,19 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             machine["ip"] = json!(ip);
         }
     }
-    let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone };
+    let sender = Some(Sender {
+        cluster: crate::identity::of(&cluster).await.map(|i| i.id).unwrap_or_default(),
+        node: cluster.id(),
+        name: crate::timing::name_of(&cluster, cluster.id()).await,
+        network: match &s.network {
+            Some(name) => crate::networks::find(name).await,
+            None => None,
+        },
+    });
+    if req.live && !req.clone && s.is_alive() && sender.as_ref().and_then(|s| s.network.as_ref()).is_some_and(|n| n.internal.is_some()) {
+        return Err(not_now(format!("{} runs on an internal network of this cluster, which does not reach another: a running machine is moved only on a network of the site that both clusters have. Send a copy of it as it runs (--clone --live), or send it switched off", s.name)));
+    }
+    let offer = Offer { machine, groups, disks: disks.clone(), name: req.name.clone(), storage: req.storage.clone(), network: req.network.clone(), new_address: req.new_address, clone: req.clone, live: req.live && !req.clone && s.is_alive(), sender };
     let ask = |peer: crate::links::Peer, method: Method, path: String, body: Bytes, sum: Option<String>, patience: Duration| {
         let (cluster, me) = (cluster.clone(), me.clone());
         async move { crate::passes::carried_with(&cluster, &peer, &me, method, &path, sum.is_none().then(|| axum::http::HeaderValue::from_static("application/json")), sum.map(|s| (SUM, s)), body, patience).await }
@@ -792,6 +1286,9 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
     going.more(total);
     let began = Instant::now();
     let live = req.live && s.is_alive();
+    // Handed over running, not copied: its monitor gives it to one there.
+    let hand_over = live && !req.clone;
+    let mut handed: Option<Value> = None;
     let tag = format!("send-{arrival}");
     let mut rounds: Vec<u64> = Vec::new();
     let mut stood_still_ms = 0u64;
@@ -884,7 +1381,7 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             let left: u64 = written.iter().map(|w| w.len() as u64).sum();
             // It wrote as many pieces as were sent meanwhile, or more, and is
             // far from the last round: the rounds to come would be no smaller.
-            let no_nearer = left > 4 * LAST_ROUND && left >= before;
+            let no_nearer = (left > 4 * LAST_ROUND && left >= before) || never_there(left, before, ROUNDS.saturating_sub(round));
             before = left;
             rounds.push(left);
             if left > LAST_ROUND && (round >= ROUNDS || no_nearer) {
@@ -899,7 +1396,9 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             }
             let last = left <= LAST_ROUND;
             let mut held = Vec::new();
-            if last {
+            // One that is handed over is not stopped here for its last
+            // pieces: they are taken once its monitor has stopped it.
+            if last && !hand_over {
                 // Read now, as the machine stands still: this is the moment the copy is of.
                 let began = Instant::now();
                 for (at, pieces) in written.iter().enumerate() {
@@ -945,6 +1444,178 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
             }
         }
         let sums: BTreeMap<String, String> = files.iter().zip(&of_disks).map(|((disk, _), of_disk)| (disk.clone(), whole(of_disk))).collect();
+        if hand_over {
+            // Every disk is read again there, the machine made, and a monitor
+            // started that waits for this one's to hand it over.
+            let Some(key) = registry::fresh_key() else { return Err(not_now("this node could not make a key for the move")) };
+            let body = Bytes::from(serde_json::to_vec(&json!({ "sums": sums, "key": key }))?);
+            let made: Value = match ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/receive"), body, None, AT_THE_END).await {
+                Ok(answer) if answer.status.is_success() => serde_json::from_slice(&answer.body).unwrap_or_default(),
+                Ok(answer) => return Err(theirs(&to, &answer)),
+                Err(crate::passes::Unanswered::Here(why)) => return Err(not_now(why)),
+                Err(crate::passes::Unanswered::There) => return Err(unanswered(&to)),
+            };
+            let Some(direct) = made["direct"].as_str().map(str::to_string) else {
+                return Err(not_now(format!("{to} did not say where its monitor waits: it runs a version that does not take a running machine")));
+            };
+            // Answers when the move needs a decision or is over; called off, it is cut.
+            let wait = || async {
+                let waiting = crate::vm::runner::order(id, "migrate-wait", Duration::from_secs(2 * 3600));
+                tokio::pin!(waiting);
+                loop {
+                    tokio::select! {
+                        said = &mut waiting => {
+                            let said = said.map_err(|e| not_now(format!("the monitor of {} no longer says how the move goes: {e:#}", s.name)))?;
+                            return Ok::<Value, anyhow::Error>(serde_json::from_str(&said).unwrap_or_default());
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                            if going.called_off() {
+                                let _ = crate::vm::runner::order(id, "migrate-cut", MONITOR).await;
+                            }
+                        }
+                    }
+                }
+            };
+            let kept = |went: &Value| not_now(format!("{} could not be handed to {to}: {}. It goes on running here", s.name, went["error"].as_str().unwrap_or("its monitor did not say why")));
+            crate::vm::runner::order(id, &format!("migrate tcp:{direct} hold apart key={key}"), MONITOR).await.map_err(|e| not_now(format!("the monitor of {} could not start handing it over: {e:#}. It goes on running here", s.name)))?;
+            let went = wait().await?;
+            if went["phase"] != "ready" {
+                return Err(kept(&went));
+            }
+            // Stopped, on both sides. The pieces written since the last round
+            // cross now, and are read again there one by one.
+            let give_back = |why: anyhow::Error| async move {
+                let _ = crate::vm::runner::order(id, "migrate-abort", MONITOR).await;
+                let _ = wait().await;
+                why
+            };
+            let written = match written_since(id, &s.name, &tag, round + 1, &files).await {
+                Ok(written) => written,
+                Err(e) => return Err(give_back(e).await),
+            };
+            let left: u64 = written.iter().map(|w| w.len() as u64).sum();
+            rounds.push(left);
+            if left > 8 * LAST_ROUND || going.called_off() {
+                let why = if going.called_off() { "sending it was called off".to_string() } else { format!("{} wrote {left} pieces of {} MiB to its disks while it was being handed over, more than can cross with it stopped. It goes on running here; send it when it writes less", s.name, PIECE >> 20) };
+                return Err(give_back(not_now(why)).await);
+            }
+            going.more(written.iter().zip(&disks).map(|(w, d)| w.iter().map(|n| PIECE.min(d.bytes - n * PIECE)).sum::<u64>()).sum());
+            // The machine stands still for as long as this takes: a cluster
+            // that does not take the pieces at once is not waited for.
+            let crossing = async {
+                let mut crossed = 0;
+                for (at, pieces) in written.iter().enumerate() {
+                    for n in pieces {
+                        let (data, sum) = read(opened[at].clone(), disks[at].bytes, *n).await?;
+                        let len = data.len() as u64;
+                        crossed += put(files[at].0.clone(), *n, data, sum, true).await?;
+                        going.done.fetch_add(len, Relaxed);
+                    }
+                }
+                Ok::<u64, anyhow::Error>(crossed)
+            };
+            match tokio::time::timeout(STOPPED_FOR_THE_LAST, crossing).await {
+                Ok(Ok(crossed)) => sent_bytes += crossed,
+                Ok(Err(e)) => return Err(give_back(e).await),
+                Err(_) => {
+                    return Err(give_back(not_now(format!("{to} did not take in {} s the last of what {} wrote, with the machine stopped for it. It goes on running here; send it again when {to} answers as it should", STOPPED_FOR_THE_LAST.as_secs(), s.name))).await)
+                }
+            }
+            // From the word to run on, its monitor here ends: that is no fall
+            // to start it again after, here or on another node.
+            crate::monitor::on_purpose(id);
+            let _ = registry::wanted(id, registry::Desired::Stopped).await;
+            let stays = || async {
+                crate::monitor::started_by_hand(id);
+                let _ = registry::wanted(id, registry::Desired::Running).await;
+            };
+            if let Err(e) = crate::vm::runner::order(id, "migrate-commit", MONITOR).await {
+                stays().await;
+                return Err(give_back(not_now(format!("the monitor of {} did not take the word to go ahead: {e:#}. It goes on running here", s.name))).await);
+            }
+            let which = Bytes::from(json!({ "machine": id }).to_string());
+            // What came of a word given to the monitor: it still says "ready"
+            // for the instant before it takes the word. If the monitor is
+            // gone, only the other cluster can say where the machine is.
+            let decided = || async {
+                loop {
+                    match wait().await {
+                        Ok(went) if went["phase"] == "ready" => tokio::time::sleep(Duration::from_millis(20)).await,
+                        Ok(went) => return Ok::<Value, anyhow::Error>(went),
+                        Err(e) => {
+                            for _ in 0..15 {
+                                let there = ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/landed"), which.clone(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
+                                if there.is_some_and(|t| t["runs"] == true) {
+                                    return Ok(json!({ "phase": "done", "settled": true }));
+                                }
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            }
+                            return Err(not_now(format!("{e:#}, after it was told to hand {} over, and {to} does not say that it runs there. Here it is not running and is not started again by itself: look in {to} before starting it here, so that it never runs in both", s.name)));
+                        }
+                    }
+                }
+            };
+            let mut went = decided().await?;
+            let mut told = false;
+            while went["phase"] == "unsure" {
+                // The word to run was sent and not answered. Nothing here can
+                // tell where the machine is: the other cluster is asked, and
+                // until it answers the machine stays stopped.
+                let there = ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/landed"), which.clone(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
+                if there.as_ref().is_some_and(|t| t["runs"] == true) {
+                    let _ = crate::vm::runner::order(id, "migrate-commit", MONITOR).await;
+                    went = decided().await?;
+                    handed = Some(json!({ "settledThere": true }));
+                    continue;
+                }
+                // The node there started anew meanwhile and, by what it has
+                // on its own disk and not by any record, the machine is not on it.
+                if there.as_ref().is_some_and(|t| t["known"] == false && t["there"] == false) {
+                    let _ = crate::vm::runner::order(id, "migrate-abort", MONITOR).await;
+                    went = decided().await?;
+                    continue;
+                }
+                // It does not run there, or nobody says. Only once what was
+                // made there is gone does it go on here.
+                let gone = ask(peer.clone(), Method::DELETE, format!("/api/arrivals/{arrival}"), Bytes::new(), None, SOON).await.ok().filter(|a| a.status.is_success()).and_then(|a| serde_json::from_slice::<Value>(&a.body).ok());
+                if gone.as_ref().is_some_and(|g| g["discarded"] == true) {
+                    let _ = crate::vm::runner::order(id, "migrate-abort", MONITOR).await;
+                    went = decided().await?;
+                    continue;
+                }
+                if !told {
+                    told = true;
+                    note(Level::Error, Some((id, &s.name)), format!("It was told to run in the cluster {to} and nothing came back, and {to} does not say whether it runs there. It stays stopped here, so that it never runs in both, and this node asks again every few seconds: see that {to} answers."));
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            if went["phase"] != "done" {
+                // "failed": its monitor let it go on here.
+                stays().await;
+                return Err(kept(&went));
+            }
+            if went["settled"] == true {
+                handed = Some(json!({ "settledThere": true }));
+            }
+            stood_still_ms = went["stoppedMs"].as_u64().unwrap_or(0);
+            // It runs there. That cluster is told it is its own now.
+            if handed.is_none() {
+                let mut settled = false;
+                for attempt in 0..5 {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    if let Ok(answer) = ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/landed"), which.clone(), None, SOON).await {
+                        if answer.status.is_success() && serde_json::from_slice::<Value>(&answer.body).is_ok_and(|v| v["runs"] == true) {
+                            settled = true;
+                            break;
+                        }
+                    }
+                }
+                handed = Some(json!({ "settledThere": settled }));
+            }
+            return Ok((made, sent_bytes));
+        }
         // Every disk is read again there, and the machine made.
         let body = Bytes::from(serde_json::to_vec(&json!({ "sums": sums }))?);
         match ask(peer.clone(), Method::POST, format!("/api/arrivals/{arrival}/finish"), body, None, AT_THE_END).await {
@@ -972,7 +1643,9 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
     let there = made["id"].as_str().unwrap_or_default().to_string();
     let seconds = began.elapsed().as_secs_f64();
     let mut figures = format!("{} disk(s) of {} in all, {} sent, in {} s", disks.len(), size(total), size(sent_bytes), seconds.round());
-    if live {
+    if hand_over {
+        figures.push_str(&format!("; it went on running, {} round(s) for what it wrote meanwhile, and it was stopped {stood_still_ms} ms as it was handed over", rounds.len()));
+    } else if live {
         figures.push_str(&format!("; it went on running, {} round(s) for what it wrote meanwhile, and the copy is of it as it stood for the last, {stood_still_ms} ms", rounds.len()));
     }
     let named = if there == id { String::new() } else { format!(" There it is {there}.") };
@@ -989,12 +1662,20 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
         note(Level::Info, Some((id, &s.name)), format!("A copy of it was sent to the cluster {to}, where it is switched off: {figures}.{named}"));
         return Ok(answer);
     }
+    let how_there = if hand_over { "it runs" } else { "it is switched off" };
+    if let Some(handed) = &handed {
+        answer["handedOver"] = json!(true);
+        answer["settledThere"] = handed["settledThere"].clone();
+        if handed["settledThere"] != true {
+            note(Level::Error, Some((id, &s.name)), format!("It was handed over to the cluster {to} and runs there, but {to} did not answer to take it as its own: there it shows as switched off until it is told. Do not start it here."));
+        }
+    }
     // It is made there: now, and only now, it is deleted here.
     drop(marked);
     let deleted = crate::delete_here(id).await;
     if deleted.status().is_success() {
         answer["deletedHere"] = json!(true);
-        note(Level::Info, Some((id, &s.name)), format!("It went to the cluster {to}, where it is switched off, and was deleted here: {figures}.{named}"));
+        note(Level::Info, Some((id, &s.name)), format!("It went to the cluster {to}, where {how_there}, and was deleted here: {figures}.{named}"));
     } else {
         let body = axum::body::to_bytes(deleted.into_body(), 1 << 20).await.unwrap_or_default();
         let why = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "it could not be deleted".into());
@@ -1007,6 +1688,19 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounds_that_would_not_get_there_are_not_begun() {
+        // Halving each time, 2000 pieces get under 32 in seven rounds more.
+        assert!(!never_there(2000, 4000, 7));
+        // Leaving nine tenths each time they do not.
+        assert!(never_there(3600, 4000, 7));
+        // Few enough already, or nothing to compare with: go on.
+        assert!(!never_there(20, 4000, 0));
+        assert!(!never_there(500, 0, 7));
+        // No round left and still too many.
+        assert!(never_there(500, 4000, 0));
+    }
 
     #[test]
     fn a_disk_sums_the_same_whatever_holes_each_side_keeps() {

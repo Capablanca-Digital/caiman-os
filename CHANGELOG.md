@@ -61,6 +61,35 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+
+### A running machine moved to a linked cluster
+
+- `caimanos vm send VM --to CLUSTER --live`, without `--clone`
+  (`"live": true` in `POST /api/vms/:id/send`): the machine is handed
+  over running. Only on a named network of the site that both clusters
+  have, with the same VLAN; it keeps its identifier, its network card
+  and its address. Its disks go round after round as for a live copy;
+  the other cluster reads them again whole, makes the machine and starts
+  a monitor that waits (`POST /api/arrivals/:id/receive`); the two
+  monitors hand it over, each with disks of its own (`migrate ... hold
+  apart`); the pieces written since cross with it stopped; then it is
+  told to run there and deleted here.
+- If the word to run is not answered, the machine stays stopped here
+  until the other cluster says whether it runs there
+  (`POST /api/arrivals/:id/landed`), from what its node has on its own
+  disk and not from the cluster's record. It never runs in both. A node
+  of the other cluster whose API ended meanwhile settles it as it
+  starts: a machine that runs is taken, one that never ran is deleted.
+- Before a machine is sent to stay on the network it is on, running or
+  switched off, the node that receives it asks on that network for the
+  node that has it (the frames the nodes of a cluster ask each other
+  with) and refuses if it does not answer: a network of the same name
+  in two clusters that are not on the same wire is not the same
+  network. If the network is not named there, the refusal gives the
+  command that names it as it is here.
+- A send of a running machine is given up sooner: rounds that, at the
+  pace of the last one, would not get under the last round's size in the
+  rounds that are left are not begun.
 ### Havana: what a card carries, limit, capture, mirror and trunk
 
 - The **Network** tab of a machine shows what each card carries now
@@ -356,8 +385,6 @@ What follows is on `main` and in no ISO yet.
   it stood then. It says how many rounds it took and how long the
   machine stood still. A machine that writes faster than its disks get
   there is left as it was after 8 rounds.
-- A running machine is not moved yet: `--live` without `--clone` is
-  refused.
 
 ### A switched-off machine sent to a linked cluster
 
