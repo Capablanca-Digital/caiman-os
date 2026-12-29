@@ -96,7 +96,8 @@ fn wanted(mirror: &Mirror, here: &[VmState]) -> Result<String, String> {
     let Some(tap) = tap_of(other, mirror.card) else {
         return Err(format!("{} has no card {}", other.name, mirror.card));
     };
-    if number_of(&tap).is_none() {
+    // A stopped machine keeps its tap, with nobody behind it.
+    if other.status != crate::vm::state::VmStatus::Active || number_of(&tap).is_none() {
         return Err(format!("{} is not running", other.name));
     }
     Ok(tap)
@@ -202,6 +203,13 @@ mod tests {
             "tc filter del dev caim39590f52 egress protocol all prio 5",
         ]);
         assert!(off.iter().all(|o| !o.must));
+    }
+
+    #[test]
+    fn a_mirror_to_a_machine_that_is_not_here_or_has_no_such_card_waits() {
+        let here: Vec<VmState> = Vec::new();
+        let why = wanted(&Mirror { to: "vm-0a0b0c0d".into(), card: 0 }, &here).unwrap_err();
+        assert!(why.contains("not on this node"), "{why}");
     }
 
     #[test]

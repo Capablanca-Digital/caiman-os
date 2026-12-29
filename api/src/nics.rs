@@ -124,13 +124,13 @@ pub fn list(state: &VmState) -> Value {
         "traffic": crate::traffic::of(&first),
         "limit": state.limit.filter(|l| !l.is_none()),
         "capturing": crate::capture::is_running(&state.id, 0),
-        "mirror": mirror_shown(state.mirror.as_ref(), &first),
+        "mirror": mirror_shown(state.mirror.as_ref(), &first, state.is_alive()),
         "tap": first,
         "first": true,
     })];
     for nic in &state.nics {
         let tap = tap_of(&state.id, nic.n);
-        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "mirror": mirror_shown(nic.mirror.as_ref(), &tap), "tap": tap, "first": false }));
+        cards.push(serde_json::json!({ "n": nic.n, "network": nic.network, "mac": nic.mac, "ip": nic.ip, "traffic": crate::traffic::of(&tap), "limit": nic.limit.filter(|l| !l.is_none()), "capturing": crate::capture::is_running(&state.id, nic.n), "mirror": mirror_shown(nic.mirror.as_ref(), &tap, state.is_alive()), "tap": tap, "first": false }));
     }
     Value::Array(cards)
 }
@@ -209,10 +209,9 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
 
 /// A card's mirror as it is shown: where to, by name when the machine is
 /// on this node, and how it stands here.
-fn mirror_shown(mirror: Option<&crate::mirrors::Mirror>, tap: &str) -> Value {
+fn mirror_shown(mirror: Option<&crate::mirrors::Mirror>, tap: &str, running: bool) -> Value {
     let Some(mirror) = mirror else { return Value::Null };
     let name = VmState::load(&mirror.to).map(|v| v.name).ok();
-    let running = std::path::Path::new(&format!("{}/{tap}", crate::networks::sys())).exists();
     serde_json::json!({
         "to": mirror.to,
         "toName": name,
