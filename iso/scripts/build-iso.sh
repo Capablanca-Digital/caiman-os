@@ -298,8 +298,10 @@ for tool in ip bridge tc wg systemd-run iptables iptables-restore nft conntrack 
 done
 # The kernel modules Caimanos loads on demand must be in the image.
 for module in kvm_intel kvm_amd vxlan wireguard nf_conntrack_bridge softdog tun bridge 8021q; do
-    find "$ROOTFS/lib/modules" -name "$module.ko*" | grep -q . \
-        || grep -qsE "/$module\.ko" "$ROOTFS"/lib/modules/*/modules.builtin \
+    # A module's file may be spelled with hyphens where its name has underscores.
+    file=${module//_/[_-]}
+    find "$ROOTFS/lib/modules" -name "$file.ko*" | grep -q . \
+        || grep -qsE "/$file\.ko" "$ROOTFS"/lib/modules/*/modules.builtin \
         || die "the kernel of the system lacks the module '$module'"
 done
 ok "binaries and tools start inside the system"
