@@ -492,6 +492,19 @@ impl Cluster {
             .context("the client for calling another cluster")
     }
 
+    /// A client to call a node of another cluster whose key is not known
+    /// yet. It takes any certificate and keeps it with the answer
+    /// (`reqwest::tls::TlsInfo`), for the caller to hold against what
+    /// the node proves by other means; what an answer says is worth
+    /// nothing until then.
+    pub fn http_for_anyone(&self) -> Result<reqwest::Client> {
+        reqwest::Client::builder()
+            .use_preconfigured_tls(self.inner.identity.client_to_anyone()?)
+            .tls_info(true)
+            .build()
+            .context("the client for calling a node not known yet")
+    }
+
     /// Where each member listens for its secure port, and by which key it
     /// is known there: what another cluster needs to reach this one.
     pub async fn secure_ends(&self) -> Vec<SecureEnd> {

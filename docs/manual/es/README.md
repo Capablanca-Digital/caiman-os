@@ -1771,7 +1771,11 @@ Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
 - **Lo que se concede vale en la consola y en la línea de órdenes.** Una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Mover máquinas de un cluster a otro llega con versiones posteriores.
-- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
+- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo (y el que cambió ve el enlace como deshecho en el otro lado, porque el otro no reconoce sus nodos nuevos). No hace falta enlazarlos de nuevo: un administrador de cualquiera de los dos lanza `caimanos link refresh lisboa --at 10.0.0.5:8766`, con la dirección del puerto seguro de un nodo que el otro cluster tenga ahora. Ese nodo demuestra ser del mismo cluster con la clave con la que se hizo el enlace, y este cluster se lo demuestra igual; el enlace conserva lo que cada uno concede. Si no lo demuestra, el enlace queda como estaba. En la consola es el botón **Find again**, que sale bajo el estado de un enlace que no contesta o que figura deshecho en el otro lado.
+
+  ![Un enlace que no contesta, con Find again](../img/14-enlaces-buscar.jpg)
+
+  ![El diálogo de Find again](../img/14-enlaces-buscar-dialogo.jpg)
 
 Con caimanos:
 
@@ -1780,6 +1784,7 @@ caimanos link invite --grant viewer            # en un cluster: escribe la invit
 caimanos link add INVITACIÓN --grant operator  # en el otro
 caimanos link list
 caimanos link grant lisboa admin
+caimanos link refresh lisboa --at 10.0.0.5:8766
 caimanos link remove lisboa
 ```
 
@@ -1852,6 +1857,10 @@ Si al otro cluster le falta la red, el diálogo lo dice antes de enviar nada y d
 
 ![El otro cluster no tiene la red de la máquina](../img/14-mover-falta-red.jpg)
 
+Quien es administrador también en el otro cluster (por lo que ese cluster concede en el enlace) ve además un botón que añade allí la red, igual que está aquí: mismo nombre, misma VLAN y mismo rango. El botón solo da nombre a la red; que los switches entre los dos clusters la lleven es cosa del sitio, y el otro cluster lo comprueba antes de enviar nada.
+
+![Añadir desde aquí la red que falta en el otro cluster](../img/14-mover-anadir-red.jpg)
+
 Qué pasa al pulsar **Move it running**:
 
 1. El otro cluster dice si la puede tener y comprueba la red, como arriba.
@@ -1863,7 +1872,7 @@ Qué pasa al pulsar **Move it running**:
 
 El traslado se abandona, y la máquina sigue corriendo aquí como estaba, si escribe en sus discos más deprisa de lo que cruzan, si el otro cluster deja de contestar (no se la tiene detenida más de 8 segundos esperándolo) o si se cancela. Si se dio la orden de correr allí y nadie contestó, la máquina espera detenida hasta que el otro cluster diga dónde está: nunca corre en los dos.
 
-No se mueve encendida una máquina con más de una tarjeta de red, ni con un límite de velocidad o un espejo en su tarjeta: el aviso dice qué quitar antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
+El límite de velocidad de una tarjeta viaja con la máquina y se le aplica igual en el otro cluster. Una máquina con más de una tarjeta de red se envía apagada, y sus tarjetas van con ella, cada una a la red del mismo nombre, que tiene que existir allí; si falta alguna, el aviso dice cuál y la orden para añadirla. Encendida no se mueve todavía una máquina con más de una tarjeta. Un espejo no viaja, porque su destino es una máquina de este cluster: el aviso pide quitarlo antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
 
 ### Varios clusters con caimanos
 

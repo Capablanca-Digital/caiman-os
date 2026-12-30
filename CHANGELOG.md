@@ -9,6 +9,48 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: add the network the other cluster lacks
+
+- In the dialog that moves a running machine to a linked cluster, when
+  that cluster has no network of the machine's name, whoever
+  administers it too gets a button that names the network there as it
+  is here (name, VLAN, range, gateway). Others see the command, as
+  before.
+
+### A link is mended after a cluster changes all its nodes
+
+- `caimanos link refresh CLUSTER --at HOST:PORT` (`POST
+  /api/links/:cluster/refresh`, administrators): where two linked
+  clusters no longer know each other's nodes, one asks a node the other
+  has now. Each proves to be the same cluster by signing with the key
+  the link was made with (Ed25519), bound to the certificate the node
+  shows; the nodes are learnt again and what each grants stays. No new
+  invitation. A node that does not prove it changes nothing.
+- Havana, Links: **Find again** under the state of a link that is not
+  answering or is undone on the other side does the same.
+
+### Cards and limits go with a machine sent to a linked cluster
+
+- A machine sent to a linked cluster keeps what each of its cards is
+  held to (`vm nic set --limit-in/--limit-out`), switched off or as it
+  runs.
+- A switched-off machine with more than one card is sent with all of
+  them: each keeps its place, its MAC and, in a move, its address, on
+  the network of the same name there. A trunk card needs every one of
+  its networks there. Where one is missing, on another VLAN, or not
+  heard, the other cluster says which card and which network, with the
+  command that adds it, before any disk is copied.
+- Not yet: moving a machine with more than one card as it runs. A
+  mirror never goes (it is to a machine of the cluster it leaves): the
+  move is refused until it is taken away; a copy goes without it.
+
+### A move cut short no longer blames the version
+
+- When the monitor that was taking a running machine closes the
+  connection, the error said that node's `caiman-vmm` was probably
+  older. It now says the monitor there ended or gave the machine up,
+  and names the older version as one possible cause.
+
 ### Havana: moving a running machine to a linked cluster
 
 - **Send to another cluster**, in a machine's menu, is offered for a

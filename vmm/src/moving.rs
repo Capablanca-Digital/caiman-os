@@ -817,8 +817,8 @@ pub fn start(machine: Arc<Machine>, target: &str, key: Option<&Key>, options: Op
 #[allow(clippy::too_many_arguments)]
 /// An older monitor that is sent a machine in a format it does not take
 /// says so in its own journal and closes; here that is only a connection
-/// that was cut. When the machine went in a newer format, say what the
-/// likely reason is instead of leaving the bare error.
+/// that was cut. When the machine went in a newer format, name that as
+/// one cause among others: a monitor that died there looks the same.
 fn why_cut(e: anyhow::Error) -> anyhow::Error {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     let sent_as = SENT_AS.load(std::sync::atomic::Ordering::Acquire);
@@ -827,7 +827,7 @@ fn why_cut(e: anyhow::Error) -> anyhow::Error {
     });
     if sent_as > FORMAT && cut {
         return e.context(format!(
-            "the other node closed the connection. This machine's network card works in a way an earlier caiman-vmm does not know (it is sent in format {sent_as}): if that node's caiman-vmm is older than this one, the machine can only go there after being shut down and started"
+            "the other node closed the connection: the monitor that was taking the machine there ended or gave it up, and that node's own log says why. One cause it would not name here: this machine is sent in format {sent_as}, for the way its network card works, and a caiman-vmm older than this one refuses that; a machine goes to such a node only after being shut down and started"
         ));
     }
     e

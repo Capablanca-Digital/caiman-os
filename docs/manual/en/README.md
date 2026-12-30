@@ -1768,7 +1768,11 @@ Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
 - **What is granted counts in the console and from the command line.** A person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Moving machines from one cluster to another arrives with later versions.
-- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
+- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it (and the one that changed sees the link as undone on the other side, because the other does not know its new nodes). They need not be linked again: an administrator of either runs `caimanos link refresh lisboa --at 10.0.0.5:8766`, with the address of the secure port of a node the other cluster has now. That node proves to be of the same cluster with the key the link was made with, and this cluster proves itself to it the same way; the link keeps what each grants. If it does not prove it, the link stays as it was. In the console it is the **Find again** button, shown under the state of a link that is not answering or is listed as undone on the other side.
+
+  ![A link that is not answering, with Find again](../img/14-enlaces-buscar.jpg)
+
+  ![The Find again dialog](../img/14-enlaces-buscar-dialogo.jpg)
 
 With caimanos:
 
@@ -1777,6 +1781,7 @@ caimanos link invite --grant viewer             # on one cluster: prints the inv
 caimanos link add INVITATION --grant operator   # on the other
 caimanos link list
 caimanos link grant lisboa admin
+caimanos link refresh lisboa --at 10.0.0.5:8766
 caimanos link remove lisboa
 ```
 
@@ -1849,6 +1854,10 @@ If the other cluster lacks the network, the dialog says so before anything is se
 
 ![The other cluster does not have the machine's network](../img/14-mover-falta-red.jpg)
 
+Whoever is an administrator in the other cluster too (by what that cluster grants in the link) also sees a button that adds the network there as it is here: same name, same VLAN and same range. The button only names the network; that the switches between the two clusters carry it is the site's business, and the other cluster checks it before anything is sent.
+
+![Adding from here the network the other cluster lacks](../img/14-mover-anadir-red.jpg)
+
 What happens on **Move it running**:
 
 1. The other cluster says whether it can have it and checks the network, as above.
@@ -1860,7 +1869,7 @@ What happens on **Move it running**:
 
 The move is given up, and the machine goes on running here as it was, if it writes to its disks faster than they cross, if the other cluster stops answering (it is not kept stopped for more than 8 seconds waiting for it), or if it is called off. If the word to run there was given and nobody answered, the machine waits stopped until the other cluster says where it is: it never runs in both.
 
-A machine with more than one network card, or with a speed limit or a mirror on its card, is not moved as it runs: the notice says what to take away first. In a nested lab, with a machine of 1 GiB of memory and 6 GiB of disk that wrote little, the move took 26 seconds and the machine was stopped for 173 milliseconds; these are measures of that lab, not a promise for other hardware.
+The speed limit of a card goes with the machine and holds it the same in the other cluster. A machine with more than one network card is sent switched off, and its cards go with it, each to the network of the same name, which must exist there; where one is missing, the notice says which and the command that adds it. A machine with more than one card is not moved as it runs yet. A mirror does not go, because it is to a machine of this cluster: the notice asks to take it away first. In a nested lab, with a machine of 1 GiB of memory and 6 GiB of disk that wrote little, the move took 26 seconds and the machine was stopped for 173 milliseconds; these are measures of that lab, not a promise for other hardware.
 
 ### Several clusters with caimanos
 

@@ -98,6 +98,22 @@ impl Identity {
         Ok(config)
     }
 
+    /// For calling a node whose key is not known yet. Any certificate is
+    /// taken, so nothing the node says is believed for that alone: the
+    /// caller reads which certificate it showed and judges it by what the
+    /// node goes on to prove.
+    pub fn client_to_anyone(&self) -> Result<rustls::ClientConfig> {
+        let provider = provider();
+        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .context("TLS 1.3")?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Known { trusted: Trusted::default(), provider, anyone: true }))
+            .with_client_auth_cert(self.chain(), self.private_key())
+            .context("this node's certificate")?;
+        Ok(config)
+    }
+
     /// For calling one node known by its fingerprint and no other: how a
     /// node that is not a member yet makes sure of who it is asking.
     pub fn client_to(&self, fingerprint: &str) -> Result<rustls::ClientConfig> {
