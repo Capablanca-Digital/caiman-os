@@ -731,7 +731,7 @@ pub async fn remove(Path(asked): Path<String>) -> Response {
     let Some(cluster) = crate::cluster::current().await else { return no_store(&asked) };
     let Some(store) = store_called(&cluster, &asked).await else { return no_store(&asked) };
     if layouts(&cluster).await.iter().any(|l| l.store == store.id) {
-        return not_now(format!("the store {} still has volumes: delete them first", store.name));
+        return not_now(format!("the store {} still has volumes or disks of machines: delete them first", store.name));
     }
     if let Some(pool) = pools(&cluster, &store.id).await.first() {
         return not_now(format!(
