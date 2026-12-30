@@ -60,6 +60,7 @@ mod lvm;
 mod pr;
 mod san;
 mod stood;
+mod replicated;
 mod stores;
 mod events;
 mod firewall;
@@ -1957,6 +1958,8 @@ async fn main() {
         tokio::spawn(san::run());
         // Volumes on a LUN are active only where their machine runs.
         tokio::spawn(lvm::run());
+        // This node's part of every replicated volume stays up.
+        tokio::spawn(replicated::run());
         // Stopped on purpose (systemctl stop, an update): say so before going.
         tokio::spawn(async {
             use tokio::signal::unix::{signal, SignalKind};
@@ -2025,6 +2028,10 @@ async fn main() {
             .route("/api/cluster/storage",            get(stores::status))
             .route("/api/stores",                     get(stores::list).post(stores::add))
             .route("/api/stores/:id",                 delete(stores::remove))
+            .route("/api/replicated/stores",          get(replicated::list).post(replicated::add))
+            .route("/api/replicated/stores/:id",      get(replicated::get).delete(replicated::remove))
+            .route("/api/replicated/stores/:id/pools", post(replicated::pool_add))
+            .route("/api/replicated/stores/:id/pools/:node", delete(replicated::pool_remove))
             .route("/api/san/nodes",                  get(san::nodes))
             .route("/api/san/luns",                   get(san::all_luns))
             .route("/api/san/targets",                get(san::list_targets).post(san::add_target))
@@ -2164,6 +2171,11 @@ async fn main() {
             .route("/cluster/volumes", post(volumes::http::create_for_peers))
             .route("/cluster/volumes/:id/delete", post(volumes::http::delete_for_peers))
             .route("/cluster/storage", get(stores::for_peers))
+            .route("/cluster/replicated/here", get(replicated::here_for_peers))
+            .route("/cluster/replicated/volumes/:id", get(replicated::volume_for_peers))
+            .route("/cluster/replicated/stores/:id/pools", post(replicated::pool_add_for_peers))
+            .route("/cluster/replicated/stores/:id/pools/remove", post(replicated::pool_remove_for_peers))
+            .route("/cluster/replicated/:part", post(replicated::part_for_peers))
             .route("/cluster/firewall/dropped/:id", get(firewall::dropped_for_peers))
             .route("/cluster/firewall/changed", post(firewall::changed_for_peers))
             .route("/cluster/firewall/carried/:id", post(firewall::carried_for_peers))

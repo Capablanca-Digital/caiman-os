@@ -712,7 +712,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         return invalid(why);
     }
     let all = entered(&cluster).await;
-    if name == DEFAULT || all.iter().any(|s| s.name == name) {
+    if name == DEFAULT || all.iter().any(|s| s.name == name) || crate::replicated::store_called(&cluster, &name).await.is_some() {
         return invalid(format!("there is a store called {name} already"));
     }
     if let Some(same) = all.iter().find(|s| s.server == server && s.export == export) {
@@ -782,7 +782,7 @@ async fn add_on_a_lun(cluster: &Cluster, name: String, req: AddRequest) -> Respo
         return invalid("a store on a LUN is given the LUN's WWID, as caimanos san luns shows it");
     }
     let all = entered(cluster).await;
-    if name == DEFAULT || all.iter().any(|s| s.name == name) {
+    if name == DEFAULT || all.iter().any(|s| s.name == name) || crate::replicated::store_called(&cluster, &name).await.is_some() {
         return invalid(format!("there is a store called {name} already"));
     }
     if let Some(same) = all.iter().find(|s| s.wwid.as_deref() == Some(wwid.as_str())) {

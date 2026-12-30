@@ -9,6 +9,26 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Replicated stores: volumes kept on the nodes' own disks (first piece)
+
+- A store with no server and no SAN: each node gives it one disk
+  (`caimanos store add replicated --name NAME`, then `caimanos store pool
+  add NAME --node NODE --device /dev/DISK` on two nodes at least), and
+  each volume made on it (`caimanos volume create NAME --backend
+  replicated --store STORE --size 10G`) is kept on two nodes at once,
+  with a third taking part with no copy to break the tie; `--copies 3`
+  keeps three. A write is answered when every copy that can be reached
+  has it on disk. `caimanos volume show` tells how each copy stands.
+- It rests on DRBD 9, which is a kernel module the node must have, with
+  its tools: a node without them is told apart in `caimanos store show`
+  and keeps no copy. Only the side that sees most of a volume's nodes
+  may write to it.
+- In this piece a replicated volume is a data volume, attached to a
+  machine whose own disk is on its node, on one of the volume's nodes.
+  Not yet: machines that start from one, starting a machine elsewhere
+  when its node is lost, carrying a running machine, snapshots and
+  backups of these volumes, the console. See `docs/operations/storage.md`.
+
 ### No leftover where a machine was arriving when the sender's API ended
 
 - Seen in the lab: with the API of the node that had the machine killed
