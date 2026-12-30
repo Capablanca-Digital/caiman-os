@@ -1024,8 +1024,10 @@ pub async fn delete(cluster: &Cluster, volume: &Volume) {
 pub async fn shown_of(cluster: &Cluster, volume: &Volume, closely: bool) -> Value {
     let Some(layout) = layout(cluster, &volume.id).await else { return json!({}) };
     let store = stores(cluster).await.into_iter().find(|s| s.id == layout.store).map(|s| s.name).unwrap_or_else(|| layout.store.clone());
-    // Asked of the first node of the volume that answers: each sees them all.
-    let mut seen = None;
+    // Each node of the volume says how it sees them all. The one believed
+    // is the one that may write: a node cut off from the others would say
+    // that it is they who are missing.
+    let mut seen: Option<(u64, Value)> = None;
     if closely {
         for place in &layout.places {
             let Ok(id) = place.node.parse::<u64>() else { continue };
@@ -1038,9 +1040,9 @@ pub async fn shown_of(cluster: &Cluster, volume: &Volume, closely: bool) -> Valu
                     None => None,
                 }
             };
-            if let Some(status) = status {
+            let Some(status) = status else { continue };
+            if seen.as_ref().is_none_or(|(_, had)| weight_of(&status) > weight_of(had)) {
                 seen = Some((id, status));
-                break;
             }
         }
     }
@@ -1056,6 +1058,13 @@ pub async fn shown_of(cluster: &Cluster, volume: &Volume, closely: bool) -> Valu
         }
     }
     json!({ "store": layout.store, "storeName": store, "copies": copies })
+}
+
+/// How much a node's view of a volume is to be believed: most when it sees
+/// most of the volume's nodes, then by how many it sees.
+pub fn weight_of(status: &Value) -> (bool, usize) {
+    let connected = status["connections"].as_array().into_iter().flatten().filter(|c| c["connection-state"] == "Connected").count();
+    (status["devices"][0]["quorum"] == json!(true), connected)
 }
 
 /// Whether this node is one of a volume's, with its resource up: what a
@@ -1273,6 +1282,10 @@ mod tests {
         assert_eq!(stands[2]["state"], "missing");
         assert_eq!(stands[2]["connection"], "Connecting");
         assert_eq!(stands[2]["copy"], false);
+        // The view of a node cut off from the others weighs less.
+        let alone = json!({ "devices": [{ "quorum": false }], "connections": [{ "connection-state": "Connecting" }] });
+        assert!(weight_of(&status) > weight_of(&alone));
+        assert!(weight_of(&json!({ "devices": [{ "quorum": true }], "connections": [{ "connection-state": "Connected" }, { "connection-state": "Connected" }] })) > weight_of(&status));
         // Not asked, or not up where it was asked.
         assert!(described(&layout(2), 11, None).iter().all(|p| p["state"] == "unknown"));
         assert_eq!(said(false, "Diskless", None), "breaks the tie");
