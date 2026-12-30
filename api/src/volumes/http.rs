@@ -181,6 +181,17 @@ pub async fn create(Json(mut req): Json<CreateRequest>) -> Response {
     if crate::tenants::own() && (req.node.is_some() || req.device.is_some() || req.backend == "device") {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "an account of a tenant does not name a node or a device of a node for a volume" }))).into_response();
     }
+    // Room for it in what the tenant may have, kept until it is made.
+    let held = match crate::tenants::hold(req.tenant.as_deref(), crate::tenants::Amount { disk_gib: req.size_gib.unwrap_or(0), ..Default::default() }).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let answer = create_asked(req).await;
+    crate::tenants::let_go(held).await;
+    answer
+}
+
+async fn create_asked(req: CreateRequest) -> Response {
     let book = Book::here().await;
     let kind = match Kind::parse(&req.backend) {
         Ok(kind) => kind,

@@ -67,6 +67,205 @@ pub struct Tenant {
     /// Off: nobody of it comes in, and the provider makes nothing in it.
     pub active: bool,
     pub created: DateTime<Utc>,
+    /// The most it may be given. Absent: no limit of any kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<Quota>,
+}
+
+/// The most a tenant may be given of each thing, counted by what its
+/// machines and volumes were given and not by what they use. A limit
+/// that is absent is no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quota {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpus: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mib: Option<u64>,
+    /// The disks of its machines, as they were asked, and its volumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_gib: Option<u64>,
+}
+
+impl Quota {
+    fn is_none(&self) -> bool {
+        *self == Quota::default()
+    }
+}
+
+/// So much of each thing: what a tenant has, or what is asked for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Amount {
+    #[serde(default)]
+    pub machines: u64,
+    #[serde(default)]
+    pub cpus: u64,
+    #[serde(default)]
+    pub mem_mib: u64,
+    #[serde(default)]
+    pub disk_gib: u64,
+}
+
+impl Amount {
+    fn with(self, more: Amount) -> Amount {
+        Amount {
+            machines: self.machines + more.machines,
+            cpus: self.cpus + more.cpus,
+            mem_mib: self.mem_mib + more.mem_mib,
+            disk_gib: self.disk_gib + more.disk_gib,
+        }
+    }
+    fn is_nothing(&self) -> bool {
+        *self == Amount::default()
+    }
+}
+
+/// What stands in the way of giving `ask` to a tenant that has `used`
+/// and may have `quota`: only what is asked for is looked at, so that a
+/// tenant over a limit that was lowered can still be given of the rest.
+pub fn over(tenant: &str, quota: &Quota, used: Amount, ask: Amount) -> Option<String> {
+    let all = [
+        ("machines", "", quota.machines, used.machines, ask.machines),
+        ("processors", "", quota.cpus, used.cpus, ask.cpus),
+        ("memory", " MiB", quota.mem_mib, used.mem_mib, ask.mem_mib),
+        ("disk", " GiB", quota.disk_gib, used.disk_gib, ask.disk_gib),
+    ];
+    let short: Vec<String> = all
+        .into_iter()
+        .filter_map(|(what, unit, most, used, ask)| match most {
+            Some(most) if ask > 0 && used + ask > most => Some(format!("{what}: {ask}{unit} asked, {used} of {most}{unit} given already")),
+            _ => None,
+        })
+        .collect();
+    if short.is_empty() {
+        None
+    } else {
+        Some(format!("the tenant {tenant} is not allowed that much ({})", short.join("; ")))
+    }
+}
+
+// ---- what a tenant was given, and what is being made for it ------------------------------
+
+const HELD: &str = "tenants-held/";
+/// A making that has not said it ended is forgotten after this long.
+const HELD_LASTS: i64 = 15 * 60;
+
+/// What the machines and volumes of a tenant were given, as the record
+/// has them now.
+pub async fn given(cluster: &caiman_cluster::Cluster, name: &str) -> Amount {
+    let mut given = Amount::default();
+    for record in crate::registry::records(cluster).await {
+        if record.tenant.as_deref() == Some(name) {
+            given.machines += 1;
+            given.cpus += record.cpus as u64;
+            given.mem_mib += record.mem_mib;
+            given.disk_gib += record.disk_gib.unwrap_or(0);
+        }
+    }
+    for volume in crate::volumes::book::Book::here().await.all().await {
+        if of_volume(&volume).await.as_deref() == Some(name) {
+            given.disk_gib += volume.bytes.div_ceil(1 << 30);
+        }
+    }
+    given
+}
+
+/// What is being made for a tenant and may not be in the record yet.
+fn being_made(held: &Option<Value>) -> Vec<(String, Amount, DateTime<Utc>)> {
+    let now = Utc::now();
+    held.as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|one| {
+            let at: DateTime<Utc> = serde_json::from_value(one["at"].clone()).ok()?;
+            let amount: Amount = serde_json::from_value(one["amount"].clone()).ok()?;
+            ((now - at).num_seconds() < HELD_LASTS).then(|| (one["id"].as_str().unwrap_or_default().to_string(), amount, at))
+        })
+        .collect()
+}
+
+fn written(held: &[(String, Amount, DateTime<Utc>)]) -> Option<Value> {
+    (!held.is_empty()).then(|| json!(held.iter().map(|(id, amount, at)| json!({ "id": id, "amount": amount, "at": at })).collect::<Vec<_>>()))
+}
+
+/// Room kept for something that is being made for a tenant, so that two
+/// makings at once do not both count on the same room. Given back with
+/// `let_go` when the making ended, well or not.
+pub struct Held(Option<(String, String)>);
+
+/// Keep room for `ask` in the tenant the request is within, or say why
+/// there is none. Nothing is kept for the provider, nor for a tenant
+/// with no limit.
+pub async fn hold(tenant: Option<&str>, ask: Amount) -> Result<Held, Response> {
+    let (Some(name), false) = (tenant, ask.is_nothing()) else {
+        return Ok(Held(None));
+    };
+    let Some(cluster) = crate::cluster::current().await else {
+        return Ok(Held(None));
+    };
+    for _ in 0..20 {
+        // Read from the record as this node has it, and not from what
+        // it remembers of tenants: a limit set on another node counts as
+        // soon as the record reaches this one, which is a moment.
+        let quota = match as_it_stands(&cluster, name).await {
+            Some((_, tenant)) => tenant.quota.unwrap_or_default(),
+            None => return Err(refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}"))),
+        };
+        if quota.is_none() {
+            return Ok(Held(None));
+        }
+        let key = format!("{HELD}{name}");
+        let before = cluster.get(&key).await;
+        let mut held = being_made(&before);
+        let used = held.iter().fold(given(&cluster, name).await, |sum, (_, amount, _)| sum.with(*amount));
+        if let Some(why) = over(name, &quota, used, ask) {
+            return Err(refuse(StatusCode::FORBIDDEN, why));
+        }
+        let id = fresh_id();
+        held.push((id.clone(), ask, Utc::now()));
+        match cluster.write(Command::Swap { key, expect: before, value: written(&held) }).await {
+            Ok(reply) if reply.applied => return Ok(Held(Some((name.to_string(), id)))),
+            Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(e) => return Err(refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}"))),
+        }
+    }
+    Err(refuse(StatusCode::CONFLICT, format!("too much is being made for the tenant {name} at once; try again")))
+}
+
+/// The making ended: what it made is in the record, or it made nothing.
+pub async fn let_go(held: Held) {
+    let Held(Some((name, id))) = held else { return };
+    let Some(cluster) = crate::cluster::current().await else { return };
+    let key = format!("{HELD}{name}");
+    for _ in 0..20 {
+        let before = cluster.get(&key).await;
+        let mut held = being_made(&before);
+        held.retain(|(one, _, _)| *one != id);
+        match cluster.write(Command::Swap { key: key.clone(), expect: before, value: written(&held) }).await {
+            Ok(reply) if reply.applied => return,
+            Ok(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(_) => return,
+        }
+    }
+}
+
+/// What the machine `id` was given, with its disks: what a tenant that
+/// receives it must have room for.
+pub async fn of_the_machine(cluster: &caiman_cluster::Cluster, id: &str) -> Amount {
+    let mut amount = Amount::default();
+    if let Some(record) = crate::registry::record(cluster, id).await {
+        amount = Amount { machines: 1, cpus: record.cpus as u64, mem_mib: record.mem_mib, disk_gib: record.disk_gib.unwrap_or(0) };
+    }
+    for volume in crate::volumes::book::Book::here().await.all().await {
+        if volume.with_machine && volume.attached_to.as_deref() == Some(id) {
+            amount.disk_gib += volume.bytes.div_ceil(1 << 30);
+        }
+    }
+    amount
 }
 
 // ---- which tenant a request is within ---------------------------------------------------
@@ -144,6 +343,7 @@ pub fn is_theirs(method: &Method, path: &str) -> Result<(), &'static str> {
     let parts: Vec<&str> = path.strip_prefix("/api/").unwrap_or("").split('/').collect();
     let yes = match parts.as_slice() {
         ["auth", "me"] | ["auth", "password"] => true,
+        ["tenant"] => reads,
         ["users"] | ["users", ..] => true,
         ["auth", "tokens"] | ["auth", "tokens", _] => true,
         ["events"] | ["images"] => reads,
@@ -300,7 +500,25 @@ async fn holdings(cluster: &caiman_cluster::Cluster, name: &str) -> Value {
 async fn shown(cluster: &caiman_cluster::Cluster, tenant: &Tenant) -> Value {
     let mut shown = json!(tenant);
     shown["has"] = holdings(cluster, &tenant.name).await;
+    shown["given"] = json!(given(cluster, &tenant.name).await);
     shown
+}
+
+/// `GET /api/tenant` -- the tenant the request is within: what it may
+/// be given and what it was given. For its own accounts, and for the
+/// provider looking into it.
+pub async fn mine() -> Response {
+    let Some(name) = within() else {
+        return refuse(StatusCode::NOT_FOUND, "this account is of no tenant: name one with X-Caiman-Tenant (caimanos --tenant NAME), or see /api/tenants");
+    };
+    let cluster = match the_cluster().await {
+        Ok(cluster) => cluster,
+        Err(no) => return no,
+    };
+    match as_it_stands(&cluster, &name).await {
+        Some((_, tenant)) => Json(json!({ "id": tenant.id, "name": tenant.name, "description": tenant.description, "quota": tenant.quota, "given": given(&cluster, &name).await })).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
+    }
 }
 
 /// `GET /api/tenants`
@@ -375,7 +593,7 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<New>) -> R
     if let Some(behind) = members_that_do_not_know(&cluster).await {
         return refuse(StatusCode::CONFLICT, format!("{behind} does not run a version that knows of tenants, or does not answer: every node of the cluster must before the first tenant is made"));
     }
-    let tenant = Tenant { id: fresh_id(), name: new.name, description, active: true, created: Utc::now() };
+    let tenant = Tenant { id: fresh_id(), name: new.name, description, active: true, created: Utc::now(), quota: None };
     let put = Command::Swap { key: format!("{PREFIX}{}", tenant.name), expect: None, value: Some(json!(tenant)) };
     match cluster.write(put).await {
         Ok(reply) if reply.applied => {}
@@ -423,6 +641,9 @@ pub struct Change {
     description: Option<String>,
     #[serde(default)]
     active: Option<bool>,
+    /// The limits, whole: one that is not named is no limit.
+    #[serde(default)]
+    quota: Option<Quota>,
 }
 
 /// `PUT /api/tenants/:name` -- another description, or switched off or on.
@@ -444,6 +665,9 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
     if let Some(active) = change.active {
         tenant.active = active;
     }
+    if let Some(quota) = change.quota {
+        tenant.quota = (!quota.is_none()).then_some(quota);
+    }
     if tenant != before {
         let put = Command::Swap { key: format!("{PREFIX}{name}"), expect: Some(was), value: Some(json!(tenant)) };
         match cluster.write(put).await {
@@ -452,6 +676,16 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
             Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}")),
         }
         known().write().unwrap().insert(tenant.name.clone(), tenant.clone());
+        if tenant.quota != before.quota {
+            let said = |quota: &Option<Quota>| match quota {
+                None => "no limit".to_string(),
+                Some(q) => {
+                    let one = |what: &str, most: Option<u64>| most.map(|n| format!("{what} {n}")).unwrap_or_else(|| format!("{what} any"));
+                    format!("{}, {}, {}, {}", one("machines", q.machines), one("processors", q.cpus), one("memory MiB", q.mem_mib), one("disk GiB", q.disk_gib))
+                }
+            };
+            note(Level::Info, None, format!("{} set what the tenant {} may be given: {} (it was: {}).", me.sub, tenant.name, said(&tenant.quota), said(&before.quota)));
+        }
         if tenant.active != before.active {
             let what = if tenant.active { "switched on the tenant" } else { "switched off the tenant" };
             let then = if tenant.active { "its accounts come in again" } else { "its accounts and the tokens of its programs are out, on every node. Its machines go on as they are" };
@@ -509,7 +743,14 @@ pub async fn give_machine(Extension(me): Extension<Claims>, Path((name, id)): Pa
         None => return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
     }
     let to = if back { None } else { Some(name.clone()) };
-    match crate::registry::set_tenant(&cluster, &id, to.clone(), back.then_some(name.as_str())).await {
+    // A machine that is given counts, whole, against what the tenant may have.
+    let held = match hold(to.as_deref(), of_the_machine(&cluster, &id).await).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let done = crate::registry::set_tenant(&cluster, &id, to.clone(), back.then_some(name.as_str())).await;
+    let_go(held).await;
+    match done {
         Ok(Some(record)) => {
             let text = match &to {
                 Some(tenant) => format!("{} gave this machine to the tenant {tenant}.", me.sub),
@@ -555,6 +796,7 @@ mod tests {
         for (method, path) in [(Method::GET, "/api/replicated/stores"), (Method::POST, "/api/replicated/stores"), (Method::GET, "/api/replicated/stores/st-1"), (Method::DELETE, "/api/replicated/stores/st-1"), (Method::POST, "/api/replicated/stores/st-1/pools"), (Method::DELETE, "/api/replicated/stores/st-1/pools/one")] {
             assert!(!may(method, path), "{path}");
         }
+        assert!(may(Method::GET, "/api/tenant") && !may(Method::PUT, "/api/tenant"));
         assert!(may(Method::DELETE, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/auth/password"));
@@ -572,5 +814,44 @@ mod tests {
         // Not yet, and told so.
         assert_eq!(is_theirs(&Method::POST, "/api/vms"), Err(NOT_YET));
         assert_eq!(is_theirs(&Method::POST, "/api/vms/vm-1/clone"), Err(NOT_YET));
+    }
+
+    #[test]
+    fn what_is_asked_is_held_against_what_the_tenant_may_have() {
+        let quota = Quota { machines: Some(2), cpus: Some(4), mem_mib: None, disk_gib: Some(10) };
+        let used = Amount { machines: 1, cpus: 3, mem_mib: 4096, disk_gib: 10 };
+        // Fits: one machine more, one processor more, any memory.
+        assert_eq!(over("acme", &quota, used, Amount { machines: 1, cpus: 1, mem_mib: 1 << 20, disk_gib: 0 }), None);
+        // One processor too many, and it says how many there are.
+        let why = over("acme", &quota, used, Amount { machines: 1, cpus: 2, ..Default::default() }).unwrap();
+        assert!(why.contains("acme") && why.contains("processors: 2 asked, 3 of 4 given already") && !why.contains("machines:"), "{why}");
+        // The disk is full to the last GiB.
+        assert!(over("acme", &quota, used, Amount { disk_gib: 1, ..Default::default() }).unwrap().contains("disk: 1 GiB asked, 10 of 10 GiB"));
+        // Over a limit that was lowered: the rest can still be given.
+        let lowered = Quota { machines: Some(1), cpus: Some(1), ..Default::default() };
+        assert_eq!(over("acme", &lowered, used, Amount { mem_mib: 512, disk_gib: 5, ..Default::default() }), None);
+        assert!(over("acme", &lowered, used, Amount { machines: 1, ..Default::default() }).is_some());
+        // No limit at all.
+        assert_eq!(over("acme", &Quota::default(), used, Amount { machines: 100, cpus: 100, mem_mib: 1 << 30, disk_gib: 1 << 20 }), None);
+    }
+
+    #[test]
+    fn a_making_that_never_said_it_ended_is_forgotten() {
+        let old = Utc::now() - chrono::Duration::seconds(HELD_LASTS + 5);
+        let held = Some(json!([
+            { "id": "a", "amount": Amount { machines: 1, ..Default::default() }, "at": Utc::now() },
+            { "id": "b", "amount": Amount { machines: 1, ..Default::default() }, "at": old },
+            { "id": "c" },
+        ]));
+        let still: Vec<String> = being_made(&held).into_iter().map(|(id, _, _)| id).collect();
+        assert_eq!(still, ["a"]);
+        assert_eq!(written(&[]), None);
+    }
+
+    #[test]
+    fn a_tenant_written_before_quotas_reads_as_one_with_no_limit() {
+        let tenant: Tenant = serde_json::from_value(json!({ "id": "tn-0", "name": "acme", "active": true, "created": Utc::now() })).unwrap();
+        assert_eq!(tenant.quota, None);
+        assert!(json!(tenant).get("quota").is_none());
     }
 }

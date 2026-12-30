@@ -26,6 +26,17 @@ What follows is on `main` and in no ISO yet.
   starting it elsewhere by itself when its node is lost (the second
   half of this piece), snapshots, clones, backups, sending it to another
   cluster, the console.
+### Tenants: the most each may be given
+
+- The provider sets how many machines, processors, how much memory and
+  how much disk a tenant may be given: `caimanos tenant quota NAME
+  --machines N --cpus N --memory 64G --disk 500G`, `none` to lift one.
+  It counts what machines and volumes were given, not what they use,
+  and is looked at when something is made or grows; what does not fit
+  is refused, saying how much there is. Two requests at once on two
+  nodes do not both take the same room. A tenant reads its own with
+  `caimanos tenant usage`. See `docs/operations/tenants.md`.
+
 ### Tenants: closed spaces in a cluster (first piece)
 
 - A cluster can be shared by tenants. A tenant has its machines, its
