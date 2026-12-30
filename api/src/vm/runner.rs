@@ -1144,6 +1144,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     }
     // Its volumes on a LUN are active only where it runs, and from now.
     crate::lvm::activate_for(&state, incoming.is_some()).await?;
+    crate::replicated::ready_for(&state, incoming.is_some()).await?;
 
     let kernel   = state.kernel.clone();
     let initrd   = state.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());

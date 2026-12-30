@@ -32,6 +32,9 @@ const ONE: &[Column] = &[
     ("made", &["createdAt"]),
 ];
 
+/// The nodes of a replicated volume.
+const COPIES: &[Column] = &[("node", &["node"]), ("keeps", &["keeps"]), ("state", &["state"]), ("writer", &["writes"])];
+
 const SPACE: &[Column] = &[
     ("place", &["place"]),
     ("size", &["total"]),
@@ -56,8 +59,10 @@ pub enum Volume {
         name: String,
         /// shared: a file on the shared store, for any node. local: a file
         /// on one node. device: a block device of one node. With --device
-        /// it is device; otherwise it must be said.
-        #[arg(long, value_parser = ["shared", "local", "device"])]
+        /// it is device; otherwise it must be said. replicated: on the own
+        /// disks of two or three nodes at once, in a replicated store
+        /// (with --store and --size).
+        #[arg(long, value_parser = ["shared", "local", "device", "replicated"])]
         backend: Option<String>,
         /// A new empty volume of this size: 10G, 500G.
         #[arg(long, value_name = "SIZE", conflicts_with = "device")]
@@ -83,6 +88,11 @@ pub enum Volume {
         /// long as writing its size.
         #[arg(long)]
         no_erase: bool,
+        /// For a replicated volume: how many nodes keep a copy, 2 or 3.
+        /// With 2, a third node takes part with no copy, to break the
+        /// tie when the two cannot see each other.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(2..=3))]
+        copies: Option<u8>,
     },
     /// Delete a volume attached to nothing. A file goes with what it holds;
     /// a device is forgotten and left as it is.
@@ -119,6 +129,26 @@ fn for_people(v: &Value) -> Value {
     v
 }
 
+/// One volume, and under it each node of a replicated one.
+fn show(run: &mut Run, volume: &Value) {
+    run.out.one(&for_people(volume), ONE);
+    let copies: Vec<Value> = volume["copies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let mut c = c.clone();
+            c["keeps"] = json!(if c["copy"] == json!(true) { "a copy" } else { "no copy" });
+            c["writes"] = json!(if c["writer"] == json!(true) { "yes" } else { "" });
+            c
+        })
+        .collect();
+    if run.out.format == crate::output::Format::Table && !copies.is_empty() {
+        run.out.plain("");
+        run.out.rows(&volume["copies"], &copies, COPIES);
+    }
+}
+
 fn called(v: &Value) -> String {
     format!("{} ({})", v["name"].as_str().unwrap_or("?"), v["id"].as_str().unwrap_or("?"))
 }
@@ -147,7 +177,7 @@ pub fn request(name: &str, backend: Option<&str>, size: Option<&str>, device: Op
     let backend = match (backend, device) {
         (Some(b), _) => b,
         (None, Some(_)) => "device",
-        (None, None) => return Err(Fail::usage("say --backend shared or --backend local, with --size; or give --device")),
+        (None, None) => return Err(Fail::usage("say --backend shared, local or replicated, with --size; or give --device")),
     };
     let mut body = Map::new();
     body.insert("name".into(), json!(name));
@@ -202,10 +232,22 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
         }
         Volume::Show { volume } => {
             let found = find(run, &volume).await?;
-            run.out.one(&for_people(&found), ONE);
+            // Asked again by its id: that is where each copy's state is told.
+            let found = run.api.get(&format!("/api/volumes/{}", found["id"].as_str().unwrap_or_default())).await.unwrap_or(found);
+            show(run, &found);
         }
-        Volume::Create { name, backend, size, device, cache, node, store, no_erase } => {
+        Volume::Create { name, backend, size, device, cache, node, store, no_erase, copies } => {
+            let replicated = backend.as_deref() == Some("replicated");
+            if replicated && store.is_none() {
+                return Err(Fail::usage("a replicated volume is made on a replicated store: say which with --store (see: caimanos store list)"));
+            }
+            if copies.is_some() && !replicated {
+                return Err(Fail::usage("--copies is for a replicated volume"));
+            }
             let mut body = request(&name, backend.as_deref(), size.as_deref(), device.as_deref(), cache.as_deref(), node.as_deref())?;
+            if let Some(copies) = copies {
+                body["copies"] = json!(copies);
+            }
             if let Some(store) = store {
                 body["store"] = json!(store);
             }
@@ -215,7 +257,7 @@ pub async fn run(run: &mut Run, command: Volume) -> Done {
             // A volume on a LUN is zeroed whole before the answer comes.
             let made = run.api.post_long("/api/volumes", Some(body)).await?;
             run.out.say(format!("Made the volume {}.", called(&made)));
-            run.out.one(&for_people(&made), ONE);
+            show(run, &made);
         }
         Volume::Delete { volume } => {
             let found = find(run, &volume).await?;

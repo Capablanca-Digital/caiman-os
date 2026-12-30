@@ -552,6 +552,9 @@ mod tests {
         for path in ["/api/vms/vm-1/start", "/api/vms/vm-1/stop", "/api/vms/vm-1/snapshots", "/api/vms/vm-1/snapshots/s/revert", "/api/vms/vm-1/disks", "/api/volumes", "/api/volumes/vol-1/attach", "/api/users", "/api/auth/tokens"] {
             assert!(may(Method::POST, path), "{path}");
         }
+        for (method, path) in [(Method::GET, "/api/replicated/stores"), (Method::POST, "/api/replicated/stores"), (Method::GET, "/api/replicated/stores/st-1"), (Method::DELETE, "/api/replicated/stores/st-1"), (Method::POST, "/api/replicated/stores/st-1/pools"), (Method::DELETE, "/api/replicated/stores/st-1/pools/one")] {
+            assert!(!may(method, path), "{path}");
+        }
         assert!(may(Method::DELETE, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/auth/password"));
