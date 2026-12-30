@@ -9,6 +9,13 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A move cut short no longer blames the version
+
+- When the monitor that was taking a running machine closes the
+  connection, the error said that node's `caiman-vmm` was probably
+  older. It now says the monitor there ended or gave the machine up,
+  and names the older version as one possible cause.
+
 ### Havana: moving a running machine to a linked cluster
 
 - **Send to another cluster**, in a machine's menu, is offered for a
