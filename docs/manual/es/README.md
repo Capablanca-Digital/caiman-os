@@ -1857,6 +1857,10 @@ Si al otro cluster le falta la red, el diálogo lo dice antes de enviar nada y d
 
 ![El otro cluster no tiene la red de la máquina](../img/14-mover-falta-red.jpg)
 
+Quien es administrador también en el otro cluster (por lo que ese cluster concede en el enlace) ve además un botón que añade allí la red, igual que está aquí: mismo nombre, misma VLAN y mismo rango. El botón solo da nombre a la red; que los switches entre los dos clusters la lleven es cosa del sitio, y el otro cluster lo comprueba antes de enviar nada.
+
+![Añadir desde aquí la red que falta en el otro cluster](../img/14-mover-anadir-red.jpg)
+
 Qué pasa al pulsar **Move it running**:
 
 1. El otro cluster dice si la puede tener y comprueba la red, como arriba.

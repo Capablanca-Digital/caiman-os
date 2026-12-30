@@ -9,6 +9,14 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Havana: add the network the other cluster lacks
+
+- In the dialog that moves a running machine to a linked cluster, when
+  that cluster has no network of the machine's name, whoever
+  administers it too gets a button that names the network there as it
+  is here (name, VLAN, range, gateway). Others see the command, as
+  before.
+
 ### A link is mended after a cluster changes all its nodes
 
 - `caimanos link refresh CLUSTER --at HOST:PORT` (`POST

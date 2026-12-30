@@ -1854,6 +1854,10 @@ If the other cluster lacks the network, the dialog says so before anything is se
 
 ![The other cluster does not have the machine's network](../img/14-mover-falta-red.jpg)
 
+Whoever is an administrator in the other cluster too (by what that cluster grants in the link) also sees a button that adds the network there as it is here: same name, same VLAN and same range. The button only names the network; that the switches between the two clusters carry it is the site's business, and the other cluster checks it before anything is sent.
+
+![Adding from here the network the other cluster lacks](../img/14-mover-anadir-red.jpg)
+
 What happens on **Move it running**:
 
 1. The other cluster says whether it can have it and checks the network, as above.
