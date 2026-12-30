@@ -38,7 +38,7 @@ prepara)
 mide)
   N=${2:-10}
   paso "mide con $N workers de $MEM MiB en $NODO"
-  $SSH root@$NODO "N=$N MEM=$MEM bash -s" <<'REMOTO'
+  $SSH root@$NODO "N=$N MEM=$MEM NODO=$NODO bash -s" <<'REMOTO'
 set -u
 A=http://localhost:8765
 T=$(curl -s --unix-socket /run/caiman/api.sock -X POST http://localhost/auth/bootstrap | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
@@ -52,12 +52,15 @@ consola() { curl -s -m 10 -H "Authorization: Bearer $T" "$A/api/vms/$1/console";
 # memoria_de ID: MiB (Pss) de los procesos caiman-vmm de esa maquina
 memoria_de() { local s=0 p; for p in $(pgrep -x caiman-vmm); do tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q "$1" && s=$(( s + $(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup 2>/dev/null || echo 0) )); done; echo $(( s / 1024 )); }
 
+# quita: fuera las maquinas w0-* de esta prueba, tambien las que dejo una pasada cortada
+quita() { local m; for m in $(caimanos vm list 2>/dev/null | grep -o "w0-[0-9]*" | sort -u); do caimanos vm kill $m --yes >/dev/null 2>&1; caimanos vm delete $m --yes >/dev/null 2>&1; done; echo "maquinas w0 que quedan: $(caimanos vm list 2>/dev/null | grep -c ' w0-')"; }
+echo "--- restos de una pasada anterior"; quita
 ANTES=$(libre); echo "memoria disponible del nodo antes: $ANTES MiB"
 IDS=""; IPS=""
 for i in $(seq 1 $N); do
   t0=$(ahora)
   COD=$(curl -s -m 180 -o /tmp/w0.r -w '%{http_code}' -X POST "$A/api/vms" -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
-    -d "{\"name\":\"w0-$i\",\"cpus\":1,\"mem_mib\":$MEM,\"storage\":\"local\",\"kernel\":\"/var/lib/caiman/kernels/w0-vmlinuz\",\"initrd\":\"/var/lib/caiman/kernels/w0-initrd.img\",\"base_image\":\"w0-nginx.img\"}")
+    -d "{\"name\":\"w0-$i\",\"node\":\"$NODO\",\"cpus\":1,\"memMib\":$MEM,\"storage\":\"local\",\"kernel\":\"/var/lib/caiman/kernels/w0-vmlinuz\",\"initrd\":\"/var/lib/caiman/kernels/w0-initrd.img\",\"baseImage\":\"w0-nginx.img\"}")
   t1=$(ahora); ID=$(campo id); IP=$(campo ip)
   if [ "$COD" != 200 ] && [ "$COD" != 201 ] || [ -z "$ID" ]; then echo "MAL: alta de w0-$i dio $COD: $(cut -c1-300 /tmp/w0.r)"; break; fi
   if [ -z "$IP" ]; then sleep 1; curl -s -m 10 -H "Authorization: Bearer $T" "$A/api/vms/$ID" > /tmp/w0.r; IP=$(campo ip); fi
@@ -67,7 +70,7 @@ for i in $(seq 1 $N); do
   IDS="$IDS $ID"; IPS="$IPS $IP"
 done
 set -- $IDS; HAY=$#
-[ $HAY -gt 0 ] || { echo "ningun worker arranco: no hay nada que medir"; exit 1; }
+[ $HAY -gt 0 ] || { echo "ningun worker arranco: no hay nada que medir"; echo "--- limpieza"; quita; exit 1; }
 sleep 5
 DESPUES=$(libre)
 echo; echo "--- memoria con $HAY workers"
@@ -86,8 +89,7 @@ for v in 1 2 3; do
   else echo "MAL: rearranque $v no contesto: $(cut -c1-200 /tmp/w0.s)"; consola $(echo $IDS | cut -d' ' -f1) | tail -20; fi
 done
 echo; echo "--- limpieza"
-for i in $(seq 1 $N); do caimanos vm kill w0-$i --yes >/dev/null 2>&1; caimanos vm delete w0-$i --yes >/dev/null 2>&1; done
-caimanos vm list 2>/dev/null | grep -c " w0-" | sed 's/^/maquinas w0 que quedan: /'
+quita
 echo "memoria disponible al final: $(libre) MiB"
 REMOTO
   ;;
