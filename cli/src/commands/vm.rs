@@ -582,6 +582,9 @@ pub struct Create {
     /// Where its disk goes: local, shared (the default when the node has the shared store), or another store by name (see: caimanos store list).
     #[arg(long, value_name = "WHERE")]
     pub storage: Option<String>,
+    /// On a replicated store: how many nodes keep a copy of its disk, 2 (the default, with a third node to break ties) or 3.
+    #[arg(long, value_name = "2|3")]
+    pub copies: Option<u8>,
     /// A public key allowed to log in as root: the key itself or a file holding it. May be repeated.
     #[arg(long = "ssh-key", value_name = "KEY|FILE")]
     pub ssh_keys: Vec<String>,
@@ -631,6 +634,7 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     put("ip", c.ip.as_ref().map(|v| json!(v)));
     put("node", c.node.as_ref().map(|v| json!(v)));
     put("storage", c.storage.as_ref().map(|v| json!(v)));
+    put("copies", c.copies.map(|v| json!(v)));
     put("firmware", c.firmware.as_ref().map(|v| json!(v)));
     put("diskBus", c.disk_bus.as_ref().map(|v| json!(v)));
     put("netModel", c.net_model.as_ref().map(|v| json!(v)));
@@ -694,9 +698,23 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let vm = find(run, &vm).await?;
             let mut shown = vec![vm.clone()];
             by_node_name(run, &mut shown).await;
+            // One on a replicated store: where its copies are, which only
+            // the machine asked for by itself says.
+            let copies = match vm["diskPath"].as_str().is_some_and(|d| d.starts_with("/dev/caiman-repl/")) {
+                true => run.api.get(&format!("/api/vms/{}", id_of(&vm))).await.ok().map(|v| v["copies"].clone()).filter(|c| c.is_array()),
+                false => None,
+            };
             if run.out.format == crate::output::Format::Table {
                 run.out.one(&shown[0], ONE);
+                if let Some(copies) = &copies {
+                    let each: Vec<String> = copies.as_array().into_iter().flatten().map(|c| format!("{} ({})", c["node"].as_str().unwrap_or("?"), c["state"].as_str().unwrap_or("?"))).collect();
+                    run.out.say(format!("Copies: {}.", each.join(", ")));
+                }
             } else {
+                let mut vm = vm.clone();
+                if let Some(copies) = copies {
+                    vm["copies"] = copies;
+                }
                 run.out.one(&vm, ONE);
             }
         }

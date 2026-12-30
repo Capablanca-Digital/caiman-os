@@ -28,7 +28,8 @@
 //! backend answers "maybe"), coming back alone from having been cut off,
 //! carrying a running machine, making a lost copy again on another node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -184,9 +185,21 @@ pub fn config_of(layout: &Layout, me: u64, host: &str) -> String {
 /// with a disk in the store that have the most left to promise, and, with
 /// two copies, another member to break the tie. `pools` is each node with
 /// a disk and what it has left; `members` is every member, in order.
-pub fn chosen(pools: &[(String, u64)], members: &[String], bytes: u64, copies: usize) -> std::result::Result<Vec<(String, bool)>, String> {
+///
+/// `first` is a node that must keep a copy, and be the first of them: the
+/// one a machine is being made on, which fills the volume and starts it.
+pub fn chosen(pools: &[(String, u64)], members: &[String], bytes: u64, copies: usize, first: Option<&str>) -> std::result::Result<Vec<(String, bool)>, String> {
     let mut with_room: Vec<&(String, u64)> = pools.iter().filter(|(node, left)| members.contains(node) && *left >= bytes).collect();
     with_room.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if let Some(first) = first {
+        if !pools.iter().any(|(node, _)| node == first) {
+            return Err("this node has given the store no disk, and a machine is made on a node that keeps a copy of it (see: caimanos store pool add, or name such a node with --node)".to_string());
+        }
+        if !with_room.iter().any(|(node, _)| node == first) {
+            return Err(format!("this node has less than {} GiB left to promise in the store", (bytes >> 30) + 1));
+        }
+        with_room.sort_by_key(|(node, _)| node != first);
+    }
     if with_room.len() < copies {
         let has_disk = pools.iter().filter(|(node, _)| members.contains(node)).count();
         return Err(match has_disk < copies {
@@ -348,7 +361,7 @@ fn prepared(layout: &Layout, me: u64) -> std::result::Result<(), String> {
     if status_here(&layout.volume).is_none() {
         tool("drbdadm", &["up", &name], 120).map_err(|why| format!("DRBD could not bring the volume up: {why}"))?;
     }
-    Ok(())
+    linked(layout)
 }
 
 /// The copies of a new volume hold the same, nothing: say so, once every
@@ -392,6 +405,7 @@ fn dropped(volume: &str, store: &str) -> std::result::Result<(), String> {
         }
     }
     let _ = std::fs::remove_file(conf_of(volume));
+    let _ = std::fs::remove_file(PathBuf::from(LINKS).join(store).join(volume));
     Ok(())
 }
 
@@ -909,12 +923,14 @@ pub async fn create(cluster: &Cluster, name: String, asked_store: &str, gib: u64
     made
 }
 
-async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copies: usize) -> Result<Volume> {
+/// The nodes for a new volume of `bytes` and what goes with it, `need` in
+/// all, with the address each is reached at by the others.
+async fn places_for(cluster: &Cluster, store: &Store, need: u64, copies: usize, first: Option<&str>) -> Result<Vec<Place>> {
     let members = cluster.status().members;
     let promised = promised(cluster, &store.id).await;
     let left: Vec<(String, u64)> = pools(cluster, &store.id).await.into_iter().map(|p| (p.node.clone(), p.bytes.saturating_sub(promised.get(&p.node).copied().unwrap_or(0)))).collect();
     let ids: Vec<String> = members.iter().map(|m| m.id.to_string()).collect();
-    let chosen = chosen(&left, &ids, bytes + metadata_bytes(bytes), copies).map_err(Refusal::NotNow)?;
+    let chosen = chosen(&left, &ids, need, copies, first).map_err(Refusal::NotNow)?;
     let mut places = Vec::new();
     for (node, copy) in chosen {
         let addr = members.iter().find(|m| m.id.to_string() == node).map(|m| m.addr.clone()).unwrap_or_default();
@@ -923,8 +939,14 @@ async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copi
         };
         places.push(Place { node, copy, ip });
     }
-    let id = crate::volumes::fresh_id();
-    let mut layout = Layout { volume: id.clone(), store: store.id.clone(), number: next_number(cluster).await?, bytes, places, ready: false, left: Vec::new(), began_at: Some(Utc::now()) };
+    Ok(places)
+}
+
+/// Write down a new volume on `places` and have each node do its part,
+/// the first saying that the copies are the same. Gives it as the record
+/// has it, not yet said to be whole; what was made of one that fails goes.
+async fn laid(cluster: &Cluster, store: &Store, id: &str, bytes: u64, places: Vec<Place>) -> Result<Layout> {
+    let layout = Layout { volume: id.to_string(), store: store.id.clone(), number: next_number(cluster).await?, bytes, places, ready: false, left: Vec::new(), began_at: Some(Utc::now()) };
     let key = format!("{VOL}{id}");
     if !swap(cluster, key.clone(), None, serde_json::to_value(&layout).ok()).await? {
         return Err(Refusal::NotNow("a volume with the same id was made meanwhile; try again".into()).into());
@@ -946,6 +968,14 @@ async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copi
         going(cluster, &layout).await;
         return Err(Refusal::NotNow(format!("the volume was not made. {why}")).into());
     }
+    Ok(layout)
+}
+
+async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copies: usize) -> Result<Volume> {
+    let places = places_for(cluster, store, bytes + metadata_bytes(bytes), copies, None).await?;
+    let id = crate::volumes::fresh_id();
+    let mut layout = laid(cluster, store, &id, bytes, places).await?;
+    let key = format!("{VOL}{id}");
     let before = serde_json::to_value(&layout).ok();
     layout.ready = true;
     let volume = Volume {
@@ -1022,7 +1052,12 @@ pub async fn delete(cluster: &Cluster, volume: &Volume) {
 /// What a person is shown of a volume beyond what every volume has: its
 /// store, and each node of it. `closely` asks DRBD how each copy stands.
 pub async fn shown_of(cluster: &Cluster, volume: &Volume, closely: bool) -> Value {
-    let Some(layout) = layout(cluster, &volume.id).await else { return json!({}) };
+    copies_of(cluster, &volume.id, closely).await
+}
+
+/// The same, of the volume a machine starts from: `volume` is its id.
+pub async fn copies_of(cluster: &Cluster, volume: &str, closely: bool) -> Value {
+    let Some(layout) = layout(cluster, volume).await else { return json!({}) };
     let store = stores(cluster).await.into_iter().find(|s| s.id == layout.store).map(|s| s.name).unwrap_or_else(|| layout.store.clone());
     // Each node of the volume says how it sees them all. The one believed
     // is the one that may write: a node cut off from the others would say
@@ -1082,53 +1117,69 @@ pub fn usable_here(volume: &Volume) -> Result<()> {
 /// this node's, is up, and this node sees most of its nodes. Without that
 /// the monitor could not open the device, and would say less of why.
 pub async fn ready_for(state: &crate::vm::state::VmState, arriving: bool) -> Result<()> {
-    let wanted: Vec<String> = state.disks.iter().filter(|d| d.path.starts_with("/dev/drbd")).filter_map(|d| d.volume.clone()).collect();
+    // The one it starts from and the one of its seed, of which this node
+    // must keep a copy, and its volumes.
+    let boot = boot_of(state);
+    let mut wanted: Vec<(String, bool)> = boot.iter().flat_map(|(_, volume)| [(volume.clone(), true), (seed_name(&state.id), true)]).collect();
+    wanted.extend(state.disks.iter().filter(|d| d.path.starts_with("/dev/drbd")).filter_map(|d| d.volume.clone()).map(|volume| (volume, false)));
     if wanted.is_empty() {
         return Ok(());
     }
     if arriving {
-        return Err(Refusal::NotNow(format!("{} has a replicated volume, and a running machine is not carried with one yet", state.name)).into());
+        return Err(Refusal::NotNow(format!("{} is on replicated volumes, and a running machine is not carried with one yet: shut it down and move it stopped", state.name)).into());
     }
     let Some(cluster) = crate::cluster::current().await else { anyhow::bail!("{} has a replicated volume, and this node is in no cluster", state.name) };
     let me = cluster.id();
-    for volume in wanted {
+    for (volume, with_copy) in wanted {
         let Some(layout) = layout(&cluster, &volume).await else {
             return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which the record does not know", state.name)).into());
         };
-        if layout.place_of(me).is_none() {
-            let nodes = names_of(&cluster, &layout).await;
-            return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which is kept on {nodes} and not on this node", state.name)).into());
+        match layout.place_of(me) {
+            Some((_, place)) if place.copy || !with_copy => {}
+            _ => {
+                let nodes = names_of(&cluster, &layout).await;
+                return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which is kept on {nodes}: a machine runs on a node that keeps a copy of what it starts from", state.name)).into());
+            }
         }
-        let stands = off(move || {
-            drbd_here()?;
-            written(&layout, me)?;
-            if status_here(&layout.volume).is_none() {
-                tool("drbdadm", &["up", &resource(&layout.volume)], 120).map_err(|why| format!("DRBD could not bring it up: {why}"))?;
-            }
-            let began = Instant::now();
-            loop {
-                let status = status_here(&layout.volume);
-                let device = status.as_ref().map(|s| s["devices"][0].clone()).unwrap_or(Value::Null);
-                let mine = layout.place_of(me).is_some_and(|(_, p)| p.copy);
-                let usable = device["quorum"] == json!(true) && (!mine || device["disk-state"] == "UpToDate" || began.elapsed() > Duration::from_secs(5));
-                if usable {
-                    return Ok(());
-                }
-                if began.elapsed() > Duration::from_secs(20) {
-                    return Err(match device["quorum"] == json!(true) {
-                        true => format!("its copy here is {}", device["disk-state"]),
-                        false => "this node does not see most of the volume's nodes, and only the side that does may use it".to_string(),
-                    });
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-        })
-        .await;
-        if let Err(why) = stands {
+        if let Err(why) = off(move || stands_here(&layout, me)).await {
             return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which cannot be used here now: {why}", state.name)).into());
         }
     }
+    // Its seed is read from its volume into this node's copy, which is
+    // what the monitor is given.
+    if let Some((store, _)) = boot {
+        let (device, dir) = (path_of(&store, &seed_name(&state.id)), crate::vm::runner::seed_dir_of(state));
+        off(move || crate::lvm::seed_loaded(&device, std::path::Path::new(&dir))).await.map_err(|why| anyhow::anyhow!("the seed of {} could not be read from its volume: {why}", state.name))?;
+    }
     Ok(())
+}
+
+/// This node's part of a volume is up, and this node sees most of the
+/// volume's nodes: what whoever opens its device needs.
+fn stands_here(layout: &Layout, me: u64) -> std::result::Result<(), String> {
+    drbd_here()?;
+    written(layout, me)?;
+    if status_here(&layout.volume).is_none() {
+        tool("drbdadm", &["up", &resource(&layout.volume)], 120).map_err(|why| format!("DRBD could not bring it up: {why}"))?;
+    }
+    linked(layout)?;
+    let began = Instant::now();
+    loop {
+        let status = status_here(&layout.volume);
+        let device = status.as_ref().map(|s| s["devices"][0].clone()).unwrap_or(Value::Null);
+        let mine = layout.place_of(me).is_some_and(|(_, p)| p.copy);
+        let usable = device["quorum"] == json!(true) && (!mine || device["disk-state"] == "UpToDate" || began.elapsed() > Duration::from_secs(5));
+        if usable {
+            return Ok(());
+        }
+        if began.elapsed() > Duration::from_secs(20) {
+            return Err(match device["quorum"] == json!(true) {
+                true => format!("its copy here is {}", device["disk-state"]),
+                false => "this node does not see most of the volume's nodes, and only the side that does may use it".to_string(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 async fn names_of(cluster: &Cluster, layout: &Layout) -> String {
@@ -1139,12 +1190,272 @@ async fn names_of(cluster: &Cluster, layout: &Layout) -> String {
     names.join(", ")
 }
 
+// ---- the disk a machine starts from -------------------------------------------------------
+//
+// A machine made on a replicated store starts from a volume of it named
+// after the machine, and keeps its seed in a second, small one on the
+// same nodes, as a machine on a LUN does (see `lvm.rs`). Its disk is known
+// by a name under `/dev/caiman-repl/<store>/`, which every node of the
+// volume has and which says the store, as the path of a file would.
+
+/// Where each node of a volume has a name for its device.
+const LINKS: &str = "/dev/caiman-repl";
+/// The size of the volume a machine's seed is kept in.
+const SEED_BYTES: u64 = 4 << 20;
+
+/// The name a volume's device goes by on its nodes.
+pub fn path_of(store: &str, volume: &str) -> String {
+    format!("{LINKS}/{store}/{volume}")
+}
+
+/// The store and the volume such a name says. Looks at nothing.
+pub fn of_path(path: &str) -> Option<(String, String)> {
+    let mut parts = path.strip_prefix(LINKS)?.strip_prefix('/')?.split('/');
+    let (store, volume) = (parts.next()?, parts.next()?);
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    (parts.next().is_none() && store.starts_with("rs-") && plain(store) && plain(volume)).then(|| (store.to_string(), volume.to_string()))
+}
+
+/// The replicated volume a machine starts from, if it starts from one.
+pub fn boot_of(state: &crate::vm::state::VmState) -> Option<(String, String)> {
+    state.disk_path.as_deref().and_then(of_path)
+}
+
+/// The replicated store whose directory of names `home` is, if it is one.
+pub fn store_of_home(home: &std::path::Path) -> Option<String> {
+    of_path(&home.join("x").to_string_lossy()).map(|(store, _)| store)
+}
+
+fn seed_name(id: &str) -> String {
+    format!("{id}-seed")
+}
+
+fn linked(layout: &Layout) -> std::result::Result<(), String> {
+    let dir = PathBuf::from(LINKS).join(&layout.store);
+    let (link, device) = (dir.join(&layout.volume), PathBuf::from(layout.device()));
+    if std::fs::read_link(&link).is_ok_and(|to| to == device) {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&link);
+    std::fs::create_dir_all(&dir).and_then(|()| std::os::unix::fs::symlink(&device, &link)).map_err(|e| format!("naming {} as {}: {e}", device.display(), link.display()))
+}
+
+/// The nodes that keep a copy of each volume, and those with a disk in
+/// each store, as the record last had them: for those who cannot wait to
+/// ask. Kept by [`round`], and by whoever makes a volume.
+static KEPT: Mutex<BTreeMap<String, BTreeSet<u64>>> = Mutex::new(BTreeMap::new());
+static POOLS: Mutex<BTreeMap<String, BTreeSet<u64>>> = Mutex::new(BTreeMap::new());
+
+async fn noted(cluster: &Cluster) {
+    let kept = layouts(cluster).await.into_iter().map(|l| (l.volume.clone(), l.places.iter().filter(|p| p.copy).filter_map(|p| p.node.parse().ok()).collect())).collect();
+    let mut with_disk = BTreeMap::new();
+    for store in stores(cluster).await {
+        with_disk.insert(store.id.clone(), pools(cluster, &store.id).await.iter().filter_map(|p| p.node.parse().ok()).collect());
+    }
+    *KEPT.lock().unwrap() = kept;
+    *POOLS.lock().unwrap() = with_disk;
+}
+
+/// Of a replicated store, whether the member `id` has a disk in it. None
+/// of a store that is not one.
+pub fn usable_on(store: &str, id: u64) -> Option<bool> {
+    store.starts_with("rs-").then(|| POOLS.lock().unwrap().get(store).is_some_and(|nodes| nodes.contains(&id)))
+}
+
+/// The replicated volumes a machine has, as its description in the
+/// record says: the one it starts from with the one of its seed, and
+/// those attached to it.
+fn volumes_in(definition: Option<&Value>) -> Vec<String> {
+    let Some(definition) = definition else { return Vec::new() };
+    let mut all = Vec::new();
+    if let Some((_, volume)) = definition.get("diskPath").and_then(Value::as_str).and_then(of_path) {
+        all.push(seed_name(&volume));
+        all.push(volume);
+    }
+    for disk in definition.get("disks").and_then(Value::as_array).into_iter().flatten() {
+        if disk.get("path").and_then(Value::as_str).is_some_and(|p| p.starts_with("/dev/drbd")) {
+            all.extend(disk.get("volume").and_then(Value::as_str).map(str::to_string));
+        }
+    }
+    all
+}
+
+/// Whether a machine in the record has anything on a replicated store.
+pub fn in_definition(definition: Option<&Value>) -> bool {
+    !volumes_in(definition).is_empty()
+}
+
+/// Whether the member `id` keeps a copy of every replicated volume the
+/// machine has: the only nodes it may run on. True of one that has none.
+pub fn may_run(definition: Option<&Value>, id: u64) -> bool {
+    let kept = KEPT.lock().unwrap();
+    volumes_in(definition).iter().all(|volume| kept.get(volume).is_some_and(|nodes| nodes.contains(&id)))
+}
+
+/// Whether two volumes have their copies on the same nodes.
+pub fn kept_alike(one: &str, other: &str) -> bool {
+    let kept = KEPT.lock().unwrap();
+    matches!((kept.get(one), kept.get(other)), (Some(a), Some(b)) if a == b)
+}
+
+/// Before this node takes a machine: it keeps a copy of every replicated
+/// volume the machine has.
+pub async fn mine(cluster: &Cluster, state: &crate::vm::state::VmState) -> Result<()> {
+    let definition = serde_json::to_value(state).ok();
+    for volume in volumes_in(definition.as_ref()) {
+        let Some(layout) = layout(cluster, &volume).await else {
+            return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which the record does not know", state.name)).into());
+        };
+        if !layout.place_of(cluster.id()).is_some_and(|(_, place)| place.copy) {
+            let nodes = names_of(cluster, &layout).await;
+            return Err(Refusal::NotNow(format!("{} is on a replicated store, with its copies on {nodes}: it runs only on a node that keeps one, and this node keeps none", state.name)).into());
+        }
+    }
+    Ok(())
+}
+
+/// Whether this node can use a replicated store: it has given it a disk,
+/// and has DRBD. Gives the directory of the names of its devices.
+pub async fn ready_here(cluster: &Cluster, store: &str) -> Result<PathBuf> {
+    let Some(entry) = stores(cluster).await.into_iter().find(|s| s.id == store) else { anyhow::bail!("the cluster has no store {store}") };
+    let me = cluster.id().to_string();
+    if !pools(cluster, store).await.iter().any(|p| p.node == me) {
+        anyhow::bail!("the store {} cannot be used here: this node has given it no disk (see: caimanos store pool add)", entry.name);
+    }
+    off(drbd_here).await.map_err(|why| anyhow::anyhow!("the store {} cannot be used here: {why}", entry.name))?;
+    Ok(PathBuf::from(LINKS).join(store))
+}
+
+/// How a replicated store stands on this member, as every store says it.
+pub async fn standing(cluster: &Cluster, store: &str) -> Value {
+    match ready_here(cluster, store).await {
+        Ok(dir) => {
+            let me = cluster.id().to_string();
+            let total = pools(cluster, store).await.iter().find(|p| p.node == me).map(|p| p.bytes).unwrap_or(0);
+            let promised = promised(cluster, store).await.get(&me).copied().unwrap_or(0);
+            json!({ "available": true, "path": dir, "totalBytes": total, "freeBytes": total.saturating_sub(promised) })
+        }
+        Err(e) => json!({ "available": false, "reason": format!("{e:#}") }),
+    }
+}
+
+/// Make the disk a new machine `id` starts from, on a replicated store:
+/// a volume of at least `bytes` with a copy on this node, filled with a
+/// copy of `source`, and beside it the one for its seed, on the same
+/// nodes. Gives the name of the disk's device.
+pub async fn make_boot(store: &str, id: &str, bytes: u64, source: PathBuf, hold_source: bool, copies: usize) -> Result<String> {
+    let Some(cluster) = crate::cluster::current().await else { anyhow::bail!("this node is in no cluster") };
+    if !cluster.status().has_quorum {
+        return Err(Refusal::NoMajority.into());
+    }
+    let Some(entry) = stores(&cluster).await.into_iter().find(|s| s.id == store) else { anyhow::bail!("the cluster has no store {store}") };
+    if !(2..=3).contains(&copies) {
+        return Err(Refusal::Invalid("a machine on a replicated store has 2 copies, or 3".into()).into());
+    }
+    // Whole mebibytes: the device is as large as its logical volume.
+    let bytes = bytes.div_ceil(4 << 20) * (4 << 20);
+    let me = cluster.id().to_string();
+    let held = crate::lvm::lock(&cluster, store).await?;
+    let made = async {
+        let need = bytes + metadata_bytes(bytes) + SEED_BYTES + metadata_bytes(SEED_BYTES);
+        let places = places_for(&cluster, &entry, need, copies, Some(&me)).await?;
+        let boot = laid(&cluster, &entry, id, bytes, places.clone()).await?;
+        match laid(&cluster, &entry, &seed_name(id), SEED_BYTES, places).await {
+            Ok(seed) => Ok((boot, seed)),
+            Err(e) => {
+                going(&cluster, &boot).await;
+                Err(e)
+            }
+        }
+    }
+    .await;
+    crate::lvm::unlock(&cluster, store, held).await;
+    let (boot, seed) = made.map_err(|e| e.context(format!("the disk of the machine could not be made on the store {}", entry.name)))?;
+    // Whole from here, as the record has it: its copies are the same, and
+    // a copy that takes long is not taken for a making that stopped.
+    for mut layout in [boot, seed] {
+        let before = serde_json::to_value(&layout).ok();
+        layout.ready = true;
+        if !matches!(swap(&cluster, format!("{VOL}{}", layout.volume), before, serde_json::to_value(&layout).ok()).await, Ok(true)) {
+            unmade(store, id).await;
+            return Err(Refusal::NotNow("the record changed meanwhile, and the machine's disk was not made; try again".into()).into());
+        }
+    }
+    // This node keeps a copy and its part is up: the image goes in here,
+    // and DRBD takes each block to the other copies as it is written.
+    let (device, seed_device) = (path_of(store, id), path_of(store, &seed_name(id)));
+    let filled = off({
+        let device = device.clone();
+        move || crate::lvm::copy_over(&device, &source, hold_source).and_then(|()| crate::lvm::seed_saved(&seed_device, std::path::Path::new("/nonexistent")))
+    })
+    .await;
+    if let Err(why) = filled {
+        unmade(store, id).await;
+        anyhow::bail!("copying the machine's disk to the store {}: {why}", entry.name);
+    }
+    noted(&cluster).await;
+    Ok(device)
+}
+
+/// Take away the volumes a machine starts from, whatever was made of them.
+pub async fn unmade(_store: &str, id: &str) {
+    let Some(cluster) = crate::cluster::current().await else { return };
+    for volume in [id.to_string(), seed_name(id)] {
+        if let Some(layout) = layout(&cluster, &volume).await {
+            going(&cluster, &layout).await;
+        }
+    }
+    noted(&cluster).await;
+}
+
+/// When a machine is deleted: its disk and its seed go from every node
+/// that keeps them. One that does not answer drops its part when it is
+/// back ([`run`]).
+pub async fn remove_boot_of(state: &crate::vm::state::VmState) -> Result<()> {
+    let Some((store, volume)) = boot_of(state) else { return Ok(()) };
+    if crate::cluster::current().await.is_none() {
+        anyhow::bail!("{} is on a store of a cluster, and this node is in none", state.name);
+    }
+    unmade(&store, &volume).await;
+    Ok(())
+}
+
+/// Before a machine's seed is written again on this node: have this
+/// node's copy of it, read from its volume if it is not here.
+pub async fn fetch_seed(state: &crate::vm::state::VmState) -> Result<()> {
+    let Some((store, _)) = boot_of(state) else { return Ok(()) };
+    let dir = crate::vm::runner::seed_dir_of(state);
+    if std::path::Path::new(&dir).is_dir() {
+        return Ok(());
+    }
+    let device = seed_up(state, &store).await?;
+    off(move || crate::lvm::seed_loaded(&device, std::path::Path::new(&dir))).await.map_err(|why| anyhow::anyhow!("the seed of {} could not be read from its volume: {why}", state.name))
+}
+
+/// After a machine's seed was written again on this node: keep it on its
+/// volume, which is where another node reads it from.
+pub async fn keep_seed(state: &crate::vm::state::VmState) -> Result<()> {
+    let Some((store, _)) = boot_of(state) else { return Ok(()) };
+    let (device, dir) = (seed_up(state, &store).await?, crate::vm::runner::seed_dir_of(state));
+    off(move || crate::lvm::seed_saved(&device, std::path::Path::new(&dir))).await.map_err(|why| anyhow::anyhow!("the seed of {} could not be kept on its volume: {why}", state.name))
+}
+
+async fn seed_up(state: &crate::vm::state::VmState, store: &str) -> Result<String> {
+    let Some(cluster) = crate::cluster::current().await else { anyhow::bail!("this node is in no cluster") };
+    let volume = seed_name(&state.id);
+    let Some(layout) = layout(&cluster, &volume).await else { anyhow::bail!("the record does not know the volume of the seed of {}", state.name) };
+    let me = cluster.id();
+    off(move || stands_here(&layout, me)).await.map_err(|why| anyhow::anyhow!("the volume of the seed of {} cannot be used here now: {why}", state.name))?;
+    Ok(path_of(store, &volume))
+}
+
 // ---- for the life of the API ---------------------------------------------------------------
 
 /// Keep this node's part of every volume up, and take down its part of
 /// those that are going.
 async fn round(cluster: &Cluster) {
     let me = cluster.id();
+    noted(cluster).await;
     let all = layouts(cluster).await;
     // A volume whose making stopped half way, with the member that was
     // making it: what was made of it goes, and its room is free again.
@@ -1174,6 +1485,9 @@ async fn round(cluster: &Cluster) {
         for layout in &mine {
             let name = resource(&layout.volume);
             let changed = written(layout, me)?;
+            if let Err(why) = linked(layout) {
+                warn!("replicated: {why}");
+            }
             if status_here(&layout.volume).is_none() {
                 match tool("drbdadm", &["up", &name], 120) {
                     Ok(_) => raised.push(layout.volume.clone()),
@@ -1245,22 +1559,73 @@ mod tests {
     }
 
     #[test]
+    fn the_node_a_machine_is_made_on_keeps_a_copy() {
+        let members: Vec<String> = ["11", "22", "33", "44"].iter().map(|s| s.to_string()).collect();
+        let pools = vec![("11".to_string(), 50u64 << 30), ("22".to_string(), 80 << 30), ("33".to_string(), 20 << 30)];
+        // The one asked for first, though others have more left.
+        assert_eq!(chosen(&pools, &members, 10 << 30, 2, Some("33")).unwrap(), [("33".to_string(), true), ("22".to_string(), true), ("11".to_string(), false)]);
+        assert_eq!(chosen(&pools, &members, 10 << 30, 3, Some("11")).unwrap()[0], ("11".to_string(), true));
+        assert!(chosen(&pools, &members, 30 << 30, 2, Some("33")).unwrap_err().contains("left to promise"));
+        assert!(chosen(&pools, &members, 1 << 30, 2, Some("44")).unwrap_err().contains("given the store no disk"));
+    }
+
+    #[test]
+    fn a_name_tells_the_store_and_the_volume() {
+        assert_eq!(of_path("/dev/caiman-repl/rs-11112222/vm-0a0a0a0a"), Some(("rs-11112222".to_string(), "vm-0a0a0a0a".to_string())));
+        assert_eq!(path_of("rs-11112222", "vm-0a0a0a0a"), "/dev/caiman-repl/rs-11112222/vm-0a0a0a0a");
+        for other in ["/dev/drbd1007", "/dev/caiman-repl/rs-11112222", "/dev/caiman-repl/st-1/vm-1", "/dev/caiman-repl/rs-1/vm-1/x", "/dev/caiman-replx/rs-1/vm-1", "/dev/caimanr-rs-11112222/vm-1"] {
+            assert_eq!(of_path(other), None, "{other}");
+        }
+        assert_eq!(store_of_home(std::path::Path::new("/dev/caiman-repl/rs-11112222")).as_deref(), Some("rs-11112222"));
+        assert_eq!(store_of_home(std::path::Path::new("/var/lib/caiman/shared")), None);
+        // Every store knows it for one of the cluster's, and no beat is
+        // looked for on it.
+        assert_eq!(crate::stores::id_of_path("/dev/caiman-repl/rs-11112222/vm-0a0a0a0a").as_deref(), Some("rs-11112222"));
+    }
+
+    #[test]
+    fn a_machine_runs_where_all_it_has_is_kept() {
+        let on_replicas = json!({ "diskPath": "/dev/caiman-repl/rs-0000test/vm-t1", "disks": [{ "path": "/dev/drbd1009", "volume": "vol-t1" }, { "path": "/var/lib/caiman/shared/volumes/vol-x.img", "volume": "vol-x" }] });
+        let elsewhere = json!({ "diskPath": "/var/lib/caiman/shared/vm-2/disk.img" });
+        assert_eq!(volumes_in(Some(&on_replicas)), ["vm-t1-seed", "vm-t1", "vol-t1"]);
+        assert!(in_definition(Some(&on_replicas)) && !in_definition(Some(&elsewhere)) && !in_definition(None));
+        // One with nothing replicated runs anywhere; one whose volumes are
+        // not known yet, nowhere.
+        assert!(may_run(Some(&elsewhere), 7) && may_run(None, 7));
+        assert!(!may_run(Some(&on_replicas), 1));
+        {
+            let mut kept = KEPT.lock().unwrap();
+            kept.insert("vm-t1".into(), [1, 2].into());
+            kept.insert("vm-t1-seed".into(), [1, 2].into());
+            kept.insert("vol-t1".into(), [2, 3].into());
+        }
+        assert!(may_run(Some(&on_replicas), 2));
+        assert!(!may_run(Some(&on_replicas), 1) && !may_run(Some(&on_replicas), 3));
+        assert!(kept_alike("vm-t1", "vm-t1-seed") && !kept_alike("vm-t1", "vol-t1") && !kept_alike("vm-t1", "vol-unknown"));
+        POOLS.lock().unwrap().insert("rs-0000test".into(), [1, 2].into());
+        assert_eq!(usable_on("rs-0000test", 2), Some(true));
+        assert_eq!(usable_on("rs-0000test", 3), Some(false));
+        assert_eq!(usable_on("rs-0000none", 1), Some(false));
+        assert_eq!(usable_on("st-0000abcd", 1), None);
+    }
+
+    #[test]
     fn where_a_volume_goes() {
         let members: Vec<String> = ["11", "22", "33", "44"].iter().map(|s| s.to_string()).collect();
         let pools = vec![("11".to_string(), 50u64 << 30), ("22".to_string(), 80 << 30), ("33".to_string(), 20 << 30)];
         // The two with the most left, and another member to break the tie.
-        assert_eq!(chosen(&pools, &members, 10 << 30, 2).unwrap(), [("22".to_string(), true), ("11".to_string(), true), ("33".to_string(), false)]);
+        assert_eq!(chosen(&pools, &members, 10 << 30, 2, None).unwrap(), [("22".to_string(), true), ("11".to_string(), true), ("33".to_string(), false)]);
         // One too small for it is passed over.
-        assert_eq!(chosen(&pools, &members, 30 << 30, 2).unwrap()[..2], [("22".to_string(), true), ("11".to_string(), true)]);
-        assert!(chosen(&pools, &members, 60 << 30, 2).unwrap_err().contains("only 1 have it"));
+        assert_eq!(chosen(&pools, &members, 30 << 30, 2, None).unwrap()[..2], [("22".to_string(), true), ("11".to_string(), true)]);
+        assert!(chosen(&pools, &members, 60 << 30, 2, None).unwrap_err().contains("only 1 have it"));
         // Three copies, no node only to break the tie.
-        let three = chosen(&pools, &members, 10 << 30, 3).unwrap();
+        let three = chosen(&pools, &members, 10 << 30, 3, None).unwrap();
         assert!(three.len() == 3 && three.iter().all(|(_, copy)| *copy));
-        assert!(chosen(&pools[..2], &members, 1 << 30, 3).unwrap_err().contains("2 have one"));
+        assert!(chosen(&pools[..2], &members, 1 << 30, 3, None).unwrap_err().contains("2 have one"));
         // Two nodes only: nobody breaks the tie.
-        assert!(chosen(&pools[..2], &members[..2], 1 << 30, 2).unwrap_err().contains("third node"));
+        assert!(chosen(&pools[..2], &members[..2], 1 << 30, 2, None).unwrap_err().contains("third node"));
         // A disk of a node that left the cluster does not count.
-        assert!(chosen(&pools, &members[1..2], 1 << 30, 2).unwrap_err().contains("1 have one"));
+        assert!(chosen(&pools, &members[1..2], 1 << 30, 2, None).unwrap_err().contains("1 have one"));
     }
 
     #[test]

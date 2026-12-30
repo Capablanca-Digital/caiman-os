@@ -191,7 +191,19 @@ pub fn plug(state: &mut VmState, volume: &Volume, path: &str) -> Result<()> {
     }
     // Nothing takes a machine to another of the volume's nodes yet, and
     // nothing keeps it off a node that is not one of them.
-    if volume.backend == Kind::Replicated && state.storage.as_deref() == Some("shared") {
+    let boot = crate::replicated::boot_of(state);
+    if let (Kind::Replicated, Some((_, boot))) = (volume.backend, &boot) {
+        // One that starts from a replicated volume runs where that one
+        // has its copies, and so must every volume it is given.
+        if !crate::replicated::kept_alike(boot, &volume.id) {
+            bail!(
+                "{} keeps its copies on other nodes than the disk {} starts from, and a machine runs only where all it has is kept. A volume that follows a machine's nodes is not made yet",
+                volume.name,
+                state.name
+            );
+        }
+    }
+    if volume.backend == Kind::Replicated && boot.is_none() && state.storage.as_deref() == Some("shared") {
         bail!(
             "{} is on the shared store and may be started on any node, and {} is kept on some nodes only: for now a replicated volume is attached to a machine whose own disk is on its node",
             state.name,
