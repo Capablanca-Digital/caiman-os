@@ -5,7 +5,9 @@
 //
 // Devices plug into a slot and implement PciDevice. Each device owns a
 // PciConfig (its 256-byte configuration space) and, optionally, one 32-bit
-// memory BAR whose accesses the bus routes back to it.
+// memory BAR whose accesses the bus routes back to it. A device may have a
+// second memory BAR, BAR 2: a display has its picture in BAR 0 and its
+// registers in BAR 2.
 //
 // BARs are placed and memory decoding enabled when a device is plugged, the
 // way platform firmware leaves them: Rust Hypervisor Firmware uses the BARs
@@ -24,6 +26,11 @@ const SLOTS: usize = 32;
 /// 32-bit MMIO window of the host bridge; must match _CRS in acpi/dsdt.asl.
 const MMIO32_WINDOW: std::ops::Range<u64> = 0xC000_0000..0xFC00_0000;
 
+/// Whether `size` bytes at `base` lie in the window devices may be placed in.
+pub fn in_mmio_window(base: u64, size: u64) -> bool {
+    base >= MMIO32_WINDOW.start && base.checked_add(size).is_some_and(|end| end <= MMIO32_WINDOW.end)
+}
+
 /// GSI wired to INTA of a slot. Must match _PRT in acpi/dsdt.asl and the
 /// level-triggered overrides in the MADT (acpi/mod.rs).
 pub const PCI_INTX_GSIS: [u32; 2] = [10, 11];
@@ -40,6 +47,7 @@ const REG_INTERRUPT_PIN: usize = 0x3D;
 const COMMAND_IO: u8 = 0x01;
 const COMMAND_MEMORY: u8 = 0x02;
 const REG_BAR1: usize = 0x14;
+const REG_BAR2: usize = 0x18;
 /// Where the first I/O BAR is placed; inside the window the DSDT gives PCI.
 const IO_BAR_BASE: u16 = 0xC000;
 const BAR_TYPE_64: u8 = 0x04;
@@ -60,6 +68,9 @@ pub trait PciDevice: Send {
     /// Access to BAR 0, offset relative to the start of the BAR.
     fn bar_read(&mut self, _offset: u64, data: &mut [u8]) { data.fill(0xFF); }
     fn bar_write(&mut self, _offset: u64, _data: &[u8]) {}
+    /// Access to BAR 2, for a device that has one.
+    fn bar2_read(&mut self, _offset: u64, data: &mut [u8]) { data.fill(0xFF); }
+    fn bar2_write(&mut self, _offset: u64, _data: &[u8]) {}
     /// Access to the device's I/O port BAR, if it has one.
     fn io_read(&mut self, _offset: u16, data: &mut [u8]) { data.fill(0xFF); }
     fn io_write(&mut self, _offset: u16, _data: &[u8]) {}
@@ -73,6 +84,7 @@ pub struct PciConfig {
     writable: [u8; 256],
     bar0_size: u32,
     bar0_is_64: bool,
+    bar2_size: u32,
     io_bar_size: u16,
     next_cap: usize,
     last_cap: Option<usize>,
@@ -95,7 +107,7 @@ impl PciConfig {
 
     /// `class` is (class, subclass, prog-if).
     pub fn new(vendor: u16, device: u16, revision: u8, class: (u8, u8, u8)) -> Self {
-        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, io_bar_size: 0, next_cap: 0x40, last_cap: None };
+        let mut c = Self { bytes: [0; 256], writable: [0; 256], bar0_size: 0, bar0_is_64: false, bar2_size: 0, io_bar_size: 0, next_cap: 0x40, last_cap: None };
         c.bytes[0x00..0x02].copy_from_slice(&vendor.to_le_bytes());
         c.bytes[0x02..0x04].copy_from_slice(&device.to_le_bytes());
         c.bytes[0x08] = revision;
@@ -135,6 +147,28 @@ impl PciConfig {
         self.bar0_is_64 = true;
         self.bytes[REG_BAR0] |= BAR_TYPE_64;
         self.writable[REG_BAR0 + 4..REG_BAR0 + 8].fill(0xFF);
+    }
+
+    /// Declare BAR 2 as a second 32-bit memory BAR, of a power of two of
+    /// at least 4 KiB. Only beside a 32-bit BAR 0.
+    pub fn set_memory_bar2(&mut self, size: u32) {
+        assert!(size.is_power_of_two() && size >= 0x1000 && !self.bar0_is_64);
+        self.bar2_size = size;
+        self.writable[REG_BAR2..REG_BAR2 + 4].copy_from_slice(&(!(size - 1)).to_le_bytes());
+    }
+
+    fn assign_bar2(&mut self, base: u32) {
+        self.bytes[REG_BAR2..REG_BAR2 + 4].copy_from_slice(&base.to_le_bytes());
+        self.bytes[REG_COMMAND] |= COMMAND_MEMORY;
+    }
+
+    /// Where BAR 2 currently decodes, if the guest has placed and enabled it.
+    pub fn bar2_range(&self) -> Option<(u64, u64)> {
+        if self.bar2_size == 0 || self.bytes[REG_COMMAND] & COMMAND_MEMORY == 0 {
+            return None;
+        }
+        let base = u32::from_le_bytes(self.bytes[REG_BAR2..REG_BAR2 + 4].try_into().unwrap()) & !0xF;
+        (base != 0).then_some((base as u64, self.bar2_size as u64))
     }
 
     /// Declare BAR 1 as an I/O port BAR of `size` ports (a power of two, at
@@ -297,13 +331,29 @@ impl PciHostBridge {
     }
 
     /// Plug a device into the first free slot. Returns the slot number.
-    pub fn add_device(&mut self, mut device: Box<dyn PciDevice>) -> u8 {
+    pub fn add_device(&mut self, device: Box<dyn PciDevice>) -> u8 {
         let slot = self.slots.iter().position(|s| s.is_none()).expect("PCI bus 0 is full");
+        self.add_device_at(slot as u8, device)
+    }
+
+    /// Plug a device into a slot of its own choosing, which must be free:
+    /// for a device whose place must not depend on how many others the
+    /// machine has.
+    pub fn add_device_at(&mut self, slot: u8, mut device: Box<dyn PciDevice>) -> u8 {
+        let slot = slot as usize;
+        assert!(self.slots[slot].is_none(), "PCI slot {slot} is taken");
         let size = device.config().bar0_size as u64;
         if size != 0 {
             let base = (self.next_bar + size - 1) & !(size - 1); // BARs are naturally aligned
             assert!(base + size <= MMIO32_WINDOW.end, "PCI MMIO window exhausted");
             device.config_mut().assign_bar0(base as u32);
+            self.next_bar = base + size;
+        }
+        let size = device.config().bar2_size as u64;
+        if size != 0 {
+            let base = (self.next_bar + size - 1) & !(size - 1);
+            assert!(base + size <= MMIO32_WINDOW.end, "PCI MMIO window exhausted");
+            device.config_mut().assign_bar2(base as u32);
             self.next_bar = base + size;
         }
         let ports = device.config().io_bar_size;
@@ -312,6 +362,8 @@ impl PciHostBridge {
             device.config_mut().assign_io_bar1(base);
             self.next_io = base + ports;
         }
+        // Placed: a device that follows where its BARs are sees it now.
+        device.config_written();
         self.slots[slot] = Some(device);
         slot as u8
     }
@@ -391,10 +443,13 @@ impl PciHostBridge {
         }
     }
 
-    fn device_for(&mut self, addr: u64) -> Option<(&mut Box<dyn PciDevice>, u64)> {
+    /// The device a memory address belongs to, which of its BARs (0 or
+    /// 2) and how far into it.
+    fn device_for(&mut self, addr: u64) -> Option<(&mut Box<dyn PciDevice>, u8, u64)> {
         self.slots.iter_mut().flatten().find_map(|d| {
-            let (base, size) = d.config().bar0_range()?;
-            (addr >= base && addr < base + size).then(|| (d, addr - base))
+            let within = |range: Option<(u64, u64)>| range.filter(|(base, size)| addr >= *base && addr < base + size).map(|(base, _)| addr - base);
+            let found = within(d.config().bar0_range()).map(|at| (0, at)).or_else(|| within(d.config().bar2_range()).map(|at| (2, at)));
+            found.map(|(bar, at)| (d, bar, at))
         })
     }
 
@@ -424,14 +479,16 @@ impl PciHostBridge {
     /// Memory access from the guest. Returns false if no BAR decodes `addr`.
     pub fn mmio_read(&mut self, addr: u64, data: &mut [u8]) -> bool {
         match self.device_for(addr) {
-            Some((d, offset)) => { d.bar_read(offset, data); true }
+            Some((d, 0, offset)) => { d.bar_read(offset, data); true }
+            Some((d, _, offset)) => { d.bar2_read(offset, data); true }
             None => false,
         }
     }
 
     pub fn mmio_write(&mut self, addr: u64, data: &[u8]) -> bool {
         match self.device_for(addr) {
-            Some((d, offset)) => { d.bar_write(offset, data); true }
+            Some((d, 0, offset)) => { d.bar_write(offset, data); true }
+            Some((d, _, offset)) => { d.bar2_write(offset, data); true }
             None => false,
         }
     }

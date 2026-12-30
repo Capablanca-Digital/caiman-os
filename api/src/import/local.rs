@@ -56,6 +56,8 @@ pub struct ImportRequest {
     pub net_mode: Option<String>,
     pub root_password: Option<String>,
     pub ssh_keys: Option<Vec<String>>,
+    /// Give the machine a screen.
+    pub display: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -263,6 +265,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         labels: Some(HashMap::from([("caiman.imported-from".to_string(), req.image.clone())])),
         net_mode: req.net_mode,
         nested_virt: None,
+        display: req.display,
         disk_gib: None,
         clone_of: None,
         clone_disks: vec![],

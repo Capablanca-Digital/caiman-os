@@ -403,6 +403,12 @@ pub enum Vm {
         /// one does not start.
         #[arg(long, value_name = "BUS", value_parser = ["virtio", "nvme"])]
         disk_bus: Option<String>,
+        /// Give it a screen, or take it away: a plain graphics card its
+        /// firmware and its system draw on, which `vm screenshot` reads.
+        /// Only for a machine that starts from its own disk. A machine
+        /// with a screen is not moved while it runs, yet.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        display: Option<String>,
         /// Put it on another network: a named network of the site, or
         /// "default" for the internal one. Without --ip it takes the
         /// address that network gives.
@@ -518,6 +524,14 @@ pub enum Vm {
         #[arg(long)]
         live: bool,
     },
+    /// What is on the machine's screen now, saved as a PNG. For a
+    /// machine that has a screen (`vm set --display on`) and is running.
+    Screenshot {
+        vm: String,
+        /// The file to write; the machine's name and ".png" when not given.
+        #[arg(short = 'o', long, value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
+    },
     /// What the machine has written to its console.
     Log {
         vm: String,
@@ -600,6 +614,9 @@ pub struct Create {
     /// Let the machine run virtual machines of its own.
     #[arg(long)]
     pub nested: bool,
+    /// Give the machine a screen (see `vm set --display`). Needs --firmware.
+    #[arg(long)]
+    pub display: bool,
 }
 
 /// `1024`, `512M`, `2G` as MiB.
@@ -635,6 +652,7 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     put("diskBus", c.disk_bus.as_ref().map(|v| json!(v)));
     put("netModel", c.net_model.as_ref().map(|v| json!(v)));
     put("nestedVirt", c.nested.then_some(json!(true)));
+    put("display", c.display.then_some(json!(true)));
     if !c.ssh_keys.is_empty() {
         let mut keys = Vec::new();
         for given in &c.ssh_keys {
@@ -672,6 +690,13 @@ pub async fn find(run: &mut Run, wanted: &str) -> Done<Value> {
             many.iter().filter_map(|vm| vm["id"].as_str()).collect::<Vec<_>>().join(", ")
         ))),
     }
+}
+
+/// Where a screenshot goes when no file is given: the machine's name,
+/// with whatever a file name cannot hold made a dash.
+fn screenshot_file(name: &str) -> std::path::PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
+    format!("{}.png", if safe.trim_matches(|c| c == '.' || c == '-').is_empty() { "screen" } else { safe.as_str() }).into()
 }
 
 fn id_of(vm: &Value) -> String {
@@ -733,7 +758,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, network, ip, apart, nodes } => {
+        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, display, network, ip, apart, nodes } => {
             if apart.is_some() || nodes.is_some() {
                 let mut rules = serde_json::Map::new();
                 if let Some(group) = &apart {
@@ -752,7 +777,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
                     if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
                 ));
-                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && network.is_none() && ip.is_none() {
+                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && display.is_none() && network.is_none() && ip.is_none() {
                     return Ok(());
                 }
             }
@@ -772,6 +797,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if let Some(bus) = &disk_bus {
                 body.insert("diskBus".into(), json!(bus));
             }
+            if let Some(display) = &display {
+                body.insert("display".into(), json!(display == "on"));
+            }
             if let Some(network) = &network {
                 body.insert("network".into(), json!(network));
             }
@@ -779,7 +807,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 body.insert("ip".into(), json!(ip));
             }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --network, --ip, --apart or --nodes"));
+                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --display, --network, --ip, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
@@ -1123,6 +1151,15 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.whatever(&moved);
             }
         }
+        Vm::Screenshot { vm, output } => {
+            use base64::Engine;
+            let found = find(run, &vm).await?;
+            let taken = run.api.get(&format!("/api/vms/{}/console/screen", id_of(&found))).await?;
+            let picture = taken["png"].as_str().and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok()).filter(|png| png.starts_with(b"\x89PNG")).ok_or_else(|| Fail::other("the API answered without a picture"))?;
+            let file = output.unwrap_or_else(|| screenshot_file(found["name"].as_str().unwrap_or(&vm)));
+            std::fs::write(&file, &picture).map_err(|e| Fail::other(format!("writing {}: {e}", file.display())))?;
+            run.out.say(format!("The screen of {}, {} x {}, is in {}.", called(&found), taken["width"], taken["height"], file.display()));
+        }
         Vm::Log { vm, lines } => {
             let found = find(run, &vm).await?;
             let log = run.api.get(&format!("/api/vms/{}/console", id_of(&found))).await?;
@@ -1218,6 +1255,15 @@ mod tests {
     fn only_what_was_said_is_sent() {
         let body = request(&create(&["web"])).unwrap();
         assert_eq!(body, json!({ "name": "web", "cpus": 1, "memMib": 1024 }));
+    }
+
+    #[test]
+    fn a_screen_is_asked_for_only_when_said_and_a_screenshot_has_a_file_name() {
+        assert_eq!(request(&create(&["win", "--firmware", "--display"])).unwrap()["display"], json!(true));
+        assert!(request(&create(&["web", "--firmware"])).unwrap().get("display").is_none());
+        assert_eq!(screenshot_file("win-2025"), std::path::PathBuf::from("win-2025.png"));
+        assert_eq!(screenshot_file("mi máquina/1"), std::path::PathBuf::from("mi-máquina-1.png"));
+        assert_eq!(screenshot_file("../.."), std::path::PathBuf::from("screen.png"));
     }
 
     #[test]

@@ -8,6 +8,9 @@
 //!   resume          let it go on
 //!   save <file>     stop it and write it to <file>; it stays stopped
 //!   quit            end the machine, as a power-off would
+//!   screen <file>   write what is on the machine's screen to <file>, three
+//!                   bytes a point (red, green, blue), line after line from
+//!                   the top; answers `ok <width> <height>`
 //!   migrate <socket> [verify] [hold] [allow-stop] [pack] [downtime=<ms>] [aim=<ms>]
 //!                   move it, running, to the monitor waiting on <socket>
 //!                   (see `moving.rs`); answers once the two are talking
@@ -53,6 +56,8 @@ pub struct Machine {
     pub disk: Option<Arc<DiskHold>>,
     /// The move to another monitor under way, or the last one.
     pub moving: Mutex<Option<Arc<crate::moving::Move>>>,
+    /// The machine's screen, when it has one.
+    pub screen: Option<Arc<crate::device::display::Screen>>,
 }
 
 /// The hold on a machine's disks that keeps a second machine from
@@ -273,12 +278,22 @@ impl Machine {
                 ensure!(!rest.is_empty(), "save where? give a file");
                 self.save(Path::new(rest))
             }
+            "screen" => {
+                ensure!(!rest.is_empty(), "screen where? give a file");
+                let screen = self.screen.as_ref().context("this machine has no screen (it was not started with --display)")?;
+                let picture = screen.picture()?;
+                // Under another name and moved into place: whoever reads
+                // the file never finds half a picture.
+                let draft = format!("{rest}.{}", std::process::id());
+                std::fs::write(&draft, &picture.rgb).and_then(|()| std::fs::rename(&draft, rest)).with_context(|| format!("writing {rest}"))?;
+                Ok(format!("{} {}", picture.width, picture.height))
+            }
             "quit" => {
                 self.platform.notify(VmEvent::PowerOff);
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, changed <what>, save <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, changed <what>, save <file>, screen <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
         }
     }
 }

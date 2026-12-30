@@ -146,6 +146,12 @@ fn seed_dir_for(id: &str, disk: Option<&str>) -> String {
     }
 }
 
+/// Why a machine cannot have a screen, when it cannot: the screen is made
+/// by the firmware, and a machine started straight from a kernel has none.
+pub fn display_refused(display: bool, firmware: bool) -> Option<String> {
+    (display && !firmware).then(|| "a screen needs firmware boot: the firmware is what makes it".to_string())
+}
+
 /// Turn what a request says about firmware into a file: `"default"`,
 /// `"compat"`, or a path of the caller's choosing.
 fn resolve_firmware(requested: &str) -> String {
@@ -249,6 +255,9 @@ pub struct CreateVmRequest {
     /// Let the guest run virtual machines of its own (a Caimanos node inside a
     /// VM, for instance). Off unless asked for.
     pub nested_virt: Option<bool>,
+    /// Give the machine a screen. Firmware boot only. Off unless asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<bool>,
     /// Grow the VM's disk to this many GiB after cloning it from the base
     /// image. Never shrinks it. 4096 at most.
     pub disk_gib:  Option<u64>,
@@ -681,6 +690,9 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
     let firmware = req.firmware.is_some();
     device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware)?;
     device_choice("network model", req.net_model.as_deref(), "e1000", firmware)?;
+    if let Some(why) = display_refused(req.display.unwrap_or(false), firmware) {
+        anyhow::bail!(why);
+    }
     if req.disk_gib.is_some_and(|gib| gib == 0 || gib > 4096) {
         anyhow::bail!("diskGib must be between 1 and 4096");
     }
@@ -814,6 +826,7 @@ async fn spawn_reserved(
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
 
     let nested_virt = req.nested_virt.unwrap_or(false);
+    let display = req.display.unwrap_or(false);
     if let Some(gib) = req.disk_gib {
         if gib == 0 || gib > 4096 {
             anyhow::bail!("diskGib must be between 1 and 4096");
@@ -873,6 +886,7 @@ async fn spawn_reserved(
         zone: "caiman-zone-1".to_string(),
         autostart:     false,
         nested_virt,
+        display,
         project_id:    None,
         user_id:       None,
         security_groups: vec![],
@@ -994,6 +1008,9 @@ async fn spawn_reserved(
         .args(crate::nics::monitor_args(&state));
     if nested_virt {
         cmd.arg("--nested-virt");
+    }
+    if display {
+        cmd.arg("--display");
     }
 
     attach_console(&mut cmd, &id)?;
@@ -1246,6 +1263,9 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
         .args(crate::nics::monitor_args(&state));
     if state.nested_virt {
         cmd.arg("--nested-virt");
+    }
+    if state.display {
+        cmd.arg("--display");
     }
 
     attach_console(&mut cmd, id)?;
@@ -1704,6 +1724,14 @@ mod boot_args_tests {
     #[test]
     fn virtio_is_the_default_and_is_not_passed_on() {
         assert_eq!(device_choice("disk bus", None, "nvme", false).unwrap(), None);
+        // A screen is the firmware's to make.
+        assert!(display_refused(true, false).unwrap().contains("firmware"));
+        assert_eq!(display_refused(true, true), None);
+        assert_eq!(display_refused(false, false), None);
+        let mut req: CreateVmRequest = serde_json::from_str(r#"{"name":"k","display":true}"#).unwrap();
+        assert!(check_request(&req).unwrap_err().to_string().contains("a screen needs firmware boot"));
+        req.firmware = Some("default".into());
+        assert!(check_request(&req).is_ok());
         assert_eq!(device_choice("disk bus", Some("virtio"), "nvme", false).unwrap(), None);
         assert!(device_args(None, None).is_empty());
     }

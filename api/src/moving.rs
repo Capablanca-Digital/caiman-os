@@ -743,6 +743,7 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         ip: if a.network.is_some() { a.keeps_ip.clone() } else { None },
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
+        display: Some(was.display),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
         clone_disks,

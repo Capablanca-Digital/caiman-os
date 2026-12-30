@@ -25,6 +25,7 @@ mod address;
 mod audit;
 mod alerts;
 mod alerts_out;
+mod screen;
 mod gpu;
 mod backup_repo;
 mod backup_vault;
@@ -469,6 +470,10 @@ struct ResizeRequest {
     /// range on the internal network, the site's DHCP on a named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ip: Option<String>,
+    /// Whether it has a screen. Only for a machine that starts from its
+    /// own disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display: Option<bool>,
 }
 
 /// What a request to change the network or the address of a machine
@@ -538,8 +543,8 @@ fn name_refused(name: &str) -> Option<String> {
 }
 
 async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
-    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() {
-        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network or ip".into()).into());
+    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() && req.display.is_none() {
+        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network, ip or display".into()).into());
     }
     let name = req.name.as_deref().map(str::trim);
     if let Some(why) = size_refused(req.cpus, req.mem_mib).or_else(|| name.and_then(name_refused)) {
@@ -564,7 +569,11 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
         Ok(devices) => devices,
         Err(e) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
     };
+    if let Some(why) = vm::runner::display_refused(req.display.unwrap_or(false), s.firmware.is_some()) {
+        return refused(registry::Refusal::Invalid(why).into());
+    }
     let before = s.clone();
+    s.display = req.display.unwrap_or(s.display);
     s.cpus = req.cpus.unwrap_or(s.cpus);
     s.mem_mib = req.mem_mib.unwrap_or(s.mem_mib);
     if let Some(name) = name {
@@ -626,6 +635,9 @@ fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
     }
     if before.disk_bus != after.disk_bus {
         said.push(format!("disks on {} instead of {}", kind(&after.disk_bus), kind(&before.disk_bus)));
+    }
+    if before.display != after.display {
+        said.push(if after.display { "with a screen" } else { "without a screen" }.into());
     }
     said
 }
@@ -1104,6 +1116,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         ip: None,
         more_networks: vec![],
         nested_virt: Some(s.nested_virt),
+        display: Some(s.display),
         disk_gib: None,
         clone_of: Some(first),
         clone_disks,
@@ -1729,6 +1742,7 @@ async fn vm_read_for_peers(headers: axum::http::HeaderMap, Path((id, what)): Pat
     }
     match what.as_str() {
         "console" => logs_here(&id),
+        "screen" => screen::here(&id).await,
         _ => err(StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }
@@ -1759,6 +1773,16 @@ async fn vm_logs(Path(id): Path<String>) -> axum::response::Response {
         return answer;
     }
     logs_here(&id)
+}
+
+/// `GET /api/vms/:id/console/screen`: what is on the machine's screen, as
+/// a PNG. Under `/console` because it is one: whoever may not read the
+/// serial console may not look at the screen either.
+async fn vm_screen(Path(id): Path<String>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on(&id, "screen").await {
+        return answer;
+    }
+    screen::here(&id).await
 }
 
 fn logs_here(id: &str) -> axum::response::Response {
@@ -2009,6 +2033,7 @@ async fn main() {
             .route("/api/arrivals/:id/landed",        post(moving::landed))
             .route("/api/arrivals/:id/disks/:disk/:n", axum::routing::put(moving::put_piece).layer(axum::extract::DefaultBodyLimit::max(moving::PIECE_BODY)))
             .route("/api/vms/:id/console",            get(vm_logs))
+            .route("/api/vms/:id/console/screen",     get(vm_screen))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
             .route("/api/nodes/network",              get(uplink::list))
