@@ -186,6 +186,18 @@ async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Resp
     if req.tenant.as_deref().is_some_and(|tenant| !tenants::is_open(tenant)) {
         return err(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it").into_response();
     }
+    // Room for it in what the tenant may have, kept until it is made.
+    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0) };
+    let held = match tenants::hold(req.tenant.as_deref(), ask).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let answer = create_asked(req).await;
+    tenants::let_go(held).await;
+    answer
+}
+
+async fn create_asked(req: CreateVmRequest) -> axum::response::Response {
     // A request that names another member of the cluster is that member's.
     let mut passed = req.clone();
     passed.node = None;
@@ -504,6 +516,29 @@ fn wiring_asked(now_net: Option<&str>, now_ip: Option<&str>, network: Option<&st
 /// `PUT /api/vms/:id`: other processors or memory, another name, or
 /// another kind of network card or disk, for a stopped machine.
 async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
+    // What it grows by counts against what its tenant may have.
+    let mut held = None;
+    if let (Some(cluster), true) = (cluster::current().await, req.cpus.is_some() || req.mem_mib.is_some()) {
+        if let Some(record) = registry::record(&cluster, &id).await {
+            let more = tenants::Amount {
+                cpus: (req.cpus.unwrap_or(record.cpus) as u64).saturating_sub(record.cpus as u64),
+                mem_mib: req.mem_mib.unwrap_or(record.mem_mib).saturating_sub(record.mem_mib),
+                ..Default::default()
+            };
+            held = match tenants::hold(record.tenant.as_deref(), more).await {
+                Ok(held) => Some(held),
+                Err(no) => return no,
+            };
+        }
+    }
+    let answer = resize_asked(id, req).await;
+    if let Some(held) = held {
+        tenants::let_go(held).await;
+    }
+    answer
+}
+
+async fn resize_asked(id: String, req: ResizeRequest) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(&id, "resize", serde_json::to_value(&req).ok()).await {
         return answer;
     }
@@ -652,7 +687,13 @@ struct AddDiskRequest {
 /// `POST /api/vms/:id/disks`: one more disk for a stopped machine, a new
 /// empty one by its size or a block device of its node.
 async fn add_disk_h(Path(id): Path<String>, Json(req): Json<AddDiskRequest>) -> axum::response::Response {
-    disks_asked(&id, disks::Ask::Add { size_gib: req.size_gib, device: req.device, cache: req.cache }).await
+    let held = match tenants::hold(tenants::of_machine(&id).await.flatten().as_deref(), tenants::Amount { disk_gib: req.size_gib.unwrap_or(0), ..Default::default() }).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let answer = disks_asked(&id, disks::Ask::Add { size_gib: req.size_gib, device: req.device, cache: req.cache }).await;
+    tenants::let_go(held).await;
+    answer
 }
 
 /// `DELETE /api/vms/:id/disks/:disk`: take a disk away from a stopped
@@ -985,6 +1026,22 @@ struct CloneRequest {
 /// (`snapshot`): then it is the snapshot's disks that are copied, and
 /// the original is not touched. The copy starts, as any new machine does.
 async fn clone_vm_h(Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
+    // A copy is of the tenant of what it copies, and counts as much.
+    let held = match cluster::current().await {
+        Some(cluster) => match tenants::hold(tenants::of_machine(&id).await.flatten().as_deref(), tenants::of_the_machine(&cluster, &id).await).await {
+            Ok(held) => Some(held),
+            Err(no) => return no,
+        },
+        None => None,
+    };
+    let answer = clone_asked(id, req).await;
+    if let Some(held) = held {
+        tenants::let_go(held).await;
+    }
+    answer
+}
+
+async fn clone_asked(id: String, req: CloneRequest) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(&id, "clone", serde_json::to_value(&req).ok()).await {
         return answer;
     }
@@ -2121,6 +2178,7 @@ async fn main() {
             .route("/api/auth/sources/:name/recheck", post(auth::sources::recheck))
             .route("/api/auth/tokens",                get(auth::tokens::list).post(auth::tokens::create))
             .route("/api/auth/tokens/:which",         axum::routing::put(auth::tokens::change).delete(auth::tokens::remove))
+            .route("/api/tenant",                     get(tenants::mine))
             .route("/api/tenants",                    get(tenants::list).post(tenants::create))
             .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
             .route("/api/tenants/:name/machines/:id", axum::routing::put(tenants::give_machine))

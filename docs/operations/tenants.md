@@ -77,16 +77,53 @@ It is not told on which node a machine is, and its events carry no node.
 It may not, in this piece:
 
 - **make or clone machines.** The provider makes them for the tenant
-  until tenants have networks and quotas of their own;
+  until tenants have networks of their own;
 - change which networks a machine is on;
 - see or touch anything of the platform: nodes, stores, the SAN, DRS,
   networks, the firewall, backups, alerts, the audit, logs, links with
   other clusters, images to import.
 
+## What a tenant may be given
+
+The provider says the most a tenant may be given, of four things:
+machines, processors, memory and disk.
+
+    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G
+    caimanos tenant quota acme                 # what it may have, and what it has
+    caimanos tenant quota acme --disk none     # no limit on disk; the others stay
+    caimanos --tenant acme tenant usage        # the same, as its own accounts read it
+
+- It is counted by what was **given**, not by what is used: a stopped
+  machine counts as much as a running one, and a disk counts whole from
+  the day it is made. Processors and memory are those of every machine
+  of the tenant; disk is the disk each machine was asked with, the disks
+  added to it, and the tenant's volumes.
+- It is looked at when something is made or grows: a machine made for
+  the tenant, a clone, more processors or memory, one more disk, a
+  volume, a machine of the provider given to the tenant. What does not
+  fit is refused (403), saying what was asked and how much is given
+  already, and nothing is made. It is the same for an account of the
+  tenant and for the provider asking with `--tenant`.
+- Two requests at once, on two nodes, do not both count on the same
+  room: room is kept in the cluster's record while a thing is being
+  made, and given back when it is made or failed.
+- A limit that is not set is no limit, and a tenant starts with none.
+- A limit can be set below what the tenant has. Nothing is taken from
+  it: it keeps what it has, and is given no more of that until it is
+  under the limit again.
+- An account of the tenant reads its limits and what it has
+  (`caimanos tenant usage`, `GET /api/tenant`); only the provider
+  changes them.
+
+What is not counted: a machine made from an image with no disk size
+asked takes the size of the image, and counts as no disk; a machine
+restored from a backup, imported, or arrived from another cluster is
+the provider's until it is given, and counts when it is; snapshots and
+backups.
+
 ## What is not here yet
 
-- **No quotas.** A tenant's volumes, disks and snapshots take what the
-  store has.
+- Snapshots and backups are not counted in what a tenant may have.
 - **No isolation of networks.** A machine made for a tenant is on the
   network the provider put it on, with whatever else is there. Until
   tenants have networks of their own, put each tenant's machines on an
