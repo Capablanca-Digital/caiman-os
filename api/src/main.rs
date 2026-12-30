@@ -75,6 +75,7 @@ mod placement;
 mod reach;
 mod registry;
 mod shared;
+mod tenants;
 mod timing;
 mod capture;
 mod limits;
@@ -179,7 +180,12 @@ async fn demo_cluster(State(store): State<SharedDemo>) -> Json<Value> {
 
 // - Real mode handlers -
 
-async fn create_vm(Json(req): Json<CreateVmRequest>) -> axum::response::Response {
+async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Response {
+    // Whose it will be is said by who asks, never by what they sent.
+    req.tenant = tenants::within();
+    if req.tenant.as_deref().is_some_and(|tenant| !tenants::is_open(tenant)) {
+        return err(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it").into_response();
+    }
     // A request that names another member of the cluster is that member's.
     let mut passed = req.clone();
     passed.node = None;
@@ -282,7 +288,7 @@ fn refused(e: anyhow::Error) -> axum::response::Response {
 async fn list_vms() -> Json<Value> {
     // In a cluster: every machine of the cluster, whichever node is asked.
     if let Some(vms) = registry::list().await {
-        return Json(json!(vms));
+        return Json(json!(tenants::of_the_list(vms)));
     }
     let mut vms = VmState::list_all();
     for vm in &mut vms { vm.reconcile(); }
@@ -294,11 +300,12 @@ async fn get_vm(Path(id): Path<String>) -> impl IntoResponse {
         return match vms.into_iter().find(|vm| vm["id"] == json!(id)) {
             Some(mut vm) => {
                 // Of one on a replicated store: where its copies are, and
-                // how each stands.
-                if let (Some((_, volume)), Some(cluster)) = (vm["diskPath"].as_str().and_then(replicated::of_path), cluster::current().await) {
+                // how each stands. Which nodes keep them is the
+                // provider's to know.
+                if let (Some((_, volume)), Some(cluster), false) = (vm["diskPath"].as_str().and_then(replicated::of_path), cluster::current().await, tenants::own()) {
                     vm["copies"] = replicated::copies_of(&cluster, &volume, true).await["copies"].take();
                 }
-                ok(vm).into_response()
+                ok(tenants::seen(vm)).into_response()
             }
             None     => err(StatusCode::NOT_FOUND, "not found").into_response(),
         };
@@ -1134,6 +1141,8 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
             None => Vec::new(),
         },
         placed_because: None,
+        // A clone is of whose the machine it is made from is.
+        tenant: tenants::of_machine(id).await.flatten(),
         arriving: None,
     };
     let answer = create_here(request).await;
@@ -1943,6 +1952,8 @@ async fn main() {
         tokio::spawn(timing::run());
         // A cluster founded before clusters had an identifier gets one.
         tokio::spawn(identity::run());
+        tokio::spawn(tenants::run());
+        tokio::spawn(tenants::say_so());
         // And the clusters linked with this one are asked how they are.
         tokio::spawn(links::run());
         tokio::spawn(usage::run());
@@ -2138,6 +2149,9 @@ async fn main() {
             .route("/api/auth/sources/:name/recheck", post(auth::sources::recheck))
             .route("/api/auth/tokens",                get(auth::tokens::list).post(auth::tokens::create))
             .route("/api/auth/tokens/:which",         axum::routing::put(auth::tokens::change).delete(auth::tokens::remove))
+            .route("/api/tenants",                    get(tenants::list).post(tenants::create))
+            .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
+            .route("/api/tenants/:name/machines/:id", axum::routing::put(tenants::give_machine))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))
@@ -2260,6 +2274,13 @@ async fn vm_console_ws(
     const REFUSAL: &str = "console access needs the token of an administrator or an operator";
     let claims = query.get("token").and_then(|t| auth::session_of(t));
     let is_admin = claims.as_ref().is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/ws"));
+    // An account of a tenant opens the console of the tenant's machines
+    // and of no other: this door is not behind the one that checks it.
+    let is_admin = is_admin
+        && match claims.as_ref().and_then(|claims| claims.tenant.clone()) {
+            Some(tenant) => tenants::is_open(&tenant) && tenants::of_machine(&id).await.flatten().as_deref() == Some(tenant.as_str()),
+            None => true,
+        };
     // Who opens a root shell on a machine is in the audit, and who tried.
     let from = from.map(|from| from.0);
     let about = audit::machine_named(&id).await;

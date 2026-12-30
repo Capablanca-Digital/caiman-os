@@ -112,6 +112,11 @@ pub struct Volume {
     #[serde(default)]
     pub with_machine: bool,
     pub created_at: DateTime<Utc>,
+    /// The tenant it is of, for one that goes with no machine: see
+    /// `tenants.rs`. A disk that goes with a machine is of whose the
+    /// machine is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 /// A new volume's id.
@@ -167,6 +172,7 @@ pub fn of_disk(vm: &VmState, disk: &ExtraDisk, kind: Kind, node: Option<u64>, by
         attached_to: Some(vm.id.clone()),
         with_machine: true,
         created_at: Utc::now(),
+        tenant: None,
     }
 }
 
@@ -271,6 +277,7 @@ mod tests {
             attached_to: None,
             with_machine: false,
             created_at: Utc::now(),
+            tenant: None,
         }
     }
 

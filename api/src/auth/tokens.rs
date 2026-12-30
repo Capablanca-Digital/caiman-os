@@ -57,6 +57,10 @@ pub struct Token {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<DateTime<Utc>>,
+    /// The tenant whose programs come in with it: see [`crate::tenants`].
+    /// None for a token of the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl Token {
@@ -66,7 +70,19 @@ impl Token {
 
     /// Who the events say asked.
     fn who(&self) -> String {
-        format!("token:{}", self.name)
+        match &self.tenant {
+            Some(tenant) => format!("token:{}@{tenant}", self.name),
+            None => format!("token:{}", self.name),
+        }
+    }
+
+    /// Where the cluster's record keeps it: those of tenants apart, where
+    /// a version from before tenants does not look.
+    fn key(&self) -> String {
+        match &self.tenant {
+            Some(_) => format!("{}{}", crate::tenants::TOKENS, self.id),
+            None => format!("{PREFIX}{}", self.id),
+        }
     }
 }
 
@@ -79,15 +95,20 @@ pub fn from_record(entries: Vec<(String, Value)>) -> HashMap<String, Token> {
 }
 
 fn known() -> Vec<Token> {
-    let mut all: Vec<Token> = super::of_the_cluster().read().unwrap().tokens.values().cloned().collect();
+    // Within a tenant, its tokens; otherwise all of them, the provider's first.
+    let within = crate::tenants::within();
+    let mut all: Vec<Token> = super::of_the_cluster().read().unwrap().tokens.values().filter(|t| within.is_none() || t.tenant == within).cloned().collect();
     all.sort_by(|a, b| a.name.cmp(&b.name));
     all
 }
 
 /// By its id, or by its name.
 fn find(which: &str) -> Option<Token> {
+    let within = crate::tenants::within();
     let known = super::of_the_cluster().read().unwrap();
-    known.tokens.get(which).cloned().or_else(|| known.tokens.values().find(|t| t.name == which).cloned())
+    let seen = |t: &&Token| within.is_none() || t.tenant == within;
+    // By name, the provider's own before one of a tenant's of the same name.
+    known.tokens.get(which).filter(seen).cloned().or_else(|| known.tokens.values().filter(seen).filter(|t| t.name == which).min_by_key(|t| t.tenant.clone()).cloned())
 }
 
 // ---- what a token is made of -----------------------------------------------------------
@@ -126,7 +147,7 @@ fn opened_by(kept: &Token, secret: &str) -> Option<Claims> {
     // What a session says of itself, for whatever reads one: a token with
     // no end is shown as good for a day more, always.
     let until = kept.expires.unwrap_or(now + chrono::Duration::hours(24));
-    Some(Claims { sub: kept.who(), role: kept.role.clone(), provider: PROVIDER.into(), gen: 0, iat: now.timestamp() as usize, exp: until.timestamp() as usize })
+    Some(Claims { sub: kept.who(), role: kept.role.clone(), provider: PROVIDER.into(), gen: 0, tenant: kept.tenant.clone(), iat: now.timestamp() as usize, exp: until.timestamp() as usize })
 }
 
 /// The session a token stands for, by what this node remembers of the
@@ -144,7 +165,10 @@ pub fn session_of(bearer: &str) -> Option<Claims> {
 pub async fn asked_with(bearer: &str) -> Option<Claims> {
     let (id, secret) = parts(bearer)?;
     let kept = match crate::cluster::current().await {
-        Some(cluster) => cluster.get(&format!("{PREFIX}{id}")).await.and_then(|value| serde_json::from_value::<Token>(value).ok()),
+        Some(cluster) => match cluster.get(&format!("{PREFIX}{id}")).await {
+            Some(value) => serde_json::from_value::<Token>(value).ok(),
+            None => cluster.get(&format!("{}{id}", crate::tenants::TOKENS)).await.and_then(|value| serde_json::from_value::<Token>(value).ok()).filter(|token| token.tenant.is_some()),
+        },
         None => super::of_the_cluster().read().unwrap().tokens.get(id).cloned(),
     }?;
     let claims = opened_by(&kept, secret)?;
@@ -171,7 +195,7 @@ async fn note_the_use(token: Token) {
     used.last_used = Some(Utc::now());
     match crate::cluster::current().await {
         Some(cluster) => {
-            let put = Command::Swap { key: format!("{PREFIX}{}", token.id), expect: Some(json!(token)), value: Some(json!(used)) };
+            let put = Command::Swap { key: token.key(), expect: Some(json!(token)), value: Some(json!(used)) };
             let _ = cluster.write(put).await;
         }
         None if !crate::cluster::is_member() => {
@@ -213,7 +237,7 @@ fn not_now(why: impl std::fmt::Display) -> Refused {
 async fn keep(token: &Token) -> Result<(), Refused> {
     match crate::cluster::current().await {
         Some(cluster) => {
-            let put = Command::Put { key: format!("{PREFIX}{}", token.id), value: json!(token) };
+            let put = Command::Put { key: token.key(), value: json!(token) };
             cluster.write(put).await.map_err(|e| not_now(format!("{e:#}")))?;
         }
         None => {
@@ -231,10 +255,11 @@ async fn keep(token: &Token) -> Result<(), Refused> {
     Ok(())
 }
 
-async fn forget(id: &str) -> Result<(), Refused> {
+async fn forget(token: &Token) -> Result<(), Refused> {
+    let id = token.id.as_str();
     match crate::cluster::current().await {
         Some(cluster) => {
-            cluster.write(Command::Delete { key: format!("{PREFIX}{id}") }).await.map_err(|e| not_now(format!("{e:#}")))?;
+            cluster.write(Command::Delete { key: token.key() }).await.map_err(|e| not_now(format!("{e:#}")))?;
         }
         None => {
             if crate::cluster::is_member() {
@@ -263,6 +288,7 @@ fn shown(token: &Token) -> Value {
         "createdBy": token.created_by,
         "lastUsed": token.last_used,
         "begins": format!("{MARK}{}_", token.id),
+        "tenant": token.tenant,
     })
 }
 
@@ -316,7 +342,12 @@ pub async fn create(Extension(me): Extension<Claims>, Json(asked): Json<Asked>) 
     if !is_role(&asked.role) {
         return Err(refuse(StatusCode::BAD_REQUEST, "a token has the role admin, operator or viewer"));
     }
-    if known().iter().any(|t| t.name == name) {
+    let tenant = crate::tenants::within();
+    if tenant.as_deref().is_some_and(|tenant| !crate::tenants::is_open(tenant)) {
+        return Err(refuse(StatusCode::CONFLICT, "that tenant is switched off: no token is made for it"));
+    }
+    // A name is one within its tenant, or among the provider's.
+    if super::of_the_cluster().read().unwrap().tokens.values().any(|t| t.name == name && t.tenant == tenant) {
         return Err(refuse(StatusCode::CONFLICT, &format!("there is a token called {name} already")));
     }
     let lasts = match asked.expires.as_deref() {
@@ -345,6 +376,7 @@ pub async fn create(Extension(me): Extension<Claims>, Json(asked): Json<Asked>) 
         expires: lasts.map(|lasts| now + lasts),
         active: true,
         last_used: None,
+        tenant,
     };
     keep(&token).await?;
     let until = match token.expires {
@@ -383,7 +415,7 @@ pub async fn change(Extension(me): Extension<Claims>, Path(which): Path<String>,
 /// `DELETE /api/auth/tokens/:which`
 pub async fn remove(Extension(me): Extension<Claims>, Path(which): Path<String>) -> Result<Json<Value>, Refused> {
     let token = there_is(&which)?;
-    forget(&token.id).await?;
+    forget(&token).await?;
     events::note(Level::Info, None, format!("{} removed the token {}: the program that has it is out, on every node.", me.sub, token.name));
     Ok(Json(json!({ "removed": token.name, "id": token.id })))
 }
@@ -403,6 +435,7 @@ mod tests {
             expires: Some(Utc::now() + chrono::Duration::days(1)),
             active: true,
             last_used: None,
+            tenant: None,
         }
     }
 

@@ -1874,6 +1874,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         clone_takes: true,
         groups,
         placed_because: None,
+        tenant: None,
         arriving: None,
     };
     let answer = crate::create_here(request).await;

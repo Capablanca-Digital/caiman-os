@@ -63,6 +63,19 @@ pub struct User {
     /// next time they sign in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<String>,
+    /// The tenant whose user this is, which the name says too after its
+    /// `@`: see [`crate::tenants`]. None for a user of the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+}
+
+/// Where the cluster's record keeps the user called `name`: those of
+/// tenants apart, where a version from before tenants does not look.
+fn key_of(name: &str) -> String {
+    match crate::tenants::of_name(name) {
+        Some(_) => format!("{}{name}", crate::tenants::USERS),
+        None => format!("{PREFIX}{name}"),
+    }
 }
 
 /// What a node that is in no cluster keeps in its file.
@@ -165,7 +178,7 @@ pub fn still_good(claims: &Claims, users: &HashMap<String, User>, admin_generati
     if is_admin_name(&claims.sub) {
         return claims.role == ROLE_ADMIN && claims.gen == admin_generation;
     }
-    users.get(&claims.sub).is_some_and(|user| user.active && user.role == claims.role && user.generation == claims.gen)
+    users.get(&claims.sub).is_some_and(|user| user.active && user.role == claims.role && user.generation == claims.gen && user.tenant == claims.tenant)
 }
 
 // ---- wrong passwords ------------------------------------------------------------------
@@ -251,7 +264,7 @@ async fn keep(user: &User, before: Option<&User>) -> Result<(), Refused> {
     match crate::cluster::current().await {
         Some(cluster) => {
             let put = Command::Swap {
-                key: format!("{PREFIX}{}", user.name),
+                key: key_of(&user.name),
                 expect: before.map(|b| json!(b)),
                 value: Some(json!(user)),
             };
@@ -287,7 +300,7 @@ async fn keep(user: &User, before: Option<&User>) -> Result<(), Refused> {
 async fn forget(name: &str) -> Result<(), Refused> {
     match crate::cluster::current().await {
         Some(cluster) => {
-            cluster.write(Command::Delete { key: format!("{PREFIX}{name}") }).await.map_err(|e| not_now(format!("{e:#}")))?;
+            cluster.write(Command::Delete { key: key_of(name) }).await.map_err(|e| not_now(format!("{e:#}")))?;
         }
         None => {
             if crate::cluster::is_member() {
@@ -374,6 +387,7 @@ fn shown(user: &User) -> Value {
         "lastLogin": user.last_login,
         "source": user.source,
         "left": user.left,
+        "tenant": user.tenant,
     })
 }
 
@@ -387,7 +401,7 @@ fn the_administrator() -> Value {
 /// about to be changed is read from the record itself.
 async fn as_it_stands(name: &str) -> Option<User> {
     match crate::cluster::current().await {
-        Some(cluster) => cluster.get(&format!("{PREFIX}{name}")).await.and_then(|value| serde_json::from_value(value).ok()),
+        Some(cluster) => cluster.get(&key_of(name)).await.and_then(|value| serde_json::from_value(value).ok()),
         None => find(name),
     }
 }
@@ -442,6 +456,7 @@ pub(super) async fn came_through(name: &str, source: &str, role: &str) -> Result
                 last_login: None,
                 source: Some(source.into()),
                 left: None,
+                tenant: None,
             },
             // A user made here meanwhile, or someone of another source.
             Some(other) if other.source.as_deref() != Some(source) => return Err(refuse(StatusCode::UNAUTHORIZED, "Invalid credentials")),
@@ -539,14 +554,17 @@ fn not_oneself(me: &Claims, name: &str, doing: &str) -> Result<(), Refused> {
 
 /// `GET /api/auth/me` -- who the token says is asking.
 pub async fn me(Extension(me): Extension<Claims>) -> Json<Value> {
-    Json(json!({ "username": me.sub, "role": me.role, "builtIn": is_admin_name(&me.sub), "expires": me.exp, "source": find(&me.sub).and_then(|u| u.source) }))
+    let tenant = me.tenant.as_deref().and_then(crate::tenants::find);
+    Json(json!({ "username": me.sub, "role": me.role, "builtIn": is_admin_name(&me.sub), "expires": me.exp, "source": find(&me.sub).and_then(|u| u.source), "tenant": me.tenant, "tenantId": tenant.map(|t| t.id) }))
 }
 
 /// `GET /api/users`
 pub async fn list() -> Json<Value> {
-    let mut users: Vec<User> = known().into_values().collect();
+    // Within a tenant: its users, and not the administrator of the cluster.
+    let within = crate::tenants::within();
+    let mut users: Vec<User> = known().into_values().filter(|user| within.is_none() || user.tenant == within).collect();
     users.sort_by(|a, b| a.name.cmp(&b.name));
-    let mut all = vec![the_administrator()];
+    let mut all = if within.is_none() { vec![the_administrator()] } else { Vec::new() };
     all.extend(users.iter().map(shown));
     Json(json!({ "users": all, "roles": [ROLE_ADMIN, ROLE_OPERATOR, ROLE_VIEWER] }))
 }
@@ -559,8 +577,24 @@ pub struct NewUser {
 }
 
 /// `POST /api/users`
-pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<NewUser>) -> Result<Json<Value>, Refused> {
-    if let Some(why) = wrong_with_name(&new.name) {
+pub async fn create(Extension(me): Extension<Claims>, Json(mut new): Json<NewUser>) -> Result<Json<Value>, Refused> {
+    // Within a tenant the user is the tenant's, and its name says so:
+    // `ana` asked for within `acme` is `ana@acme`.
+    let tenant = crate::tenants::within();
+    if let Some(tenant) = &tenant {
+        let plain = match new.name.split_once('@') {
+            Some((plain, named)) if named == tenant => plain.to_string(),
+            Some(_) => return Err(refuse(StatusCode::BAD_REQUEST, "the name of a user of a tenant ends with the name of that tenant")),
+            None => new.name.clone(),
+        };
+        if !crate::tenants::is_open(tenant) {
+            return Err(refuse(StatusCode::CONFLICT, "that tenant is switched off: nobody is added to it"));
+        }
+        if let Some(why) = wrong_with_name(&plain) {
+            return Err(refuse(StatusCode::BAD_REQUEST, why));
+        }
+        new.name = format!("{plain}@{tenant}");
+    } else if let Some(why) = wrong_with_name(&new.name) {
         return Err(refuse(StatusCode::BAD_REQUEST, why));
     }
     if !is_role(&new.role) {
@@ -585,6 +619,7 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<NewUser>) 
         last_login: None,
         source: None,
         left: None,
+        tenant,
     };
     keep(&user, None).await?;
     events::note(Level::Info, None, format!("{} added the user {} as {}.", me.sub, user.name, user.role));
@@ -718,11 +753,11 @@ mod tests {
     use super::*;
 
     fn user(name: &str, role: &str) -> User {
-        User { name: name.into(), role: role.into(), password: String::new(), active: true, generation: 3, created: Utc::now(), last_login: None, source: None, left: None }
+        User { name: name.into(), role: role.into(), password: String::new(), active: true, generation: 3, created: Utc::now(), last_login: None, source: None, left: None, tenant: None }
     }
 
     fn session(sub: &str, role: &str, gen: u64) -> Claims {
-        Claims { sub: sub.into(), role: role.into(), provider: "user".into(), gen, exp: 0, iat: 0 }
+        Claims { sub: sub.into(), role: role.into(), provider: "user".into(), gen, tenant: crate::tenants::of_name(sub).map(str::to_string), exp: 0, iat: 0 }
     }
 
     #[test]

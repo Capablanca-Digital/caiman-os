@@ -270,6 +270,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         clone_takes: false,
         groups: vec![],
         placed_because: None,
+        tenant: None,
         arriving: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
