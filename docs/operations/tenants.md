@@ -98,6 +98,9 @@ machines, processors, memory and disk.
   the day it is made. Processors and memory are those of every machine
   of the tenant; disk is the disk each machine was asked with, the disks
   added to it, and the tenant's volumes.
+- A disk or a volume on a replicated store counts once, by its size as
+  the tenant sees it, whether it is kept in two copies or three: how
+  many copies there are is the provider's to decide and to pay for.
 - It is looked at when something is made or grows: a machine made for
   the tenant, a clone, more processors or memory, one more disk, a
   volume, a machine of the provider given to the tenant. What does not
