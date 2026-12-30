@@ -389,10 +389,31 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   // The linked clusters that let this account make machines there.
   const linked = isLinked(here) ? [] : loadClusters().filter(c => c.via === here?.id && ['operator', 'admin'].includes(roleOf(c)))
   const sendTo = linked.find(c => c.id === away.to)
+  // A running machine is handed over running, unless a copy is asked for.
+  const handOver = isOn(vm) && !isPaused(vm) && !away.clone
+  // The network it is on, as this cluster and that one have it.
+  const [mine, setMine] = useState(null)
+  const theirs = (there.networks || []).find(n => n.name === vm.network)
+  const sameWire = theirs && !theirs.internal && (theirs.vlan || null) === ((mine?.vlan ?? vm.vlan) || null)
+  // Why it cannot be handed over running there, known before anything is sent.
+  const notThere = !handOver || !there.networks ? null
+    : !vm.network || vm.network === 'default' || mine?.internal ? 'inside'
+    : !theirs ? 'missing'
+    : !sameWire ? 'other'
+    : null
+  const toAddIt = `caimanos network create ${vm.network}${mine?.vlan ? ` --vlan ${mine.vlan}` : ''}${mine?.cidr ? ` --cidr ${mine.cidr}` : ''}${mine?.gateway ? ` --gateway ${mine.gateway}` : ''}`
+  // Adding there the network that is missing, for who administers that cluster too.
+  const [adding, setAdding] = useState({ busy: false, error: '', again: 0 })
+  const addThere = async () => {
+    setAdding(a => ({ ...a, busy: true, error: '' }))
+    const made = await fetchFrom(sendTo, '/api/networks', { method: 'POST', body: JSON.stringify({ name: vm.network, vlan: mine?.vlan || undefined, cidr: mine?.cidr || undefined, gateway: mine?.gateway || undefined }) })
+    setAdding(a => made.ok ? { busy: false, error: '', again: a.again + 1 } : { ...a, busy: false, error: made.data?.error ? `${sendTo.name} says: ${made.data.error}` : made.status ? `${sendTo.name} refused (${made.status})` : `${sendTo.name} did not answer` })
+  }
   useEffect(() => {
     if (asking !== 'send' || !sendTo) return
     let gone = false
     setThere({ stores: null, networks: null })
+    clusterFetch('/api/networks').then(d => { if (!gone) setMine((d?.networks || []).find(x => x.name === vm.network) || null) })
     Promise.all([fetchFrom(sendTo, '/api/stores'), fetchFrom(sendTo, '/api/networks')]).then(([s, n]) => {
       if (gone) return
       const networks = n.data?.networks || []
@@ -401,7 +422,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       setAway(f => ({ ...f, network: vm.network && networks.some(x => x.name === vm.network) ? vm.network : vm.network ? '' : 'default', storage: '' }))
     })
     return () => { gone = true }
-  }, [asking, away.to])
+  }, [asking, away.to, adding.again])
   // The rules of where it may be: a group kept on different nodes, and
   // the only nodes it may be on (none ticked: any).
   const [rules, setRules] = useState({ apart: '', only: [] })
@@ -478,7 +499,10 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       : type === 'rules' ? { apart: rules.apart.trim(), nodes: rules.only }
       : type === 'resize' ? edited(vm, size)
       : type === 'clone' ? { name: cloneName.trim(), ...(cloneFrom ? { snapshot: cloneFrom } : {}) }
-      : type === 'send' ? { cluster: sendTo?.at || sendTo?.name, called: sendTo?.name, clone: away.clone, name: away.name.trim() || undefined, storage: away.storage || undefined, network: away.network || undefined, newAddress: away.newAddress }
+      : type === 'send' ? (handOver
+        // Handed over running, it goes with the name, the network and the address it has.
+        ? { cluster: sendTo?.at || sendTo?.name, called: sendTo?.name, live: true, clone: false, storage: away.storage || undefined }
+        : { cluster: sendTo?.at || sendTo?.name, called: sendTo?.name, live: on || undefined, clone: on ? true : away.clone, name: away.name.trim() || undefined, storage: away.storage || undefined, network: away.network || undefined, newAddress: away.newAddress })
       : undefined
     try { await onAction(type, vm, more) } finally { setBusy(false); setAsking(null) }
   }
@@ -528,10 +552,10 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
         off: snaps ? false : on ? 'Stop it first, or take a snapshot and clone from that' : suspended && whileSuspended, run: () => ask('clone') },
       { label: 'Take a snapshot', hint: on ? 'It as it is now, kept to go back to; it stops for a moment' : 'It as it is now, kept to go back to',
         off: suspended && whileSuspended, run: takeOne },
-      { label: 'Send to another cluster', hint: 'To a cluster linked with this one: it arrives switched off',
+      { label: 'Send to another cluster', hint: on ? 'To a cluster linked with this one: it goes on running as it moves' : 'To a cluster linked with this one: it arrives switched off',
         off: isLinked(here) ? 'From the cluster that has it: connect to it and sign in there'
           : linked.length === 0 ? 'No linked cluster lets this account make machines there'
-          : on ? notOff : suspended ? whileSuspended : snaps > 0 && 'Delete its snapshots first: they would not go with it',
+          : on && isPaused(vm) ? 'Continue it first' : suspended ? whileSuspended : snaps > 0 && 'Delete its snapshots first: they would not go with it',
         run: () => ask('send') },
     ]],
     ['Change', [
@@ -765,9 +789,17 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
               </select>
             </label>
             <label><span>Its name there</span>
-              <input required value={away.name} onChange={e => setAway(f => ({ ...f, name: e.target.value }))} autoComplete="off" spellCheck={false} disabled={busy} />
+              <input required value={handOver ? vm.name : away.name} readOnly={handOver} onChange={e => setAway(f => ({ ...f, name: e.target.value }))} autoComplete="off" spellCheck={false} disabled={busy} />
             </label>
           </div>
+          {on && (
+            <div className="vm-ways" role="radiogroup" aria-label="How it goes">
+              <label className={away.clone ? '' : 'on'}><input type="radio" name="vm-way" checked={!away.clone} onChange={() => setAway(f => ({ ...f, clone: false }))} disabled={busy} />
+                <span><b>Move it as it runs</b><small>It goes on running there with the address it has, and is deleted here</small></span></label>
+              <label className={away.clone ? 'on' : ''}><input type="radio" name="vm-way" checked={away.clone} onChange={() => setAway(f => ({ ...f, clone: true }))} disabled={busy} />
+                <span><b>Send a copy</b><small>This one goes on running here; the copy arrives switched off</small></span></label>
+            </div>
+          )}
           <div className="vm-pair">
             <label><span>Store there</span>
               <select value={away.storage} onChange={e => setAway(f => ({ ...f, storage: e.target.value }))} disabled={busy || !there.stores}>
@@ -776,23 +808,53 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
                 <option value="local">The disk of the node that takes it</option>
               </select>
             </label>
-            <label><span>Network there</span>
-              <select required value={away.network} onChange={e => setAway(f => ({ ...f, network: e.target.value }))} disabled={busy || !there.networks}>
-                <option value="" disabled>{there.networks ? 'Choose one' : 'Asking that cluster'}</option>
-                <option value="default">The internal network of that cluster</option>
-                {(there.networks || []).filter(n => !n.internal).map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}</option>)}
-              </select>
-            </label>
+            {handOver ? (
+              <label><span>Network, the one it is on</span>
+                <input readOnly value={!there.networks ? 'Asking that cluster' : vm.network && vm.network !== 'default' ? `${vm.network}${mine?.vlan ? `, VLAN ${mine.vlan}` : ''}` : 'The internal network of this cluster'} disabled={busy} />
+              </label>
+            ) : (
+              <label><span>Network there</span>
+                <select required value={away.network} onChange={e => setAway(f => ({ ...f, network: e.target.value }))} disabled={busy || !there.networks}>
+                  <option value="" disabled>{there.networks ? 'Choose one' : 'Asking that cluster'}</option>
+                  <option value="default">The internal network of that cluster</option>
+                  {(there.networks || []).filter(n => !n.internal).map(n => <option key={n.name} value={n.name}>{n.name}{n.vlan ? `, VLAN ${n.vlan}` : ''}</option>)}
+                </select>
+              </label>
+            )}
           </div>
-          <label className="vm-tick"><input type="checkbox" checked={away.newAddress} onChange={e => setAway(f => ({ ...f, newAddress: e.target.checked }))} disabled={busy} />
-            <span>Give it a new address there{addressOf(vm) ? <> instead of keeping <b className="m">{addressOf(vm)}</b></> : null}</span></label>
-          <label className="vm-tick"><input type="checkbox" checked={away.clone} onChange={e => setAway(f => ({ ...f, clone: e.target.checked }))} disabled={busy} />
-            <span>Keep it here too: what arrives there is a copy</span></label>
+          {!handOver && (
+            <label className="vm-tick"><input type="checkbox" checked={away.newAddress} onChange={e => setAway(f => ({ ...f, newAddress: e.target.checked }))} disabled={busy} />
+              <span>Give it a new address there{addressOf(vm) ? <> instead of keeping <b className="m">{addressOf(vm)}</b></> : null}</span></label>
+          )}
+          {!on && (
+            <label className="vm-tick"><input type="checkbox" checked={away.clone} onChange={e => setAway(f => ({ ...f, clone: e.target.checked }))} disabled={busy} />
+              <span>Keep it here too: what arrives there is a copy</span></label>
+          )}
+          {notThere && !busy && (
+            <div className="vm-stop" role="alert">
+              {notThere === 'inside' ? <><b>{vm.name} runs on a network that stays inside this cluster.</b> A running machine is moved only on a network of the site that both clusters have. Send a copy, or shut it down and send it.</>
+                : notThere === 'missing' ? <><b>{sendTo?.name} has no network named {vm.network}.</b> A running machine keeps its network and its address, so the same network must be there. {roleOf(sendTo) === 'admin'
+                    ? <>You administer {sendTo?.name} too, so it can be added from here, as it is in this cluster ({mine?.vlan ? `VLAN ${mine.vlan}` : 'untagged'}{mine?.cidr ? `, ${mine.cidr}` : ''}):
+                      <span className="vm-add-there"><button type="button" className="vm-btn" onClick={addThere} disabled={adding.busy || !mine}>{adding.busy ? 'Adding it' : `Add ${vm.network} to ${sendTo?.name}`}</button></span>
+                      {adding.error && <span className="vm-add-error">{adding.error}</span>}
+                      Or there, with:<code>{toAddIt}</code></>
+                    : <>An administrator of {sendTo?.name} adds it with:<code>{toAddIt}</code></>}
+                  Adding it names the network; the switches between the two clusters must carry it as well. {sendTo?.name} checks that it hears this cluster on it before anything is sent.</>
+                : <><b>The network {vm.network} is not the same in {sendTo?.name}.</b> Here it is {mine?.vlan ? `on VLAN ${mine.vlan}` : 'untagged'} and there {theirs?.internal ? 'an internal network' : theirs?.vlan ? `on VLAN ${theirs.vlan}` : 'untagged'}. Send a copy, or shut it down and send it.</>}
+            </div>
+          )}
           <p className="vm-note">{busy
-            ? `Its disks are going to ${sendTo?.name}. It shows in Backups, under Going on now, and can be called off there. Nothing is deleted here until ${sendTo?.name} has read every disk again, whole, and made the machine.`
-            : <>Its disks go over the link and {sendTo?.name || 'that cluster'} reads each of them again, whole, before it makes the machine, switched off. {away.clone ? 'This one stays as it is.' : <>Only then is it deleted here. If anything fails before, it stays here as it is.</>} It keeps its network card{away.clone ? '\u2019s kind' : ' address (MAC)'} and its firewall groups, which must exist there under the same names. Its placement rules do not go with it.</>}</p>
+            ? handOver
+              ? `${vm.name} goes on running while its disks go to ${sendTo?.name}. It shows in Backups, under Going on now, and can be called off there. It stops for an instant only at the end, to be handed over.`
+              : `Its disks are going to ${sendTo?.name}. It shows in Backups, under Going on now, and can be called off there. Nothing is deleted here until ${sendTo?.name} has read every disk again, whole, and made the machine.`
+            : notThere ? null
+            : handOver
+              ? <>{sendTo?.name || 'That cluster'} first checks that it hears this node on the network {vm.network || 'of the machine'}. Then the disks go while {vm.name} runs, with what it writes meanwhile sent after them, and it stops for an instant to be handed over: it goes on there with its name, its address and its network card address (MAC), and is deleted here. If it writes faster than its disks can cross, or {sendTo?.name || 'that cluster'} stops answering, the move is given up and it goes on running here. Its firewall groups must exist there under the same names. Its placement rules do not go with it.</>
+              : on
+                ? <>A copy of its disks as they are now goes over the link while {vm.name} runs, and {sendTo?.name || 'that cluster'} makes a machine of it, switched off. This one stays as it is. The copy keeps its network card{'\u2019'}s kind and its firewall groups, which must exist there under the same names.</>
+                : <>Its disks go over the link and {sendTo?.name || 'that cluster'} reads each of them again, whole, before it makes the machine, switched off. {away.clone ? 'This one stays as it is.' : <>Only then is it deleted here. If anything fails before, it stays here as it is.</>} It keeps its network card{away.clone ? '\u2019s kind' : ' address (MAC)'} and its firewall groups, which must exist there under the same names. Its placement rules do not go with it.</>}</p>
           <div>
-            <button type="submit" className="vm-btn primary" disabled={busy || !sendTo || !away.name.trim() || !away.network}>{busy ? 'Sending' : away.clone ? 'Send a copy' : 'Send'}</button>
+            <button type="submit" className="vm-btn primary" disabled={busy || !sendTo || (handOver ? !there.networks || !!notThere : !away.name.trim() || !away.network)}>{busy ? (handOver ? 'Moving' : 'Sending') : handOver ? 'Move it running' : away.clone ? 'Send a copy' : 'Send'}</button>
             <button type="button" className="vm-btn" onClick={() => setAsking(null)} disabled={busy}>Cancel</button>
           </div>
         </form>
@@ -1160,7 +1222,10 @@ export default function VMs() {
         const sent = await apiCall('POST', `/api/vms/${vm.id}/send`, body)
         const mib = (b) => `${fmtMem(Math.max(1, Math.round((b || 0) / 1048576)))}`
         const figures = `${sent?.sentBytes ? mib(sent.sentBytes) : 'nothing but empty space'} sent of ${mib(sent?.bytes)}, in ${Math.max(1, Math.round(sent?.seconds || 0))} s${sent?.address ? `, address ${sent.address}` : ''}`
-        if (sent?.clone) showToast(`A copy of ${vm.name} is in ${called}, switched off: ${figures}`)
+        if (sent?.handedOver && sent?.deletedHere) {
+          showToast(`${vm.name} runs in ${called} now: ${mib(sent.bytes)} of disk, ${mib(sent.sentBytes)} sent, in ${Math.max(1, Math.round(sent.seconds || 0))} s. It was stopped ${sent.stoodStillMs ?? 0} ms as it was handed over${sent.settledThere === false ? `. ${called} did not answer to take it as its own: it shows there as switched off until it does` : ''}`, sent.settledThere === false ? 'error' : undefined)
+          setSelectedId(null)
+        } else if (sent?.clone) showToast(`A copy of ${vm.name} is in ${called}, switched off: ${figures}`)
         else if (sent?.deletedHere) { showToast(`${vm.name} is in ${called} now, switched off: ${figures}`); setSelectedId(null) }
         else showToast(`${vm.name} is in ${called} now, but could not be deleted here: ${sent?.notDeletedBecause || 'no reason given'}. Delete it by hand and do not start it`, 'error')
       } else if (type === 'clone') {
@@ -1442,6 +1507,18 @@ ${EDS_CSS}
 .vm-how .vm-seg { display: flex; margin-bottom: 10px; } .vm-how .vm-seg button { flex: 1; }
 .vm-confirm label.vm-tick { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .vm-confirm .vm-tick input { margin-top: 3px; }
+.vm-ways { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.vm-confirm .vm-ways label { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 10px; border: 1px solid var(--line2); border-radius: 6px; cursor: pointer; }
+.vm-confirm .vm-ways label.on { border-color: var(--green); background: color-mix(in srgb, var(--green) 8%, transparent); }
+.vm-confirm .vm-ways input { margin-top: 3px; }
+.vm-confirm .vm-ways label > span { display: grid; gap: 2px; font-size: 13px; color: var(--text); }
+.vm-ways small { font-size: 12px; color: var(--dim); }
+.vm-confirm .vm-stop { display: block; margin: 2px 0 10px; padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); border-left-width: 3px; border-radius: 6px; background: color-mix(in srgb, var(--amber) 9%, transparent); font-size: 13px; line-height: 1.45; }
+.vm-confirm .vm-stop b { display: block; margin-bottom: 3px; }
+.vm-add-there { display: block; margin: 8px 0 6px; }
+.vm-add-error { display: block; margin: 0 0 6px; color: var(--red); }
+.vm-stop code { display: block; margin: 6px 0; padding: 6px 8px; border-radius: 4px; background: color-mix(in srgb, var(--text) 8%, transparent); font-size: 12.5px; overflow-wrap: anywhere; user-select: all; }
+@media (max-width: 560px) { .vm-ways { grid-template-columns: 1fr; } }
 .vm-only { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
 .vm-only legend { padding: 0; margin-bottom: 6px; }
 .vm-confirm label { display: grid; gap: 5px; margin-bottom: 8px; }

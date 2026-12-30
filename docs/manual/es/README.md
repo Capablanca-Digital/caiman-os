@@ -1771,7 +1771,11 @@ Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
 - **Lo que se concede vale en la consola y en la línea de órdenes.** Una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Mover máquinas de un cluster a otro llega con versiones posteriores.
-- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo: hay que enlazarlos de nuevo.
+- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo (y el que cambió ve el enlace como deshecho en el otro lado, porque el otro no reconoce sus nodos nuevos). No hace falta enlazarlos de nuevo: un administrador de cualquiera de los dos lanza `caimanos link refresh lisboa --at 10.0.0.5:8766`, con la dirección del puerto seguro de un nodo que el otro cluster tenga ahora. Ese nodo demuestra ser del mismo cluster con la clave con la que se hizo el enlace, y este cluster se lo demuestra igual; el enlace conserva lo que cada uno concede. Si no lo demuestra, el enlace queda como estaba. En la consola es el botón **Find again**, que sale bajo el estado de un enlace que no contesta o que figura deshecho en el otro lado.
+
+  ![Un enlace que no contesta, con Find again](../img/14-enlaces-buscar.jpg)
+
+  ![El diálogo de Find again](../img/14-enlaces-buscar-dialogo.jpg)
 
 Con caimanos:
 
@@ -1780,6 +1784,7 @@ caimanos link invite --grant viewer            # en un cluster: escribe la invit
 caimanos link add INVITACIÓN --grant operator  # en el otro
 caimanos link list
 caimanos link grant lisboa admin
+caimanos link refresh lisboa --at 10.0.0.5:8766
 caimanos link remove lisboa
 ```
 
@@ -1815,7 +1820,7 @@ caimanos everywhere nodes
 
 ### Enviar una máquina a un cluster enlazado
 
-Una máquina apagada se puede trasladar a un cluster enlazado, o dejar allí una copia. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
+Una máquina se puede trasladar a un cluster enlazado, o dejar allí una copia. Lo que sigue es para una máquina apagada; el caso de la encendida está más abajo. Hace falta ser operador aquí y que el otro cluster conceda al menos operador. Se pide desde el cluster que tiene la máquina, con la sesión de ese cluster: en la ficha de la máquina, menú de tres puntos, **Send to another cluster**.
 
 ![Send to another cluster en el menú de la máquina](../img/14-enviar-menu.jpg)
 
@@ -1835,7 +1840,39 @@ Qué pasa al pulsar **Send**:
 3. El otro cluster vuelve a leer cada disco entero y compara. Solo si coincide crea la máquina, apagada.
 4. En un traslado, y solo entonces, la máquina se borra aquí. Si algo falla antes, aquí queda como estaba y allí no queda nada.
 
-Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina encendida o suspendida, ni desde o hacia un almacén LUN.
+Lo que no viaja: las instantáneas (hay que borrarlas antes), las reglas de colocación y las copias de seguridad, que siguen en su almacén. No se puede enviar una máquina suspendida o en pausa, ni desde o hacia un almacén LUN.
+
+#### Mover una máquina encendida
+
+Con la máquina encendida, el mismo diálogo ofrece dos caminos:
+
+- **Move it as it runs**: la máquina se traslada sin apagarla. Sigue corriendo allí con su nombre, su identificador, su tarjeta de red (MAC) y su dirección, y aquí se borra.
+- **Send a copy**: esta sigue corriendo aquí y al otro cluster llega una copia de sus discos como están ahora, apagada.
+
+![Mover una máquina encendida](../img/14-mover-encendida.jpg)
+
+Una máquina que se traslada encendida no cambia de red ni de dirección, porque quien habla con ella la perdería. Por eso solo se mueve por una red del sitio que los dos clusters tengan con el mismo nombre y la misma VLAN, y el diálogo no deja elegir red ni pedir dirección nueva. Antes de enviar nada, el otro cluster comprueba que por esa red oye al nodo que tiene la máquina.
+
+Si al otro cluster le falta la red, el diálogo lo dice antes de enviar nada y da la orden con la que un administrador de allí la añade, con los mismos datos que tiene aquí. Si la máquina está en una red interna de este cluster, o la red tiene otra VLAN allí, también lo dice: queda enviar una copia, o apagarla y enviarla.
+
+![El otro cluster no tiene la red de la máquina](../img/14-mover-falta-red.jpg)
+
+Quien es administrador también en el otro cluster (por lo que ese cluster concede en el enlace) ve además un botón que añade allí la red, igual que está aquí: mismo nombre, misma VLAN y mismo rango. El botón solo da nombre a la red; que los switches entre los dos clusters la lleven es cosa del sitio, y el otro cluster lo comprueba antes de enviar nada.
+
+![Añadir desde aquí la red que falta en el otro cluster](../img/14-mover-anadir-red.jpg)
+
+Qué pasa al pulsar **Move it running**:
+
+1. El otro cluster dice si la puede tener y comprueba la red, como arriba.
+2. Los discos viajan mientras la máquina corre. Lo que escribe entretanto se envía detrás, en rondas. El trabajo se ve en **Backups**, en *Going on now*, y desde ahí se puede cancelar.
+3. El otro cluster vuelve a leer cada disco entero y prepara la máquina.
+4. La máquina se detiene un instante, cruza lo último que escribió y su memoria, y sigue corriendo allí. Solo entonces se borra aquí. El aviso final dice cuántos milisegundos estuvo detenida.
+
+![La máquina ya corre en el otro cluster](../img/14-mover-hecho.jpg)
+
+El traslado se abandona, y la máquina sigue corriendo aquí como estaba, si escribe en sus discos más deprisa de lo que cruzan, si el otro cluster deja de contestar (no se la tiene detenida más de 8 segundos esperándolo) o si se cancela. Si se dio la orden de correr allí y nadie contestó, la máquina espera detenida hasta que el otro cluster diga dónde está: nunca corre en los dos.
+
+El límite de velocidad de una tarjeta viaja con la máquina y se le aplica igual en el otro cluster. Una máquina con más de una tarjeta de red se mueve con todas, apagada o encendida: cada una va a la red del mismo nombre, que tiene que existir allí y oírse desde este cluster; si falta alguna, el aviso dice cuál y la orden para añadirla. Un espejo no viaja, porque su destino es una máquina de este cluster: el aviso pide quitarlo antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
 
 ### Varios clusters con caimanos
 

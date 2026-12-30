@@ -1768,7 +1768,11 @@ Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
 - **What is granted counts in the console and from the command line.** A person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Moving machines from one cluster to another arrives with later versions.
-- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
+- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it (and the one that changed sees the link as undone on the other side, because the other does not know its new nodes). They need not be linked again: an administrator of either runs `caimanos link refresh lisboa --at 10.0.0.5:8766`, with the address of the secure port of a node the other cluster has now. That node proves to be of the same cluster with the key the link was made with, and this cluster proves itself to it the same way; the link keeps what each grants. If it does not prove it, the link stays as it was. In the console it is the **Find again** button, shown under the state of a link that is not answering or is listed as undone on the other side.
+
+  ![A link that is not answering, with Find again](../img/14-enlaces-buscar.jpg)
+
+  ![The Find again dialog](../img/14-enlaces-buscar-dialogo.jpg)
 
 With caimanos:
 
@@ -1777,6 +1781,7 @@ caimanos link invite --grant viewer             # on one cluster: prints the inv
 caimanos link add INVITATION --grant operator   # on the other
 caimanos link list
 caimanos link grant lisboa admin
+caimanos link refresh lisboa --at 10.0.0.5:8766
 caimanos link remove lisboa
 ```
 
@@ -1812,7 +1817,7 @@ caimanos everywhere nodes
 
 ### Sending a machine to a linked cluster
 
-A switched-off machine can be moved to a linked cluster, or a copy of it left there. You need to be an operator here, and the other cluster must grant at least operator. It is asked of the cluster that has the machine, with a session of that cluster: in the machine's panel, the three-dot menu, **Send to another cluster**.
+A machine can be moved to a linked cluster, or a copy of it left there. What follows is for a switched-off machine; a running one is covered further down. You need to be an operator here, and the other cluster must grant at least operator. It is asked of the cluster that has the machine, with a session of that cluster: in the machine's panel, the three-dot menu, **Send to another cluster**.
 
 ![Send to another cluster in the machine's menu](../img/14-enviar-menu.jpg)
 
@@ -1832,7 +1837,39 @@ What happens on **Send**:
 3. The other cluster reads each disk again, whole, and compares. Only if they match does it make the machine, switched off.
 4. In a move, and only then, the machine is deleted here. If anything fails before, it stays here as it was and nothing is left there.
 
-What does not travel: snapshots (delete them first), placement rules, and backups, which stay in their store. A running or suspended machine cannot be sent, nor one from or to a LUN store.
+What does not travel: snapshots (delete them first), placement rules, and backups, which stay in their store. A suspended or paused machine cannot be sent, nor one from or to a LUN store.
+
+#### Moving a running machine
+
+With the machine running, the same dialog offers two ways:
+
+- **Move it as it runs**: the machine is moved without being shut down. It goes on running there with its name, its identifier, its network card (MAC) and its address, and is deleted here.
+- **Send a copy**: this one goes on running here, and a copy of its disks as they are now arrives in the other cluster, switched off.
+
+![Moving a running machine](../img/14-mover-encendida.jpg)
+
+A machine moved as it runs does not change network or address, because whatever talks to it would lose it. So it is moved only on a network of the site that both clusters have under the same name and with the same VLAN, and the dialog offers no choice of network and no new address. Before anything is sent, the other cluster checks that on that network it hears the node that has the machine.
+
+If the other cluster lacks the network, the dialog says so before anything is sent and gives the command with which an administrator there adds it, with the same settings it has here. If the machine is on an internal network of this cluster, or the network has another VLAN there, it says that too: what is left is to send a copy, or to shut it down and send it.
+
+![The other cluster does not have the machine's network](../img/14-mover-falta-red.jpg)
+
+Whoever is an administrator in the other cluster too (by what that cluster grants in the link) also sees a button that adds the network there as it is here: same name, same VLAN and same range. The button only names the network; that the switches between the two clusters carry it is the site's business, and the other cluster checks it before anything is sent.
+
+![Adding from here the network the other cluster lacks](../img/14-mover-anadir-red.jpg)
+
+What happens on **Move it running**:
+
+1. The other cluster says whether it can have it and checks the network, as above.
+2. The disks travel while the machine runs. What it writes meanwhile is sent after them, in rounds. The job shows in **Backups**, under *Going on now*, and can be called off there.
+3. The other cluster reads each disk again, whole, and prepares the machine.
+4. The machine stops for an instant, the last it wrote and its memory cross, and it goes on running there. Only then is it deleted here. The closing notice says how many milliseconds it was stopped.
+
+![The machine now runs in the other cluster](../img/14-mover-hecho.jpg)
+
+The move is given up, and the machine goes on running here as it was, if it writes to its disks faster than they cross, if the other cluster stops answering (it is not kept stopped for more than 8 seconds waiting for it), or if it is called off. If the word to run there was given and nobody answered, the machine waits stopped until the other cluster says where it is: it never runs in both.
+
+The speed limit of a card goes with the machine and holds it the same in the other cluster. A machine with more than one network card is moved with all of them, switched off or as it runs: each goes to the network of the same name, which must exist there and be heard from this cluster; where one is missing, the notice says which and the command that adds it. A mirror does not go, because it is to a machine of this cluster: the notice asks to take it away first. In a nested lab, with a machine of 1 GiB of memory and 6 GiB of disk that wrote little, the move took 26 seconds and the machine was stopped for 173 milliseconds; these are measures of that lab, not a promise for other hardware.
 
 ### Several clusters with caimanos
 

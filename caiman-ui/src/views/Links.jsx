@@ -137,6 +137,35 @@ function Change({ own, link, onClose, onDone }) {
   )
 }
 
+function Find({ own, link, onClose, onDone }) {
+  const [at, setAt] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const where = at.trim()
+  const looks = /^[^\s/@]+:\d{1,5}$/.test(where)
+  const go = async (e) => {
+    e.preventDefault(); setBusy(true); setError('')
+    try { onDone(await call('POST', `/api/links/${encodeURIComponent(link.id)}/refresh`, { at: where })) } catch (err) { setError(sentence(err.message)); setBusy(false) }
+  }
+  return (
+    <div className="st-veil" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      <form className="st-dialog lk-dialog" onSubmit={go} role="dialog" aria-modal="true" aria-labelledby="lk-find">
+        <h2 id="lk-find">Find {nameOf(link)} again</h2>
+        <p className="lk-say">For when {nameOf(link)} or {own} changed all its nodes and the two no longer know where the other is. The link is not made again: what each lets the other’s people do stays as it is.</p>
+        <label>A node {nameOf(link)} has now, at its secure port
+          <input autoFocus value={at} onChange={e => setAt(e.target.value)} placeholder="10.0.0.5:8766" spellCheck={false} />
+        </label>
+        <p className="lk-say">That node must prove it is of {nameOf(link)} with the key the link was made with, and {own} proves itself to it the same way. If it does not, nothing changes.</p>
+        {error && <p className="st-error" role="alert">{error}</p>}
+        <div className="st-ends">
+          <button type="button" className="st-btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="st-btn primary" disabled={busy || !looks}>{busy ? 'Asking it' : 'Find it'}</button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function Undo({ own, link, onClose, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -221,7 +250,7 @@ export default function Links() {
         : <p className="st-warn" role="alert">The node did not answer about the links: {failed.message}</p>)}
       {said?.clustered && !said.secure && <p className="st-warn" role="status">The members of this cluster do not talk over their secure port yet, which is where another cluster reaches it. Make it secure first, under Nodes.</p>}
       {cut.map(l => (
-        <p key={l.id} className="st-warn" role="status"><b>{nameOf(l)} undid its link with this cluster{l.undone ? `, ${fmtDay(new Date(l.undone))} at ${fmtTime(new Date(l.undone))}` : ''}.</b> Nothing passes between the two. Undo it here as well, or link again with a new invitation.</p>
+        <p key={l.id} className="st-warn" role="status"><b>{nameOf(l)} undid its link with this cluster{l.undone ? `, ${fmtDay(new Date(l.undone))} at ${fmtTime(new Date(l.undone))}` : ''}.</b> Nothing passes between the two. Undo it here as well, or link again with a new invitation. If what happened is that this cluster changed all its nodes, {nameOf(l)} only stopped knowing them: use <b>Find again</b> on its row.</p>
       ))}
 
       {said?.clustered && links.length > 0 && (
@@ -244,7 +273,8 @@ export default function Links() {
                   <tr key={l.id} className={l.state === 'refused' ? 'lk-cut' : ''}>
                     <th scope="row"><span className="eds-name">{draw(ICON.link)}<span>{nameOf(l)}<small>{l.id}</small></span></span></th>
                     <td><span className="lk-state"><span className={'st-dot ' + tone} aria-hidden="true" />{word}</span>
-                      {l.state === 'silent' && <small className="lk-under">{l.answeredAt ? `last answered ${fmtDay(new Date(l.answeredAt))} at ${fmtTime(new Date(l.answeredAt))}` : 'has not answered this node yet'}</small>}</td>
+                      {l.state === 'silent' && <small className="lk-under">{l.answeredAt ? `last answered ${fmtDay(new Date(l.answeredAt))} at ${fmtTime(new Date(l.answeredAt))}` : 'has not answered this node yet'}</small>}
+                      {(l.state === 'silent' || l.state === 'refused') && <button className="st-btn lk-find" onClick={() => setAsking({ what: 'find', link: l })}>Find again</button>}</td>
                     <td><b>{GRANT_WORD[l.gives] || l.gives}</b></td>
                     <td>{l.state === 'refused' ? <span className="st-dim">—</span> : (GRANT_WORD[l.gets] || l.gets)}</td>
                     <td><span title={(l.nodes || []).join('\n')}>{(l.nodes || []).length}</span><small className="lk-under">{(l.nodes || [])[0]}{(l.nodes || []).length > 1 ? ` and ${(l.nodes || []).length - 1} more` : ''}</small></td>
@@ -272,11 +302,12 @@ export default function Links() {
         </div>
       )}
 
-      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. A person signed in to one cluster asks the other through their own, which vouches for them for five minutes at a time: with caimanos --cluster today, and from this console with a later version, as the joint lists and moving machines between clusters.</p>}
+      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. A person signed in to one cluster asks the other through their own, which vouches for them for five minutes at a time: that is how this console lists the machines of every linked cluster together, opens them and moves them from one cluster to another, and how caimanos --cluster does the same.</p>}
 
       {asking?.what === 'invite' && <Invite own={own} onClose={() => setAsking(null)} />}
       {asking?.what === 'present' && <Present own={own} onClose={() => setAsking(null)} onDone={(l) => done(`Linked with ${nameOf(l)}`)} />}
       {asking?.what === 'change' && <Change own={own} link={asking.link} onClose={() => setAsking(null)} onDone={() => done(`Changed what ${nameOf(asking.link)}’s people may do here`)} />}
+      {asking?.what === 'find' && <Find own={own} link={asking.link} onClose={() => setAsking(null)} onDone={() => done(`${nameOf(asking.link)} proved to be the same cluster. The link is as it was, with its nodes of now.`)} />}
       {asking?.what === 'undo' && <Undo own={own} link={asking.link} onClose={() => setAsking(null)} onDone={() => done(`The link with ${nameOf(asking.link)} is undone`)} />}
     </div>
   )
@@ -289,6 +320,7 @@ const CSS = `
 .lk-state .st-dot { flex: none; }
 .lk td.st-acts { white-space: nowrap; }
 .lk-state .st-dot { margin: 0; }
+.lk-find { display: block; margin-top: 8px; padding: 3px 10px; font-size: 13px; }
 .lk-under { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; font-weight: 400; }
 .lk tr.lk-cut th, .lk tr.lk-cut td { color: var(--dim); }
 .lk .eds-name small { font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
