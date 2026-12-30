@@ -199,3 +199,57 @@ which take room all the same.
 - Adding a disk or a volume to a running machine.
 - Growing a volume.
 - Storage of Caimanos's own, replicated between nodes.
+
+## Replicated stores: the nodes' own disks
+
+A replicated store needs no server and no SAN. Each node that takes part
+gives it one whole disk, and each volume of the store is kept on two or
+three nodes at once, so it stays whole when one of them is lost.
+
+    caimanos store add replicated --name own
+    caimanos store pool add own --node node-1 --device /dev/sdb
+    caimanos store pool add own --node node-2 --device /dev/sdb
+    caimanos store show own
+    caimanos volume create data --backend replicated --store own --size 10G
+    caimanos volume show data
+    caimanos volume attach data --to my-machine
+
+What it rests on. Each volume is a DRBD 9 resource of its own, on a thin
+logical volume of each node that keeps a copy (volume group
+`caimanr-<store id>`), with its DRBD metadata on a small logical volume
+beside it. The cluster's record says which nodes have each volume and
+gives it its device (`/dev/drbd1000` and up) and its port (TCP 7900 and
+up, between the nodes of the volume: it must be open between them).
+Every node of a volume keeps it up at all times, whether or not a machine
+uses it, so that the copies stay the same.
+
+What a node needs. The DRBD 9 kernel module (9.x; the one in the Linux
+tree is 8.4 and will not do) and `drbd-utils`. `caimanos store show`
+tells, node by node, which DRBD it has or why it cannot take part.
+Caimanos turns off the usage count the DRBD tools would otherwise send to
+their maker.
+
+Rules it keeps.
+
+- Two copies and a third node with no copy that breaks the tie, or three
+  copies with `--copies 3`. A cluster of two nodes cannot have one.
+- Only the side that sees most of a volume's nodes may write to it. A
+  node cut off from the others gets an error on its writes instead of
+  going on alone.
+- A write is answered when every copy within reach has it on its disk,
+  flushed. This is always so; there is no setting to relax it.
+- No overselling: a node's disk is promised no more than it holds. The
+  copies are thin underneath, so what is not written takes no room.
+- A copy that was away catches up by itself with what changed.
+
+What this first piece does not do yet.
+
+- A replicated volume is a data volume. It is attached to a machine
+  whose own disk is on its node, and that node must be one of the
+  volume's. Machines that start from a replicated volume come later.
+- When the node of the machine is lost, the volume and what it holds are
+  whole on the other copy, but nothing starts the machine elsewhere yet.
+- A node that was cut off while writing does not come back by itself:
+  the volume stays apart on it until someone demotes and reconnects it.
+- No carrying of a running machine, no snapshots, clones or backups of
+  these volumes, no moving a copy to another node, nothing in the console.

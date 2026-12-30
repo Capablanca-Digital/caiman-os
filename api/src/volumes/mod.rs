@@ -46,6 +46,9 @@ pub enum Kind {
     /// A logical volume of a store on a LUN that every member sees: any
     /// member can use it, one at a time (see [`crate::lvm`]).
     Lun,
+    /// Kept on the own disks of two or three nodes at once, in a
+    /// replicated store (see [`crate::replicated`]).
+    Replicated,
 }
 
 impl Kind {
@@ -55,7 +58,8 @@ impl Kind {
             "local" => Ok(Kind::Local),
             "device" => Ok(Kind::Device),
             "lun" => Ok(Kind::Lun),
-            other => bail!("a volume's backend is shared, local or device, not {other:?}"),
+            "replicated" => Ok(Kind::Replicated),
+            other => bail!("a volume's backend is shared, local, device or replicated, not {other:?}"),
         }
     }
 
@@ -65,17 +69,18 @@ impl Kind {
             Kind::Local => "local",
             Kind::Device => "device",
             Kind::Lun => "lun",
+            Kind::Replicated => "replicated",
         }
     }
 
     /// Whether the volume is on one node only, which ties its machine there.
     pub fn of_one_node(self) -> bool {
-        !matches!(self, Kind::Shared | Kind::Lun)
+        !matches!(self, Kind::Shared | Kind::Lun | Kind::Replicated)
     }
 
     /// Whether the machine is given a block device, not a file.
     pub fn is_a_device(self) -> bool {
-        matches!(self, Kind::Device | Kind::Lun)
+        matches!(self, Kind::Device | Kind::Lun | Kind::Replicated)
     }
 }
 
@@ -182,6 +187,15 @@ pub fn plug(state: &mut VmState, volume: &Volume, path: &str) -> Result<()> {
         bail!(
             "{} is on the shared store, and with a volume of one node it could no longer be moved or started again elsewhere. Attach a shared volume instead",
             state.name
+        );
+    }
+    // Nothing takes a machine to another of the volume's nodes yet, and
+    // nothing keeps it off a node that is not one of them.
+    if volume.backend == Kind::Replicated && state.storage.as_deref() == Some("shared") {
+        bail!(
+            "{} is on the shared store and may be started on any node, and {} is kept on some nodes only: for now a replicated volume is attached to a machine whose own disk is on its node",
+            state.name,
+            volume.name
         );
     }
     state.disks.push(ExtraDisk {
