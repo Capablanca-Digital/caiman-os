@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### No leftover where a machine was arriving when the sender's API ended
+
+- Seen in the lab: with the API of the node that had the machine killed
+  in the middle of a move as it runs, the machine went on where it was,
+  and the other cluster kept what it had made of it, switched off, for
+  up to an hour. Now that cluster removes it two minutes after the
+  monitor that waited for it is gone, if nobody came to say what became
+  of it, and says so in its events.
+
 ### A running machine with several cards moves to a linked cluster
 
 - A machine with more than one network card is moved as it runs, with

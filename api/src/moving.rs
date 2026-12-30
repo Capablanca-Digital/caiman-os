@@ -322,8 +322,30 @@ async fn discard(a: Arc<Arrival>) {
     let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(stage)).await;
 }
 
-/// What was begun and then left: nobody sent a piece of it for an hour.
+/// How long a machine made here to be handed over running is kept once
+/// the monitor that was to receive it is gone and nobody says anything
+/// of it: the API of the node that had it may have ended in the middle.
+const LEFT_HALF_WAY: Duration = Duration::from_secs(120);
+
+/// What was begun and then left: nobody sent a piece of it for an hour;
+/// or it was to be handed over running, the monitor that waited for it is
+/// gone, and for two minutes nobody came to say why.
 async fn sweep() {
+    let quiet: Vec<Arc<Arrival>> =
+        ARRIVING.lock().unwrap().iter().filter(|a| a.landing.lock().unwrap().is_some() && a.touched.lock().unwrap().elapsed() > LEFT_HALF_WAY).cloned().collect();
+    for a in quiet {
+        let Some(machine) = a.landing.lock().unwrap().as_ref().map(|l| l.machine.clone()) else { continue };
+        // A monitor that answers is still receiving it, or holds it: left alone.
+        if crate::vm::runner::order(&machine, "status", MONITOR).await.is_ok() {
+            continue;
+        }
+        if a.touched.lock().unwrap().elapsed() <= LEFT_HALF_WAY {
+            continue;
+        }
+        let Some(a) = forget(&a.id) else { continue };
+        note(Level::Warn, None, format!("The machine {} was being handed over running by {}, the monitor that waited for it here ended, and for two minutes {} did not say what became of it: its API may have ended in the middle. What had been made of it here was removed; the machine is {}'s, and goes on there.", a.name, a.from, a.from, a.from));
+        discard(a).await;
+    }
     let left: Vec<Arc<Arrival>> = {
         let mut all = ARRIVING.lock().unwrap();
         let (left, kept): (Vec<_>, Vec<_>) = all.drain(..).partition(|a| a.touched.lock().unwrap().elapsed() > ABANDONED);
@@ -390,6 +412,12 @@ pub async fn run() {
     })
     .await
     .unwrap_or(0);
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            sweep().await;
+        }
+    });
     if removed > 0 {
         note(Level::Info, None, format!("What was left of {removed} machine(s) that were arriving from another cluster when this node last stopped was removed. Nothing of them was made here."));
     }
