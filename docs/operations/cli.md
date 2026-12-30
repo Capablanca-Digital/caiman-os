@@ -1512,6 +1512,17 @@ administrator's.
     caimanos user passwd ana                  # a new password, when she forgot hers
     caimanos user remove ana
 
+Tenants (see [tenants.md](tenants.md)): closed spaces with their own
+machines, volumes, users and tokens. `--tenant NAME` on any command asks
+within one.
+
+    caimanos tenant create acme
+    caimanos tenant list
+    caimanos --tenant acme user add ana --role admin    # she signs in as ana@acme
+    caimanos --tenant acme vm list
+    caimanos tenant give web-1 --to acme
+    caimanos tenant disable acme
+
 | Role | May |
 |---|---|
 | `viewer` | Look at machines, nodes, stores, networks, DRS and events. Not at the consoles of machines, nor at what waits to be imported. |

@@ -99,6 +99,9 @@ pub struct VmRecord {
     /// The groups it is in, for what may reach it: see `firewall.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    /// The tenant it is of: see `tenants.rs`. None: the provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 /// The stores a machine in the record keeps disks on. One that is on a
@@ -184,6 +187,7 @@ impl VmRecord {
             apart: None,
             only_on: None,
             groups: Vec::new(),
+            tenant: state.tenant.clone(),
         }
     }
 }
@@ -905,6 +909,34 @@ pub async fn set_rules(id: &str, apart: Option<String>, nodes: Option<Vec<String
             };
             note(Level::Info, Some((id, &r.name)), format!("Rules of where this machine may be: {rules}. They count from the next time it is placed or moved; it is not moved now."));
             return Ok(json!({ "id": id, "name": r.name, "apart": r.apart, "onlyOn": on }));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the record of {id} kept changing; try again")
+}
+
+/// Give a machine to a tenant, or back to the provider (`None`). With
+/// `only_from`, only a machine that is of that tenant now. The record as
+/// it is now, or nothing if there is no such machine.
+pub async fn set_tenant(cluster: &Cluster, id: &str, tenant: Option<String>, only_from: Option<&str>) -> Result<Option<VmRecord>> {
+    let key = format!("{VM}{id}");
+    for _ in 0..5 {
+        let Some(current) = cluster.get(&key).await else { return Ok(None) };
+        let mut r = parse(current.clone()).context("the record of the machine cannot be read")?;
+        if only_from.is_some_and(|from| r.tenant.as_deref() != Some(from)) {
+            return Ok(None);
+        }
+        if r.tenant.is_some() && tenant.is_some() && r.tenant != tenant {
+            return Err(Refusal::Invalid(format!("{} is of the tenant {}: it is taken back from it before it is given to another", r.name, r.tenant.as_deref().unwrap_or_default())).into());
+        }
+        // What may reach it was said for whose it was.
+        if r.tenant != tenant && !r.groups.is_empty() {
+            return Err(Refusal::Invalid(format!("{} is in groups of the firewall ({}): take it out of them first, since they are not the tenant's", r.name, r.groups.join(", "))).into());
+        }
+        r.tenant = tenant.clone();
+        let reply = cluster.write(Command::Swap { key: key.clone(), expect: Some(current), value: Some(serde_json::to_value(&r)?) }).await?;
+        if reply.applied {
+            return Ok(Some(r));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1757,6 +1789,8 @@ pub fn merge(
                 fields.insert("apart".into(), json!(group));
             }
             fields.insert("groups".into(), json!(record.groups));
+            // Whose it is, is the record's to say.
+            fields.insert("tenant".into(), json!(record.tenant));
             if let Some(nodes) = &record.only_on {
                 fields.insert("onlyOn".into(), json!(nodes.iter().map(|id| id.to_string()).collect::<Vec<_>>()));
             }
@@ -1782,6 +1816,8 @@ pub fn merge(
         if let Some(fields) = vm.as_object_mut() {
             fields.insert("ownerId".into(), json!(me.to_string()));
             fields.insert("registered".into(), json!(false));
+            // What it was made for, until the record says whose it is.
+            fields.entry("tenant").or_insert(Value::Null);
         }
         out.push(vm);
     }
@@ -1885,7 +1921,14 @@ async fn adopt(cluster: &Cluster) {
         if Utc::now().signed_duration_since(state.created_at).num_seconds() < 30 {
             continue;
         }
-        if record(cluster, &state.id).await.is_some() {
+        if let Some(entered) = record(cluster, &state.id).await {
+            // Whose the machine is, is the record's to say: what this
+            // node holds of it follows.
+            if entered.owner == cluster.id() && entered.tenant != state.tenant {
+                let mut state = state.clone();
+                state.tenant = entered.tenant;
+                let _ = state.update();
+            }
             continue;
         }
         let ip = match state.ip.as_deref() {
@@ -2549,7 +2592,7 @@ mod tests {
             cpus: 2, mem_mib: 1024, disk_gib: Some(10), firmware: None, disk_bus: None, net_model: None,
             nested_virt: false, mac: "02:ca:00:00:00:01".into(), ip: ip.map(str::to_string),
             uuid: "u".into(), created_at: Utc::now(), storage: None, definition: None, taken_from: None, moving_to: None,
-            network: None, apart: None, only_on: None, groups: Vec::new(),
+            network: None, apart: None, only_on: None, groups: Vec::new(), tenant: None,
         }
     }
 

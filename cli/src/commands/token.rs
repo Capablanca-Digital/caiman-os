@@ -15,6 +15,7 @@ const LIST: &[Column] = &[
     ("last used", &["lastUsed"]),
     ("made by", &["createdBy"]),
     ("begins", &["begins"]),
+    ("tenant", &["tenant"]),
 ];
 
 #[derive(Subcommand)]

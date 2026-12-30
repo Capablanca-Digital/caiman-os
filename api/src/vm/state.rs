@@ -174,6 +174,11 @@ pub struct VmState {
     #[serde(default)]
     pub net_model:       Option<String>,
     pub labels:          std::collections::HashMap<String, String>,
+    /// The tenant it was made for: see `tenants.rs`. The cluster's record
+    /// is what says whose a machine is; this is what the record is given
+    /// when the machine is entered in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant:          Option<String>,
     pub project_id:      Option<String>,
     pub user_id:         Option<String>,
     pub security_groups: Vec<String>,

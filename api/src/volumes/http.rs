@@ -101,8 +101,15 @@ async fn shown(book: &Book, volume: &Volume) -> Value {
 pub async fn list() -> Response {
     let book = Book::here().await;
     let mut all = Vec::new();
+    let within = crate::tenants::within();
     for volume in book.all().await {
-        all.push(shown(&book, &volume).await);
+        let whose = crate::tenants::of_volume(&volume).await;
+        if within.is_some() && whose != within {
+            continue;
+        }
+        let mut shown = shown(&book, &volume).await;
+        shown["tenant"] = json!(whose);
+        all.push(shown);
     }
     Json(json!(all)).into_response()
 }
@@ -140,10 +147,22 @@ pub struct CreateRequest {
     /// the LUN held there. Absent, the volume is zeroed whole.
     #[serde(default)]
     pub erase: Option<bool>,
+    /// The tenant it is made for. Set by the node that was asked, from
+    /// who asked and never from what they sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 /// `POST /api/volumes`
-pub async fn create(Json(req): Json<CreateRequest>) -> Response {
+pub async fn create(Json(mut req): Json<CreateRequest>) -> Response {
+    req.tenant = crate::tenants::within();
+    if req.tenant.as_deref().is_some_and(|tenant| !crate::tenants::is_open(tenant)) {
+        return not_now("that tenant is switched off: nothing is made in it");
+    }
+    // Where a volume is kept is the provider's to say.
+    if crate::tenants::own() && (req.node.is_some() || req.device.is_some() || req.backend == "device") {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "an account of a tenant does not name a node or a device of a node for a volume" }))).into_response();
+    }
     let book = Book::here().await;
     let kind = match Kind::parse(&req.backend) {
         Ok(kind) => kind,
@@ -308,6 +327,7 @@ async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Respons
         attached_to: None,
         with_machine: false,
         created_at: chrono::Utc::now(),
+        tenant: req.tenant,
     };
     match book.swap(&id, None, Some(&volume)).await {
         Ok(true) => {}
@@ -435,6 +455,21 @@ pub struct AttachRequest {
 
 /// `POST /api/volumes/:id/attach`
 pub async fn attach(Path(id): Path<String>, Json(req): Json<AttachRequest>) -> Response {
+    // A volume goes on a machine of whose it is: the tenant's on the
+    // tenant's, the provider's on the provider's.
+    let book = Book::here().await;
+    let Some((_, volume)) = book.get(&id).await else { return not_found(&id) };
+    let whose = crate::tenants::of_volume(&volume).await;
+    match crate::tenants::of_machine(&req.vm).await {
+        Some(machine) if machine == whose => {}
+        Some(_) if crate::tenants::own() => return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("there is no machine {}", req.vm) }))).into_response(),
+        Some(machine) => {
+            let of = |tenant: &Option<String>| tenant.clone().map(|t| format!("of the tenant {t}")).unwrap_or_else(|| "the provider's".into());
+            return invalid(format!("the volume is {} and the machine is {}: a volume goes on a machine of whose it is", of(&whose), of(&machine)));
+        }
+        // Not in the record, so nobody's that can be told: not yet.
+        None => return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("there is no machine {}", req.vm) }))).into_response(),
+    }
     asked_of_machine(&req.vm, Ask::Attach { volume: id }).await
 }
 

@@ -9,6 +9,23 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Tenants: closed spaces in a cluster (first piece)
+
+- A cluster can be shared by tenants. A tenant has its machines, its
+  volumes, its users (`ana@acme`, with one of the three roles within the
+  tenant) and the tokens of its programs. An account of a tenant sees and
+  touches what is the tenant's; what is another's answers "not found",
+  and what is the platform's is refused. Everything that has no tenant is
+  the provider's, as everything was.
+- `caimanos tenant create|list|show|describe|disable|enable|remove|give|take`,
+  and `--tenant NAME` on any command for an account of the provider to
+  ask within a tenant. `/api/tenants` in the API.
+- Not in this piece: quotas, networks of a tenant, backups and audit by
+  tenant, directories, Havana. Until tenants have networks, an account
+  of a tenant does not make machines: the provider makes them for it.
+  See `docs/operations/tenants.md`.
+- Every node must run this version before the first tenant is made.
+
 ### No leftover where a machine was arriving when the sender's API ended
 
 - Seen in the lab: with the API of the node that had the machine killed

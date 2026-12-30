@@ -286,6 +286,7 @@ mod tests {
             attached_to: None,
             with_machine: false,
             created_at: chrono::Utc::now(),
+            tenant: None,
         }
     }
 
