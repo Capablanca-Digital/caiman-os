@@ -48,6 +48,16 @@ pub enum Link {
         /// none, viewer, operator or admin.
         role: String,
     },
+    /// Mend a link after one of the two clusters changed all its nodes.
+    /// The other proves to be the same cluster by the key the link was
+    /// made with; what each grants stays as it was.
+    Refresh {
+        /// The linked cluster, by its name or its identifier.
+        cluster: String,
+        /// Where a node it has now listens at its secure port: 10.0.0.5:8766.
+        #[arg(long, value_name = "HOST:PORT")]
+        at: String,
+    },
     /// Undo the link with a cluster. Both ways stop.
     #[command(alias = "rm")]
     Remove {
@@ -129,6 +139,14 @@ pub async fn run(run: &mut Run, command: Link) -> Done {
             if answer["state"] == json!("silent") {
                 run.out.say(format!("{cluster} is not answering: it learns of the change when it does."));
             }
+            if run.out.format != Format::Table {
+                run.out.whatever(&answer);
+            }
+        }
+        Link::Refresh { cluster, at } => {
+            let answer = run.api.post_long(&format!("/api/links/{cluster}/refresh"), Some(json!({ "at": at }))).await?;
+            let ends: Vec<String> = answer["nodes"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            run.out.say(format!("The link with {cluster} is refreshed: the node at {at} proved to be of the same cluster. Its nodes are at {}.", ends.join(", ")));
             if run.out.format != Format::Table {
                 run.out.whatever(&answer);
             }

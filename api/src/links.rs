@@ -586,6 +586,180 @@ pub async fn grant(Path(said): Path<String>, Json(wanted): Json<Grant>) -> Respo
     Json(shown(&peer, None)).into_response()
 }
 
+// ---- a link whose nodes all changed ------------------------------------------------------
+
+/// How long what a cluster signs to be known again holds.
+const AGAIN_HOLDS_SECS: i64 = 300;
+
+/// What a cluster says to be known again by one it is linked with: its
+/// card as it is now, for whom, and when.
+#[derive(Serialize, Deserialize)]
+struct Again {
+    card: Card,
+    /// The identifier of the cluster it is said to.
+    to: String,
+    nonce: String,
+    at: i64,
+}
+
+/// Words and the signature of the key the link was made with over them.
+#[derive(Serialize, Deserialize)]
+pub struct Signed {
+    said: String,
+    signature: String,
+}
+
+fn signed<T: Serialize>(what: &T, pair: &ring::signature::Ed25519KeyPair) -> Signed {
+    use base64::Engine;
+    let said = serde_json::to_string(what).expect("plain data");
+    let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(said.as_bytes()).as_ref());
+    Signed { said, signature }
+}
+
+/// What `signed` says, if the holder of `key` signed it.
+fn read<T: serde::de::DeserializeOwned>(signed: &Signed, key: &str) -> Option<T> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key = b64.decode(key).ok()?;
+    let signature = b64.decode(&signed.signature).ok()?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(signed.said.as_bytes(), &signature).ok()?;
+    serde_json::from_str(&signed.said).ok()
+}
+
+/// What is wrong with a card shown to be known again, if anything.
+fn card_is_bad(card: &Card) -> bool {
+    card.ends.is_empty() || card.ends.len() > 64 || card.name.as_deref().is_some_and(|n| crate::identity::checked_name(n).is_err())
+}
+
+#[derive(Deserialize)]
+pub struct Refresh {
+    /// `host:port` of the secure port of a node the other cluster has now.
+    at: String,
+}
+
+/// `POST /api/links/:cluster/refresh`: the other cluster changed all its
+/// nodes, or this one did, and neither knows the other's any more. A node
+/// of the other is asked at `at`; it is believed only by the key the link
+/// was made with, and this cluster is believed there the same way. The
+/// link keeps what each grants.
+pub async fn refresh(Path(said): Path<String>, Json(wanted): Json<Refresh>) -> Response {
+    let cluster = match linkable().await {
+        Ok(cluster) => cluster,
+        Err(refused) => return refused,
+    };
+    let Some((raw, peer)) = found(&cluster, &said).await else {
+        return failed(StatusCode::NOT_FOUND, format!("this cluster has no link with {said}"));
+    };
+    let at = wanted.at.trim().trim_start_matches("https://").to_string();
+    if at.is_empty() || at.contains('/') || at.contains('@') || !at.contains(':') {
+        return failed(StatusCode::BAD_REQUEST, "say where a node of that cluster listens at its secure port, as host:port (10.0.0.5:8766)");
+    }
+    let (mine, pair, nonce) = match (card(&cluster, &peer.gives).await, signing_pair(&cluster).await, random_hex(16)) {
+        (Ok(mine), Ok(pair), Ok(nonce)) => (mine, pair, nonce),
+        (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return not_now(e),
+    };
+    let http = match cluster.http_for_anyone() {
+        Ok(http) => http,
+        Err(e) => return not_now(e),
+    };
+    let ask = Again { card: mine.clone(), to: peer.id.clone(), nonce: nonce.clone(), at: Utc::now().timestamp() };
+    let sent = http.post(format!("https://{at}/link/again")).timeout(Duration::from_secs(30)).json(&signed(&ask, &pair)).send().await;
+    let Ok(answer) = sent else {
+        return failed(StatusCode::BAD_GATEWAY, format!("no node answered at {at}; it must be the secure port of a node of {}, reachable from this node", peer.called()));
+    };
+    let showed = answer.extensions().get::<reqwest::tls::TlsInfo>().and_then(|info| info.peer_certificate()).map(caiman_cluster::tls::fingerprint);
+    if !answer.status().is_success() {
+        let why = answer.json::<Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| "it refused, and did not say why: it may run a version without this".into());
+        return failed(StatusCode::CONFLICT, format!("the node at {at} refused: {why}"));
+    }
+    let not_proved = |why: &str| failed(StatusCode::CONFLICT, format!("the node at {at} did not prove to be of {}: {why}. The link stays as it was.", peer.called()));
+    let Ok(back) = answer.json::<Signed>().await else {
+        return not_proved("its answer could not be read");
+    };
+    let Some(back) = read::<AgainBack>(&back, &peer.key) else {
+        return not_proved("what it answered is not signed with the key the link was made with");
+    };
+    if back.nonce != nonce || back.to != mine.id || back.card.id != peer.id {
+        return not_proved("its answer is not to what was just asked");
+    }
+    if card_is_bad(&back.card) || !showed.is_some_and(|f| back.card.ends.iter().any(|e| e.fingerprint == f)) {
+        return not_proved("the node that answered is not among those on the card it sent");
+    }
+    let new = brought_up_to_date(&peer, &back.card);
+    if let Some(new) = &new {
+        if !keep(&cluster, raw, new).await {
+            return failed(StatusCode::CONFLICT, "the link was changed by someone else just now; look again");
+        }
+    }
+    let now = new.unwrap_or(peer);
+    let where_now = now.ends.iter().map(|e| e.at.clone()).collect::<Vec<_>>().join(", ");
+    note(Level::Info, None, format!("An administrator refreshed the link with {} at {at}: it proved to be the same cluster by the key the link was made with. Its nodes are now at {where_now}.", now.called()));
+    let seen = remember(&now.id, if back.has_quorum { "answering" } else { "no-majority" });
+    Json(shown(&now, Some(seen))).into_response()
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgainBack {
+    card: Card,
+    has_quorum: bool,
+    /// The nonce of what it answers, and the cluster it answers.
+    nonce: String,
+    to: String,
+}
+
+/// `POST /link/again`: a linked cluster whose nodes this one may not know
+/// any more shows its card, signed with the key the link was made with.
+/// Who asks is not known by its certificate, so nothing is taken from it
+/// before the signature holds.
+pub async fn again_for_peers(asking: Option<Extension<Asking>>, Json(shown): Json<Signed>) -> Response {
+    let fingerprint = match at_the_secure_port(asking) {
+        Ok(fingerprint) => fingerprint,
+        Err(refused) => return refused,
+    };
+    let Some(cluster) = crate::cluster::current().await else {
+        return failed(StatusCode::FORBIDDEN, NO_LINK);
+    };
+    // Read once without believing it, only to know whose key to hold it to.
+    let Some(claimed) = serde_json::from_str::<Again>(&shown.said).ok().map(|a| a.card.id) else {
+        return failed(StatusCode::BAD_REQUEST, "that cannot be read");
+    };
+    let Some((raw, peer)) = peers(&cluster).await.into_iter().find(|(_, p)| p.id == claimed) else {
+        return failed(StatusCode::FORBIDDEN, NO_LINK);
+    };
+    let Some(said) = read::<Again>(&shown, &peer.key) else {
+        return failed(StatusCode::FORBIDDEN, "that is not signed with the key the link was made with");
+    };
+    let mine = match card(&cluster, &peer.gives).await {
+        Ok(card) => card,
+        Err(e) => return not_now(e),
+    };
+    if said.to != mine.id {
+        return failed(StatusCode::FORBIDDEN, "that was said to another cluster");
+    }
+    if (Utc::now().timestamp() - said.at).abs() > AGAIN_HOLDS_SECS {
+        return failed(StatusCode::FORBIDDEN, "that was signed more than five minutes from now: the clocks of the two clusters are apart");
+    }
+    if card_is_bad(&said.card) || !said.card.ends.iter().any(|e| e.fingerprint == fingerprint) {
+        return failed(StatusCode::BAD_REQUEST, "the node that asks is not on the card it shows");
+    }
+    if let Some(new) = brought_up_to_date(&peer, &said.card) {
+        if !keep(&cluster, raw, &new).await {
+            return not_now("the link was being changed");
+        }
+        if new.ends != peer.ends {
+            let where_now = new.ends.iter().map(|e| e.at.clone()).collect::<Vec<_>>().join(", ");
+            note(Level::Info, None, format!("The cluster {} refreshed its link with this one, and proved to be the same by the key the link was made with. Its nodes are now at {where_now}.", new.called()));
+        }
+    }
+    remember(&peer.id, "answering");
+    let pair = match signing_pair(&cluster).await {
+        Ok(pair) => pair,
+        Err(e) => return not_now(e),
+    };
+    Json(signed(&AgainBack { card: mine, has_quorum: cluster.status().has_quorum, nonce: said.nonce, to: said.card.id }, &pair)).into_response()
+}
+
 /// `DELETE /api/links/:cluster`: undo the link. The other cluster is told
 /// if it answers; if it does not, it finds out the next time it asks.
 pub async fn undo(Path(said): Path<String>) -> Response {
@@ -775,6 +949,25 @@ pub async fn bye_for_peers(asking: Option<Extension<Asking>>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_the_key_of_the_link_signed_is_read() {
+        use base64::Engine;
+        use ring::signature::KeyPair;
+        let pair = |_: u8| {
+            let made = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+            ring::signature::Ed25519KeyPair::from_pkcs8(made.as_ref()).unwrap()
+        };
+        let public = |p: &ring::signature::Ed25519KeyPair| base64::engine::general_purpose::STANDARD.encode(p.public_key().as_ref());
+        let (theirs, other) = (pair(1), pair(2));
+        let card = Card { id: "cl-00000000000000aa".into(), name: Some("lisboa".into()), ends: vec![end(1)], key: public(&theirs), gives: "viewer".into() };
+        let said = signed(&Again { card, to: "cl-00000000000000bb".into(), nonce: "n".into(), at: 10 }, &theirs);
+        assert_eq!(read::<Again>(&said, &public(&theirs)).map(|a| a.to), Some("cl-00000000000000bb".to_string()));
+        // Another cluster's key, or other words under the same signature.
+        assert!(read::<Again>(&said, &public(&other)).is_none());
+        let changed = Signed { said: said.said.replace("10.0.0.1", "10.0.0.9"), signature: said.signature.clone() };
+        assert!(read::<Again>(&changed, &public(&theirs)).is_none());
+    }
 
     fn end(n: u8) -> End {
         End { at: format!("10.0.0.{n}:8766"), fingerprint: format!("{n:064x}") }

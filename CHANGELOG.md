@@ -9,6 +9,16 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A link is mended after a cluster changes all its nodes
+
+- `caimanos link refresh CLUSTER --at HOST:PORT` (`POST
+  /api/links/:cluster/refresh`, administrators): where two linked
+  clusters no longer know each other's nodes, one asks a node the other
+  has now. Each proves to be the same cluster by signing with the key
+  the link was made with (Ed25519), bound to the certificate the node
+  shows; the nodes are learnt again and what each grants stays. No new
+  invitation. A node that does not prove it changes nothing.
+
 ### Cards and limits go with a machine sent to a linked cluster
 
 - A machine sent to a linked cluster keeps what each of its cards is

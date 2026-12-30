@@ -1768,7 +1768,7 @@ Three things worth knowing:
 
 - Both clusters must have their members talking over TLS (a new cluster does). Linked clusters talk the same way, at the same port and with a key on each side; a node of another cluster is never taken for a member of this one.
 - **What is granted counts in the console and from the command line.** A person signed in to one cluster asks the other: their cluster vouches for them with a signed pass good for five minutes, and the other attends them with the lesser of two roles, the one held at home and the one the link grants. There they are `madrid/ana`, and Audit and Activity say so. Who comes in to the other cluster (users, tokens, sources, passwords, links) is never managed through a link. Moving machines from one cluster to another arrives with later versions.
-- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it: they must be linked again.
+- If a cluster changes all its nodes while the other is off, the other no longer knows where to find it (and the one that changed sees the link as undone on the other side, because the other does not know its new nodes). They need not be linked again: an administrator of either runs `caimanos link refresh lisboa --at 10.0.0.5:8766`, with the address of the secure port of a node the other cluster has now. That node proves to be of the same cluster with the key the link was made with, and this cluster proves itself to it the same way; the link keeps what each grants. If it does not prove it, the link stays as it was.
 
 With caimanos:
 
@@ -1777,6 +1777,7 @@ caimanos link invite --grant viewer             # on one cluster: prints the inv
 caimanos link add INVITATION --grant operator   # on the other
 caimanos link list
 caimanos link grant lisboa admin
+caimanos link refresh lisboa --at 10.0.0.5:8766
 caimanos link remove lisboa
 ```
 

@@ -844,6 +844,7 @@ mod tests {
             (&post, "/api/links/invitation"),
             (&put, "/api/links/cl-1"),
             (&delete, "/api/links/cl-1"),
+            (&post, "/api/links/cl-1/refresh"),
             (&post, "/api/networks"),
             (&delete, "/api/networks/lan"),
             (&post, "/api/networks/lan/check"),

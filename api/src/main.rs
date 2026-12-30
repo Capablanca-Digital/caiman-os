@@ -2069,6 +2069,7 @@ async fn main() {
             .route("/api/links",                      get(links::list).post(links::make))
             .route("/api/links/invitation",           post(links::invite))
             .route("/api/links/:cluster",             axum::routing::put(links::grant).delete(links::undo))
+            .route("/api/links/:cluster/refresh",     post(links::refresh))
             // This cluster and the linked ones, in one answer.
             .route("/api/everywhere/clusters",        get(everywhere::clusters))
             .route("/api/everywhere/:what",           get(everywhere::list))
@@ -2176,6 +2177,7 @@ async fn main() {
         let linked = Router::new()
             .route("/link/make", post(links::make_for_peers))
             .route("/link/hello", post(links::hello_for_peers))
+            .route("/link/again", post(links::again_for_peers))
             .route("/link/bye", post(links::bye_for_peers))
             .route(&format!("{}/*rest", passes::FOR_PEERS), axum::routing::any(passes::for_peers))
             .layer(axum::middleware::from_fn(links::secure_port_only));

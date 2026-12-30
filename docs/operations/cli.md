@@ -637,7 +637,17 @@ what it lets the people of the other do here, `none`, `viewer`,
     caimanos link add INVITATION --grant operator    # on the other
     caimanos link list
     caimanos link grant lisboa admin
+    caimanos link refresh lisboa --at 10.0.0.5:8766   # after one of the two changed all its nodes
     caimanos link remove lisboa
+
+`link refresh` mends a link when one cluster changed every node it had
+while the other could not hear of it: neither knows the other's nodes
+by their keys any more, and the one that changed sees the link as undone
+on the other side. Say where a node of the other cluster listens at its
+secure port now. That node is believed only if it signs with the key
+the link was made with, and for the certificate it shows; this cluster
+is believed there the same way. What each grants stays. Either side can
+run it.
 
 `link list` asks each linked cluster how it is at that moment: answering,
 answering without a majority, not answering, or undone on the other
