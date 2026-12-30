@@ -18,6 +18,8 @@ What follows is on `main` and in no ISO yet.
   the link was made with (Ed25519), bound to the certificate the node
   shows; the nodes are learnt again and what each grants stays. No new
   invitation. A node that does not prove it changes nothing.
+- Havana, Links: **Find again** under the state of a link that is not
+  answering or is undone on the other side does the same.
 
 ### Cards and limits go with a machine sent to a linked cluster
 

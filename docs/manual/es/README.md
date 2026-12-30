@@ -1771,7 +1771,11 @@ Tres cosas que conviene saber:
 
 - Los dos clusters tienen que hablar entre sus miembros por TLS (es lo que hace un cluster nuevo). Los clusters enlazados se hablan igual, por el mismo puerto y con una llave por lado; un nodo de otro cluster nunca pasa por miembro de este.
 - **Lo que se concede vale en la consola y en la línea de órdenes.** Una persona que ha entrado en un cluster pide cosas al otro: su cluster responde por ella con un pase firmado de cinco minutos, y el otro la atiende con el menor de dos papeles, el que tiene en casa y el que el enlace concede. Allí figura como `madrid/ana`, y así queda en Audit y en Activity. Nunca se gestiona por un enlace quién entra en el otro cluster (usuarios, tokens, orígenes, contraseñas, enlaces). Mover máquinas de un cluster a otro llega con versiones posteriores.
-- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo (y el que cambió ve el enlace como deshecho en el otro lado, porque el otro no reconoce sus nodos nuevos). No hace falta enlazarlos de nuevo: un administrador de cualquiera de los dos lanza `caimanos link refresh lisboa --at 10.0.0.5:8766`, con la dirección del puerto seguro de un nodo que el otro cluster tenga ahora. Ese nodo demuestra ser del mismo cluster con la clave con la que se hizo el enlace, y este cluster se lo demuestra igual; el enlace conserva lo que cada uno concede. Si no lo demuestra, el enlace queda como estaba.
+- Si un cluster cambia todos sus nodos mientras el otro está apagado, el otro ya no sabe dónde encontrarlo (y el que cambió ve el enlace como deshecho en el otro lado, porque el otro no reconoce sus nodos nuevos). No hace falta enlazarlos de nuevo: un administrador de cualquiera de los dos lanza `caimanos link refresh lisboa --at 10.0.0.5:8766`, con la dirección del puerto seguro de un nodo que el otro cluster tenga ahora. Ese nodo demuestra ser del mismo cluster con la clave con la que se hizo el enlace, y este cluster se lo demuestra igual; el enlace conserva lo que cada uno concede. Si no lo demuestra, el enlace queda como estaba. En la consola es el botón **Find again**, que sale bajo el estado de un enlace que no contesta o que figura deshecho en el otro lado.
+
+  ![Un enlace que no contesta, con Find again](../img/14-enlaces-buscar.jpg)
+
+  ![El diálogo de Find again](../img/14-enlaces-buscar-dialogo.jpg)
 
 Con caimanos:
 
