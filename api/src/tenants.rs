@@ -208,8 +208,9 @@ pub async fn hold(tenant: Option<&str>, ask: Amount) -> Result<Held, Response> {
         return Ok(Held(None));
     };
     for _ in 0..20 {
-        // Read from the record and not from what this node remembers: a
-        // limit just set on another node counts at once.
+        // Read from the record as this node has it, and not from what
+        // it remembers of tenants: a limit set on another node counts as
+        // soon as the record reaches this one, which is a moment.
         let quota = match as_it_stands(&cluster, name).await {
             Some((_, tenant)) => tenant.quota.unwrap_or_default(),
             None => return Err(refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}"))),

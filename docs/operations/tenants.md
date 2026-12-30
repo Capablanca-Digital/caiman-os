@@ -110,6 +110,9 @@ machines, processors, memory and disk.
 - Two requests at once, on two nodes, do not both count on the same
   room: room is kept in the cluster's record while a thing is being
   made, and given back when it is made or failed.
+- A limit that is set or changed reaches the other nodes in a moment
+  (well under a second in a healthy cluster): what is asked of another
+  node in that moment is still held against the limit as it was.
 - A limit that is not set is no limit, and a tenant starts with none.
 - A limit can be set below what the tenant has. Nothing is taken from
   it: it keeps what it has, and is given no more of that until it is
