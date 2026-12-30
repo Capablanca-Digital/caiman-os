@@ -186,6 +186,22 @@ fn refused(state: &VmState, network: &str) -> Option<String> {
 /// the card in the cluster's record, as the first card's is. Nothing is
 /// made on the node yet: the tap is made when the machine starts.
 pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &[String]) -> Result<ExtraNic> {
+    add_at(state, None, network, ip, others).await
+}
+
+/// The first place among the cards that none has, or `at` when it is
+/// asked for and free: a machine that comes from elsewhere keeps each
+/// card where its guest knows it.
+fn place(state: &VmState, at: Option<u8>) -> Result<u8> {
+    match at {
+        Some(n) if (1..MOST as u8).contains(&n) && !state.nics.iter().any(|nic| nic.n == n) => Ok(n),
+        Some(n) => bail!("the card {n} cannot be put where it was: that place is taken, or is none a machine has"),
+        None => (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card"),
+    }
+}
+
+/// As [`add`], with the card at the place `at` when one is said.
+pub async fn add_at(state: &mut VmState, at: Option<u8>, network: &str, ip: Option<&str>, others: &[String]) -> Result<ExtraNic> {
     let name = network.trim();
     if name.is_empty() || name == "default" {
         bail!("a card beyond the first goes on a network with a name, of the site or internal: say which (caimanos network list). The machines' own network (default) is the first card's");
@@ -198,7 +214,7 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
         bail!("{} cannot be given another card: its identifier ({}) is too like that of the machine {other}, which has cards of its own, and their taps would be the same", state.name, state.id);
     }
     let ip = ip.map(str::trim).filter(|ip| !ip.is_empty() && *ip != "auto");
-    let n = (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card")?;
+    let n = place(state, at)?;
     let card = card_id(&state.id, n);
     let ip = if found.internal.is_some() {
         // Its address is checked against the network as the first card's is.
@@ -228,6 +244,11 @@ pub async fn add(state: &mut VmState, network: &str, ip: Option<&str>, others: &
 /// all of them reach. Caimanos gives no address on a trunk and does not
 /// know which the machine uses inside it.
 pub async fn add_trunk(state: &mut VmState, networks: &[String], native: Option<&str>, others: &[String]) -> Result<ExtraNic> {
+    add_trunk_at(state, None, networks, native, others).await
+}
+
+/// As [`add_trunk`], with the card at the place `at` when one is said.
+pub async fn add_trunk_at(state: &mut VmState, at: Option<u8>, networks: &[String], native: Option<&str>, others: &[String]) -> Result<ExtraNic> {
     let native = native.map(str::trim).filter(|n| !n.is_empty());
     let mut names: Vec<&str> = networks.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
     names.dedup();
@@ -272,7 +293,7 @@ pub async fn add_trunk(state: &mut VmState, networks: &[String], native: Option<
         Some(name) => crate::networks::find(name).await.map(|n| n.name).unwrap_or_default(),
         None => String::new(),
     };
-    let n = (1..MOST as u8).find(|n| !state.nics.iter().any(|nic| nic.n == *n)).context("no place left for a card")?;
+    let n = place(state, at)?;
     let nic = ExtraNic { n, mac: mac_of(&state.id, n), network: native, ip: None, limit: None, mirror: None, trunk: Some(crate::vm::state::Trunk { networks: tagged }) };
     state.nics.push(nic.clone());
     state.nics.sort_by_key(|nic| nic.n);

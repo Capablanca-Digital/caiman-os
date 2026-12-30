@@ -1860,7 +1860,7 @@ What happens on **Move it running**:
 
 The move is given up, and the machine goes on running here as it was, if it writes to its disks faster than they cross, if the other cluster stops answering (it is not kept stopped for more than 8 seconds waiting for it), or if it is called off. If the word to run there was given and nobody answered, the machine waits stopped until the other cluster says where it is: it never runs in both.
 
-A machine with more than one network card, or with a speed limit or a mirror on its card, is not moved as it runs: the notice says what to take away first. In a nested lab, with a machine of 1 GiB of memory and 6 GiB of disk that wrote little, the move took 26 seconds and the machine was stopped for 173 milliseconds; these are measures of that lab, not a promise for other hardware.
+The speed limit of a card goes with the machine and holds it the same in the other cluster. A machine with more than one network card is sent switched off, and its cards go with it, each to the network of the same name, which must exist there; where one is missing, the notice says which and the command that adds it. A machine with more than one card is not moved as it runs yet. A mirror does not go, because it is to a machine of this cluster: the notice asks to take it away first. In a nested lab, with a machine of 1 GiB of memory and 6 GiB of disk that wrote little, the move took 26 seconds and the machine was stopped for 173 milliseconds; these are measures of that lab, not a promise for other hardware.
 
 ### Several clusters with caimanos
 

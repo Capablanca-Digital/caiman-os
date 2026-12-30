@@ -29,7 +29,7 @@ use crate::auth::Claims;
 use crate::events::{note, Level};
 use crate::registry::{self, Refusal};
 use crate::vm::runner::{Arriving, CloneDisk, CreateVmRequest};
-use crate::vm::state::VmState;
+use crate::vm::state::{ExtraNic, VmState};
 
 /// The size of what is sent at once. Every piece of a disk but its last
 /// is this long.
@@ -159,6 +159,9 @@ pub struct Sender {
     pub name: String,
     #[serde(default)]
     pub network: Option<crate::networks::Network>,
+    /// The networks of its cards beyond the first, as that cluster has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<crate::networks::Network>,
 }
 
 /// How to name here the network a machine is on in the cluster it comes from.
@@ -460,6 +463,33 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
             hears(net, sender, &from).await.map_err(invalid)?;
         }
     }
+    // Its other cards go with it: each of their networks, as it is there,
+    // must be here under the same name, on the same wire, and reach.
+    if offer.live && !was.nics.is_empty() {
+        return Err(invalid(format!("{name} has {} network cards, and a machine with more than one is not taken running yet: send it switched off, or a copy of it", was.nics.len() + 1)));
+    }
+    let said = |v: Option<u16>| v.map(|v| format!("VLAN {v}")).unwrap_or_else(|| "no VLAN".into());
+    for nic in &was.nics {
+        for asked in crate::nics::networks_of(nic) {
+            let theirs = offer.sender.as_ref().and_then(|s| s.more.iter().find(|n| n.name == asked));
+            if theirs.is_some_and(|n| n.internal.is_some()) {
+                return Err(invalid(format!("the card {} of {name} is on {asked}, an internal network of its cluster, which does not reach this one: take that card away there first (caimanos vm nic remove {} {})", nic.n, was.name, nic.n)));
+            }
+            let Some(net) = crate::networks::find(&asked).await else {
+                let add = theirs.map(|n| format!(". To have the same network here, an administrator of this cluster adds it with: {}", to_name_it(n))).unwrap_or_default();
+                return Err(invalid(format!("the card {} of {name} is on the network {asked}, and this cluster has no network of that name{add}", nic.n)));
+            };
+            if net.internal.is_some() {
+                return Err(invalid(format!("the card {} of {name} is on the network {asked}, which here is an internal network of this cluster: a machine from another cluster is not put on one yet", nic.n)));
+            }
+            if let Some(theirs) = theirs.filter(|t| t.vlan != net.vlan) {
+                return Err(invalid(format!("the card {} of {name} is on the network {asked}, which is {} in {from} and {} here: they are not the same network", nic.n, said(theirs.vlan), said(net.vlan))));
+            }
+            if let Some(sender) = &offer.sender {
+                hears(&net, sender, &from).await.map_err(invalid)?;
+            }
+        }
+    }
     if offer.live {
         // Handed over running, it goes on with the network card it has: on
         // the same wire, with the same address, or what it speaks to loses it.
@@ -687,7 +717,13 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         clone_takes: true,
         groups: a.offer.groups.clone(),
         placed_because: None,
-        arriving: Some(Arriving { id: a.keeps_id.clone(), ip: if a.network.is_none() { a.keeps_ip.clone() } else { None } }),
+        arriving: Some(Arriving {
+            id: a.keeps_id.clone(),
+            ip: if a.network.is_none() { a.keeps_ip.clone() } else { None },
+            limit: was.limit,
+            // A copy with a new address takes new ones on every card.
+            cards: was.nics.iter().map(|nic| ExtraNic { ip: nic.ip.clone().filter(|_| !a.offer.new_address), mirror: None, ..nic.clone() }).collect(),
+        }),
     };
     let answer = crate::create_here(request).await;
     let status = answer.status();
@@ -1081,15 +1117,12 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     if let Some(d) = s.disks.iter().find(|d| d.device) {
         return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are sent", d.id));
     }
-    if !s.nics.is_empty() {
-        return Some(format!("{name} has {} network cards, and a machine with more than one is not sent to another cluster yet: take the others away first (caimanos vm nic remove {name} N) and give them again there", s.nics.len() + 1));
+    if !s.nics.is_empty() && s.is_alive() && req.live && !req.clone {
+        return Some(format!("{name} has {} network cards, and a machine with more than one is not moved to another cluster as it runs yet: send it switched off, and its cards go with it, or send a copy", s.nics.len() + 1));
     }
     // What is set on its card here is of this cluster: the other would not have it.
-    if !req.clone && s.mirror.is_some() {
+    if !req.clone && (s.mirror.is_some() || s.nics.iter().any(|n| n.mirror.is_some())) {
         return Some(format!("what the card of {name} carries is mirrored to another machine of this cluster, and that does not go with it: take the mirror away first, or send a clone"));
-    }
-    if !req.clone && s.limit.is_some() {
-        return Some(format!("the card of {name} is held to a speed here, and that limit does not go with it to another cluster yet: take the limit away first and set it again there, or send a clone"));
     }
     if snapshots > 0 {
         return Some(format!("{name} has {snapshots} snapshot(s), and they would not go with it: delete them first, or send a clone of the machine"));
@@ -1253,6 +1286,15 @@ async fn sent(id: &str, req: SendRequest) -> anyhow::Result<Value> {
         network: match &s.network {
             Some(name) => crate::networks::find(name).await,
             None => None,
+        },
+        more: {
+            let mut more = Vec::new();
+            for name in s.nics.iter().flat_map(crate::nics::networks_of) {
+                if let Some(net) = crate::networks::find(&name).await {
+                    more.push(net);
+                }
+            }
+            more
         },
     });
     if req.live && !req.clone && s.is_alive() && sender.as_ref().and_then(|s| s.network.as_ref()).is_some_and(|n| n.internal.is_some()) {
@@ -1748,6 +1790,14 @@ mod tests {
         assert!(cannot_be_sent(&s, false, 2, &SendRequest::default()).unwrap().contains("snapshot"));
         // One that is not running is not sent as if it were.
         assert!(cannot_be_sent(&s, false, 0, &SendRequest { live: true, clone: true, ..Default::default() }).unwrap().contains("not running"));
+        // Its other cards and what a card is held to go with it; a mirror, on any card, does not.
+        s.limit = Some(crate::limits::Limit { in_kbps: Some(1000), out_kbps: None });
+        s.nics = vec![ExtraNic { n: 2, mac: "02:cd:00:00:00:02".into(), network: "lab".into(), ip: None, limit: None, mirror: None, trunk: None }];
+        assert_eq!(cannot_be_sent(&s, false, 0, &SendRequest::default()), None);
+        s.nics[0].mirror = Some(crate::mirrors::Mirror { to: "vm-00000001".into(), card: 0 });
+        assert!(cannot_be_sent(&s, false, 0, &SendRequest::default()).unwrap().contains("mirrored"));
+        assert_eq!(cannot_be_sent(&s, false, 0, &SendRequest { clone: true, ..Default::default() }), None);
+        s.nics.clear();
         s.disk_path = None;
         assert!(cannot_be_sent(&s, false, 0, &SendRequest::default()).unwrap().contains("no disk"));
     }

@@ -1863,7 +1863,7 @@ Qué pasa al pulsar **Move it running**:
 
 El traslado se abandona, y la máquina sigue corriendo aquí como estaba, si escribe en sus discos más deprisa de lo que cruzan, si el otro cluster deja de contestar (no se la tiene detenida más de 8 segundos esperándolo) o si se cancela. Si se dio la orden de correr allí y nadie contestó, la máquina espera detenida hasta que el otro cluster diga dónde está: nunca corre en los dos.
 
-No se mueve encendida una máquina con más de una tarjeta de red, ni con un límite de velocidad o un espejo en su tarjeta: el aviso dice qué quitar antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
+El límite de velocidad de una tarjeta viaja con la máquina y se le aplica igual en el otro cluster. Una máquina con más de una tarjeta de red se envía apagada, y sus tarjetas van con ella, cada una a la red del mismo nombre, que tiene que existir allí; si falta alguna, el aviso dice cuál y la orden para añadirla. Encendida no se mueve todavía una máquina con más de una tarjeta. Un espejo no viaja, porque su destino es una máquina de este cluster: el aviso pide quitarlo antes. En un laboratorio anidado, con una máquina de 1 GiB de memoria y 6 GiB de disco que escribía poco, el traslado tardó 26 segundos y la máquina estuvo detenida 173 milisegundos; son medidas de ese laboratorio, no una promesa para otro equipo.
 
 ### Varios clusters con caimanos
 

@@ -9,6 +9,21 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Cards and limits go with a machine sent to a linked cluster
+
+- A machine sent to a linked cluster keeps what each of its cards is
+  held to (`vm nic set --limit-in/--limit-out`), switched off or as it
+  runs.
+- A switched-off machine with more than one card is sent with all of
+  them: each keeps its place, its MAC and, in a move, its address, on
+  the network of the same name there. A trunk card needs every one of
+  its networks there. Where one is missing, on another VLAN, or not
+  heard, the other cluster says which card and which network, with the
+  command that adds it, before any disk is copied.
+- Not yet: moving a machine with more than one card as it runs. A
+  mirror never goes (it is to a machine of the cluster it leaves): the
+  move is refused until it is taken away; a copy goes without it.
+
 ### A move cut short no longer blames the version
 
 - When the monitor that was taking a running machine closes the

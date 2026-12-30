@@ -287,6 +287,13 @@ pub struct CreateVmRequest {
 pub struct Arriving {
     pub id: Option<String>,
     pub ip: Option<String>,
+    /// What its first card is held to, as it was there.
+    pub limit: Option<crate::limits::Limit>,
+    /// Its cards beyond the first, each at the place it had: the
+    /// network (or the networks of a trunk), the address when it keeps
+    /// it, and what it is held to. Never a mirror: that was to a machine
+    /// of the cluster it comes from.
+    pub cards: Vec<crate::vm::state::ExtraNic>,
 }
 
 /// One disk beyond the first that a clone copies: the file to copy, and
@@ -898,6 +905,26 @@ async fn spawn_reserved(
         }
         state.save()?;
         crate::nics::connect(&state).await?;
+    }
+    // A machine from a linked cluster: its cards as they were, and what
+    // each was held to.
+    if let Some(arriving) = req.arriving.as_ref().filter(|a| a.limit.is_some() || !a.cards.is_empty()) {
+        state.limit = arriving.limit.filter(|l| !l.is_none());
+        let others = crate::registry::ids_with_cards().await;
+        for card in &arriving.cards {
+            let made = match &card.trunk {
+                Some(trunk) => crate::nics::add_trunk_at(&mut state, Some(card.n), &trunk.networks, Some(card.network.as_str()).filter(|n| !n.is_empty()), &others).await,
+                None => crate::nics::add_at(&mut state, Some(card.n), &card.network, card.ip.as_deref(), &others).await,
+            }
+            .map_err(|e| crate::registry::Refusal::Invalid(format!("its card {}: {e:#}", card.n)))?;
+            if let Some(nic) = state.nics.iter_mut().find(|nic| nic.n == made.n) {
+                nic.limit = card.limit.filter(|l| !l.is_none());
+            }
+        }
+        state.save()?;
+        if !arriving.cards.is_empty() {
+            crate::nics::connect(&state).await?;
+        }
     }
 
     // 3. Build cmdline -- inject IP config if CNI provided it
