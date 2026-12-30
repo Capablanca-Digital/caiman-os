@@ -217,8 +217,15 @@ pub fn drbd_here() -> std::result::Result<String, String> {
     let version = match read() {
         Some(version) => version,
         None => {
-            let _ = tool("modprobe", &["drbd"], 20);
-            read().ok_or("the DRBD kernel module is not on this node")?
+            // The module that comes with Linux is DRBD 8, which cannot do
+            // this: it is not loaded, so that a DRBD 9 installed later is.
+            let would = tool("modinfo", &["-F", "version", "drbd"], 20).map(|v| v.trim().to_string()).map_err(|_| "the DRBD kernel module is not on this node".to_string())?;
+            if !would.starts_with("9.") {
+                return Err(format!("the DRBD kernel module of this node is {would}, and replicated stores need DRBD 9"));
+            }
+            tool("modprobe", &["drbd"], 20).map_err(|why| format!("the DRBD kernel module could not be loaded: {why}"))?;
+            let _ = tool("modprobe", &["drbd_transport_tcp"], 20);
+            read().ok_or("the DRBD kernel module was loaded and does not say its version")?
         }
     };
     if !version.starts_with("9.") {
@@ -480,7 +487,7 @@ async fn promised(cluster: &Cluster, store: &str) -> BTreeMap<String, u64> {
 }
 
 async fn swap(cluster: &Cluster, key: String, expect: Option<Value>, value: Option<Value>) -> Result<bool> {
-    Ok(cluster.write(Command::Swap { key, expect, value }).await.map_err(anyhow::Error::from)?.applied)
+    Ok(cluster.write(Command::Swap { key, expect, value }).await?.applied)
 }
 
 /// The next number no volume has had.
