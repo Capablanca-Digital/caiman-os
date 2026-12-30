@@ -186,8 +186,40 @@ async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Resp
     if req.tenant.as_deref().is_some_and(|tenant| !tenants::is_open(tenant)) {
         return err(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it").into_response();
     }
+    // How a machine reaches the network other than by a network with a
+    // name would take one of a tenant past the tenant's networks.
+    if req.tenant.is_some() && (req.net_mode.is_some() || req.uplink.is_some()) {
+        return err(StatusCode::BAD_REQUEST, "a machine of a tenant is put on a network by its name (network), and in no other way").into_response();
+    }
+    // Where a machine is kept and what it starts from on the node are
+    // the provider's to say.
+    if tenants::own() {
+        let named: Vec<&str> = [
+            ("node", req.node.is_some()), ("storage", req.storage.is_some()), ("kernel", req.kernel.is_some()), ("initrd", req.initrd.is_some()), ("disk", req.disk.is_some()), ("cmdline", req.cmdline.is_some()),
+            ("nestedVirt", req.nested_virt.is_some()), ("firmware, other than default", req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat"))), ("cloneOf", req.clone_of.is_some() || !req.clone_disks.is_empty() || req.clone_takes), ("groups", !req.groups.is_empty()), ("arriving", req.arriving.is_some()), ("placedBecause", req.placed_because.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(what, said)| said.then_some(what))
+        .collect();
+        if !named.is_empty() {
+            return err(StatusCode::FORBIDDEN, format!("an account of a tenant makes a machine from an image, with its size and its networks: {} is the provider's to say", named.join(", "))).into_response();
+        }
+    }
+    // A machine of a tenant goes on the tenant's networks, by the names
+    // the tenant gives them; one of the provider, on none of a tenant's.
+    match tenants::network_for(req.tenant.as_deref(), req.network.as_deref()).await {
+        Ok(network) => req.network = network,
+        Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+    }
+    for more in req.more_networks.iter_mut() {
+        match tenants::network_for(req.tenant.as_deref(), Some(more.as_str())).await {
+            Ok(Some(network)) => *more = network,
+            Ok(None) => {}
+            Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+        }
+    }
     // Room for it in what the tenant may have, kept until it is made.
-    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0) };
+    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0), networks: 0 };
     let held = match tenants::hold(req.tenant.as_deref(), ask).await {
         Ok(held) => held,
         Err(no) => return no,
@@ -463,7 +495,7 @@ async fn hold_here(id: &str, pause: bool) -> axum::response::Response {
 }
 
 /// What can be changed in a machine that is stopped.
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ResizeRequest {
     cpus: Option<u8>,
@@ -515,7 +547,15 @@ fn wiring_asked(now_net: Option<&str>, now_ip: Option<&str>, network: Option<&st
 
 /// `PUT /api/vms/:id`: other processors or memory, another name, or
 /// another kind of network card or disk, for a stopped machine.
-async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
+async fn resize_vm_h(Path(id): Path<String>, Json(mut req): Json<ResizeRequest>) -> axum::response::Response {
+    // Another network for its first card: one its tenant may use.
+    if req.network.is_some() {
+        match tenants::network_for(tenants::of_machine(&id).await.flatten().as_deref(), req.network.as_deref()).await {
+            Ok(Some(network)) => req.network = Some(network),
+            Ok(None) => {}
+            Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+        }
+    }
     // What it grows by counts against what its tenant may have.
     let mut held = None;
     if let (Some(cluster), true) = (cluster::current().await, req.cpus.is_some() || req.mem_mib.is_some()) {
@@ -536,6 +576,36 @@ async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> 
         tenants::let_go(held).await;
     }
     answer
+}
+
+/// `PUT /api/tenants/:name/machines/:id`: give a machine of the provider
+/// to a tenant, or take it back. With a network named, its first card
+/// goes on it as the machine changes hands: a machine of a tenant is on
+/// the tenant's networks, and one of the provider on none of them.
+async fn give_machine_h(axum::Extension(me): axum::Extension<auth::Claims>, Path((name, id)): Path<(String, String)>, given: Option<Json<tenants::Given>>) -> axum::response::Response {
+    let (back, network) = given.map(|Json(given)| (given.back, given.network)).unwrap_or((false, None));
+    let Some(asked) = network else {
+        return tenants::give_machine(me, name, id, back, false).await;
+    };
+    // Where it goes, as its owner to be may use it.
+    let to = if back { None } else { Some(name.as_str()) };
+    let network = match tenants::network_for(to, Some(asked.as_str())).await {
+        Ok(Some(network)) => network,
+        Ok(None) => "default".to_string(),
+        Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+    };
+    let given = tenants::give_machine(me.clone(), name.clone(), id.clone(), back, true).await;
+    if !given.status().is_success() {
+        return given;
+    }
+    let moved = resize_asked(id.clone(), ResizeRequest { network: Some(network), ..Default::default() }).await;
+    if moved.status().is_success() {
+        return given;
+    }
+    // It could not be put there (it is running, the network is not on
+    // its node): it goes back to whose it was, where it was.
+    let _ = tenants::give_machine(me, name, id, !back, true).await;
+    moved
 }
 
 async fn resize_asked(id: String, req: ResizeRequest) -> axum::response::Response {
@@ -877,7 +947,40 @@ async fn unmirror_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Re
     nics_asked(&id, nics::Ask::Mirror { n, to: None, to_card: None }).await
 }
 
-async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
+/// The networks a request for a card names, as the machine's tenant may
+/// use them.
+async fn nics_asked(id: &str, mut ask: nics::Ask) -> axum::response::Response {
+    let tenant = tenants::of_machine(id).await.flatten();
+    let named = |name: String| {
+        let tenant = tenant.clone();
+        async move { tenants::network_for(tenant.as_deref(), Some(name.as_str())).await.map(|n| n.unwrap_or(name)) }
+    };
+    let mapped: Result<(), String> = async {
+        match &mut ask {
+            nics::Ask::Add { network, .. } => *network = named(network.clone()).await?,
+            nics::Ask::AddTrunk { networks, native } => {
+                if tenant.is_some() {
+                    return Err("a card that carries several networks of the site is the provider's to give".to_string());
+                }
+                for network in networks.iter_mut() {
+                    *network = named(network.clone()).await?;
+                }
+                if let Some(one) = native {
+                    *one = named(one.clone()).await?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(why) = mapped {
+        return err(StatusCode::BAD_REQUEST, why).into_response();
+    }
+    nics_passed(id, ask).await
+}
+
+async fn nics_passed(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(id, "nics", serde_json::to_value(&ask).ok()).await {
         return answer;
     }
@@ -2181,7 +2284,8 @@ async fn main() {
             .route("/api/tenant",                     get(tenants::mine))
             .route("/api/tenants",                    get(tenants::list).post(tenants::create))
             .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
-            .route("/api/tenants/:name/machines/:id", axum::routing::put(tenants::give_machine))
+            .route("/api/tenants/:name/machines/:id", axum::routing::put(give_machine_h))
+            .route("/api/tenants/:name/networks/:network", axum::routing::put(tenants::allow_network).delete(tenants::disallow_network))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))

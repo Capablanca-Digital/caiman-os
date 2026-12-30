@@ -130,6 +130,13 @@ pub async fn taken(all: &[Network]) -> Vec<((u32, u8), String)> {
             out.push((r, format!("the network {}", network.name)));
         }
     }
+    out.extend(of_the_nodes().await);
+    out
+}
+
+/// The networks the nodes themselves are on, each with who is on it.
+pub async fn of_the_nodes() -> Vec<((u32, u8), String)> {
+    let mut out = Vec::new();
     let mut nodes = vec![("this node".to_string(), json!(crate::uplink::here().await))];
     if let Some(cluster) = crate::cluster::current().await {
         for member in cluster.status().members.into_iter().filter(|m| m.id != cluster.id()) {
@@ -214,7 +221,9 @@ pub async fn claim(id: &str, network: &Network) -> Result<String, String> {
 /// The rules that keep internal networks apart on this node, for `nft -f`.
 /// `here` are the networks this node carries; `ranges` every range that
 /// machines live in, whether this node carries it or not.
-pub fn rules(here: &[Network], ranges: &[String]) -> String {
+/// `nodes` are the networks the nodes themselves are on: the machines
+/// of a tenant reach none of them.
+pub fn rules(here: &[Network], ranges: &[String], nodes: &[String]) -> String {
     let mut t = format!("table ip {TABLE}\ndelete table ip {TABLE}\ntable ip {TABLE} {{\n");
     let set = |name: &str, of: &[String]| {
         let elements = if of.is_empty() { String::new() } else { format!(" elements = {{ {} }}", of.join(", ")) };
@@ -222,8 +231,12 @@ pub fn rules(here: &[Network], ranges: &[String]) -> String {
     };
     let with_way_out: Vec<String> = here.iter().filter(|n| n.internal.as_ref().is_some_and(|i| i.way_out)).filter_map(|n| n.cidr.clone()).collect();
     let closed: Vec<String> = here.iter().filter_map(|n| n.internal.as_ref().filter(|i| !i.way_out).map(|i| bridge_of(i.vni))).collect();
+    // The networks of tenants: their machines go out, and reach neither
+    // the nodes nor what the nodes are next to.
+    let of_tenants: Vec<String> = here.iter().filter(|n| n.tenant.is_some()).filter_map(|n| n.internal.as_ref().map(|i| bridge_of(i.vni))).collect();
     t += &set("ranges", ranges);
     t += &set("out", &with_way_out);
+    t += &set("nodes", nodes);
     t += "\tchain forward {\n\t\ttype filter hook forward priority -10; policy accept;\n";
     // What a bridge passes from one of its ports to another is the
     // network's own, where the node's rules see it at all.
@@ -235,6 +248,9 @@ pub fn rules(here: &[Network], ranges: &[String]) -> String {
     }
     // Nothing goes from an internal network to another range of machines.
     t += "\t\tiifname \"cibr*\" ip daddr @ranges counter drop\n";
+    for b in &of_tenants {
+        t += &format!("\t\tiifname \"{b}\" ip daddr @nodes counter drop\n");
+    }
     for b in &closed {
         t += &format!("\t\tiifname \"{b}\" counter drop\n");
     }
@@ -244,6 +260,12 @@ pub fn rules(here: &[Network], ranges: &[String]) -> String {
     for b in &closed {
         // A network with no way out reaches the node for its address and nothing else.
         t += &format!("\t\tiifname \"{b}\" udp dport 67 accept\n\t\tiifname \"{b}\" counter drop\n");
+    }
+    for b in of_tenants.iter().filter(|b| !closed.contains(b)) {
+        // A network of a tenant reaches its node for its address, for
+        // a ping of its gateway and to answer what the node asked of
+        // it, and nothing else: not the API, not SSH.
+        t += &format!("\t\tiifname \"{b}\" udp dport 67 accept\n\t\tiifname \"{b}\" icmp type echo-request accept\n\t\tiifname \"{b}\" ct state established,related accept\n\t\tiifname \"{b}\" counter drop\n");
     }
     t += "\t}\n\tchain postrouting {\n\t\ttype nat hook postrouting priority 110; policy accept;\n";
     t += "\t\tip saddr @out ip daddr != @ranges oifname != \"cibr*\" masquerade\n\t}\n}\n";
@@ -274,7 +296,10 @@ async fn rules_stand(here: &[Network], all: &[Network]) -> Result<(), String> {
     ranges.push(crate::vmnet::cidr());
     ranges.sort();
     ranges.dedup();
-    let wanted = rules(here, &ranges);
+    let mut nodes: Vec<String> = of_the_nodes().await.into_iter().map(|((addr, len), _)| format!("{}/{len}", Ipv4Addr::from(addr))).collect();
+    nodes.sort();
+    nodes.dedup();
+    let wanted = rules(here, &ranges, &nodes);
     let mut loaded = LOADED.lock().await;
     if loaded.as_deref() == Some(&wanted) && run_it("nft", &["list", "table", "ip", TABLE]).await.is_ok() {
         return Ok(());
@@ -474,7 +499,7 @@ mod tests {
     use super::*;
 
     fn net(name: &str, cidr: &str, vni: u32, way_out: bool) -> Network {
-        Network { name: name.into(), vlan: None, cidr: Some(cidr.into()), gateway: None, internal: Some(Internal { vni, way_out }), created_at: chrono::Utc::now() }
+        Network { name: name.into(), vlan: None, cidr: Some(cidr.into()), gateway: None, internal: Some(Internal { vni, way_out }), tenant: None, allowed: Vec::new(), created_at: chrono::Utc::now() }
     }
 
     fn r(text: &str) -> (u32, u8) {
@@ -530,7 +555,7 @@ mod tests {
     fn the_rules_keep_networks_apart_and_close_those_with_no_way_out() {
         let here = [net("dev", "10.110.0.0/24", 1000, true), net("vault", "10.111.0.0/24", 1001, false)];
         let ranges = ["10.100.0.0/24".to_string(), "10.110.0.0/24".into(), "10.111.0.0/24".into(), "10.112.0.0/24".into()];
-        let t = rules(&here, &ranges);
+        let t = rules(&here, &ranges, &[]);
         assert!(t.starts_with("table ip caiman-inner\ndelete table ip caiman-inner\ntable ip caiman-inner {\n"));
         assert!(t.contains("set ranges { type ipv4_addr; flags interval; elements = { 10.100.0.0/24, 10.110.0.0/24, 10.111.0.0/24, 10.112.0.0/24 } }"));
         // Only the network with a way out is given the node's address outside.
@@ -544,6 +569,23 @@ mod tests {
         assert!(!t.contains("iifname \"cibr1000\" counter drop"));
         assert!(t.contains("ip saddr @out ip daddr != @ranges oifname != \"cibr*\" masquerade"));
         // With no network that goes out, the set is there and empty.
-        assert!(rules(&here[1..], &ranges).contains("set out { type ipv4_addr; flags interval; }"));
+        assert!(rules(&here[1..], &ranges, &[]).contains("set out { type ipv4_addr; flags interval; }"));
+    }
+
+    #[test]
+    fn a_network_of_a_tenant_reaches_neither_the_node_nor_what_the_nodes_are_next_to() {
+        let mut web = net("web@acme", "10.112.0.0/24", 1002, true);
+        web.tenant = Some("acme".into());
+        let here = [net("dev", "10.110.0.0/24", 1000, true), web];
+        let t = rules(&here, &["10.110.0.0/24".into(), "10.112.0.0/24".into()], &["10.100.0.0/24".into(), "192.168.1.0/24".into()]);
+        assert!(t.contains("set nodes { type ipv4_addr; flags interval; elements = { 10.100.0.0/24, 192.168.1.0/24 } }"), "{t}");
+        // Out of the tenant's bridge, nothing to the nodes' networks; of the provider's, as before.
+        assert!(t.contains("iifname \"cibr1002\" ip daddr @nodes counter drop"), "{t}");
+        assert!(!t.contains("iifname \"cibr1000\" ip daddr @nodes"), "{t}");
+        // To the node itself: its address, a ping, answers, and no more.
+        assert!(t.contains("iifname \"cibr1002\" udp dport 67 accept\n\t\tiifname \"cibr1002\" icmp type echo-request accept\n\t\tiifname \"cibr1002\" ct state established,related accept\n\t\tiifname \"cibr1002\" counter drop"), "{t}");
+        assert!(!t.contains("iifname \"cibr1000\" counter drop"), "{t}");
+        // It still goes out behind its node.
+        assert!(t.contains("elements = { 10.110.0.0/24, 10.112.0.0/24 }"), "{t}");
     }
 }

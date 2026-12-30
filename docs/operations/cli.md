@@ -1520,8 +1520,10 @@ within one.
     caimanos tenant list
     caimanos --tenant acme user add ana --role admin    # she signs in as ana@acme
     caimanos --tenant acme vm list
-    caimanos tenant give web-1 --to acme
-    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G
+    caimanos tenant give web-1 --to acme --network default
+    caimanos --tenant acme network create web           # a network of acme's own
+    caimanos tenant network allow acme dmz              # acme may use the network of the site dmz
+    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G --networks 5
     caimanos --tenant acme tenant usage
     caimanos tenant disable acme
 
