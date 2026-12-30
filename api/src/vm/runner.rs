@@ -283,6 +283,11 @@ pub struct CreateVmRequest {
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_because: Option<String>,
+    /// The tenant it is made for. Set by the node that was asked, from
+    /// who asked and never from what they sent, and carried to the node
+    /// that makes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     /// A machine that comes from a linked cluster: what it keeps of what
     /// it was there. Set by this node, as `clone_of`.
     #[serde(skip)]
@@ -899,6 +904,7 @@ async fn spawn_reserved(
         mac:           mac.clone(),
         uplink:        uplink.clone(),
         labels:        req.labels.unwrap_or_default(),
+        tenant:        req.tenant.clone(),
         created_at:    Utc::now(),
         started_at:    None,
         cpu_usage_pct: 0.0,

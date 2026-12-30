@@ -319,7 +319,7 @@ pub async fn for_peers(Extension(Asking(fingerprint)): Extension<Asking>, mut re
     // From here on it is in the audit: who, from which cluster, and what.
     let who = format!("{}/{}", peer.called(), pass.sub);
     let noted = crate::audit::Asked::of(&request);
-    let claims = |role: &str| Claims { sub: who.clone(), role: role.to_string(), provider: PROVIDER.into(), gen: 0, exp: pass.exp.max(0) as usize, iat: pass.iat.max(0) as usize };
+    let claims = |role: &str| Claims { sub: who.clone(), role: role.to_string(), provider: PROVIDER.into(), gen: 0, tenant: None, exp: pass.exp.max(0) as usize, iat: pass.iat.max(0) as usize };
     let Some(role) = lesser(&pass.role, &peer.gives) else {
         let why = format!("This cluster grants the people of {} nothing", peer.called());
         noted.refused(&claims("none"), &why);

@@ -887,7 +887,7 @@ async fn pool_remove_here(cluster: &Cluster, store: &Store) -> Response {
 
 /// Make a replicated volume: choose its nodes, have each do its part, say
 /// that its copies are the same, and only then write it down as a volume.
-pub async fn create(cluster: &Cluster, name: String, asked_store: &str, gib: u64, copies: usize) -> Result<Volume> {
+pub async fn create(cluster: &Cluster, name: String, asked_store: &str, gib: u64, copies: usize, tenant: Option<String>) -> Result<Volume> {
     if !cluster.status().has_quorum {
         return Err(Refusal::NoMajority.into());
     }
@@ -904,12 +904,12 @@ pub async fn create(cluster: &Cluster, name: String, asked_store: &str, gib: u64
     // One volume of a store is placed at a time, so that two do not count
     // on the same room.
     let held = crate::lvm::lock(cluster, &store.id).await?;
-    let made = placed(cluster, &store, name, bytes, copies).await;
+    let made = placed(cluster, &store, name, bytes, copies, tenant).await;
     crate::lvm::unlock(cluster, &store.id, held).await;
     made
 }
 
-async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copies: usize) -> Result<Volume> {
+async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copies: usize, tenant: Option<String>) -> Result<Volume> {
     let members = cluster.status().members;
     let promised = promised(cluster, &store.id).await;
     let left: Vec<(String, u64)> = pools(cluster, &store.id).await.into_iter().map(|p| (p.node.clone(), p.bytes.saturating_sub(promised.get(&p.node).copied().unwrap_or(0)))).collect();
@@ -960,6 +960,7 @@ async fn placed(cluster: &Cluster, store: &Store, name: String, bytes: u64, copi
         attached_to: None,
         with_machine: false,
         created_at: Utc::now(),
+        tenant,
     };
     let noted = match swap(cluster, key, before, serde_json::to_value(&layout).ok()).await {
         Ok(true) => Book::Cluster(cluster.clone()).swap(&id, None, Some(&volume)).await,

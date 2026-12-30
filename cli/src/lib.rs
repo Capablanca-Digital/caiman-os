@@ -43,6 +43,11 @@ pub struct Common {
     /// the lesser of your role here and what that cluster grants.
     #[arg(long = "cluster", global = true, env = "CAIMANOS_CLUSTER", value_name = "NAME")]
     pub at_cluster: Option<String>,
+    /// A tenant to ask within, for an account of the provider: what is
+    /// listed is the tenant's and what is made is made for it (see
+    /// `tenant list`). An account of a tenant is within its own always.
+    #[arg(long, global = true, env = "CAIMANOS_TENANT", value_name = "NAME")]
+    pub tenant: Option<String>,
     /// How to show the answer.
     #[arg(short, long, global = true, value_enum, default_value = "table", value_name = "FORMAT")]
     pub output: Format,
@@ -119,6 +124,9 @@ pub enum Command {
     /// Users and their roles: who may sign in, and what each may do.
     #[command(subcommand)]
     User(commands::user::User),
+    /// Tenants: closed spaces with their own machines, volumes and users.
+    #[command(subcommand)]
+    Tenant(commands::tenant::Tenant),
     /// Saved profiles: which API, which token.
     #[command(subcommand)]
     Config(commands::auth::Config),
@@ -179,6 +187,9 @@ pub async fn run(cli: Cli) -> (String, Done) {
     if let Some(cluster) = cli.common.at_cluster.clone().filter(|c| !c.is_empty()) {
         run.api.at(cluster);
     }
+    if let Some(tenant) = cli.common.tenant.clone().filter(|t| !t.is_empty()) {
+        run.api.within(tenant);
+    }
     let done = match cli.command {
         Command::Vm(c) => commands::vm::run(&mut run, c).await,
         Command::Volume(c) => commands::volume::run(&mut run, c).await,
@@ -200,6 +211,7 @@ pub async fn run(cli: Cli) -> (String, Done) {
         Command::Events(c) => commands::events::run(&mut run, c).await,
         Command::Auth(c) => commands::auth::run(&mut run, c).await,
         Command::User(c) => commands::user::run(&mut run, c).await,
+        Command::Tenant(c) => commands::tenant::run(&mut run, c).await,
         Command::Config(c) => commands::auth::config(&mut run, c).await,
         Command::Ping => commands::cluster::ping(&mut run).await,
     };
