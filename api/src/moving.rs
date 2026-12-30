@@ -458,6 +458,11 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     if offer.live && was_inside {
         return Err(invalid(format!("{name} runs on an internal network of its cluster, which does not reach this one: a running machine is moved only on a network of the site that both clusters have. Send a copy of it (--clone --live), or send it switched off")));
     }
+    // Before any disk is copied: this node must be able to put a machine
+    // on that network at all.
+    if let Some(net) = &found {
+        crate::networks::attach(net, None, crate::networks::carrier_for(net).as_ref()).map_err(|why| invalid(format!("{name} cannot be put on the network {} here: {why}. Then send the machine again", net.name)))?;
+    }
     if let (Some(net), Some(sender)) = (&found, &offer.sender) {
         if !was_inside && was.network.as_deref() == Some(net.name.as_str()) && net.vlan == was.vlan {
             hears(net, sender, &from).await.map_err(invalid)?;
@@ -485,6 +490,8 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
             if let Some(theirs) = theirs.filter(|t| t.vlan != net.vlan) {
                 return Err(invalid(format!("the card {} of {name} is on the network {asked}, which is {} in {from} and {} here: they are not the same network", nic.n, said(theirs.vlan), said(net.vlan))));
             }
+            crate::networks::attach(&net, None, crate::networks::carrier_for(&net).as_ref())
+                .map_err(|why| invalid(format!("the card {} of {name} cannot be put on the network {asked} here: {why}. Then send the machine again", nic.n)))?;
             if let Some(sender) = &offer.sender {
                 hears(&net, sender, &from).await.map_err(invalid)?;
             }
