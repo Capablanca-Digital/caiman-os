@@ -302,7 +302,7 @@ export default function Links() {
         </div>
       )}
 
-      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. A person signed in to one cluster asks the other through their own, which vouches for them for five minutes at a time: with caimanos --cluster today, and from this console with a later version, as the joint lists and moving machines between clusters.</p>}
+      {said?.clustered && <p className="lk-foot">Linked clusters talk the way the members of one do, over TLS with a key on each side, and a node of another cluster is never taken for a member. A person signed in to one cluster asks the other through their own, which vouches for them for five minutes at a time: that is how this console lists the machines of every linked cluster together, opens them and moves them from one cluster to another, and how caimanos --cluster does the same.</p>}
 
       {asking?.what === 'invite' && <Invite own={own} onClose={() => setAsking(null)} />}
       {asking?.what === 'present' && <Present own={own} onClose={() => setAsking(null)} onDone={(l) => done(`Linked with ${nameOf(l)}`)} />}
