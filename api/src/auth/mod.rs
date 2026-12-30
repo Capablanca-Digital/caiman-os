@@ -26,6 +26,10 @@ pub struct Claims {
     /// [`users`]. Sessions from before there were generations carry none.
     #[serde(default)]
     pub gen:      u64,
+    /// The tenant whose account this is: see [`crate::tenants`]. None for
+    /// the provider's, which is everyone from before there were tenants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant:   Option<String>,
     pub exp:      usize,
     pub iat:      usize,
 }
@@ -198,9 +202,11 @@ pub async fn run() {
                 } else if cluster.status().leader.is_some() {
                     users::put_file_aside();
                 }
-                let of_the_record = users::from_record(cluster.list(users::PREFIX).await);
+                let mut of_the_record = users::from_record(cluster.list(users::PREFIX).await);
+                of_the_record.extend(users::from_record(cluster.list(crate::tenants::USERS).await));
                 let sources_of_the_record = sources::from_record(cluster.list(sources::PREFIX).await);
-                let tokens_of_the_record = tokens::from_record(cluster.list(tokens::PREFIX).await);
+                let mut tokens_of_the_record = tokens::from_record(cluster.list(tokens::PREFIX).await);
+                tokens_of_the_record.extend(tokens::from_record(cluster.list(crate::tenants::TOKENS).await));
                 // The leader gives the cluster what it has, once. Only if
                 // absent: two nodes that both think they lead cannot each
                 // put theirs.
@@ -461,6 +467,8 @@ fn make_token(username: &str, role: &str, provider: &str, gen: u64)
         role:     role.to_string(),
         provider: provider.to_string(),
         gen,
+        // A name says its tenant: nobody of the provider has an `@`.
+        tenant:   crate::tenants::of_name(username).map(str::to_string),
         iat:      now.timestamp() as usize,
         exp:      exp.timestamp() as usize,
     };
@@ -538,7 +546,7 @@ async fn sign_in(
         let user = users::find(&req.username);
         // A user kept here is checked here and nowhere else. Anyone else
         // may be someone a source knows.
-        if user.as_ref().is_none_or(|u| u.source.is_some()) && sources::any() {
+        if user.as_ref().is_none_or(|u| u.source.is_some()) && sources::any() && crate::tenants::of_name(&req.username).is_none() {
             if let Some(answer) = sources::sign_in(&req.username, &req.password).await {
                 let user = answer?;
                 let through = format!("source:{}", user.source.as_deref().unwrap_or_default());
@@ -554,6 +562,9 @@ async fn sign_in(
         users::right_password(&req.username);
         // Only someone with the right password is told.
         let user = user.filter(|u| u.active).ok_or_else(|| refuse(StatusCode::FORBIDDEN, "This user is disabled: an administrator can enable it again"))?;
+        if user.tenant.as_deref().is_some_and(|tenant| !crate::tenants::is_open(tenant)) {
+            return Err(refuse(StatusCode::FORBIDDEN, "The tenant of this user is switched off: the provider can switch it on again"));
+        }
         let session = make_token(&user.name, &user.role, "user", user.generation)?;
         users::signed_in(user);
         return Ok(session);
@@ -659,6 +670,9 @@ pub fn session_of(token: &str) -> Option<Claims> {
     if open_to_look() {
         return Some(claims);
     }
+    if claims.tenant.as_deref().is_some_and(|tenant| !crate::tenants::is_open(tenant)) {
+        return None;
+    }
     let known = of_the_cluster().read().unwrap();
     users::still_good(&claims, &known.users, known.admin_generation).then_some(claims)
 }
@@ -693,6 +707,22 @@ pub async fn require_auth(
         asked.refused(&claims, tokens::KEPT_FROM);
         return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: tokens::KEPT_FROM.into() })));
     }
+    // Within which tenant, if within one: the account's own, or the one
+    // an account of the provider names.
+    let scope = match crate::tenants::scope_of(&claims, req.headers()) {
+        Ok(scope) => scope,
+        Err((status, why)) => {
+            asked.refused(&claims, &why);
+            return Err((status, Json(ErrResp { error: why })));
+        }
+    };
+    // An account of a tenant asks only for what is answered tenant by
+    // tenant, before its role is looked at: its administrator is the
+    // tenant's, not the cluster's.
+    if let Some(why) = scope.as_ref().filter(|scope| scope.own).and_then(|_| crate::tenants::is_theirs(req.method(), &path).err()) {
+        asked.refused(&claims, why);
+        return Err((StatusCode::FORBIDDEN, Json(ErrResp { error: why.into() })));
+    }
     if !is_allowed(&claims.role, req.method(), &path) {
         asked.refused(&claims, refusal_for(&claims.role));
         return Err((
@@ -700,10 +730,19 @@ pub async fn require_auth(
             Json(ErrResp { error: refusal_for(&claims.role).into() }),
         ));
     }
+    // What the path names is the tenant's, or it is not there at all.
+    if let Some(scope) = &scope {
+        if !crate::tenants::holds(&scope.name, &path).await {
+            const NOT_THERE: &str = "not found";
+            asked.refused(&claims, NOT_THERE);
+            return Err((StatusCode::NOT_FOUND, Json(ErrResp { error: NOT_THERE.into() })));
+        }
+    }
     let who = claims.sub.clone();
     req.extensions_mut().insert(claims.clone());
-    // What is noted while this is answered says who asked for it.
-    let answer = crate::events::asked_by(who, next.run(req)).await;
+    // What is noted while this is answered says who asked for it, and
+    // what is listed or made is of the tenant it is asked within.
+    let answer = crate::tenants::inside(scope, crate::events::asked_by(who, next.run(req))).await;
     Ok(asked.answered(&claims, answer).await)
 }
 

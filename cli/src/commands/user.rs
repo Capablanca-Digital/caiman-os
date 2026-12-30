@@ -7,7 +7,7 @@ use crate::fail::{Done, Fail};
 use crate::output::{Column, Format};
 use crate::Run;
 
-const LIST: &[Column] = &[("name", &["name"]), ("role", &["role"]), ("active", &["active"]), ("source", &["shownSource"]), ("last login", &["lastLogin"]), ("created", &["created"])];
+const LIST: &[Column] = &[("name", &["name"]), ("role", &["role"]), ("active", &["active"]), ("source", &["shownSource"]), ("last login", &["lastLogin"]), ("created", &["created"]), ("tenant", &["tenant"])];
 
 #[derive(Subcommand)]
 pub enum User {
