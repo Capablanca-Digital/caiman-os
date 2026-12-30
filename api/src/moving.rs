@@ -470,9 +470,6 @@ async fn begun(from: String, offer: Offer) -> anyhow::Result<Value> {
     }
     // Its other cards go with it: each of their networks, as it is there,
     // must be here under the same name, on the same wire, and reach.
-    if offer.live && !was.nics.is_empty() {
-        return Err(invalid(format!("{name} has {} network cards, and a machine with more than one is not taken running yet: send it switched off, or a copy of it", was.nics.len() + 1)));
-    }
     let said = |v: Option<u16>| v.map(|v| format!("VLAN {v}")).unwrap_or_else(|| "no VLAN".into());
     for nic in &was.nics {
         for asked in crate::nics::networks_of(nic) {
@@ -1123,9 +1120,6 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     }
     if let Some(d) = s.disks.iter().find(|d| d.device) {
         return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are sent", d.id));
-    }
-    if !s.nics.is_empty() && s.is_alive() && req.live && !req.clone {
-        return Some(format!("{name} has {} network cards, and a machine with more than one is not moved to another cluster as it runs yet: send it switched off, and its cards go with it, or send a copy", s.nics.len() + 1));
     }
     // What is set on its card here is of this cluster: the other would not have it.
     if !req.clone && (s.mirror.is_some() || s.nics.iter().any(|n| n.mirror.is_some())) {

@@ -9,6 +9,14 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A running machine with several cards moves to a linked cluster
+
+- A machine with more than one network card is moved as it runs, with
+  every card at its place, its MAC, its address and what it is held to.
+  Each card's network must be in the other cluster under the same name
+  and VLAN and be heard from this one, checked before anything is sent.
+  Both clusters need this version.
+
 ### Havana: add the network the other cluster lacks
 
 - In the dialog that moves a running machine to a linked cluster, when
