@@ -952,6 +952,9 @@ async fn run(args: Args) -> Result<VmEnd> {
                 let _ = blk.irqfd.write(1);
             }
         }
+        for nvme in _nvme.iter().chain(_more_nvme.iter()) {
+            nvme.go_on();
+        }
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             let mut state = net.state.lock().unwrap();
             if let Ok(kick) = state.kick() {
