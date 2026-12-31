@@ -707,8 +707,9 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<New>) -> R
     }
     known().write().unwrap().insert(tenant.name.clone(), tenant.clone());
     note(Level::Info, None, format!("{} made the tenant {} ({}).", me.sub, tenant.name, tenant.id));
-    first_network(&cluster, &tenant.name).await;
-    let tenant = as_it_stands(&cluster, &tenant.name).await.map(|(_, tenant)| tenant).unwrap_or(tenant);
+    // As it was just written: this node may not read it back yet.
+    first_network_of(&cluster, json!(tenant), tenant.clone()).await;
+    let tenant = known().read().unwrap().get(&tenant.name).cloned().unwrap_or(tenant);
     (StatusCode::CREATED, Json(shown(&cluster, &tenant).await)).into_response()
 }
 
@@ -719,6 +720,11 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<New>) -> R
 /// and then.
 async fn first_network(cluster: &caiman_cluster::Cluster, name: &str) {
     let Some((was, tenant)) = as_it_stands(cluster, name).await else { return };
+    first_network_of(cluster, was, tenant).await
+}
+
+async fn first_network_of(cluster: &caiman_cluster::Cluster, was: Value, tenant: Tenant) {
+    let name = tenant.name.as_str();
     if tenant.networked || !tenant.active || members_that_do_not_know(cluster, KNOWS).await.is_some() {
         return;
     }
