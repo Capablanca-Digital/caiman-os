@@ -9,6 +9,24 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Replicated stores: a lost node (second piece, second half)
+
+- A machine that starts from a replicated store is started on another
+  node when its own is lost: the leader gives it, after the node has not
+  responded for as long as a node is given anywhere, to a node that keeps
+  a copy of its disk, sees most of the disk's nodes, has its copy up to
+  date and is itself cut from the lost node. Nothing is given on the
+  leader's word alone: the node that takes it says so of its own DRBD.
+- A node that stops seeing most of the nodes of a machine's disk kills
+  the machine within seconds (DRBD refuses its writes from the first
+  one), and starts it again when it sees them again if nobody took it.
+- A node that was cut off joins the others again by itself and its copy
+  is brought up to date. Copies that DRBD refuses to join are told in an
+  event and left for a person.
+- An event when a volume is down to one copy up to date, and when it is
+  whole again.
+- DRBD gives a silent node up in 2 to 3 s instead of 6 to 10.
+
 ### Replicated stores: machines that start from one (second piece, first half)
 
 - `caimanos vm create NAME --storage STORE`, with a replicated store,
@@ -23,8 +41,7 @@ What follows is on `main` and in no ISO yet.
   node. A replicated volume is attached to it when its copies are on the
   same nodes.
 - Not yet, and refused with the reason: moving it while it runs,
-  starting it elsewhere by itself when its node is lost (the second
-  half of this piece), snapshots, clones, backups, sending it to another
+  snapshots, clones, backups, sending it to another
   cluster, the console.
 ### Tenants: the most each may be given
 
