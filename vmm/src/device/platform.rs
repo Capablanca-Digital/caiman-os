@@ -57,6 +57,9 @@ pub struct Platform {
     events: Mutex<Sender<VmEvent>>,
     /// Raises and lowers the ACPI interrupt line, once the machine has one.
     sci: Mutex<Option<Box<dyn Fn(bool) + Send>>>,
+    /// The keyboard controller with its keyboard and mouse, when the
+    /// machine has them.
+    input: std::sync::OnceLock<std::sync::Arc<super::i8042::I8042>>,
 }
 
 impl Platform {
@@ -67,7 +70,18 @@ impl Platform {
             reset_control: Mutex::new(0),
             events: Mutex::new(events),
             sci: Mutex::new(None),
+            input: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Give the machine a keyboard and a mouse (see `i8042.rs`). Once.
+    pub fn set_input(&self, input: std::sync::Arc<super::i8042::I8042>) {
+        let _ = self.input.set(input);
+    }
+
+    /// The machine's keyboard and mouse, when it has them.
+    pub fn input(&self) -> Option<&std::sync::Arc<super::i8042::I8042>> {
+        self.input.get()
     }
 
     /// How the ACPI interrupt line is raised and lowered.
@@ -151,7 +165,7 @@ impl Platform {
                 self.pm.lock().unwrap().read((p - PM1A_EVT_BLK) as usize, data);
             }
             RESET_PORT if data.len() == 1 => data[0] = *self.reset_control.lock().unwrap(),
-            _ => return false,
+            _ => return self.input.get().is_some_and(|input| input.io_read(port, data)),
         }
         true
     }
@@ -187,7 +201,7 @@ impl Platform {
                 info!("guest reset (keyboard controller pulse); stopping this run of the VM");
                 self.stop_vm(VmEvent::Reset);
             }
-            _ => return false,
+            _ => return self.input.get().is_some_and(|input| input.io_write(port, data)),
         }
         true
     }

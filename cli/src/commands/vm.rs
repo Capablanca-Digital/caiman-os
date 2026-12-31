@@ -532,6 +532,43 @@ pub enum Vm {
         #[arg(short = 'f', long, value_name = "FILE")]
         file: Option<std::path::PathBuf>,
     },
+    /// Press keys on the machine's keyboard, one after another: a key by
+    /// itself (`enter`, `f8`, `a`) or several held together
+    /// (`ctrl+alt+delete`, `win+r`). For a machine that has a screen.
+    Key {
+        vm: String,
+        /// The keys: enter, esc, tab, space, backspace, delete, insert,
+        /// home, end, pageup, pagedown, up, down, left, right, f1 to f12,
+        /// a letter or a digit, with ctrl, alt, altgr, shift or win held
+        /// before a plus sign. Or a key by the name browsers give it
+        /// (NumpadEnter, IntlBackslash).
+        #[arg(required = true, value_name = "KEYS")]
+        keys: Vec<String>,
+    },
+    /// Type a text on the machine's keyboard, as on a keyboard with the
+    /// US layout: the machine reads keys, not letters, so one set to
+    /// another layout reads some of them as other characters.
+    Type {
+        vm: String,
+        text: String,
+        /// Press Enter after the text.
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Move the machine's mouse, click or turn its wheel.
+    Mouse {
+        vm: String,
+        /// Move it by so many points: right and down, or left and up with
+        /// a minus sign (--move=-200,-100).
+        #[arg(long = "move", value_name = "RIGHT,DOWN", allow_hyphen_values = true)]
+        by: Option<String>,
+        /// Click a button, after moving.
+        #[arg(long, value_parser = ["left", "right", "middle"], value_name = "BUTTON")]
+        click: Option<String>,
+        /// Turn the wheel so many notches down, or up with a minus sign.
+        #[arg(long, value_name = "NOTCHES", allow_hyphen_values = true)]
+        wheel: Option<i32>,
+    },
     /// What the machine has written to its console.
     Log {
         vm: String,
@@ -701,6 +738,140 @@ pub async fn find(run: &mut Run, wanted: &str) -> Done<Value> {
 fn screenshot_file(name: &str) -> std::path::PathBuf {
     let safe: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     format!("{}.png", if safe.trim_matches(|c| c == '.' || c == '-').is_empty() { "screen" } else { safe.as_str() }).into()
+}
+
+/// The key a short name means, by the name the machine's keyboard knows
+/// it under. A name it does not know goes as it is: the API says so.
+fn key_named(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "ctrl" | "control" => "ControlLeft",
+        "alt" => "AltLeft",
+        "altgr" => "AltRight",
+        "shift" => "ShiftLeft",
+        "win" | "meta" | "super" => "MetaLeft",
+        "enter" | "return" => "Enter",
+        "esc" | "escape" => "Escape",
+        "tab" => "Tab",
+        "space" => "Space",
+        "backspace" => "Backspace",
+        "del" | "delete" => "Delete",
+        "ins" | "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" => "PageUp",
+        "pagedown" | "pgdn" => "PageDown",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "menu" => "ContextMenu",
+        "printscreen" | "prtsc" => "PrintScreen",
+        "capslock" => "CapsLock",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let mut letters = lower.chars();
+    match (letters.next(), letters.as_str()) {
+        (Some(c), "") if c.is_ascii_lowercase() => format!("Key{}", c.to_ascii_uppercase()),
+        (Some(c), "") if c.is_ascii_digit() => format!("Digit{c}"),
+        (Some('f'), number) if number.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) => format!("F{number}"),
+        _ => name.to_string(),
+    }
+}
+
+/// Keys held together: each pressed in the order written, and released
+/// in the other.
+fn chord_events(chord: &str) -> Result<Vec<String>, String> {
+    let keys: Vec<String> = chord.split('+').map(key_named).collect();
+    if keys.iter().any(|k| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return Err(format!("\"{chord}\" is not a key, nor keys joined with +"));
+    }
+    Ok(keys.iter().map(|k| format!("+{k}")).chain(keys.iter().rev().map(|k| format!("-{k}"))).collect())
+}
+
+/// The key that types `c` on a US keyboard, and whether Shift is held.
+fn us_key(c: char) -> Option<(String, bool)> {
+    const PLAIN: &str = "`-=[]\\;',./ ";
+    const SHIFTED: &str = "~_+{}|:\"<>?";
+    const NAMES: [&str; 12] = ["Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash", "Space"];
+    const OVER_DIGITS: &str = ")!@#$%^&*(";
+    Some(match c {
+        'a'..='z' => (format!("Key{}", c.to_ascii_uppercase()), false),
+        'A'..='Z' => (format!("Key{c}"), true),
+        '0'..='9' => (format!("Digit{c}"), false),
+        '\n' => ("Enter".into(), false),
+        '\t' => ("Tab".into(), false),
+        _ => {
+            if let Some(n) = PLAIN.chars().position(|p| p == c) {
+                (NAMES[n].into(), false)
+            } else if let Some(n) = SHIFTED.chars().position(|p| p == c) {
+                (NAMES[n].into(), true)
+            } else {
+                (format!("Digit{}", OVER_DIGITS.chars().position(|p| p == c)?), true)
+            }
+        }
+    })
+}
+
+fn typed_events(text: &str) -> Result<Vec<String>, String> {
+    let mut events = Vec::new();
+    for c in text.chars() {
+        let (key, shift) = us_key(c).ok_or_else(|| format!("\"{c}\" is not on a US keyboard: type letters without accents, digits and signs"))?;
+        if shift {
+            events.push("+ShiftLeft".to_string());
+        }
+        events.extend([format!("+{key}"), format!("-{key}")]);
+        if shift {
+            events.push("-ShiftLeft".to_string());
+        }
+    }
+    Ok(events)
+}
+
+fn mouse_events(by: Option<&str>, click: Option<&str>, wheel: Option<i32>) -> Result<Vec<String>, String> {
+    let mut events = Vec::new();
+    if let Some(by) = by {
+        let moved = by.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?)));
+        let (mut x, mut y) = moved.filter(|(x, y)| x.abs() <= 10_000 && y.abs() <= 10_000).ok_or_else(|| format!("--move {by}: give two numbers, right and down, such as 200,-100"))?;
+        // In short steps: a system makes a long jump longer still (it
+        // speeds the pointer up), and a pointer that crawls goes where it is sent.
+        while (x, y) != (0, 0) {
+            let (dx, dy) = (x.clamp(-20, 20), y.clamp(-20, 20));
+            events.push(format!("m{dx},{dy}"));
+            (x, y) = (x - dx, y - dy);
+        }
+    }
+    if let Some(button) = click {
+        let held = match button { "left" => 1, "right" => 2, _ => 4 };
+        events.extend([format!("b{held}"), "b0".to_string()]);
+    }
+    if let Some(turns) = wheel {
+        if turns == 0 || turns.abs() > 100 {
+            return Err("--wheel: between 1 and 100 notches, or -1 and -100".into());
+        }
+        events.push(format!("w{turns}"));
+    }
+    if events.is_empty() {
+        return Err("nothing to do with the mouse: --move, --click or --wheel".into());
+    }
+    Ok(events)
+}
+
+/// Keys and mouse for a machine, a few at a time: its keyboard holds
+/// only so many for a system that is slow to read them.
+async fn send_input(run: &mut Run, vm: &Value, events: Vec<String>) -> Done {
+    let path = format!("/api/vms/{}/console/input", id_of(vm));
+    let mut first = true;
+    for some in events.chunks(32) {
+        if !std::mem::take(&mut first) {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        run.api.post(&path, Some(json!({ "events": some }))).await?;
+    }
+    Ok(())
 }
 
 fn id_of(vm: &Value) -> String {
@@ -1178,6 +1349,33 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             std::fs::write(&file, &picture).map_err(|e| Fail::other(format!("writing {}: {e}", file.display())))?;
             run.out.say(format!("The screen of {}, {} x {}, is in {}.", called(&found), taken["width"], taken["height"], file.display()));
         }
+        Vm::Key { vm, keys } => {
+            let mut events = Vec::new();
+            for chord in &keys {
+                events.extend(chord_events(chord).map_err(Fail::usage)?);
+            }
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Pressed on {}: {}.", called(&found), keys.join(", ")));
+        }
+        Vm::Type { vm, text, enter } => {
+            let mut events = typed_events(&text).map_err(Fail::usage)?;
+            if enter {
+                events.extend(chord_events("enter").map_err(Fail::usage)?);
+            }
+            if events.is_empty() {
+                return Err(Fail::usage("nothing to type"));
+            }
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Typed on {}: {} characters{}.", called(&found), text.chars().count(), if enter { " and Enter" } else { "" }));
+        }
+        Vm::Mouse { vm, by, click, wheel } => {
+            let events = mouse_events(by.as_deref(), click.as_deref(), wheel).map_err(Fail::usage)?;
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Done with the mouse of {}.", called(&found)));
+        }
         Vm::Log { vm, lines } => {
             let found = find(run, &vm).await?;
             let log = run.api.get(&format!("/api/vms/{}/console", id_of(&found))).await?;
@@ -1282,6 +1480,39 @@ mod tests {
         assert_eq!(screenshot_file("win-2025"), std::path::PathBuf::from("win-2025.png"));
         assert_eq!(screenshot_file("mi máquina/1"), std::path::PathBuf::from("mi-máquina-1.png"));
         assert_eq!(screenshot_file("../.."), std::path::PathBuf::from("screen.png"));
+    }
+
+    #[test]
+    fn keys_are_pressed_in_order_and_released_in_the_other() {
+        assert_eq!(chord_events("ctrl+alt+delete").unwrap(), ["+ControlLeft", "+AltLeft", "+Delete", "-Delete", "-AltLeft", "-ControlLeft"]);
+        assert_eq!(chord_events("Enter").unwrap(), ["+Enter", "-Enter"]);
+        assert_eq!(chord_events("win+r").unwrap(), ["+MetaLeft", "+KeyR", "-KeyR", "-MetaLeft"]);
+        assert_eq!(chord_events("F8").unwrap(), ["+F8", "-F8"]);
+        assert_eq!(chord_events("5").unwrap(), ["+Digit5", "-Digit5"]);
+        // A name of the keyboard's own goes as it is.
+        assert_eq!(chord_events("NumpadEnter").unwrap(), ["+NumpadEnter", "-NumpadEnter"]);
+        assert!(chord_events("ctrl+").is_err());
+        assert!(chord_events("a b").is_err());
+    }
+
+    #[test]
+    fn a_text_is_typed_as_on_a_us_keyboard() {
+        assert_eq!(typed_events("aB1").unwrap(), ["+KeyA", "-KeyA", "+ShiftLeft", "+KeyB", "-KeyB", "-ShiftLeft", "+Digit1", "-Digit1"]);
+        assert_eq!(typed_events("!? \\").unwrap(), ["+ShiftLeft", "+Digit1", "-Digit1", "-ShiftLeft", "+ShiftLeft", "+Slash", "-Slash", "-ShiftLeft", "+Space", "-Space", "+Backslash", "-Backslash"]);
+        assert_eq!(typed_events("\"|").unwrap(), ["+ShiftLeft", "+Quote", "-Quote", "-ShiftLeft", "+ShiftLeft", "+Backslash", "-Backslash", "-ShiftLeft"]);
+        assert!(typed_events("ñ").unwrap_err().contains("US keyboard"));
+    }
+
+    #[test]
+    fn the_mouse_goes_in_short_steps_and_a_click_is_down_and_up() {
+        assert_eq!(mouse_events(Some("45,-5"), Some("left"), None).unwrap(), ["m20,-5", "m20,0", "m5,0", "b1", "b0"]);
+        assert_eq!(mouse_events(None, Some("right"), Some(-2)).unwrap(), ["b2", "b0", "w-2"]);
+        assert!(mouse_events(None, None, None).is_err());
+        assert!(mouse_events(Some("45"), None, None).is_err());
+        match crate::Cli::parse_from(["caimanos", "vm", "mouse", "win", "--move", "-200,-100", "--wheel", "-1"]).command {
+            crate::Command::Vm(Vm::Mouse { by, wheel, .. }) => assert_eq!((by.as_deref(), wheel), (Some("-200,-100"), Some(-1))),
+            _ => unreachable!(),
+        }
     }
 
     #[test]

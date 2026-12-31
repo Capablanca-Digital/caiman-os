@@ -41,12 +41,12 @@ const RSDP_LEN: usize = 36;
 /// Compiled from dsdt.asl with `iasl -tc` (see that file).
 #[rustfmt::skip]
 const DSDT_AML: &[u8] = &[
-    0x44, 0x53, 0x44, 0x54, 0x72, 0x01, 0x00, 0x00, 0x02, 0xC1, 0x43, 0x41,
+    0x44, 0x53, 0x44, 0x54, 0xF0, 0x01, 0x00, 0x00, 0x02, 0x41, 0x43, 0x41,
     0x49, 0x4D, 0x41, 0x4E, 0x43, 0x41, 0x49, 0x4D, 0x41, 0x4E, 0x56, 0x4D,
     0x01, 0x00, 0x00, 0x00, 0x49, 0x4E, 0x54, 0x4C, 0x28, 0x06, 0x23, 0x20,
     0x08, 0x5F, 0x53, 0x35, 0x5F, 0x12, 0x08, 0x04, 0x0A, 0x05, 0x0A, 0x05,
-    0x00, 0x00, 0x10, 0x4F, 0x13, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x47,
-    0x13, 0x50, 0x43, 0x49, 0x30, 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41,
+    0x00, 0x00, 0x10, 0x4D, 0x1B, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x45,
+    0x1B, 0x50, 0x43, 0x49, 0x30, 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41,
     0xD0, 0x0A, 0x03, 0x08, 0x5F, 0x55, 0x49, 0x44, 0x00, 0x08, 0x5F, 0x42,
     0x42, 0x4E, 0x00, 0x08, 0x5F, 0x50, 0x52, 0x54, 0x12, 0x43, 0x06, 0x08,
     0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x01, 0x00, 0x00, 0x00, 0x0A, 0x0A,
@@ -71,7 +71,18 @@ const DSDT_AML: &[u8] = &[
     0x01, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00, 0x5B, 0x82, 0x25, 0x52, 0x54,
     0x43, 0x5F, 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x0B, 0x00,
     0x08, 0x5F, 0x43, 0x52, 0x53, 0x11, 0x10, 0x0A, 0x0D, 0x47, 0x01, 0x70,
-    0x00, 0x70, 0x00, 0x01, 0x02, 0x22, 0x00, 0x01, 0x79, 0x00,
+    0x00, 0x70, 0x00, 0x01, 0x02, 0x22, 0x00, 0x01, 0x79, 0x00, 0x08, 0x49,
+    0x4E, 0x50, 0x54, 0x0A, 0x5A, 0x5B, 0x82, 0x42, 0x04, 0x50, 0x53, 0x32,
+    0x4B, 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x03, 0x03, 0x14,
+    0x13, 0x5F, 0x53, 0x54, 0x41, 0x00, 0xA0, 0x0A, 0x93, 0x49, 0x4E, 0x50,
+    0x54, 0x01, 0xA4, 0x0A, 0x0F, 0xA4, 0x00, 0x08, 0x5F, 0x43, 0x52, 0x53,
+    0x11, 0x18, 0x0A, 0x15, 0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01,
+    0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01, 0x01, 0x22, 0x02, 0x00, 0x79,
+    0x00, 0x5B, 0x82, 0x31, 0x50, 0x53, 0x32, 0x4D, 0x08, 0x5F, 0x48, 0x49,
+    0x44, 0x0C, 0x41, 0xD0, 0x0F, 0x13, 0x14, 0x13, 0x5F, 0x53, 0x54, 0x41,
+    0x00, 0xA0, 0x0A, 0x93, 0x49, 0x4E, 0x50, 0x54, 0x01, 0xA4, 0x0A, 0x0F,
+    0xA4, 0x00, 0x08, 0x5F, 0x43, 0x52, 0x53, 0x11, 0x08, 0x0A, 0x05, 0x22,
+    0x00, 0x10, 0x79, 0x00,
 ];
 
 /// One table and the guest-physical address it must be written to.
@@ -80,9 +91,24 @@ pub struct Table {
     pub data: Vec<u8>,
 }
 
-/// Build every table for a guest with `cpus` vCPUs.
+/// The DSDT of a machine that has a keyboard and a mouse, or has not:
+/// the two devices are in the table for all, and answer "not here"
+/// unless the value named INPT is One. It is compiled as 0x5A, so that
+/// it can be found.
+fn dsdt(input: bool) -> Vec<u8> {
+    const MARK: &[u8] = b"\x08INPT\x0A\x5A";
+    let mut table = DSDT_AML.to_vec();
+    let at = table.windows(MARK.len()).position(|w| w == MARK).expect("the DSDT has lost its INPT") + MARK.len() - 1;
+    table[at] = input as u8;
+    table[9] = 0;
+    table[9] = table.iter().fold(0u8, |sum, &b| sum.wrapping_add(b)).wrapping_neg();
+    table
+}
+
+/// Build every table for a guest with `cpus` vCPUs, with a keyboard and a
+/// mouse (`input`) or without.
 /// Returns the RSDP address and the tables, RSDP first.
-pub fn build(cpus: u8) -> (u64, Vec<Table>) {
+pub fn build(cpus: u8, input: bool) -> (u64, Vec<Table>) {
     let cpus = cpus.max(1);
 
     // Lay the tables out one after another from ACPI_BASE.
@@ -105,8 +131,8 @@ pub fn build(cpus: u8) -> (u64, Vec<Table>) {
     let tables = vec![
         Table { addr: rsdp_addr, data: build_rsdp(xsdt_addr) },
         Table { addr: facs_addr, data: build_facs() },
-        Table { addr: dsdt_addr, data: DSDT_AML.to_vec() },
-        Table { addr: fadt_addr, data: build_fadt(facs_addr, dsdt_addr) },
+        Table { addr: dsdt_addr, data: dsdt(input) },
+        Table { addr: fadt_addr, data: build_fadt(facs_addr, dsdt_addr, input) },
         Table { addr: madt_addr, data: madt },
         Table { addr: xsdt_addr, data: xsdt },
     ];
@@ -115,8 +141,8 @@ pub fn build(cpus: u8) -> (u64, Vec<Table>) {
 
 /// Write the tables into guest memory. Returns the RSDP address, to be passed
 /// to the kernel in boot_params (and, later, to firmware).
-pub fn install(mem: &GuestMemory, cpus: u8) -> Result<u64> {
-    let (rsdp_addr, tables) = build(cpus);
+pub fn install(mem: &GuestMemory, cpus: u8, input: bool) -> Result<u64> {
+    let (rsdp_addr, tables) = build(cpus, input);
     for t in &tables {
         anyhow::ensure!(
             t.addr + t.data.len() as u64 <= ACPI_LIMIT,
@@ -206,7 +232,7 @@ fn build_facs() -> Vec<u8> {
     t
 }
 
-fn build_fadt(facs_addr: u64, dsdt_addr: u64) -> Vec<u8> {
+fn build_fadt(facs_addr: u64, dsdt_addr: u64, input: bool) -> Vec<u8> {
     let mut t = sdt_header(b"FACP", 3);
     t.resize(FADT_LEN, 0);
 
@@ -226,9 +252,9 @@ fn build_fadt(facs_addr: u64, dsdt_addr: u64) -> Vec<u8> {
     t[108] = CMOS_CENTURY_REG;   // CENTURY: index of the century byte in CMOS
 
     // IAPC_BOOT_ARCH: legacy (ISA) devices present, no VGA. Bit 1 (8042) is
-    // left clear on purpose: there is no keyboard controller, and with it
+    // set only for a machine that has the keyboard controller: with it
     // clear Linux skips the i8042 probe.
-    put_u16(&mut t, 109, 0x0001 | 0x0004);
+    put_u16(&mut t, 109, 0x0001 | 0x0004 | if input { 0x0002 } else { 0 });
 
     // Flags: WBINVD works, C1 supported, no sleep button, RTC wake is not a
     // fixed event, reset register supported. PWR_BUTTON is left clear, i.e.
@@ -302,9 +328,22 @@ mod tests {
     }
 
     #[test]
+    fn the_dsdt_says_whether_there_is_a_keyboard() {
+        let (with, without) = (dsdt(true), dsdt(false));
+        assert_eq!((sum(&with), sum(&without)), (0, 0));
+        assert_eq!(with.len(), DSDT_AML.len());
+        // One byte apart, besides the checksum: the value of INPT.
+        let apart: Vec<usize> = (0..with.len()).filter(|&n| with[n] != without[n]).collect();
+        assert_eq!(apart.len(), 2);
+        assert_eq!(apart[0], 9);
+        assert_eq!((with[apart[1]], without[apart[1]]), (1, 0));
+        assert_eq!(&with[apart[1] - 5..apart[1] - 1], b"INPT");
+    }
+
+    #[test]
     fn pointers_and_checksums_are_consistent() {
         for cpus in [1u8, 2, 4, 64, 255] {
-            let (rsdp_addr, tables) = build(cpus);
+            let (rsdp_addr, tables) = build(cpus, cpus % 2 == 0);
             assert_eq!(rsdp_addr, ACPI_BASE);
 
             let rsdp = find(&tables, rsdp_addr);
@@ -343,7 +382,7 @@ mod tests {
 
     #[test]
     fn fadt_describes_the_platform_devices() {
-        let fadt = build_fadt(0xE0040, 0xE0080);
+        let fadt = build_fadt(0xE0040, 0xE0080, false);
         assert_eq!(fadt.len(), FADT_LEN);
         assert_eq!(u16_at(&fadt, 46), 9);
         assert_eq!(u32_at(&fadt, 56), 0x600);
@@ -353,6 +392,10 @@ mod tests {
         assert_eq!(u32_at(&fadt, 48), 0);
         // 8042 bit clear, reset register supported and pointing at 0xCF9.
         assert_eq!(u16_at(&fadt, 109) & 0x0002, 0);
+        // Set for a machine with a keyboard and a mouse, and nothing else changes.
+        let with = build_fadt(0xE0040, 0xE0080, true);
+        assert_eq!(u16_at(&with, 109), u16_at(&fadt, 109) | 0x0002);
+        assert_eq!(sum(&with), 0);
         assert_ne!(u32_at(&fadt, 112) & (1 << 10), 0);
         assert_eq!((fadt[116], u64_at(&fadt, 120), fadt[128]), (1, 0xCF9, 0x06));
     }
@@ -394,7 +437,7 @@ mod tests {
     #[ignore]
     fn dump_tables() {
         let dir = std::env::var("CAIMAN_ACPI_DUMP").expect("set CAIMAN_ACPI_DUMP to a directory");
-        let (_, tables) = build(4);
+        let (_, tables) = build(4, true);
         for t in &tables {
             let name = String::from_utf8_lossy(&t.data[0..4]).trim().to_lowercase().replace(' ', "_");
             std::fs::write(format!("{dir}/{name}.dat"), &t.data).unwrap();
