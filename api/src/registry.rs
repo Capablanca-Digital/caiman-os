@@ -695,7 +695,7 @@ pub async fn pass_on_with(id: &str, action: &str, body: Option<Value>) -> Option
     }
     let addr = cluster.status().members.into_iter().find(|m| m.id == record.owner).map(|m| m.addr);
     // Reading (the console's text) is a GET; everything else changes something.
-    let method = if action == "console" { reqwest::Method::GET } else { reqwest::Method::POST };
+    let method = if matches!(action, "console" | "screen") { reqwest::Method::GET } else { reqwest::Method::POST };
     Some(match addr {
         Some(addr) => relay(&addr, method, &format!("/cluster/vms/{id}/{action}"), body).await,
         // Its owner is no longer a member: nobody can act on it.
@@ -1780,7 +1780,7 @@ fn placeholder(record: &VmRecord, status: &str, power: &str, node: &str) -> Valu
         "cpus": record.cpus, "memMib": record.mem_mib, "diskSizeGib": record.disk_gib,
         "ip": record.ip, "mac": record.mac, "nodeName": node,
         "firmware": record.firmware, "diskBus": record.disk_bus, "netModel": record.net_model,
-        "nestedVirt": record.nested_virt, "createdAt": record.created_at, "storage": record.storage,
+        "nestedVirt": record.nested_virt, "display": record.definition.as_ref().and_then(|d| d["display"].as_bool()).unwrap_or(false), "createdAt": record.created_at, "storage": record.storage,
         "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0,
     })
 }

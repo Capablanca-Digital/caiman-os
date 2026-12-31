@@ -144,6 +144,7 @@ API's defaults.
 | `--ssh-key KEY\|FILE` | A public key allowed in as root. May be repeated |
 | `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
 | `--nested` | Let the machine run virtual machines of its own |
+| `--display` | Give the machine a screen (see [A machine's screen](#a-machines-screen)). Needs `--firmware` |
 | `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
 
 **Where a new machine goes.** With `--node`, there. Without it, in a
@@ -493,6 +494,36 @@ starts there all the same: running comes first.
 
     caimanos vm log web-1 -n 50     # the last 50 lines of its console
     caimanos vm history web-1       # what has happened to it
+
+### A machine's screen
+
+A machine that starts from its own disk can have a screen: a plain
+graphics card, with no acceleration, that its firmware and its system draw
+on. It is what a system that says nothing on its serial port needs, Windows
+above all: Windows has no driver for the card and needs none, it goes on
+drawing on the screen the firmware made, at 1280 x 800.
+
+```
+caimanos vm create win --firmware --display ...   # made with one
+caimanos vm set win --display on                  # given one, stopped
+caimanos vm screenshot win                        # what is on it, in win.png
+caimanos vm screenshot win -f /tmp/now.png
+```
+
+`vm screenshot` is for administrators and operators, as the serial console
+is. A machine without a screen is exactly what it was.
+
+What is not there yet:
+
+- A keyboard and a mouse, and the screen in the console (Havana): the
+  screen can be looked at, not used.
+- A machine with a screen is not moved while it runs and takes no snapshot
+  with its memory; it says so when asked. So DRS and emptying a node leave
+  it where it is.
+- The node's firmware (`/var/lib/caiman/firmware/CAIMAN-UEFI.fd`) must be
+  one built with the video driver (`firmware/build-cloudhv.sh` since this
+  was added). With an older one the machine starts as before and its
+  screen stays off.
 
 ## Cluster and nodes
 

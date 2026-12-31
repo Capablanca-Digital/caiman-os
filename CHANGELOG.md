@@ -23,6 +23,23 @@ What follows is on `main` and in no ISO yet.
   and clone their machines. A machine is given to a tenant, or taken
   back, with the network it goes on (`--network`). See
   `docs/operations/tenants.md`.
+### A screen for machines (first piece: looking at it)
+
+- A machine that starts from its own disk can be given a screen
+  (`caimanos vm create --display`, `caimanos vm set NAME --display on`,
+  `display` in the API): the monitor gives it a plain graphics card (the
+  "bochs display"), the firmware, now built with edk2's video driver,
+  makes a UEFI screen of it at 1280 x 800, and the machine's system draws
+  on that. Windows needs no driver for it.
+- `caimanos vm screenshot NAME` (`GET /api/vms/:id/console/screen`) saves
+  what is on the screen as a PNG. For administrators and operators.
+- Not yet: keyboard and mouse, the screen in Havana, moving a machine with
+  a screen while it runs or taking a snapshot of it with its memory (both
+  are refused with that reason). See `docs/operations/cli.md`.
+- The firmware on each node has to be built again for this
+  (`firmware/build-cloudhv.sh`); machines without a screen are not
+  touched by the new one.
+
 
 ### Replicated stores: machines that start from one (second piece, first half)
 
