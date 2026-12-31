@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A screen for machines (third piece: in the console)
+
+- Havana shows the screen of a machine that has one, in the machine's
+  Console tab beside its serial port, and takes its keyboard and mouse: a
+  click on the screen gives them to the machine, Escape takes them back,
+  and Ctrl+Alt+Del, Win, Esc and Alt+Tab have a button each.
+- `GET /api/vms/:id/console/screen/ws`: the screen as it changes, each
+  piece a small PNG with where it belongs, and keys and mouse the other
+  way. The same door as the serial console: administrators and operators,
+  and a line in the audit for who opened it. No library was added to the
+  console for it.
+- The monitor's `screen-watch` order sends what changes on the screen,
+  looked at twenty times a second, to at most four watchers.
+
 ### A screen for machines (second piece: keyboard and mouse)
 
 - A machine with a screen has a keyboard and a mouse too: the PC's

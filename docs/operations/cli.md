@@ -532,10 +532,11 @@ says who typed on which machine, not what. The mouse only knows how far it
 moved, not where the pointer is, and a system speeds a fast pointer up:
 look with `vm screenshot` where it ended.
 
+The screen is in Havana too, in the machine's Console tab: live, with the
+keyboard and the mouse (see the manual).
+
 What is not there yet:
 
-- The screen in the console (Havana): it can be looked at and used from
-  the command line, a picture at a time.
 - The firmware does not read the keyboard: its own menus, before the
   system starts, cannot be used.
 - A machine with a screen is not moved while it runs and takes no snapshot
