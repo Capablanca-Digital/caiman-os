@@ -90,6 +90,44 @@ DefinitionBlock ("", "DSDT", 2, "CAIMAN", "CAIMANVM", 0x00000001)
                     IRQNoFlags () {8}
                 })
             }
+
+            /*
+             * Keyboard and mouse (device/i8042.rs): only a machine with a
+             * screen has them. INPT is 0x5A in the compiled table, a value
+             * to be found by: mod.rs writes One there for a machine that
+             * has them and Zero for one that has not (see `with_input`).
+             */
+            Name (INPT, 0x5A)
+
+            Device (PS2K)
+            {
+                Name (_HID, EisaId ("PNP0303"))
+                Method (_STA, 0, NotSerialized)
+                {
+                    If (INPT == One) { Return (0x0F) }
+                    Return (Zero)
+                }
+                Name (_CRS, ResourceTemplate ()
+                {
+                    IO (Decode16, 0x0060, 0x0060, 0x01, 0x01)
+                    IO (Decode16, 0x0064, 0x0064, 0x01, 0x01)
+                    IRQNoFlags () {1}
+                })
+            }
+
+            Device (PS2M)
+            {
+                Name (_HID, EisaId ("PNP0F13"))
+                Method (_STA, 0, NotSerialized)
+                {
+                    If (INPT == One) { Return (0x0F) }
+                    Return (Zero)
+                }
+                Name (_CRS, ResourceTemplate ()
+                {
+                    IRQNoFlags () {12}
+                })
+            }
         }
     }
 }

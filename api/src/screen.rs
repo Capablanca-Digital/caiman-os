@@ -86,6 +86,58 @@ pub async fn here(id: &str) -> axum::response::Response {
     }
 }
 
+/// What is done at a machine's keyboard and mouse, in order, each as a
+/// word the monitor reads (its `input` order): `+KeyA` and `-KeyA` press
+/// and release a key, `m10,-4` moves the mouse, `b1` holds its left
+/// button, `w1` turns its wheel.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Input {
+    pub events: Vec<String>,
+}
+
+/// Events in one request, at most: the keyboard holds a few hundred bytes
+/// for a system that is slow to read them, and drops the rest.
+const MOST_EVENTS: usize = 64;
+
+/// The line for the monitor, or why these are not events. The monitor
+/// reads the words; here only what would break its line is turned away.
+fn line_of(events: &[String]) -> Result<String, String> {
+    if events.is_empty() {
+        return Err("nothing to do: give events, such as +KeyA and -KeyA".into());
+    }
+    if events.len() > MOST_EVENTS {
+        return Err(format!("{} events at once: at most {MOST_EVENTS}, and then ask again", events.len()));
+    }
+    if let Some(wrong) = events.iter().find(|e| e.is_empty() || e.len() > 32 || !e.chars().all(|c| c.is_ascii_alphanumeric() || "+-,".contains(c))) {
+        return Err(format!("\"{}\" is not an event", wrong.chars().take(40).collect::<String>()));
+    }
+    Ok(format!("input {}", events.join(" ")))
+}
+
+/// Keys and mouse for one of this node's machines.
+pub async fn input_here(id: &str, input: Input) -> axum::response::Response {
+    let state = match crate::vm::state::VmState::load(id) {
+        Ok(state) if !id.contains('/') && !id.contains("..") => state,
+        _ => return (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({ "error": "not found" }))).into_response(),
+    };
+    let refused = |status, why: String| (status, axum::Json(json!({ "error": why }))).into_response();
+    let line = match line_of(&input.events) {
+        Ok(line) => line,
+        Err(why) => return refused(axum::http::StatusCode::BAD_REQUEST, why),
+    };
+    if !state.display {
+        return refused(axum::http::StatusCode::CONFLICT, format!("{} has no keyboard or mouse: they come with a screen (stop it, and caimanos vm set {} --display on)", state.name, state.name));
+    }
+    if !state.is_alive() {
+        return refused(axum::http::StatusCode::CONFLICT, format!("{} is not running", state.name));
+    }
+    match crate::vm::runner::order(id, &line, std::time::Duration::from_secs(5)).await {
+        Ok(_) => axum::Json(json!({ "done": input.events.len() })).into_response(),
+        // What the monitor refuses is a word it does not know: the caller's mistake.
+        Err(e) => refused(axum::http::StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +164,17 @@ mod tests {
         assert_eq!(lines, [&[0u8][..], &rgb[..6], &[0], &rgb[6..]].concat());
         // And it ends as a PNG ends.
         assert_eq!(&file[file.len() - 12..], &[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]);
+    }
+
+    #[test]
+    fn events_become_one_line_for_the_monitor() {
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(line_of(&words(&["+ControlLeft", "+KeyA", "-KeyA", "-ControlLeft", "m-10,4", "b1", "w-1"])).unwrap(), "input +ControlLeft +KeyA -KeyA -ControlLeft m-10,4 b1 w-1");
+        // Nothing that could end the line or begin another order.
+        for wrong in [&["+KeyA quit"][..], &["+KeyA\nquit"], &[""], &[]] {
+            assert!(line_of(&words(wrong)).is_err(), "{wrong:?}");
+        }
+        assert!(line_of(&vec!["+KeyA".to_string(); MOST_EVENTS + 1]).unwrap_err().contains("at most 64"));
     }
 
     #[test]

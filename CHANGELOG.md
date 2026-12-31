@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A screen for machines (second piece: keyboard and mouse)
+
+- A machine with a screen has a keyboard and a mouse too: the PC's
+  keyboard controller (i8042) with a PS/2 keyboard and a PS/2 mouse with a
+  wheel, which every system has a driver for. A machine without a screen
+  has neither, and its ACPI tables say so as before.
+- `caimanos vm key NAME ctrl+alt+delete`, `caimanos vm type NAME TEXT` and
+  `caimanos vm mouse NAME --move 200,-100 --click left`
+  (`POST /api/vms/:id/console/input`) press keys, type and move the mouse.
+  For administrators and operators. What is typed is not kept: the audit
+  says who typed on which machine.
+- Not yet: the screen in Havana, and the keyboard in the firmware's own
+  menus.
+
 ### A screen for machines (first piece: looking at it)
 
 - A machine that starts from its own disk can be given a screen

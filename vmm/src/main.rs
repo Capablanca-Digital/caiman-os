@@ -549,7 +549,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     }
 
     // -- 3. ACPI tables + kernel -------------------------------------------
-    let acpi_rsdp = acpi::install(&mem, args.cpus)?;
+    let acpi_rsdp = acpi::install(&mem, args.cpus, args.display)?;
     info!("ACPI tables at {acpi_rsdp:#x} ({} vCPU)", args.cpus);
     smbios::install(&mem, &smbios::Identity {
         uuid:   args.uuid.unwrap_or_else(|| smbios::uuid_from_id(&args.vm_id)),
@@ -767,6 +767,14 @@ async fn run(args: Args) -> Result<VmEnd> {
         platform.set_sci_line(Box::new(move |level| {
             let _ = vm.vm_fd().set_irq_line(device::platform::SCI_IRQ as u32, level);
         }));
+    }
+    // A machine with a screen has a keyboard and a mouse to go with it.
+    if args.display {
+        let vm = Arc::clone(&vm);
+        platform.set_input(Arc::new(device::i8042::I8042::new(Box::new(move |irq, level| {
+            let _ = vm.vm_fd().set_irq_line(irq, level);
+        }))));
+        info!("keyboard and mouse: i8042 at ports 0x60 and 0x64");
     }
 
     let halt = kvm::vcpu::Halt::new(&vm, args.cpus as usize);
