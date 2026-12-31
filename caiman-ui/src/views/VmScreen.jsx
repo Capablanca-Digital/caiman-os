@@ -67,7 +67,7 @@ export default function VmScreen({ vm, on }) {
         drawing = drawing.then(() => decoded).then(piece => { canvas.current?.getContext('2d').drawImage(piece, x, y); piece.close?.() }).catch(() => {})
       }
     }
-    ws.onclose = () => { socket.current = null; setHeld(false); setState('closed') }
+    ws.onclose = () => { socket.current = null; loose.current = false; setFree(false); setHeld(false); setState('closed') }
     socket.current = ws
     return () => { socket.current = null; ws.onclose = null; ws.close(); down.current.clear() }
   }, [vm.id, on, again])
@@ -76,12 +76,31 @@ export default function VmScreen({ vm, on }) {
   useEffect(() => {
     const changed = () => {
       const mine = document.pointerLockElement === canvas.current
+      if (loose.current) return
       setHeld(mine)
       if (!mine) release()
     }
     document.addEventListener('pointerlockchange', changed)
     return () => document.removeEventListener('pointerlockchange', changed)
   }, [])
+
+  // A browser may refuse to hand the pointer over (one inside another
+  // application does). The screen is then held without it: the keyboard
+  // while the screen has the focus, the mouse while it is over the screen.
+  const loose = useRef(false)
+  const [free, setFree] = useState(false)
+  const hold = () => {
+    const el = canvas.current
+    if (!el) return
+    el.focus()
+    const without = () => { if (document.pointerLockElement === el) return; loose.current = true; setFree(true); setHeld(true) }
+    try {
+      const asked = el.requestPointerLock ? el.requestPointerLock() : null
+      if (!el.requestPointerLock) without()
+      else if (asked && asked.catch) asked.catch(without)
+    } catch { without() }
+  }
+  const letGo = () => { if (!loose.current) return; loose.current = false; setFree(false); setHeld(false); release() }
 
   // The mouse: what it moved since the last frame drawn, in one message.
   const moved = useRef({ x: 0, y: 0, asked: false })
@@ -100,13 +119,14 @@ export default function VmScreen({ vm, on }) {
   }
   const button = (e) => {
     e.preventDefault()
-    if (!held) { if (state === 'live') { canvas.current?.focus(); canvas.current?.requestPointerLock?.() } return }
+    if (!held) { if (state === 'live') hold(); return }
     say(`b${HELD(e)}`)
   }
   const wheel = (e) => { if (held && e.deltaY) say(`w${e.deltaY > 0 ? 1 : -1}`) }
   const key = (e) => {
     if (!held) return
     e.preventDefault()
+    if (loose.current && e.code === 'Escape') { if (e.type === 'keydown') letGo(); return }
     if (!e.code) return
     if (e.type === 'keydown') { down.current.add(e.code); say(`+${e.code}`) }
     else { down.current.delete(e.code); say(`-${e.code}`) }
@@ -134,11 +154,12 @@ export default function VmScreen({ vm, on }) {
         <canvas ref={canvas} tabIndex={0} hidden={!size || state === 'blank'} className={held ? 'held' : ''}
           aria-label={`Screen of ${vm.name}`} width={1280} height={800}
           onMouseMove={move} onMouseDown={button} onMouseUp={button} onWheel={wheel} onContextMenu={e => e.preventDefault()}
-          onKeyDown={key} onKeyUp={key} />
+          onKeyDown={key} onKeyUp={key} onBlur={letGo} />
         {words && <p className="vs-words">{words}</p>}
       </div>
       <p className="vs-foot">
-        {held ? <><b>The screen has your keyboard and mouse.</b> Press Escape to take them back.</>
+        {held && free ? <><b>The screen has your keyboard, and your mouse while it is over it.</b> This browser does not hand the pointer over. Press Escape to take them back.</>
+          : held ? <><b>The screen has your keyboard and mouse.</b> Press Escape to take them back.</>
           : live ? 'Click the screen to use its keyboard and mouse.'
           : 'The keyboard and the mouse work while the screen is live.'}
       </p>
