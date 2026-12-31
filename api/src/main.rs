@@ -1878,6 +1878,23 @@ async fn vm_screen(Path(id): Path<String>) -> axum::response::Response {
     screen::here(&id).await
 }
 
+/// `POST /api/vms/:id/console/input`: keys pressed and the mouse moved,
+/// for a machine with a screen. What was typed is not kept anywhere: the
+/// audit has who did it and to which machine, as for any change.
+async fn vm_input(Path(id): Path<String>, Json(input): Json<screen::Input>) -> axum::response::Response {
+    if let Some(answer) = registry::pass_on_with(&id, "input", serde_json::to_value(&input).ok()).await {
+        return answer;
+    }
+    screen::input_here(&id, input).await
+}
+
+async fn vm_input_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, Json(input): Json<screen::Input>) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    screen::input_here(&id, input).await
+}
+
 fn logs_here(id: &str) -> axum::response::Response {
     use std::io::{Read, Seek, SeekFrom};
     const TAIL: u64 = 64 * 1024;
@@ -1982,7 +1999,8 @@ async fn main() {
         .route("/health",          get(health))
         .route("/auth/bootstrap",  post(auth::bootstrap_token))
         .route("/auth/token",      post(auth::generate_token))
-        .route("/api/vms/:id/console/ws", get(vm_console_ws));
+        .route("/api/vms/:id/console/ws", get(vm_console_ws))
+        .route("/api/vms/:id/console/screen/ws", get(vm_screen_ws));
 
     if demo_mode {
         let store: SharedDemo = Arc::new(RwLock::new(DemoStore::new()));
@@ -2129,6 +2147,7 @@ async fn main() {
             .route("/api/arrivals/:id/disks/:disk/:n", axum::routing::put(moving::put_piece).layer(axum::extract::DefaultBodyLimit::max(moving::PIECE_BODY)))
             .route("/api/vms/:id/console",            get(vm_logs))
             .route("/api/vms/:id/console/screen",     get(vm_screen))
+            .route("/api/vms/:id/console/input",      post(vm_input))
             .route("/api/vms/:id/migrate",            post(migrate_vm))
             .route("/api/nodes",                      get(cluster::nodes))
             .route("/api/nodes/network",              get(uplink::list))
@@ -2265,6 +2284,7 @@ async fn main() {
             .route("/cluster/vms", get(registry::vms_for_peers).post(vm_create_for_peers))
             .route("/cluster/vms/:id/:action", post(vm_action_for_peers).get(vm_read_for_peers))
             .route("/cluster/vms/:id/console/ws", get(vm_console_ws_for_peers))
+            .route("/cluster/vms/:id/console/screen/ws", get(vm_screen_ws_for_peers))
             .route("/cluster/vms/:id/move", post(vm_move_for_peers))
             .route("/cluster/vms/:id/send", post(moving::send_for_peers))
             .route("/cluster/drain/:action", post(drain::for_peers))
@@ -2284,6 +2304,7 @@ async fn main() {
             .route("/cluster/vms/:id/disks", post(vm_disks_for_peers))
             .route("/cluster/vms/:id/nics", post(vm_nics_for_peers))
             .route("/cluster/vms/:id/capture", post(capture::for_peers))
+            .route("/cluster/vms/:id/input", post(vm_input_for_peers))
             .route("/cluster/vms/:id/capture/:n/file", get(capture::file_for_peers))
             .route("/cluster/vms/:id/snapshots", post(vm_snapshots_for_peers))
             .route("/cluster/vms/:id/backups", post(backups::take_for_peers))
@@ -2375,9 +2396,46 @@ async fn vm_console_ws(
     // A machine of another member: its console is there, so this node
     // stands between the browser and that member.
     if let Some(addr) = registry::owner_elsewhere(&id).await {
-        return ws.on_upgrade(move |socket| console_through(socket, addr, id));
+        return ws.on_upgrade(move |socket| console_through(socket, addr, id, "console/ws"));
     }
     ws.on_upgrade(move |socket| handle_console(socket, id))
+}
+
+/// `GET /api/vms/:id/console/screen/ws`: the machine's screen as it
+/// changes, and its keyboard and mouse (see `screen.rs`). The same door
+/// as the serial console, with the same people let through it and the
+/// same line in the audit: it is a console.
+async fn vm_screen_ws(
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+    from: Option<axum::extract::ConnectInfo<SocketAddr>>,
+    ws: WebSocketUpgrade,
+) -> axum::response::Response {
+    const REFUSAL: &str = "console access needs the token of an administrator or an operator";
+    let claims = query.get("token").and_then(|t| auth::session_of(t));
+    let allowed = claims.as_ref().is_some_and(|claims| auth::is_allowed(&claims.role, &axum::http::Method::GET, "/api/vms/-/console/screen/ws"))
+        && match claims.as_ref().and_then(|claims| claims.tenant.clone()) {
+            Some(tenant) => tenants::is_open(&tenant) && tenants::of_machine(&id).await.flatten().as_deref() == Some(tenant.as_str()),
+            None => true,
+        };
+    let from = from.map(|from| from.0);
+    let about = audit::machine_named(&id).await;
+    if !allowed {
+        audit::console(from, &id, about, claims.as_ref(), StatusCode::UNAUTHORIZED, Some(REFUSAL));
+        return (StatusCode::UNAUTHORIZED, REFUSAL).into_response();
+    }
+    audit::console(from, &id, about, claims.as_ref(), StatusCode::SWITCHING_PROTOCOLS, None);
+    if let Some(addr) = registry::owner_elsewhere(&id).await {
+        return ws.on_upgrade(move |socket| console_through(socket, addr, id, "console/screen/ws"));
+    }
+    ws.on_upgrade(move |socket| screen::watched(socket, id))
+}
+
+async fn vm_screen_ws_for_peers(headers: axum::http::HeaderMap, Path(id): Path<String>, ws: WebSocketUpgrade) -> axum::response::Response {
+    if !registry::is_from_a_member(&headers).await {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(move |socket| screen::watched(socket, id))
 }
 
 /// The console of one of this node's machines, for another member that has
@@ -2399,14 +2457,14 @@ trait Line: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Line for T {}
 
 /// Carry a console between a browser and the member that runs the machine.
-async fn console_through(mut browser: axum::extract::ws::WebSocket, addr: String, id: String) {
+async fn console_through(mut browser: axum::extract::ws::WebSocket, addr: String, id: String, what: &'static str) {
     use axum::extract::ws::Message;
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Far};
 
     // The member's secure port once the cluster has moved there.
     let (_, at) = cluster::to(&addr).await;
-    let url = format!("{}/cluster/vms/{id}/console/ws", at.replacen("http", "ws", 1));
+    let url = format!("{}/cluster/vms/{id}/{what}", at.replacen("http", "ws", 1));
     let connected = async {
         let mut request = url.as_str().into_client_request().map_err(|e| e.to_string())?;
         let secret = cluster::secret().parse().map_err(|_| "the cluster secret is not usable".to_string())?;

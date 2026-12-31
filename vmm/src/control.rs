@@ -11,6 +11,14 @@
 //!   screen <file>   write what is on the machine's screen to <file>, three
 //!                   bytes a point (red, green, blue), line after line from
 //!                   the top; answers `ok <width> <height>`
+//!   input <events>  what is done at the machine's keyboard and mouse, in
+//!                   order, as words: `+KeyA` and `-KeyA` press and release
+//!                   a key (named as browsers name them: see `i8042.rs`),
+//!                   `m10,-4` moves the mouse right and up, `b1` holds its
+//!                   left button (1 left, 2 right, 4 middle; `b0` none),
+//!                   `w1` turns its wheel down; answers how many were done
+//!   screen-watch    from here on this connection carries the screen as it
+//!                   changes, and takes keys and mouse (see `watch.rs`)
 //!   migrate <socket> [verify] [hold] [allow-stop] [pack] [downtime=<ms>] [aim=<ms>]
 //!                   move it, running, to the monitor waiting on <socket>
 //!                   (see `moving.rs`); answers once the two are talking
@@ -118,6 +126,26 @@ impl DiskHold {
 }
 
 impl Machine {
+    /// Do at the keyboard and with the mouse what `words` say (see the
+    /// order `input`). How many things were done.
+    pub fn input(&self, words: &str) -> Result<usize> {
+        let input = self.platform.input().context("this machine has no keyboard or mouse (it was not started with --display)")?;
+        // All of it or none: a line with a mistake in it presses nothing.
+        let events = words.split_whitespace().map(Input::read).collect::<Result<Vec<_>>>()?;
+        ensure!(!events.is_empty(), "input what? +Key and -Key press and release a key (+KeyA, -Enter), mDX,DY moves the mouse, bN holds its buttons (1 left, 2 right, 4 middle), wN turns its wheel");
+        for event in &events {
+            match *event {
+                Input::Key(name, down) => {
+                    input.key(name, down);
+                }
+                Input::Move(dx, dy) => input.mouse(dx, dy, 0, None),
+                Input::Buttons(held) => input.mouse(0, 0, 0, Some(held)),
+                Input::Wheel(turns) => input.mouse(0, 0, turns, None),
+            }
+        }
+        Ok(events.len())
+    }
+
     /// Everything but memory, with the machine stopped.
     pub fn state(&self) -> Result<Value> {
         if let Some(why) = &self.cannot_save {
@@ -288,13 +316,52 @@ impl Machine {
                 std::fs::write(&draft, &picture.rgb).and_then(|()| std::fs::rename(&draft, rest)).with_context(|| format!("writing {rest}"))?;
                 Ok(format!("{} {}", picture.width, picture.height))
             }
+            "input" => Ok(self.input(rest)?.to_string()),
             "quit" => {
                 self.platform.notify(VmEvent::PowerOff);
                 Ok("ending".into())
             }
             "" => anyhow::bail!("no order given"),
-            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, changed <what>, save <file>, screen <file>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
+            other => anyhow::bail!("unknown order \"{other}\" (status, pause, resume, powerdown, changed <what>, save <file>, screen <file>, screen-watch, input <events>, migrate <socket>, migrate-status, migrate-wait, migrate-commit, migrate-abort, migrate-cut, quit)"),
         }
+    }
+}
+
+/// One thing done at the keyboard or with the mouse, as the order `input`
+/// writes it.
+#[derive(Debug, PartialEq)]
+enum Input<'a> {
+    Key(&'a str, bool),
+    Move(i32, i32),
+    Buttons(u8),
+    Wheel(i32),
+}
+
+impl<'a> Input<'a> {
+    fn read(word: &'a str) -> Result<Self> {
+        let (kind, rest) = word.split_at(word.chars().next().map_or(0, char::len_utf8));
+        let number = |text: &str, most: i32| -> Result<i32> {
+            let n: i32 = text.parse().ok().with_context(|| format!("\"{word}\": \"{text}\" is not a number"))?;
+            ensure!(n.abs() <= most, "\"{word}\": at most {most} at a time");
+            Ok(n)
+        };
+        Ok(match kind {
+            "+" | "-" => {
+                ensure!(crate::device::i8042::knows_key(rest), "\"{word}\": there is no key called \"{rest}\" (keys are named as in KeyA, Digit1, Enter, ControlLeft, ArrowUp, F1)");
+                Input::Key(rest, kind == "+")
+            }
+            "m" => {
+                let (dx, dy) = rest.split_once(',').with_context(|| format!("\"{word}\": a move is mDX,DY"))?;
+                Input::Move(number(dx, 10_000)?, number(dy, 10_000)?)
+            }
+            "b" => {
+                let held = number(rest, 7)?;
+                ensure!(held >= 0, "\"{word}\": buttons are 0 to 7");
+                Input::Buttons(held as u8)
+            }
+            "w" => Input::Wheel(number(rest, 100)?),
+            _ => anyhow::bail!("\"{word}\" is not something a keyboard or a mouse does"),
+        })
     }
 }
 
@@ -324,7 +391,29 @@ pub fn serve(path: PathBuf, machine: Arc<Machine>) -> Result<()> {
                         let mut fds = [libc::pollfd { fd, events: libc::POLLRDHUP, revents: 0 }];
                         unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) > 0 && fds[0].revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0 }
                     };
-                    for line in BufReader::new(reading).lines().map_while(std::result::Result::ok) {
+                    let mut reading = BufReader::new(reading);
+                    let mut line = String::new();
+                    while reading.read_line(&mut line).is_ok_and(|n| n > 0) {
+                        let asked = std::mem::take(&mut line);
+                        let line = asked.trim_end_matches(['\n', '\r']);
+                        // From here on the caller watches the screen: no more orders.
+                        if line.trim() == "screen-watch" {
+                            let refused = match (&machine.screen, crate::watch::Place::take()) {
+                                (None, _) => "this machine has no screen (it was not started with --display)".to_string(),
+                                (_, None) => format!("{} are watching this screen already, and that is the most", crate::watch::MOST_WATCHERS),
+                                (Some(screen), Some(place)) => {
+                                    if stream.write_all(b"ok watching\n").is_ok() {
+                                        let machine = Arc::clone(&machine);
+                                        crate::watch::serve(stream, reading, Arc::clone(screen), move |words| { let _ = machine.input(words); }, place);
+                                    }
+                                    return;
+                                }
+                            };
+                            if stream.write_all(format!("error: {refused}\n").as_bytes()).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         let answer = match machine.obey(&line, &caller_gone) {
                             Ok(said) => format!("ok {said}\n"),
                             Err(e) => format!("error: {e:#}\n"),
@@ -338,4 +427,22 @@ pub fn serve(path: PathBuf, machine: Arc<Machine>) -> Result<()> {
         })
         .context("starting the control thread")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_keyboard_and_a_mouse_do_is_read_from_words() {
+        assert_eq!(Input::read("+KeyA").unwrap(), Input::Key("KeyA", true));
+        assert_eq!(Input::read("-ControlLeft").unwrap(), Input::Key("ControlLeft", false));
+        assert_eq!(Input::read("m-30,12").unwrap(), Input::Move(-30, 12));
+        assert_eq!(Input::read("b5").unwrap(), Input::Buttons(5));
+        assert_eq!(Input::read("w-1").unwrap(), Input::Wheel(-1));
+        for wrong in ["+a", "+", "KeyA", "m3", "m3,x", "m20000,0", "b8", "b-1", "w", "x1", ""] {
+            assert!(Input::read(wrong).is_err(), "{wrong}");
+        }
+        assert!(Input::read("+Intro").unwrap_err().to_string().contains("no key called \"Intro\""));
+    }
 }

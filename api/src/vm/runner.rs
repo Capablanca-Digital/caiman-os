@@ -947,6 +947,7 @@ async fn spawn_reserved(
         net_rx_mbps:   0.0,
         net_tx_mbps:   0.0,
         uptime_secs:   0,
+        unknown: Default::default(),
     };
     state.save()?;
 

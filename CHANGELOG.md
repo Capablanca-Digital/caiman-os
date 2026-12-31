@@ -26,6 +26,42 @@ What follows is on `main` and in no ISO yet.
 - An event when a volume is down to one copy up to date, and when it is
   whole again.
 - DRBD gives a silent node up in 2 to 3 s instead of 6 to 10.
+### A machine's state keeps what an older version does not know
+
+- A node on an older version that rewrote a machine's state dropped
+  whatever a newer version had written there that it did not know (it
+  happened in the laboratory: a machine lost its screen). From this
+  version on, what a node does not know in the file is kept and written
+  back. Versions before this one still drop it.
+
+### A screen for machines (third piece: in the console)
+
+- Havana shows the screen of a machine that has one, in the machine's
+  Console tab beside its serial port, and takes its keyboard and mouse: a
+  click on the screen gives them to the machine, Escape takes them back,
+  and Ctrl+Alt+Del, Win, Esc and Alt+Tab have a button each.
+- `GET /api/vms/:id/console/screen/ws`: the screen as it changes, each
+  piece a small PNG with where it belongs, and keys and mouse the other
+  way. The same door as the serial console: administrators and operators,
+  and a line in the audit for who opened it. No library was added to the
+  console for it.
+- The monitor's `screen-watch` order sends what changes on the screen,
+  looked at twenty times a second, to at most four watchers.
+
+### A screen for machines (second piece: keyboard and mouse)
+
+- A machine with a screen has a keyboard and a mouse too: the PC's
+  keyboard controller (i8042) with a PS/2 keyboard and a PS/2 mouse with a
+  wheel, which every system has a driver for. A machine without a screen
+  has neither, and its ACPI tables say so as before.
+- `caimanos vm key NAME ctrl+alt+delete`, `caimanos vm type NAME TEXT` and
+  `caimanos vm mouse NAME --move 200,-100 --click left`
+  (`POST /api/vms/:id/console/input`) press keys, type and move the mouse.
+  For administrators and operators. What is typed is not kept: the audit
+  says who typed on which machine.
+- Not yet: the screen in Havana, and the keyboard in the firmware's own
+  menus.
+
 ### A screen for machines (first piece: looking at it)
 
 - A machine that starts from its own disk can be given a screen

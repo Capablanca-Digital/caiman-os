@@ -5,6 +5,7 @@ import { useApp, normalizeVm, clusterFetch } from '../store.jsx'
 import { getActiveCluster, decodeTokenInfo, mayOperate, whereWords, isLinked, loadClusters, fetchFrom, roleOf, labelOf } from '../components/clusters/ClusterStore.js'
 import VmDisks from './VmDisks.jsx'
 import VmNics from './VmNics.jsx'
+import VmScreen, { SCREEN_CSS } from './VmScreen.jsx'
 import VmSnapshots from './VmSnapshots.jsx'
 import VmGroups from './VmGroups.jsx'
 import { draw, ICON, Trend, Bar, Card, Copy, EDS_CSS, fmtDate } from '../components/eds.jsx'
@@ -430,6 +431,9 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   const wsRef = useRef(null)
   const [live, setLive] = useState(false)
   const [typed, setTyped] = useState('')
+  // A machine with a screen has two consoles: its screen, shown first, and its serial port.
+  const [face, setFace] = useState('screen')
+  const screen = vm.display && face === 'screen'
 
   useEffect(() => { setTab(want?.id === vm.id ? want.tab : 'summary'); setAsking(null); setLines([]) }, [vm.id, want?.n])
   // Its volumes, as its list of disks found them: the ones made apart stay
@@ -447,7 +451,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
   const [takeAsked, setTakeAsked] = useState(0)
 
   useEffect(() => {
-    if (tab !== 'console') return
+    if (tab !== 'console' || screen) return
     const cluster = getActiveCluster()
     if (!cluster) return
     const scroll = () => setTimeout(() => termRef.current?.scrollTo(0, 1e9), 50)
@@ -483,7 +487,7 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
       wsRef.current = ws
     } catch { fallback() }
     return () => { wsRef.current = null; setLive(false); ws?.close() }
-  }, [tab, vm.id])
+  }, [tab, vm.id, screen])
 
   const send = (e) => {
     e.preventDefault()
@@ -959,7 +963,17 @@ function Detail({ vm, admin, members, trail, want, onAction, onChanged, onClose,
           {events && events.length > 0 ? <EventList events={events} /> : <p className="vm-note">{events ? 'Nothing is written about it yet.' : 'Asking the node'}</p>}
         </div>
       </div>
-      {tab === 'console' && (
+      {tab === 'console' && vm.display && (
+        <div className="vm-faces">
+          <style>{SCREEN_CSS}</style>
+          <div className="vm-seg" role="group" aria-label="Which console">
+            <button className={screen ? 'on' : ''} aria-pressed={screen} onClick={() => setFace('screen')}>Screen</button>
+            <button className={screen ? '' : 'on'} aria-pressed={!screen} onClick={() => setFace('serial')}>Serial port</button>
+          </div>
+        </div>
+      )}
+      {tab === 'console' && screen && <VmScreen vm={vm} on={isOn(vm)} />}
+      {tab === 'console' && !screen && (
         <div className="vm-console">
           <pre ref={termRef} className="term">{lines.length ? lines.join('\n') : isOn(vm) ? 'Waiting for output from the serial console.' : 'This virtual machine is stopped.'}</pre>
           {live ? (
@@ -1554,6 +1568,7 @@ ${EDS_CSS}
 .vm-history .ev-row p { grid-column: 1 / -1; }
 .vm-pane > .vd { margin: 0; }
 .vm-console { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.vm-faces { padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--line); }
 .vm-console pre { flex: 1; overflow: auto; padding: 12px 14px 12px 18px; background: #05080c; color: #3fd39a;
   font-family: 'IBM Plex Mono', monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vm-send { display: flex; gap: 6px; padding: 8px 12px 8px 18px; border-top: 1px solid var(--line); }

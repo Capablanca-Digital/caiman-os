@@ -806,6 +806,9 @@ mod tests {
         // A machine's screen is as much its console as the serial one.
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/vms/vm-1/console/screen"));
         assert!(is_allowed(ROLE_OPERATOR, &Method::GET, "/api/vms/vm-1/console/screen"));
+        // And typing on it is for whoever may look at it.
+        assert!(!is_allowed(ROLE_VIEWER, &Method::POST, "/api/vms/vm-1/console/input"));
+        assert!(is_allowed(ROLE_OPERATOR, &Method::POST, "/api/vms/vm-1/console/input"));
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports"));
         assert!(!is_allowed(ROLE_VIEWER, &Method::GET, "/api/imports/files"));
         assert!(is_allowed(ROLE_ADMIN, &Method::POST, "/api/imports"));
