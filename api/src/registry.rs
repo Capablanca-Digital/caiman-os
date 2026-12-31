@@ -1110,10 +1110,11 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
     let old = parse(current.clone()).context("the record of the machine cannot be read")?;
 
     let members = cluster.status().members;
-    let named: Vec<(u64, String)> = members.iter().map(|m| (m.id, m.addr.clone())).collect();
-    let Some(addr) = member_named(to, cluster.id(), &named)? else {
+    // By the name people call the node, too, as the lists show it.
+    let (to_id, addr) = member_called(&cluster, to).await?;
+    if to_id == cluster.id() {
         return Err(invalid(format!("{id} is already on this node")));
-    };
+    }
     let target = members.iter().find(|m| m.addr == addr).expect("named from this list");
 
     if let Some(there) = old.moving_to {
