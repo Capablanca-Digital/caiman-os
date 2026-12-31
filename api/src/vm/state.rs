@@ -155,6 +155,9 @@ pub struct VmState {
     /// The guest may run virtual machines of its own.
     #[serde(default)]
     pub nested_virt:     bool,
+    /// It has a screen: a graphics card its firmware and system draw on.
+    #[serde(default)]
+    pub display:         bool,
 
     // Console
     pub pty:             Option<String>,
