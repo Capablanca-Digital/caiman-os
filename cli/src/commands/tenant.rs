@@ -32,6 +32,28 @@ pub enum Tenant {
     Disable { name: String },
     /// Switch a tenant on again.
     Enable { name: String },
+    /// The most a tenant may be given, counted by what its machines and
+    /// volumes were given. With no limit named: what it may have and what
+    /// it has. A limit takes a number, or `none` to lift it; those that
+    /// are not named stay as they were.
+    Quota {
+        name: String,
+        /// How many machines.
+        #[arg(long, value_name = "N|none")]
+        machines: Option<String>,
+        /// How many processors, over all its machines.
+        #[arg(long, value_name = "N|none")]
+        cpus: Option<String>,
+        /// How much memory, over all its machines, as 8G or 512M.
+        #[arg(long, value_name = "SIZE|none")]
+        memory: Option<String>,
+        /// How much disk, over its machines and volumes, as 100G.
+        #[arg(long, value_name = "SIZE|none")]
+        disk: Option<String>,
+    },
+    /// What the tenant asked within may be given, and what it has: for
+    /// an account of a tenant, its own; for the provider, with --tenant.
+    Usage,
     /// Remove a tenant that has nothing: no machines, volumes, users or tokens.
     #[command(visible_alias = "rm")]
     Remove { name: String },
@@ -60,6 +82,45 @@ fn row(tenant: &Value) -> Value {
     }
     row
 }
+
+/// A limit as it was typed: a number, a size in the unit `per` (M or
+/// G), or none.
+fn limit(typed: &str, per: Option<char>) -> Done<Value> {
+    if typed.eq_ignore_ascii_case("none") {
+        return Ok(Value::Null);
+    }
+    let wrong = || Fail::usage(format!("{typed}: give {} or none", match per { Some('M') => "a size, as 8G or 512M", Some(_) => "a size, as 100G", None => "a number" }));
+    let (digits, unit) = match typed.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((at, _)) => typed.split_at(at),
+        None => (typed, ""),
+    };
+    let n: u64 = digits.parse().map_err(|_| wrong())?;
+    let n = match (per, unit.to_ascii_uppercase().as_str()) {
+        (None, "") => n,
+        (Some('M'), "M" | "MIB") => n,
+        (Some('M'), "G" | "GIB") => n.checked_mul(1024).ok_or_else(wrong)?,
+        (Some('G'), "G" | "GIB") => n,
+        (Some('G'), "T" | "TIB") => n.checked_mul(1024).ok_or_else(wrong)?,
+        _ => return Err(wrong()),
+    };
+    Ok(json!(n))
+}
+
+/// What a tenant may have and has, a line for each thing.
+fn quota_rows(tenant: &Value) -> Vec<Value> {
+    [("machines", "machines", ""), ("processors", "cpus", ""), ("memory", "memMib", " MiB"), ("disk", "diskGib", " GiB")]
+        .into_iter()
+        .map(|(what, key, unit)| {
+            let most = match tenant["quota"][key].as_u64() {
+                Some(n) => format!("{n}{unit}"),
+                None => "no limit".to_string(),
+            };
+            json!({ "what": what, "given": format!("{}{unit}", tenant["given"][key].as_u64().unwrap_or(0)), "most": most })
+        })
+        .collect()
+}
+
+const QUOTA: &[Column] = &[("what", &["what"]), ("given", &["given"]), ("most", &["most"])];
 
 fn told(run: &mut Run, answer: &Value, said: String) {
     run.out.say(said);
@@ -107,6 +168,27 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
             let answer = run.api.put(&format!("/api/tenants/{name}"), Some(json!({ "active": true }))).await?;
             told(run, &answer, format!("The tenant {name} is switched on again."));
         }
+        Tenant::Quota { name, machines, cpus, memory, disk } => {
+            let mut answer = run.api.get(&format!("/api/tenants/{name}")).await?;
+            if machines.is_some() || cpus.is_some() || memory.is_some() || disk.is_some() {
+                let mut quota = match answer["quota"].clone() {
+                    Value::Object(quota) => Value::Object(quota),
+                    _ => json!({}),
+                };
+                for (key, typed, per) in [("machines", &machines, None), ("cpus", &cpus, None), ("memMib", &memory, Some('M')), ("diskGib", &disk, Some('G'))] {
+                    if let Some(typed) = typed {
+                        quota[key] = limit(typed, per)?;
+                    }
+                }
+                answer = run.api.put(&format!("/api/tenants/{name}"), Some(json!({ "quota": quota }))).await?;
+                run.out.say(format!("What the tenant {name} may be given is set. What it has already stays, also where it is more."));
+            }
+            run.out.rows(&answer, &quota_rows(&answer), QUOTA);
+        }
+        Tenant::Usage => {
+            let answer = run.api.get("/api/tenant").await?;
+            run.out.rows(&answer, &quota_rows(&answer), QUOTA);
+        }
         Tenant::Remove { name } => {
             let answer = run.api.delete(&format!("/api/tenants/{name}")).await?;
             told(run, &answer, format!("The tenant {name} is removed."));
@@ -123,4 +205,22 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_is_a_number_a_size_or_none() {
+        assert_eq!(limit("4", None).unwrap(), json!(4));
+        assert_eq!(limit("none", None).unwrap(), Value::Null);
+        assert_eq!(limit("8G", Some('M')).unwrap(), json!(8192));
+        assert_eq!(limit("512M", Some('M')).unwrap(), json!(512));
+        assert_eq!(limit("100G", Some('G')).unwrap(), json!(100));
+        assert_eq!(limit("2T", Some('G')).unwrap(), json!(2048));
+        for (typed, per) in [("4G", None), ("8", Some('M')), ("100M", Some('G')), ("x", None), ("", None)] {
+            assert!(limit(typed, per).is_err(), "{typed}");
+        }
+    }
 }

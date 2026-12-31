@@ -1552,6 +1552,8 @@ within one.
     caimanos --tenant acme user add ana --role admin    # she signs in as ana@acme
     caimanos --tenant acme vm list
     caimanos tenant give web-1 --to acme
+    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G
+    caimanos --tenant acme tenant usage
     caimanos tenant disable acme
 
 | Role | May |
