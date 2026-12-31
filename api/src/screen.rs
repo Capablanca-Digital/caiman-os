@@ -6,6 +6,21 @@
 //!
 //! The answer is JSON with the PNG in base64, not the PNG itself, so that
 //! it travels between members the way every other answer does.
+//!
+//! And the screen watched, for the console in the browser
+//! (`/api/vms/:id/console/screen/ws`): the monitor says what changes on
+//! it, piece by piece (its `screen-watch`), and each piece goes to the
+//! browser as a small PNG with where it belongs, which a browser draws
+//! without any library. Binary messages, numbers two bytes each, low byte
+//! first:
+//!
+//!   0                        nothing on the screen
+//!   1 width height           the screen has this size now
+//!   2 x y width height PNG   a piece of it
+//!
+//! A text message from here is something to tell the person
+//! (`[screen] ...`). From the browser, text messages: the words of the
+//! monitor's `input` order (`+KeyA -KeyA m10,-4 b1 w1`).
 
 use std::io::Write;
 
@@ -95,6 +110,120 @@ pub struct Input {
     pub events: Vec<String>,
 }
 
+/// The words of `line_of`, without the order's name: what a watcher sends
+/// goes to the monitor as it is, once it is known to be only events.
+fn words_of(text: &str) -> Option<String> {
+    let events: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    // The monitor takes these lines for events and nothing else; all the
+    // same, only what begins as an event does leaves here.
+    if !events.iter().all(|e| e.starts_with(['+', '-', 'm', 'b', 'w'])) {
+        return None;
+    }
+    line_of(&events).ok().map(|line| format!("{}\n", &line["input ".len()..]))
+}
+
+/// A piece of the screen as the browser gets it.
+fn piece_for_browser(x: u16, y: u16, width: u16, height: u16, rgb: &[u8]) -> Result<Vec<u8>> {
+    let mut message = vec![2];
+    for number in [x, y, width, height] {
+        message.extend_from_slice(&number.to_le_bytes());
+    }
+    message.extend(png(width as u32, height as u32, rgb)?);
+    Ok(message)
+}
+
+/// The screen of one of this node's machines, watched from a browser,
+/// until either side goes away.
+pub async fn watched(mut socket: axum::extract::ws::WebSocket, id: String) {
+    use axum::extract::ws::Message;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let not_available = |why: String| Message::Text(format!("[screen] not available: {why}").into());
+    let opened = async {
+        let stream = tokio::net::UnixStream::connect(crate::vm::runner::control_sock_path(&id)).await.map_err(|_| "the machine is not running".to_string())?;
+        let (reading, mut writing) = stream.into_split();
+        writing.write_all(b"screen-watch\n").await.map_err(|e| e.to_string())?;
+        let mut reading = BufReader::new(reading);
+        let mut answer = String::new();
+        reading.read_line(&mut answer).await.map_err(|e| e.to_string())?;
+        match answer.trim_end().strip_prefix("ok") {
+            Some(_) => Ok((reading, writing)),
+            None if answer.contains("unknown order") => Err("its monitor is from before screens could be watched: stop the machine and start it once".to_string()),
+            None => Err(answer.trim_end().trim_start_matches("error: ").to_string()),
+        }
+    };
+    let (mut reading, mut writing) = match tokio::time::timeout(std::time::Duration::from_secs(5), opened).await {
+        Ok(Ok(open)) => open,
+        Ok(Err(why)) => {
+            let _ = socket.send(not_available(why)).await;
+            return;
+        }
+        Err(_) => {
+            let _ = socket.send(not_available("its monitor does not answer".into())).await;
+            return;
+        }
+    };
+
+    // What the monitor says, made ready for the browser by a task of its
+    // own: a message is read whole or not at all, whatever the browser
+    // does meanwhile. Two at most wait: a browser that reads slowly holds
+    // the monitor back, and is sent what the screen holds by then.
+    let (ready, mut for_browser) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
+    let reader = tokio::spawn(async move {
+        loop {
+            let message = match reading.read_u8().await {
+                Ok(b'N') => vec![0],
+                Ok(b'S') => {
+                    let mut size = [0u8; 4];
+                    if reading.read_exact(&mut size).await.is_err() { break; }
+                    [&[1u8][..], &size].concat()
+                }
+                Ok(b'P') => {
+                    let mut head = [0u8; 8];
+                    if reading.read_exact(&mut head).await.is_err() { break; }
+                    let number = |n: usize| u16::from_le_bytes([head[n * 2], head[n * 2 + 1]]);
+                    let (x, y, width, height) = (number(0), number(1), number(2), number(3));
+                    let mut rgb = vec![0u8; width as usize * height as usize * 3];
+                    if reading.read_exact(&mut rgb).await.is_err() { break; }
+                    match tokio::task::spawn_blocking(move || piece_for_browser(x, y, width, height, &rgb)).await {
+                        Ok(Ok(message)) => message,
+                        _ => break,
+                    }
+                }
+                _ => break,
+            };
+            if ready.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        tokio::select! {
+            message = for_browser.recv() => match message {
+                Some(message) => {
+                    if socket.send(Message::Binary(message.into())).await.is_err() { break; }
+                }
+                // The monitor went away: the machine stopped, or was reset.
+                None => {
+                    let _ = socket.send(Message::Text("[screen] the machine stopped or started again".into())).await;
+                    break;
+                }
+            },
+            said = socket.recv() => match said {
+                Some(Ok(Message::Text(text))) => {
+                    // Words that are not events are dropped, not passed on.
+                    if let Some(line) = words_of(&text) {
+                        if writing.write_all(line.as_bytes()).await.is_err() { break; }
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+    reader.abort();
+}
+
 /// Events in one request, at most: the keyboard holds a few hundred bytes
 /// for a system that is slow to read them, and drops the rest.
 const MOST_EVENTS: usize = 64;
@@ -175,6 +304,24 @@ mod tests {
             assert!(line_of(&words(wrong)).is_err(), "{wrong:?}");
         }
         assert!(line_of(&vec!["+KeyA".to_string(); MOST_EVENTS + 1]).unwrap_err().contains("at most 64"));
+    }
+
+    #[test]
+    fn what_a_watcher_types_goes_on_as_one_line_or_not_at_all() {
+        assert_eq!(words_of("+KeyA  -KeyA m3,-4").as_deref(), Some("+KeyA -KeyA m3,-4\n"));
+        // Nothing that is not an event reaches the monitor: no other order, no second line.
+        assert_eq!(words_of("quit"), None);
+        assert_eq!(words_of("+KeyA\nquit"), None);
+        assert_eq!(words_of("save /tmp/x"), None);
+        assert_eq!(words_of(""), None);
+    }
+
+    #[test]
+    fn a_piece_goes_to_the_browser_with_where_it_belongs() {
+        let message = piece_for_browser(64, 128, 2, 1, &[1, 2, 3, 4, 5, 6]).unwrap();
+        assert_eq!(&message[..9], &[2, 64, 0, 128, 0, 2, 0, 1, 0]);
+        assert_eq!(&message[9..17], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert!(piece_for_browser(0, 0, 2, 2, &[0; 6]).is_err());
     }
 
     #[test]
