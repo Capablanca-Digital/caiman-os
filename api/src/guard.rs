@@ -265,7 +265,7 @@ pub fn gone_from_the_store(id: u64) -> bool {
 /// Whether `id` was seen writing just now to every one of `stores`; of
 /// this node itself, whether it reaches them all.
 pub fn has_all(stores: &[String], id: u64, me: u64) -> bool {
-    stores.iter().all(|store| match crate::lvm::usable_on(store, id) {
+    stores.iter().all(|store| match crate::replicated::usable_on(store, id).or_else(|| crate::lvm::usable_on(store, id)) {
         // One on a LUN has no beats: what the node last said of it counts.
         Some(usable) => usable,
         None if id == me => i_reach(store),
@@ -278,9 +278,9 @@ pub fn has_all(stores: &[String], id: u64, me: u64) -> bool {
 /// to write a beat there, and nothing here stops a machine for it. One
 /// whose stores cannot be told from its disks is on the hand-mounted one.
 pub fn watched_for(vm: &VmState) -> Vec<String> {
-    let files = |path: &&str| crate::lvm::of_path(path).is_none();
+    let files = |path: &&str| crate::lvm::of_path(path).is_none() && crate::replicated::of_path(path).is_none();
     let used = crate::stores::used_by(vm.disk_path.as_deref().filter(files), vm.disks.iter().filter(|d| !d.device).map(|d| d.path.as_str()).filter(files));
-    if used.is_empty() && crate::lvm::boot_of(vm).is_none() {
+    if used.is_empty() && crate::lvm::boot_of(vm).is_none() && crate::replicated::boot_of(vm).is_none() {
         return vec![crate::stores::DEFAULT.to_string()];
     }
     used
