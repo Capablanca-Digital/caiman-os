@@ -261,11 +261,17 @@ pub fn rules(here: &[Network], ranges: &[String], nodes: &[String]) -> String {
         // A network with no way out reaches the node for its address and nothing else.
         t += &format!("\t\tiifname \"{b}\" udp dport 67 accept\n\t\tiifname \"{b}\" counter drop\n");
     }
-    for b in of_tenants.iter().filter(|b| !closed.contains(b)) {
+    for network in here.iter().filter(|n| n.tenant.is_some()) {
+        let Some(b) = network.internal.as_ref().map(|i| bridge_of(i.vni)).filter(|b| !closed.contains(b)) else { continue };
         // A network of a tenant reaches its node for its address, for
-        // a ping of its gateway and to answer what the node asked of
-        // it, and nothing else: not the API, not SSH.
-        t += &format!("\t\tiifname \"{b}\" udp dport 67 accept\n\t\tiifname \"{b}\" icmp type echo-request accept\n\t\tiifname \"{b}\" ct state established,related accept\n\t\tiifname \"{b}\" counter drop\n");
+        // a ping of its own gateway and to answer what the node asked
+        // of it, and nothing else: not the API, not SSH, and no other
+        // address of the node, which a ping would otherwise find.
+        t += &format!("\t\tiifname \"{b}\" udp dport 67 accept\n");
+        if let Some(gateway) = network.gateway.as_deref().filter(|g| g.parse::<std::net::Ipv4Addr>().is_ok()) {
+            t += &format!("\t\tiifname \"{b}\" ip daddr {gateway} icmp type echo-request accept\n");
+        }
+        t += &format!("\t\tiifname \"{b}\" ct state established,related accept\n\t\tiifname \"{b}\" counter drop\n");
     }
     t += "\t}\n\tchain postrouting {\n\t\ttype nat hook postrouting priority 110; policy accept;\n";
     t += "\t\tip saddr @out ip daddr != @ranges oifname != \"cibr*\" masquerade\n\t}\n}\n";
@@ -576,6 +582,7 @@ mod tests {
     fn a_network_of_a_tenant_reaches_neither_the_node_nor_what_the_nodes_are_next_to() {
         let mut web = net("web@acme", "10.112.0.0/24", 1002, true);
         web.tenant = Some("acme".into());
+        web.gateway = Some("10.112.0.1".into());
         let here = [net("dev", "10.110.0.0/24", 1000, true), web];
         let t = rules(&here, &["10.110.0.0/24".into(), "10.112.0.0/24".into()], &["10.100.0.0/24".into(), "192.168.1.0/24".into()]);
         assert!(t.contains("set nodes { type ipv4_addr; flags interval; elements = { 10.100.0.0/24, 192.168.1.0/24 } }"), "{t}");
@@ -583,7 +590,7 @@ mod tests {
         assert!(t.contains("iifname \"cibr1002\" ip daddr @nodes counter drop"), "{t}");
         assert!(!t.contains("iifname \"cibr1000\" ip daddr @nodes"), "{t}");
         // To the node itself: its address, a ping, answers, and no more.
-        assert!(t.contains("iifname \"cibr1002\" udp dport 67 accept\n\t\tiifname \"cibr1002\" icmp type echo-request accept\n\t\tiifname \"cibr1002\" ct state established,related accept\n\t\tiifname \"cibr1002\" counter drop"), "{t}");
+        assert!(t.contains("iifname \"cibr1002\" udp dport 67 accept\n\t\tiifname \"cibr1002\" ip daddr 10.112.0.1 icmp type echo-request accept\n\t\tiifname \"cibr1002\" ct state established,related accept\n\t\tiifname \"cibr1002\" counter drop"), "{t}");
         assert!(!t.contains("iifname \"cibr1000\" counter drop"), "{t}");
         // It still goes out behind its node.
         assert!(t.contains("elements = { 10.110.0.0/24, 10.112.0.0/24 }"), "{t}");

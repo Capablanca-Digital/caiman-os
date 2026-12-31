@@ -607,6 +607,13 @@ async fn give_machine_h(axum::Extension(me): axum::Extension<auth::Claims>, Path
         Ok(None) => "default".to_string(),
         Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
     };
+    // Asked first, so that a running machine is never another's for a
+    // moment on a network that is not its owner's.
+    if let Some(cluster) = cluster::current().await {
+        if registry::record(&cluster, &id).await.is_some_and(|r| r.desired == registry::Desired::Running) {
+            return err(StatusCode::CONFLICT, "the machine is running: stop it first, its card goes on another network").into_response();
+        }
+    }
     let given = tenants::give_machine(me.clone(), name.clone(), id.clone(), back, true).await;
     if !given.status().is_success() {
         return given;
@@ -617,7 +624,14 @@ async fn give_machine_h(axum::Extension(me): axum::Extension<auth::Claims>, Path
     }
     // It could not be put there (it is running, the network is not on
     // its node): it goes back to whose it was, where it was.
-    let _ = tenants::give_machine(me, name, id, !back, true).await;
+    // This node may not read its new owner yet: asked again until it does.
+    for _ in 0..20 {
+        if tenants::give_machine(me.clone(), name.clone(), id.clone(), !back, true).await.status().is_success() {
+            return moved;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tracing::warn!("tenants: {id} could not be put on the network asked and could not be returned to whose it was");
     moved
 }
 

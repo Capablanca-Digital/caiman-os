@@ -478,7 +478,7 @@ pub async fn holds(tenant: &str, path: &str) -> bool {
 pub fn seen(mut vm: Value) -> Value {
     if own() {
         if let Some(fields) = vm.as_object_mut() {
-            for hidden in ["node", "nodeName", "ownerId", "ownerAddr", "takenFrom", "onlyOn", "apart", "placedBecause", "zone", "hypervisor"] {
+            for hidden in HIDDEN {
                 fields.remove(hidden);
             }
             // Its networks by the names it gives them.
@@ -493,6 +493,51 @@ pub fn seen(mut vm: Value) -> Value {
         }
     }
     vm
+}
+
+const HIDDEN: [&str; 10] = ["node", "nodeName", "ownerId", "ownerAddr", "takenFrom", "onlyOn", "apart", "placedBecause", "zone", "hypervisor"];
+
+/// The same through all of an answer, whatever its shape: what is said
+/// of a machine when it is made, changed, started or given a card.
+fn seen_through(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for hidden in HIDDEN {
+                fields.remove(hidden);
+            }
+            if let Some(Value::String(network)) = fields.get_mut("network") {
+                *network = plain(network).to_string();
+            }
+            for name in fields.get_mut("networks").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Value::String(network) = name {
+                    *network = plain(network).to_string();
+                }
+            }
+            fields.values_mut().for_each(seen_through);
+        }
+        Value::Array(all) => all.iter_mut().for_each(seen_through),
+        _ => {}
+    }
+}
+
+/// An answer about machines, as an account of a tenant is given it:
+/// every handler's answer goes through here, so that none tells where a
+/// machine is or the provider's name for a network.
+pub async fn answered(path: &str, answer: Response) -> Response {
+    let json = answer.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    if !own() || !json || !path.starts_with("/api/vms") {
+        return answer;
+    }
+    let (mut parts, body) = answer.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 << 20).await else {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "the answer could not be read");
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    seen_through(&mut value);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(value.to_string()))
 }
 
 /// The machines of a list that whoever asks may see.
@@ -938,6 +983,13 @@ pub async fn give_machine(me: Claims, name: String, id: String, back: bool, move
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_answer_about_a_machine_is_gone_through_whole() {
+        let mut answer = json!({ "vm": { "name": "a", "nodeName": "nodo-1", "network": "web@acme", "nics": [{ "network": "default@acme", "node": 3 }] }, "networks": ["web@acme", "dmz"] });
+        seen_through(&mut answer);
+        assert_eq!(answer, json!({ "vm": { "name": "a", "network": "web", "nics": [{ "network": "default" }] }, "networks": ["web", "dmz"] }));
+    }
+
     use super::*;
 
     #[test]
