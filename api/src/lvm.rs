@@ -530,21 +530,28 @@ async fn claim_arriving(cluster: &Cluster, store: &str, volume: &str) -> Result<
 
 /// What `tar` leaves of a seed on its volume, and takes back from it.
 fn save_seed(store: &str, id: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
-    let device = path_of(store, &seed_name(id));
+    seed_saved(&path_of(store, &seed_name(id)), dir)
+}
+
+/// The same, on the device given: a replicated store keeps seeds so too.
+pub(crate) fn seed_saved(device: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
     if dir.is_dir() {
-        tool("tar", &["-C", &dir.to_string_lossy(), "-cf", &device, "."], 60).map(|_| ())
+        tool("tar", &["-C", &dir.to_string_lossy(), "-cf", device, "."], 60).map(|_| ())
     } else {
         // No seed: an archive with nothing in it, which is two empty blocks.
         // And all of the volume, so that nothing the LUN held is in it.
-        zero_from(&device, 0)
+        zero_from(device, 0)
     }
 }
 
 fn load_seed(store: &str, id: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
-    let device = path_of(store, &seed_name(id));
+    seed_loaded(&path_of(store, &seed_name(id)), dir)
+}
+
+pub(crate) fn seed_loaded(device: &str, dir: &std::path::Path) -> std::result::Result<(), String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{} could not be made: {e}", dir.display()))?;
-    tool("tar", &["-C", &dir.to_string_lossy(), "-xf", &device], 60)?;
+    tool("tar", &["-C", &dir.to_string_lossy(), "-xf", device], 60)?;
     // A machine without a seed has none here either.
     if std::fs::read_dir(dir).map(|mut d| d.next().is_none()).unwrap_or(false) {
         let _ = std::fs::remove_dir(dir);
@@ -713,6 +720,15 @@ pub async fn make_boot(store: &str, id: &str, bytes: u64, source: std::path::Pat
 /// Copy `source` over a device, whole. With `hold`, the source is another
 /// machine's disk and is held for the copy the way a monitor holds it.
 fn fill(device: &str, source: &std::path::Path, hold: bool) -> std::result::Result<(), String> {
+    // Every block, holes too: what the volume held before is not zeros.
+    // And what the volume has past the end of the copy, which is what
+    // the LUN held there before.
+    let copied = std::fs::metadata(source).map(|m| m.len()).map_err(|e| format!("reading the size of {}: {e}", source.display()));
+    copy_over(device, source, hold).and_then(|()| copied).and_then(|copied| zero_from(device, copied))
+}
+
+/// The copy alone: for a device that is known to hold zeros past it.
+pub(crate) fn copy_over(device: &str, source: &std::path::Path, hold: bool) -> std::result::Result<(), String> {
     use std::os::fd::AsRawFd;
     let held = match hold {
         false => None,
@@ -724,13 +740,9 @@ fn fill(device: &str, source: &std::path::Path, hold: bool) -> std::result::Resu
             Some(file)
         }
     };
-    // Every block, holes too: what the volume held before is not zeros.
     let done = tool("dd", &[&format!("if={}", source.display()), &format!("of={device}"), "bs=4M", "conv=notrunc,fsync", "status=none"], 6 * 3600).map(|_| ());
     drop(held);
-    // And what the volume has past the end of the copy, which is what
-    // the LUN held there before.
-    let copied = std::fs::metadata(source).map(|m| m.len()).map_err(|e| format!("reading the size of {}: {e}", source.display()));
-    done.and_then(|()| copied).and_then(|copied| zero_from(device, copied))
+    done
 }
 
 /// Take away the volumes a machine starts from, whatever was made of

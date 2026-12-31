@@ -9,6 +9,23 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Replicated stores: machines that start from one (second piece, first half)
+
+- `caimanos vm create NAME --storage STORE`, with a replicated store,
+  makes the machine's own disk a volume of that store, with a copy on
+  the node the machine is made on and another on a second node
+  (`--copies 3` for three), and keeps its seed on a small volume beside
+  it. `caimanos vm show NAME` tells where its copies are and how each
+  stands.
+- Such a machine runs only on a node that keeps a copy of all it has.
+  Stopped, it is moved to another of those nodes (`caimanos vm move`)
+  and started there; emptying a node takes a stopped one only to such a
+  node. A replicated volume is attached to it when its copies are on the
+  same nodes.
+- Not yet, and refused with the reason: moving it while it runs,
+  starting it elsewhere by itself when its node is lost (the second
+  half of this piece), snapshots, clones, backups, sending it to another
+  cluster, the console.
 ### Tenants: the most each may be given
 
 - The provider sets how many machines, processors, how much memory and

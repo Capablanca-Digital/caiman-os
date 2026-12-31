@@ -242,11 +242,35 @@ Rules it keeps.
   copies are thin underneath, so what is not written takes no room.
 - A copy that was away catches up by itself with what changed.
 
-What this first piece does not do yet.
+Machines on a replicated store.
 
-- A replicated volume is a data volume. It is attached to a machine
-  whose own disk is on its node, and that node must be one of the
-  volume's. Machines that start from a replicated volume come later.
+    caimanos vm create web --storage own --image debian-12.img --firmware
+    caimanos vm show web
+    caimanos vm stop web --wait 120
+    caimanos vm move web --to node-2
+
+The machine's own disk is a volume of the store, named after the machine,
+with a copy on the node it is made on: that node must have given the
+store a disk. Its seed is kept on a second, small volume on the same
+nodes. On each of those nodes the disk goes by
+`/dev/caiman-repl/<store id>/<machine id>`. `caimanos vm show` tells
+where the copies are and how each stands.
+
+- The machine runs only on a node that keeps a copy of all it has: not
+  on the node that only breaks the tie, though DRBD would allow it.
+- It is moved stopped, to another node with a copy. Moving it while it
+  runs is refused for now.
+- A replicated volume is attached to it only when its copies are on the
+  same nodes as the machine's disk; a volume of the shared store is
+  attached as to any machine.
+- Snapshots, clones, backups, more disks made by size and sending it to
+  another cluster are refused for now.
+
+What is not done yet.
+
+- A replicated volume that is not a machine's own disk is attached to a
+  machine whose own disk is on its node, or to one on the same
+  replicated nodes.
 - When the node of the machine is lost, the volume and what it holds are
   whole on the other copy, but nothing starts the machine elsewhere yet.
 - A node that was cut off while writing does not come back by itself:
