@@ -9,6 +9,14 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A machine's state keeps what an older version does not know
+
+- A node on an older version that rewrote a machine's state dropped
+  whatever a newer version had written there that it did not know (it
+  happened in the laboratory: a machine lost its screen). From this
+  version on, what a node does not know in the file is kept and written
+  back. Versions before this one still drop it.
+
 ### A screen for machines (third piece: in the console)
 
 - Havana shows the screen of a machine that has one, in the machine's

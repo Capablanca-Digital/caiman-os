@@ -203,6 +203,13 @@ pub struct VmState {
     pub net_tx_mbps:     f64,
     #[serde(default)]
     pub uptime_secs:     u64,
+
+    /// What the file says that this version does not know: fields a newer
+    /// version wrote. They are kept and written back as they came, so
+    /// that a node still on an older version does not lose them for the
+    /// machine by rewriting its state.
+    #[serde(flatten)]
+    pub unknown:         std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// `comm` is what `/proc/<pid>/comm` holds, if the process exists.
@@ -508,5 +515,30 @@ pub mod tests_support {
             "diskBus": null, "netModel": null, "labels": {}, "projectId": null, "userId": null, "securityGroups": [],
             "createdAt": "2026-12-11T00:00:00Z", "startedAt": null, "launchedAt": null, "terminatedAt": null
         })
+    }
+}
+
+#[cfg(test)]
+mod keeps_what_it_does_not_know {
+    use super::*;
+
+    #[test]
+    fn a_field_from_a_newer_version_is_written_back() {
+        let mut file = tests_support::minimal("m");
+        file["somethingNewer"] = serde_json::json!({"on": true, "size": 3});
+        let state: VmState = serde_json::from_value(file).unwrap();
+        assert_eq!(state.unknown.len(), 1);
+        let back: serde_json::Value = serde_json::from_str(&serde_json::to_string_pretty(&state).unwrap()).unwrap();
+        assert_eq!(back["somethingNewer"], serde_json::json!({"on": true, "size": 3}));
+        let again: VmState = serde_json::from_value(back).unwrap();
+        assert_eq!(again.unknown, state.unknown);
+    }
+
+    #[test]
+    fn a_file_with_nothing_unknown_keeps_nothing() {
+        let state: VmState = serde_json::from_value(tests_support::minimal("m")).unwrap();
+        assert!(state.unknown.is_empty());
+        let back: serde_json::Value = serde_json::to_value(&state).unwrap();
+        assert!(back.get("unknown").is_none());
     }
 }
