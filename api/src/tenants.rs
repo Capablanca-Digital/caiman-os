@@ -937,6 +937,16 @@ pub async fn give_machine(me: Claims, name: String, id: String, back: bool, move
         None => return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
     }
     let to = if back { None } else { Some(name.clone()) };
+    // Whose it is comes before where it is: what is another's is not
+    // told on which network it is.
+    if let Some(record) = crate::registry::record(&cluster, &id).await {
+        if back && record.tenant.as_deref() != Some(name.as_str()) {
+            return refuse(StatusCode::NOT_FOUND, format!("there is no machine {id}"));
+        }
+        if let (false, Some(other)) = (back, record.tenant.as_deref().filter(|other| *other != name)) {
+            return refuse(StatusCode::BAD_REQUEST, format!("{} is of the tenant {other}: it is taken back from it before it is given to another", record.name));
+        }
+    }
     // A machine of a tenant is on the tenant's networks and no others, so
     // one that is given, or taken back, is first put where it may be.
     if let Some((first, more)) = crate::registry::networks_of_machine(&cluster, &id).await {
