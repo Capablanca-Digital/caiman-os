@@ -13,6 +13,7 @@ mod acpi;
 mod cmdline;
 mod console;
 mod control;
+mod watch;
 mod device;
 mod disk;
 mod kvm;
