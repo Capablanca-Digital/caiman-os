@@ -529,8 +529,8 @@ pub enum Vm {
     Screenshot {
         vm: String,
         /// The file to write; the machine's name and ".png" when not given.
-        #[arg(short = 'o', long, value_name = "FILE")]
-        output: Option<std::path::PathBuf>,
+        #[arg(short = 'f', long, value_name = "FILE")]
+        file: Option<std::path::PathBuf>,
     },
     /// What the machine has written to its console.
     Log {
@@ -1151,12 +1151,12 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.whatever(&moved);
             }
         }
-        Vm::Screenshot { vm, output } => {
+        Vm::Screenshot { vm, file } => {
             use base64::Engine;
             let found = find(run, &vm).await?;
             let taken = run.api.get(&format!("/api/vms/{}/console/screen", id_of(&found))).await?;
             let picture = taken["png"].as_str().and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok()).filter(|png| png.starts_with(b"\x89PNG")).ok_or_else(|| Fail::other("the API answered without a picture"))?;
-            let file = output.unwrap_or_else(|| screenshot_file(found["name"].as_str().unwrap_or(&vm)));
+            let file = file.unwrap_or_else(|| screenshot_file(found["name"].as_str().unwrap_or(&vm)));
             std::fs::write(&file, &picture).map_err(|e| Fail::other(format!("writing {}: {e}", file.display())))?;
             run.out.say(format!("The screen of {}, {} x {}, is in {}.", called(&found), taken["width"], taken["height"], file.display()));
         }
@@ -1264,6 +1264,15 @@ mod tests {
         assert_eq!(screenshot_file("win-2025"), std::path::PathBuf::from("win-2025.png"));
         assert_eq!(screenshot_file("mi máquina/1"), std::path::PathBuf::from("mi-máquina-1.png"));
         assert_eq!(screenshot_file("../.."), std::path::PathBuf::from("screen.png"));
+    }
+
+    #[test]
+    fn a_screenshot_takes_its_file_beside_the_options_every_command_has() {
+        // -o is how to show the answer, for every command: the file is -f.
+        match crate::Cli::parse_from(["caimanos", "vm", "screenshot", "win", "-f", "/tmp/now.png", "-o", "json"]).command {
+            crate::Command::Vm(Vm::Screenshot { vm, file }) => assert_eq!((vm.as_str(), file), ("win", Some("/tmp/now.png".into()))),
+            _ => unreachable!(),
+        }
     }
 
     #[test]

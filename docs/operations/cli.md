@@ -507,7 +507,7 @@ drawing on the screen the firmware made, at 1280 x 800.
 caimanos vm create win --firmware --display ...   # made with one
 caimanos vm set win --display on                  # given one, stopped
 caimanos vm screenshot win                        # what is on it, in win.png
-caimanos vm screenshot win -o /tmp/now.png
+caimanos vm screenshot win -f /tmp/now.png
 ```
 
 `vm screenshot` is for administrators and operators, as the serial console
