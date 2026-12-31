@@ -12,11 +12,13 @@ What follows is on `main` and in no ISO yet.
 ### A screen for machines (fourth piece: saved with the machine)
 
 - The monitor saves and puts back the graphics card with what is on the
-  screen, the keyboard and the mouse. A machine with a screen whose disks
-  and network card are virtio ones can take a snapshot with its memory and
-  be moved while it runs. One with an NVMe disk or an e1000 card, as a
-  Windows without other drivers has, still cannot: those two are not saved
-  yet.
+  screen, the keyboard and the mouse, an NVMe disk and an e1000 card. A
+  machine with any of them, as a Windows without other drivers has, can
+  take a snapshot while it runs, with its memory too, and be moved while
+  it runs. Until now it had to be shut down for either. Its backups are
+  still taken with it shut down.
+- An e1000 card says where the machine is when it arrives on a node, as a
+  virtio card does.
 
 ### A machine's state keeps what an older version does not know
 

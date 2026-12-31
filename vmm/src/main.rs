@@ -955,6 +955,9 @@ async fn run(args: Args) -> Result<VmEnd> {
         for nvme in _nvme.iter().chain(_more_nvme.iter()) {
             nvme.go_on();
         }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.go_on();
+        }
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             let mut state = net.state.lock().unwrap();
             if let Ok(kick) = state.kick() {
@@ -977,6 +980,9 @@ async fn run(args: Args) -> Result<VmEnd> {
         // Each card says where the machine is now, on its own network.
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             net.tell_presence();
+        }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.tell_presence();
         }
         halt.go();
     }
