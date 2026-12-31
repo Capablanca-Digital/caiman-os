@@ -112,6 +112,13 @@ struct Args {
     #[arg(long)]
     no_reboot: bool,
 
+    /// Give the machine a screen: a plain graphics card the firmware and
+    /// the guest draw on (see `device/display.rs`). What is on it is read
+    /// with the `screen` order. Needs --firmware, built with the driver for
+    /// it. A machine with a screen cannot be saved or moved yet.
+    #[arg(long, requires = "firmware")]
+    display: bool,
+
     /// Serve the serial console on this Unix socket instead of on standard
     /// input and output. Whoever connects gets the recent output and then
     /// talks to the guest, byte for byte. The socket lasts as long as the VM:
@@ -152,6 +159,12 @@ struct Args {
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
 /// group address, so those are refused.
+/// Where the screen is on the PCI bus: the last slot.
+const DISPLAY_PCI_SLOT: u8 = 31;
+/// The KVM memory slot of the screen's memory; the machine's own memory
+/// has the first three.
+const DISPLAY_MEMORY_SLOT: u32 = 16;
+
 /// The network cards a machine may have, the first one counted.
 const MOST_NICS: usize = 8;
 
@@ -709,6 +722,33 @@ async fn run(args: Args) -> Result<VmEnd> {
         }
     }
 
+    // The screen, in the last slot of the bus whatever else the machine
+    // has: a disk or a card more or less never moves it.
+    let screen = if args.display {
+        anyhow::ensure!(virtio_pci, "--display needs --virtio-bus pci");
+        let screen = device::display::Screen::new()?;
+        let (vm, host) = (Arc::clone(&vm), screen.host_address());
+        let mut at_now = None;
+        let slot = pci_bus.add_device_at(DISPLAY_PCI_SLOT, Box::new(screen.pci_device(Box::new(move |at| {
+            let region = |guest_phys_addr, memory_size| kvm_bindings::kvm_userspace_memory_region { slot: DISPLAY_MEMORY_SLOT, flags: 0, guest_phys_addr, memory_size, userspace_addr: host };
+            // A slot is moved by taking it away and giving it again.
+            if let Some(was) = at_now.take() {
+                // SAFETY: a size of zero only removes the slot.
+                unsafe { vm.vm_fd().set_user_memory_region(region(was, 0)) }.context("taking the screen's memory from where it was")?;
+            }
+            if let Some(at) = at {
+                // SAFETY: `host` is the screen's own mapping, of this size, for the life of the process.
+                unsafe { vm.vm_fd().set_user_memory_region(region(at, device::display::VRAM_SIZE as u64)) }.context("KVM_SET_USER_MEMORY_REGION for the screen")?;
+                at_now = Some(at);
+            }
+            Ok(())
+        }))));
+        info!("display: at pci 00:{slot:02x}.0, {} MiB", device::display::VRAM_SIZE >> 20);
+        Some(screen)
+    } else {
+        None
+    };
+
     // -- 6. Serial + vCPUs ------------------------------------------------
     let serial_irqfd = Arc::new(vmm_sys_util::eventfd::EventFd::new(0).context("serial irqfd")?);
     vm.vm_fd().register_irqfd(&serial_irqfd, 4).map_err(|e| anyhow::anyhow!("serial irqfd: {e}"))?;
@@ -743,11 +783,14 @@ async fn run(args: Args) -> Result<VmEnd> {
             Some("a machine that may run virtual machines of its own cannot be saved yet".into())
         } else if !virtio_pci {
             Some("a machine whose devices are not on the PCI bus cannot be saved yet".into())
+        } else if args.display {
+            Some("a machine with a screen cannot be saved or moved yet".into())
         } else {
             None
         },
         disk: disk_hold.clone(),
         moving: Mutex::new(None),
+        screen,
     });
     // A saved machine: its memory replaces what the start loaded, and its
     // state goes into the machine just built. The vCPUs take theirs below.
