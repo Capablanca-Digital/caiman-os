@@ -778,7 +778,7 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
     }
     // Only where every store it keeps a disk on is.
     let needs = needs_of(r);
-    able.retain(|id| crate::guard::has_all(&needs, *id, me));
+    able.retain(|id| crate::guard::has_all(&needs, *id, me) && crate::replicated::may_run(r.definition.as_ref(), *id));
     if let Some(network) = match &r.network {
         Some(name) => crate::networks::find(name).await,
         None => None,
@@ -832,6 +832,10 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         // What can be moved without stopping: on the shared store,
         // running, and not on its way somewhere already.
         if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
+            continue;
+        }
+        // One on a replicated store is not carried running yet.
+        if crate::replicated::in_definition(r.definition.as_ref()) {
             continue;
         }
         // Only where its network is, only where it was tied to, and only
@@ -1014,7 +1018,9 @@ pub async fn place_new(req: &crate::vm::runner::CreateVmRequest) -> Result<Place
             Err(_) => return Ok(Placed::Here(None)),
         },
     };
-    if crate::stores::ready(&cluster, &store).await.is_err() {
+    // A replicated store is asked of each node below: this one may have
+    // given it no disk when others have.
+    if !store.starts_with("rs-") && crate::stores::ready(&cluster, &store).await.is_err() {
         return Ok(Placed::Here(None));
     }
     let image = req.base_image.as_deref().unwrap_or("caiman-base-1.0.img");
@@ -1118,10 +1124,11 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
     let old = parse(current.clone()).context("the record of the machine cannot be read")?;
 
     let members = cluster.status().members;
-    let named: Vec<(u64, String)> = members.iter().map(|m| (m.id, m.addr.clone())).collect();
-    let Some(addr) = member_named(to, cluster.id(), &named)? else {
+    // By the name people call the node, too, as the lists show it.
+    let (to_id, addr) = member_called(&cluster, to).await?;
+    if to_id == cluster.id() {
         return Err(invalid(format!("{id} is already on this node")));
-    };
+    }
     let target = members.iter().find(|m| m.addr == addr).expect("named from this list");
 
     if let Some(there) = old.moving_to {
@@ -1169,6 +1176,17 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
             "the disk of {} is on this node, not on the shared store, so no other node can run it",
             state.name
         )));
+    }
+    // One on a replicated store goes only to a node that keeps a copy of
+    // all it has, and not while it runs.
+    let definition = serde_json::to_value(&state).ok();
+    if crate::replicated::in_definition(definition.as_ref()) {
+        if state.is_alive() {
+            return Err(not_now(format!("{} is on a replicated store, and a machine there is not moved while it runs yet: shut it down and move it stopped", state.name)));
+        }
+        if !crate::replicated::may_run(definition.as_ref(), target.id) {
+            return Err(invalid(format!("{} is on a replicated store, and {} keeps no copy of it: it runs only on a node that keeps one (see: caimanos vm show {})", state.name, host_of(&addr), state.name)));
+        }
     }
     // The other node must be there, and must see the same store. It is
     // asked directly: who is responding is something only the leader
@@ -1712,6 +1730,7 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
     for store in crate::stores::used_by_state(&state).into_iter().chain(crate::lvm::stores_of_state(&state)) {
         crate::stores::ready(cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
     }
+    crate::replicated::mine(cluster, &state).await?;
     // The image may still be held by the node that died; asking the store
     // about it can wait until the store gives that node up. Not on the
     // threads that serve requests.
@@ -1719,7 +1738,7 @@ pub async fn arrive(cluster: &Cluster, record: &VmRecord) -> Result<bool> {
         let (disk, state) = (disk.clone(), state.clone());
         // One that is a logical volume is not active here yet, and has no
         // device: LVM is asked whether the store has it.
-        tokio::task::spawn_blocking(move || crate::lvm::boot_exists(&state).unwrap_or_else(|| std::path::Path::new(&disk).is_file())).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || crate::lvm::boot_exists(&state).or_else(|| crate::replicated::boot_of(&state).map(|_| true)).unwrap_or_else(|| std::path::Path::new(&disk).is_file())).await.unwrap_or(false)
     };
     if !there {
         bail!("its disk {disk} is not there");
@@ -1873,7 +1892,8 @@ pub async fn list() -> Option<Vec<Value>> {
     let mut vms = merge(&records, me, &addrs, local_vms(), &remote);
     // Which store each one is on, by the name people gave it: "shared" in
     // `storage` only says that it is on one of the cluster's.
-    let names: HashMap<String, String> = crate::stores::entered(&cluster).await.into_iter().map(|s| (s.id, s.name)).collect();
+    let mut names: HashMap<String, String> = crate::stores::entered(&cluster).await.into_iter().map(|s| (s.id, s.name)).collect();
+    names.extend(crate::replicated::stores(&cluster).await.into_iter().map(|s| (s.id, s.name)));
     for vm in &mut vms {
         let Some(store) = records.iter().find(|r| vm["id"] == json!(r.id)).and_then(|r| stores_of(r).into_iter().next()) else { continue };
         vm["storeName"] = json!(names.get(&store).unwrap_or(&store));
@@ -2137,7 +2157,7 @@ async fn take_over(cluster: &Cluster) {
         }
         // Only a node that has every store the machine keeps a disk on.
         let needs = needs_of(&old);
-        let able: Vec<u64> = if on_lun { &there } else { &able }.iter().copied().filter(|id| *id != lost && crate::guard::has_all(&needs, *id, me)).collect();
+        let able: Vec<u64> = if on_lun { &there } else { &able }.iter().copied().filter(|id| *id != lost && crate::guard::has_all(&needs, *id, me) && crate::replicated::may_run(old.definition.as_ref(), *id)).collect();
         // A machine of an external network goes only where that network is.
         let able = match &old.network {
             None => able.clone(),
@@ -2955,6 +2975,7 @@ pub async fn expect(id: &str, expected: Expect) -> Result<Option<String>> {
     for store in crate::stores::used_by_state(&state).into_iter().chain(crate::lvm::stores_of_state(&state)) {
         crate::stores::ready(&cluster, &store).await.context("this node cannot use a store the machine keeps a disk on")?;
     }
+    crate::replicated::mine(&cluster, &state).await?;
     in_hand().lock().unwrap().insert(id.to_string());
     let prepared = async {
         let _ = std::fs::remove_dir_all(VmState::dir(id));

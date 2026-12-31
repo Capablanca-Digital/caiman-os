@@ -196,7 +196,7 @@ async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Resp
     if tenants::own() {
         let named: Vec<&str> = [
             ("node", req.node.is_some()), ("storage", req.storage.is_some()), ("kernel", req.kernel.is_some()), ("initrd", req.initrd.is_some()), ("disk", req.disk.is_some()), ("cmdline", req.cmdline.is_some()),
-            ("nestedVirt", req.nested_virt.is_some()), ("firmware, other than default", req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat"))), ("cloneOf", req.clone_of.is_some() || !req.clone_disks.is_empty() || req.clone_takes), ("groups", !req.groups.is_empty()), ("arriving", req.arriving.is_some()), ("placedBecause", req.placed_because.is_some()),
+            ("nestedVirt", req.nested_virt.is_some()), ("copies", req.copies.is_some()), ("firmware, other than default", req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat"))), ("cloneOf", req.clone_of.is_some() || !req.clone_disks.is_empty() || req.clone_takes), ("groups", !req.groups.is_empty()), ("arriving", req.arriving.is_some()), ("placedBecause", req.placed_because.is_some()),
         ]
         .into_iter()
         .filter_map(|(what, said)| said.then_some(what))
@@ -342,7 +342,15 @@ async fn list_vms() -> Json<Value> {
 async fn get_vm(Path(id): Path<String>) -> impl IntoResponse {
     if let Some(vms) = registry::list().await {
         return match vms.into_iter().find(|vm| vm["id"] == json!(id)) {
-            Some(vm) => ok(tenants::seen(vm)).into_response(),
+            Some(mut vm) => {
+                // Of one on a replicated store: where its copies are, and
+                // how each stands. Which nodes keep them is the
+                // provider's to know.
+                if let (Some((_, volume)), Some(cluster), false) = (vm["diskPath"].as_str().and_then(replicated::of_path), cluster::current().await, tenants::own()) {
+                    vm["copies"] = replicated::copies_of(&cluster, &volume, true).await["copies"].take();
+                }
+                ok(tenants::seen(vm)).into_response()
+            }
             None     => err(StatusCode::NOT_FOUND, "not found").into_response(),
         };
     }
@@ -800,6 +808,16 @@ async fn disks_here(id: &str, ask: disks::Ask) -> axum::response::Response {
     if let disks::Ask::Add { size_gib: Some(_), device: None, .. } = &ask {
         // A disk made this way is a file beside the machine's own, and a
         // machine on a LUN has no directory to put one in.
+        if let Some((store, _)) = replicated::boot_of(&s) {
+            let name = match cluster::current().await {
+                Some(cluster) => stores::name_of(&cluster, &store).await,
+                None => store,
+            };
+            return refused(registry::Refusal::Invalid(format!(
+                "{} is on the replicated store {name}: make a volume there and attach it (caimanos volume create NAME --backend replicated --store {name} --size 10G, caimanos volume attach NAME --to {})",
+                s.name, s.name
+            )).into());
+        }
         if let Some((store, _)) = lvm::boot_of(&s) {
             let name = match cluster::current().await {
                 Some(cluster) => stores::name_of(&cluster, &store).await,
@@ -1185,6 +1203,9 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         Err(_) => return err(StatusCode::NOT_FOUND, "not found").into_response(),
     };
     let not_now = |why: String| refused(registry::Refusal::NotNow(why).into());
+    if replicated::boot_of(&s).is_some() {
+        return not_now(format!("{} is on a replicated store, and a machine there is not cloned yet", s.name));
+    }
     // What is copied: the machine's disks as they are, or a snapshot's.
     let (first, others, cpus, mem_mib, from) = match req.snapshot.as_deref() {
         None => {
@@ -1246,6 +1267,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     }
     let copied = 1 + clone_disks.len();
     let request = CreateVmRequest {
+        copies: None,
         node: None,
         // A clone goes where the machine it is made from is: the same
         // store, or this node.
@@ -1427,6 +1449,9 @@ async fn off_the_threads<T: Send + 'static>(work: impl FnOnce() -> anyhow::Resul
 async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) -> anyhow::Result<(Value, String)> {
     let (name, who) = (s.name.clone(), events::asking());
     let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
+    if replicated::boot_of(&s).is_some() || s.disks.iter().any(|d| d.path.starts_with("/dev/drbd")) {
+        return Err(not_now(format!("{name} has a disk on a replicated store, and snapshots are not taken there yet")));
+    }
     // A machine with a disk on a store on a LUN has its snapshots kept
     // another way, by the cluster.
     let on_a_lun = match snapshots_lun::on_a_lun(&s) {
@@ -1702,6 +1727,9 @@ async fn delete_here(id: &str) -> axum::response::Response {
             }
         }
         if let Err(e) = lvm::remove_boot_of(&s).await {
+            return refused(e.context("the machine was not deleted"));
+        }
+        if let Err(e) = replicated::remove_boot_of(&s).await {
             return refused(e.context("the machine was not deleted"));
         }
     }
