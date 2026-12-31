@@ -1990,7 +1990,8 @@ It is built: it is now under **In this cluster**, with a link to Firewall.
   firewall, cards and internal networks, directories and the audit,
   tenants, links between clusters, replicated stores, a machine's
   screen. The README's comparison says where each cell of the other
-  products comes from.
+  products comes from. The site's two pictures of the console are new,
+  taken of today's console with made-up data.
 
 ---
 
