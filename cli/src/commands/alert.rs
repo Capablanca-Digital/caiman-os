@@ -64,8 +64,9 @@ pub enum Rule {
         /// cpu, memory (nodes only), silent (a node that does not answer), network (a node that a network
         /// of the site does not reach), space (how full a store is) or
         /// backup (a machine that a plan of backups covers, without a backup for more than --above days), or
-        /// backup-away (the same, for the second store of a plan that has one).
-        #[arg(long, value_parser = ["cpu", "memory", "silent", "network", "space", "backup", "backup-away"])]
+        /// backup-away (the same, for the second store of a plan that has one), or
+        /// given (a node whose machines were given more memory than the cluster's limit allows).
+        #[arg(long, value_parser = ["cpu", "memory", "silent", "network", "given", "space", "backup", "backup-away"])]
         measure: String,
         /// The mark, in percent; in days for backup. Not for silent or network.
         #[arg(long, value_name = "PERCENT")]
@@ -140,6 +141,7 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                     row["now"] = match (row["measure"].as_str(), row["value"].as_f64()) {
                         (Some("silent"), _) => json!("silent"),
                         (Some("network"), _) => json!("not reached"),
+                        (Some("given"), Some(value)) => json!(format!("{value:.0} % of its limit")),
                         (Some("backup" | "backup-away"), Some(value)) => json!(format!("{value:.1} days")),
                         (_, Some(value)) => json!(format!("{value:.1} %")),
                         _ => json!("-"),
@@ -171,7 +173,7 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                     0 => json!("-"),
                     secs => json!(time_words(secs)),
                 };
-                if row["measure"] == json!("silent") || row["measure"] == json!("network") {
+                if row["measure"] == json!("silent") || row["measure"] == json!("network") || row["measure"] == json!("given") {
                     row["above"] = json!("-");
                 }
                 if row["measure"] == json!("backup") || row["measure"] == json!("backup-away") {
@@ -188,13 +190,15 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
             body.insert("level".into(), json!(level));
             match (above, measure.as_str()) {
                 (Some(_), "silent") => return Err(Fail::usage("A node is silent or it is not: there is no --above for silent.")),
-                (None, "silent" | "network") => {}
+                (None, "silent" | "network" | "given") => {}
+                (Some(_), "given") => return Err(Fail::usage("The mark of given is the cluster's limit itself (caimanos drs set --memory-pct): there is no --above for given.")),
                 (Some(_), "network") => return Err(Fail::usage("A network reaches a node or it does not: there is no --above for network.")),
                 (Some(above), _) => { body.insert("above".into(), json!(above)); }
                 (None, "backup" | "backup-away") => return Err(Fail::usage("Say the mark: --above, in days without a backup.")),
                 (None, _) => return Err(Fail::usage("Say the mark: --above, in percent.")),
             }
             match (time, measure.as_str()) {
+                (Some(_), "given") => return Err(Fail::usage("What a node's machines were given is judged as it is read: there is no --for for given.")),
                 (Some(_), "space") => return Err(Fail::usage("How full a store is is judged as it is read: there is no --for for space.")),
                 (Some(_), "backup" | "backup-away") => return Err(Fail::usage("The mark of a rule on backups is already a time, in days: there is no --for for backup.")),
                 (Some(time), _) => { body.insert("forSecs".into(), json!(seconds(&time)?)); }

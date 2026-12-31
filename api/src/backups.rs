@@ -1548,13 +1548,20 @@ pub struct RestoreRequest {
     /// more than one.
     #[serde(default)]
     pub from: Option<String>,
+    /// Make it even if its node is left past the cluster's limits. The
+    /// cluster's administrator's to say.
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// `POST /api/backups/:id/restore`: a new machine, made of what the
 /// backup holds, under another name. It starts, as any new machine
 /// does. It answers when the machine is made, which takes as long as
 /// writing its disks.
-pub async fn restore(UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
+pub async fn restore(me: Option<axum::Extension<crate::auth::Claims>>, UrlPath(id): UrlPath<String>, Json(req): Json<RestoreRequest>) -> Response {
+    if let Some(no) = req.force.then(|| crate::may_not_force(me.as_ref().map(|me| &me.0))).flatten() {
+        return no;
+    }
     if req.over || req.disk.is_some() {
         return invalid("a backup is put back over the machine it was taken of, all of it or one disk, with POST /api/backups/:id/restore-over, which is the administrator's (caimanos backup restore ID --over)");
     }
@@ -1792,6 +1799,11 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
     if backup.disks.first().map(|d| d.id.as_str()) != Some("boot") {
         return Err(anyhow::anyhow!("the backup has no disk to start a machine from"));
     }
+    // It starts, on this node: asked before its disks are written, and
+    // again when it is made.
+    if !req.force {
+        registry::room_here(was.cpus as u32, was.mem_mib, None, false, "").await?;
+    }
     // Where it goes, asked the way a new machine's place is.
     let home = crate::shared::home_for_new(req.storage.as_deref(), false).await?;
     if home.as_deref().and_then(crate::lvm::store_of_home).is_some() {
@@ -1876,6 +1888,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         groups,
         placed_because: None,
         tenant: None,
+        force: req.force,
         arriving: None,
     };
     let answer = crate::create_here(request).await;

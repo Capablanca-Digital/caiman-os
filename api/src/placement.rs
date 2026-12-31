@@ -138,6 +138,26 @@ fn fits(wanted: &Wanted, node: u64, capacity: Option<&Capacity>, load: &Load, li
     Ok(())
 }
 
+/// What a node may give to machines of its memory, under `limits`.
+pub fn for_machines(capacity: &Capacity, limits: &Limits) -> u64 {
+    capacity.mem_mib.saturating_sub(kept_by_the_node(capacity.mem_mib)) * limits.memory_pct as u64 / 100
+}
+
+/// Whether a machine of `vcpus` and `mem_mib` goes on a node that holds
+/// `load` without passing the limits: the count that chooses a node,
+/// for when somebody named the node. A node that did not say what it has
+/// is not counted against.
+pub fn has_room(capacity: Option<&Capacity>, load: &Load, limits: &Limits, vcpus: u32, mem_mib: u64) -> Result<(), Unfit> {
+    fits(&Wanted { vcpus, mem_mib, ..Default::default() }, 0, capacity, load, limits, false)
+}
+
+/// By how much what a node's machines were given passes what it may give
+/// them, in MiB. None when it does not, or the node did not say what it has.
+pub fn over(capacity: Option<&Capacity>, load: &Load, limits: &Limits) -> Option<u64> {
+    let most = for_machines(capacity?, limits);
+    (load.mem_mib > most).then(|| load.mem_mib - most)
+}
+
 /// How much room the node would have left with the machine on it: the
 /// smaller of what is left of its memory and of its processors, in
 /// thousandths. A node that did not say what it has comes after every
@@ -494,5 +514,32 @@ mod tests {
         put(&mut load, 1, 2, 2048, None);
         put(&mut load, 2, 1, 512, None);
         assert_eq!(place(&small(), &[1, 2, 3], &capacity, &load, &limits, true).unwrap().node, 3);
+    }
+
+    #[test]
+    fn a_named_node_is_counted_as_a_chosen_one() {
+        let limits = Limits::default();
+        let has = Capacity { cores: 4, mem_mib: 8192 };
+        // 8192 less the gibibyte the node keeps: 7168 for machines.
+        assert_eq!(for_machines(&has, &limits), 7168);
+        let load = Load { machines: 3, vcpus: 6, mem_mib: 6144, apart: vec![] };
+        assert!(has_room(Some(&has), &load, &limits, 1, 1024).is_ok());
+        assert_eq!(has_room(Some(&has), &load, &limits, 1, 1025), Err(Unfit::Memory { free_mib: 1024 }));
+        assert_eq!(has_room(Some(&has), &load, &limits, 11, 512), Err(Unfit::Processors { vcpus: 6, most: 16 }));
+        // More may be given when the limit says so, and a node that did not
+        // say what it has is not counted against.
+        assert!(has_room(Some(&has), &load, &Limits { memory_pct: 120, ..limits }, 1, 2048).is_ok());
+        assert!(has_room(None, &load, &limits, 64, 1 << 20).is_ok());
+    }
+
+    #[test]
+    fn a_node_given_more_than_it_may_is_over_by_that_much() {
+        let limits = Limits::default();
+        let has = Capacity { cores: 4, mem_mib: 8192 };
+        let load = |mem_mib| Load { machines: 1, vcpus: 1, mem_mib, apart: vec![] };
+        assert_eq!(over(Some(&has), &load(7168), &limits), None);
+        assert_eq!(over(Some(&has), &load(7936), &limits), Some(768));
+        assert_eq!(over(Some(&has), &load(7936), &Limits { memory_pct: 120, ..limits }), None);
+        assert_eq!(over(None, &load(1 << 20), &limits), None);
     }
 }

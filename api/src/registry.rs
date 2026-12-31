@@ -1216,6 +1216,14 @@ pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
     }
     let d = destination(id, to).await?;
     if d.state.is_alive() {
+        // It takes its memory with it: where it goes must have room, by
+        // the count that would have chosen the node.
+        if let Some(why) = no_room_on(&d.cluster, d.target, d.state.cpus as u32, d.state.mem_mib, Some(id)).await {
+            if !how.force {
+                return Err(Refusal::NotNow(format!("{why}. The cluster's administrator can move it all the same with --force")).into());
+            }
+            note(Level::Warn, Some((id, &d.state.name)), format!("Moved by force, past the cluster's limits: {why}."));
+        }
         return carry(d, how).await;
     }
     if crate::vm::runner::is_suspended(id) {
@@ -2012,10 +2020,65 @@ pub async fn placement() -> Option<Value> {
             node["memForMachinesMib"] = json!(for_machines);
             node["memLeftMib"] = json!(for_machines.saturating_sub(holds.mem_mib));
             node["vcpusMost"] = json!(has.cores * limits.vcpus_per_core);
+            // Given more than it may: machines made there by name before
+            // the limit was looked at, by force, or a limit lowered since.
+            if let Some(over) = crate::placement::over(Some(has), &holds, &limits) {
+                node["memOverMib"] = json!(over);
+            }
         }
         nodes.push(node);
     }
     Some(json!({ "limits": limits, "nodes": nodes }))
+}
+
+/// Why a machine of `vcpus` and `mem_mib` would leave `node` past the
+/// cluster's limits, if it would: the count that chooses a node, made for
+/// a node somebody named. `but` is the machine itself, where the record
+/// counts it already. Says which other node has room, when one has.
+pub async fn no_room_on(cluster: &Cluster, node: u64, vcpus: u32, mem_mib: u64, but: Option<&str>) -> Option<String> {
+    let all = stored(cluster).await;
+    let (capacity, _) = picture(cluster, &all).await;
+    let load = held(all.iter().map(|(_, r)| r).filter(|r| Some(r.id.as_str()) != but));
+    let limits = crate::drs::limits(cluster).await;
+    let unfit = crate::placement::has_room(capacity.get(&node), load.get(&node).unwrap_or(&Load::default()), &limits, vcpus, mem_mib).err()?;
+    let others: Vec<u64> = cluster.status().members.iter().map(|m| m.id).filter(|id| *id != node && capacity.contains_key(id)).collect();
+    let wanted = Wanted { vcpus, mem_mib, ..Default::default() };
+    let elsewhere = match crate::placement::place(&wanted, &others, &capacity, &load, &limits, false) {
+        Ok(chosen) => format!("{} has room for it", node_name(cluster, chosen.node).await),
+        Err(_) => "no other node has room for it either".to_string(),
+    };
+    Some(format!("{} has no room for {mem_mib} MiB and {vcpus} processors under the cluster's limits ({unfit}); {elsewhere}", node_name(cluster, node).await))
+}
+
+/// Before a machine of `vcpus` and `mem_mib` is made or started on this
+/// node: refused if it would leave the node past the cluster's limits.
+/// With `force` it goes on, and that it did is noted with who asked.
+/// `what` says what is being done, as "web-2 was started".
+pub async fn room_here(vcpus: u32, mem_mib: u64, but: Option<&str>, force: bool, what: &str) -> Result<()> {
+    let Some(cluster) = crate::cluster::current().await else { return Ok(()) };
+    let Some(why) = no_room_on(&cluster, cluster.id(), vcpus, mem_mib, but).await else { return Ok(()) };
+    if force {
+        let about = but.and_then(|id| VmState::load(id).ok()).map(|s| (s.id, s.name));
+        note(Level::Warn, about.as_ref().map(|(id, name)| (id.as_str(), name.as_str())), format!("{what} by force, past the cluster's limits: {why}."));
+        return Ok(());
+    }
+    Err(Refusal::NotNow(format!("{why}. The cluster's administrator can do it all the same with --force")).into())
+}
+
+/// For every member that said what it has, by the name the alerts call
+/// it: the memory its machines were given, in hundredths of what the
+/// cluster's limit lets it give them.
+pub async fn given_pct(cluster: &Cluster) -> HashMap<String, f64> {
+    let all = stored(cluster).await;
+    let (capacity, load) = picture(cluster, &all).await;
+    let limits = crate::drs::limits(cluster).await;
+    let mut given = HashMap::new();
+    for (id, has) in &capacity {
+        let most = crate::placement::for_machines(has, &limits).max(1);
+        let holds = load.get(id).map_or(0, |l| l.mem_mib);
+        given.insert(crate::timing::name_of(cluster, *id).await, holds as f64 * 100.0 / most as f64);
+    }
+    given
 }
 
 fn held<'a>(records: impl Iterator<Item = &'a VmRecord>) -> BTreeMap<u64, Load> {
@@ -2616,6 +2679,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_named_node_without_room_says_so_and_a_machine_is_not_counted_twice() {
+        let (cluster, dir) = alone().await;
+        let me = cluster.id();
+        // This node has 8 GiB and may give 7168 MiB; 6144 are given.
+        let put = |key: String, value: Value| cluster.write(Command::Put { key, value });
+        put(crate::placement::capacity_key(me), json!({ "cores": 4, "memMib": 8192 })).await.unwrap();
+        for id in ["vm-a", "vm-b", "vm-c"] {
+            let r = VmRecord { mem_mib: 2048, ..rec(id, me, None) };
+            put(format!("{VM}{}", r.id), serde_json::to_value(&r).unwrap()).await.unwrap();
+        }
+        let mut off = VmRecord { mem_mib: 2048, ..rec("vm-off", me, None) };
+        off.desired = Desired::Stopped;
+        put(format!("{VM}vm-off"), serde_json::to_value(&off).unwrap()).await.unwrap();
+
+        // 1024 MiB are left: that much fits, one more does not.
+        assert_eq!(no_room_on(&cluster, me, 1, 1024, None).await, None);
+        let why = no_room_on(&cluster, me, 1, 2048, None).await.expect("2048 do not fit in 1024");
+        assert!(why.contains("has no room for 2048 MiB") && why.contains("1024 MiB left for machines") && why.contains("no other node has room"), "{why}");
+        // The one that is off is not counted until it is started, and it
+        // does not fit then either.
+        assert!(no_room_on(&cluster, me, 2, 2048, Some("vm-off")).await.is_some());
+        // One that is counted there already is not counted again.
+        assert_eq!(no_room_on(&cluster, me, 2, 2048, Some("vm-a")).await, None);
+        // What the node was given, against what it may give.
+        let given = given_pct(&cluster).await;
+        assert_eq!(given.len(), 1);
+        let pct = *given.values().next().unwrap();
+        assert!(pct > 60.0 && pct < 90.0, "{pct}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_machine_being_moved_when_its_node_was_lost_goes_where_it_was_going() {
         let capacity: BTreeMap<u64, Capacity> = [1, 2, 3].into_iter().map(|id| (id, Capacity { cores: 4, mem_mib: 8192 })).collect();
@@ -2855,6 +2950,9 @@ mod tests {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HowToMove {
+    /// Move it even if the node it goes to is left past the cluster's
+    /// limits. The cluster's administrator's to say.
+    pub force: bool,
     /// Finish even if the machine has to be stopped for longer than asked.
     pub allow_stop: bool,
     /// Check every page on arrival before the machine may run there.

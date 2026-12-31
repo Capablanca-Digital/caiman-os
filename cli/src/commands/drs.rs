@@ -84,6 +84,12 @@ fn say(run: &mut Run, now: &Value) {
             node["vcpusGiven"],
             if node["takesMachines"] == json!(false) { "  (takes no machines now)" } else { "" }
         ));
+        if let Some(over) = node["memOverMib"].as_u64() {
+            run.out.say(format!(
+                "  {:<12} OVER THE LIMIT by {over} MiB: it may give its machines {} MiB. Nothing more is made, started or moved there without --force.",
+                "", node["memForMachinesMib"]
+            ));
+        }
     }
     let advice: Vec<&Value> = now["advice"].as_array().into_iter().flatten().collect();
     for left in now["leftAlone"].as_array().into_iter().flatten() {
