@@ -405,8 +405,7 @@ pub enum Vm {
         disk_bus: Option<String>,
         /// Give it a screen, or take it away: a plain graphics card its
         /// firmware and its system draw on, which `vm screenshot` reads.
-        /// Only for a machine that starts from its own disk. A machine
-        /// with a screen is not moved while it runs, yet.
+        /// Only for a machine that starts from its own disk.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         display: Option<String>,
         /// Put it on another network: a named network of the site, or

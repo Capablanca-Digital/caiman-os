@@ -9,6 +9,15 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### A screen for machines (fourth piece: saved with the machine)
+
+- The monitor saves and puts back the graphics card with what is on the
+  screen, the keyboard and the mouse. A machine with a screen whose disks
+  and network card are virtio ones can take a snapshot with its memory and
+  be moved while it runs. One with an NVMe disk or an e1000 card, as a
+  Windows without other drivers has, still cannot: those two are not saved
+  yet.
+
 ### A machine's state keeps what an older version does not know
 
 - A node on an older version that rewrote a machine's state dropped

@@ -792,8 +792,6 @@ async fn run(args: Args) -> Result<VmEnd> {
             Some("a machine that may run virtual machines of its own cannot be saved yet".into())
         } else if !virtio_pci {
             Some("a machine whose devices are not on the PCI bus cannot be saved yet".into())
-        } else if args.display {
-            Some("a machine with a screen cannot be saved or moved yet".into())
         } else {
             None
         },

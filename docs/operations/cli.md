@@ -539,9 +539,11 @@ What is not there yet:
 
 - The firmware does not read the keyboard: its own menus, before the
   system starts, cannot be used.
-- A machine with a screen is not moved while it runs and takes no snapshot
-  with its memory; it says so when asked. So DRS and emptying a node leave
-  it where it is.
+- The screen, the keyboard and the mouse are saved with the machine, so
+  they no longer keep it from being moved while it runs or from taking a
+  snapshot with its memory. An NVMe disk and an e1000 card still do, and
+  those are what a Windows without other drivers needs: such a machine
+  says so when asked, and DRS and emptying a node leave it where it is.
 - The node's firmware (`/var/lib/caiman/firmware/CAIMAN-UEFI.fd`) must be
   one built with the video driver (`firmware/build-cloudhv.sh` since this
   was added). With an older one the machine starts as before and its
