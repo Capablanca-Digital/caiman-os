@@ -99,6 +99,30 @@ impl Screen {
         Ok(Arc::new(Self { vram: Vram::new()?, registers: Mutex::new(registers) }))
     }
 
+    /// For tests elsewhere: a screen the guest has turned on at this
+    /// size, 32 bits a point, all black.
+    #[cfg(test)]
+    pub fn turned_on(width: u16, height: u16) -> Arc<Self> {
+        let screen = Self::new().unwrap();
+        let mut r = screen.registers.lock().unwrap();
+        (r[INDEX_XRES], r[INDEX_YRES], r[INDEX_BPP], r[INDEX_ENABLE]) = (width, height, 32, ENABLED);
+        drop(r);
+        screen
+    }
+
+    /// For tests elsewhere: what the guest does when it paints a point,
+    /// and when it turns the screen off.
+    #[cfg(test)]
+    pub fn paint(&self, x: usize, y: usize, rgb: [u8; 3]) {
+        let width = self.registers.lock().unwrap()[INDEX_XRES] as usize;
+        self.vram.write((y * width + x) * 4, &[rgb[2], rgb[1], rgb[0], 0]);
+    }
+
+    #[cfg(test)]
+    pub fn turn_off(&self) {
+        self.registers.lock().unwrap()[INDEX_ENABLE] = 0;
+    }
+
     /// Where the card's memory is in this process, for KVM.
     pub fn host_address(&self) -> u64 {
         self.vram.0 as u64

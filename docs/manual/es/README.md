@@ -179,7 +179,7 @@ Al pulsar una fila se abre un panel a la derecha. El borde izquierdo del panel s
 Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, **Console**, el de la acción más habitual (**Shut down** si está encendida, **Start** si está apagada) y **Move**, y el botón **⋯**, que abre el menú con todas las acciones. Después, siete pestañas:
 
 - **Summary**: CPU y memoria de ahora mismo, con su dibujo; **What it used**, el gráfico de lo que la máquina usó en la última hora, día, 7 días o 30 días (la línea es la media, la banda llega al pico y un hueco es un rato apagada o sin lectura; si corrió en varios nodos, porque se trasladó, sale como una sola serie y el pie dice en cuáles; la memoria es la que el nodo le ha dado, no la que se usa dentro, y se dibuja hasta el 100 % aunque el recuadro del cursor dé la cifra exacta); y los datos de la máquina en cuatro apartados: **Info** (estado, vCPU, memoria, tiempo encendida), **Network** (dirección, MAC, red y tarjeta; el botón de al lado copia la dirección o la MAC), **Placement** (nodo y dónde vive el disco) y **System** (arranque, tipo de disco, fechas de creación y de arranque, identificador).
-- **Console**: la consola serie de la máquina.
+- **Console**: la consola de la máquina: su puerto serie y, si tiene pantalla, su pantalla.
 - **Disks**: el disco de arranque y los volúmenes conectados, con **Add a disk**.
 - **Network**: sus tarjetas de red, con **Add a card** (ver [Las tarjetas de red de una máquina](#las-tarjetas-de-red-de-una-máquina)).
 - **Snapshots**: sus instantáneas (ver [Las instantáneas de una máquina](#las-instantáneas-de-una-máquina)).
@@ -189,6 +189,16 @@ Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, 
 ![Consola serie](../img/04-maquina-consola.jpg)
 
 En **Console** se lee lo que la máquina escribe por su puerto serie. Para enviarle una línea, escríbela abajo y pulsa **Send** o Intro. Quien tiene papel de solo lectura no ve consolas.
+
+**La pantalla de la máquina.** Una máquina creada con pantalla (`caimanos vm create --display`, o `caimanos vm set NOMBRE --display on` con ella apagada) enseña en **Console** dos botones, **Screen** y **Serial port**. **Screen** es lo que su sistema dibuja, tal como lo dibuja: es la manera de usar un Windows, que por el puerto serie apenas dice nada. *Pendiente de captura con una máquina real.*
+
+- Arriba dice **Live** y el tamaño de la pantalla. **Screen off** quiere decir que el sistema aún no ha empezado a dibujar, o ha dejado de hacerlo.
+- Para usar el teclado y el ratón, pulsa sobre la pantalla: desde ese momento son de la máquina, y el pie lo dice. **Escape** te los devuelve. Es así porque el ratón de la máquina solo sabe cuánto se ha movido, no dónde está el puntero.
+- Las teclas que tu navegador o tu escritorio se quedan tienen un botón cada una: **Ctrl+Alt+Del**, **Win**, **Esc** y **Alt+Tab**.
+- **Large** lleva la pantalla a toda la ventana; **Back to the panel** la devuelve.
+- La máquina lee teclas, no letras: escribe con la distribución de teclado que tenga puesta su sistema, no con la tuya.
+- Si dice que el monitor es anterior a esta función, apaga la máquina y enciéndela una vez.
+- Lo que se teclea no se guarda. En **Audit** queda quién abrió la pantalla de qué máquina, como con la consola serie.
 
 ### El menú de acciones
 

@@ -513,10 +513,32 @@ caimanos vm screenshot win -f /tmp/now.png
 `vm screenshot` is for administrators and operators, as the serial console
 is. A machine without a screen is exactly what it was.
 
+With the screen come a keyboard and a mouse, the plain ones every system
+has a driver for (PS/2). From the command line:
+
+```
+caimanos vm key win ctrl+alt+delete          # keys held together
+caimanos vm key win tab tab enter            # one after another
+caimanos vm type win 'Passw0rd!' --enter     # a text, and Enter
+caimanos vm mouse win --move 200,-100        # right and up
+caimanos vm mouse win --click left
+caimanos vm mouse win --wheel 3              # three notches down
+```
+
+`vm type` presses the keys a keyboard with the US layout has for each
+character: the machine reads keys, not letters, so a system set to another
+layout reads some signs as others. What is typed is kept nowhere: the audit
+says who typed on which machine, not what. The mouse only knows how far it
+moved, not where the pointer is, and a system speeds a fast pointer up:
+look with `vm screenshot` where it ended.
+
+The screen is in Havana too, in the machine's Console tab: live, with the
+keyboard and the mouse (see the manual).
+
 What is not there yet:
 
-- A keyboard and a mouse, and the screen in the console (Havana): the
-  screen can be looked at, not used.
+- The firmware does not read the keyboard: its own menus, before the
+  system starts, cannot be used.
 - A machine with a screen is not moved while it runs and takes no snapshot
   with its memory; it says so when asked. So DRS and emptying a node leave
   it where it is.
