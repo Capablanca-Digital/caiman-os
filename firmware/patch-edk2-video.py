@@ -44,3 +44,33 @@ for name, anchor in ANCHORS.items():
     text = text.replace(anchor, LINES[name] + anchor)
     path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode())
     print(f"{name}: patched")
+
+# The size of the screen. The driver reads the size the card's monitor
+# prefers and writes it where the text console looks for the size to use;
+# in the CloudHv build those values are compiled into each driver apart, so
+# what the video driver wrote, the console never saw, and the screen stayed
+# at edk2's 800 x 600 (seen in the lab with Windows Server 2025). Declared
+# here as values the drivers share, as OvmfPkgX64.dsc has them, and with the
+# size the card prefers (display.rs, PREFERRED) for a start.
+SIZES = "".join(
+    f"  gEfiMdeModulePkgTokenSpaceGuid.{name}|{value}\n"
+    for name, value in (
+        ("PcdVideoHorizontalResolution", 1280),
+        ("PcdVideoVerticalResolution", 800),
+        ("PcdSetupVideoHorizontalResolution", 1280),
+        ("PcdSetupVideoVerticalResolution", 800),
+    )
+)
+SECTION = "[PcdsDynamicDefault]\n"
+path = root / "CloudHvX64.dsc"
+raw = path.read_bytes().decode()
+crlf = "\r\n" in raw
+text = raw.replace("\r\n", "\n")
+if "PcdVideoHorizontalResolution" in text:
+    print("CloudHvX64.dsc: screen size already set")
+else:
+    if text.count(SECTION) != 1:
+        sys.exit(f"{path}: expected exactly one {SECTION.strip()}, found {text.count(SECTION)}")
+    text = text.replace(SECTION, SECTION + SIZES)
+    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode())
+    print("CloudHvX64.dsc: screen size set to 1280 x 800")
