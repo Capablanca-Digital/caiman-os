@@ -279,12 +279,29 @@ for patch in "$ISO_DIR"/drbd/compat-*.patch; do
     install -D -m 644 "$patch" "$ROOTFS$DRBD_SRC/drbd/drbd-kernel-compat/cocci_cache/$id/compat.patch"
 done
 # SPAAS=false: never the service. unshare -n: and no network to reach it by.
-if ! unshare -n chroot "$ROOTFS" env LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin \
-        make -C "$DRBD_SRC/drbd" KDIR="/lib/modules/$KVER/build" CC=gcc-12 SPAAS=false -j"$(nproc)" >"$WORK/drbd.log" 2>&1; then
-    tail -n 40 "$WORK/drbd.log"
-    die "DRBD $DRBD_VERSION does not build for kernel $KVER without asking outside. If the lines above name a compat patch that is missing, that patch has to be made once and added to iso/drbd (see docs/operations/iso.md)"
+drbd_make() {
+    unshare -n chroot "$ROOTFS" env LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        make -C "$DRBD_SRC/drbd" KDIR="/lib/modules/$KVER/build" CC=gcc-12 SPAAS=false -j"$(nproc)" >"$WORK/drbd.log" 2>&1
+}
+# The first pass computes the identifier of this kernel and leaves the
+# header it comes from in the cache. DRBD's makefile holds a patch older
+# than that header to be stale and sets out to make it again, so a patch
+# kept here is touched once its header is there, and the build goes again.
+DRBD_COMPAT=
+if ! drbd_make; then
+    cache=$ROOTFS$DRBD_SRC/drbd/drbd-kernel-compat/cocci_cache
+    for header in "$cache"/*/compat.h; do
+        [[ -f $header ]] || continue
+        id=$(basename "$(dirname "$header")")
+        [[ $header -nt $cache/$id/compat.patch || ! -f $cache/$id/compat.patch ]] || continue
+        DRBD_COMPAT=$id
+    done
+    [[ -n $DRBD_COMPAT ]] || { tail -n 40 "$WORK/drbd.log"; die "DRBD $DRBD_VERSION does not build for kernel $KVER"; }
+    [[ -f $ISO_DIR/drbd/compat-$DRBD_COMPAT.patch ]] \
+        || die "kernel $KVER needs DRBD's compat patch $DRBD_COMPAT, and iso/drbd does not have it: it has to be made once and added there (see docs/operations/iso.md)"
+    touch "$cache/$DRBD_COMPAT/compat.patch"
+    drbd_make || { tail -n 40 "$WORK/drbd.log"; die "DRBD $DRBD_VERSION does not build for kernel $KVER with the compat patch $DRBD_COMPAT, without asking outside"; }
 fi
-DRBD_COMPAT=$(grep -hoE 'cocci_cache/[0-9a-f]{32}' "$WORK/drbd.log" | sort -u | sed 's|.*/||' | tr '\n' ' ')
 install -d "$ROOTFS/lib/modules/$KVER/updates"
 for module in drbd drbd_transport_tcp; do
     built=$(find "$ROOTFS$DRBD_SRC/drbd" -name "$module.ko" | head -n 1)
