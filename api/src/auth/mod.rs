@@ -742,7 +742,11 @@ pub async fn require_auth(
     req.extensions_mut().insert(claims.clone());
     // What is noted while this is answered says who asked for it, and
     // what is listed or made is of the tenant it is asked within.
-    let answer = crate::tenants::inside(scope, crate::events::asked_by(who, next.run(req))).await;
+    let answer = crate::tenants::inside(scope, crate::events::asked_by(who, async {
+        let answer = next.run(req).await;
+        crate::tenants::answered(&path, answer).await
+    }))
+    .await;
     Ok(asked.answered(&claims, answer).await)
 }
 

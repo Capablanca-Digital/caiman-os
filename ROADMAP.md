@@ -36,15 +36,15 @@ real state, and dates are directional, not commitments.
 | Emulated NVMe disk and Intel e1000 card for guests without virtio drivers | works (Linux guests and Windows Server 2025) |
 | cloud-init seed: host name, network, credentials | works |
 | Guest reboot restarts the VM | works |
-| Windows Server 2025 | boots from an imported disk: disk, network, serial management console (SAC). No graphical console, no installation from an ISO |
+| Windows Server 2025 | boots from an imported disk: disk, network, a screen with keyboard and mouse in the console, and its serial management console (SAC). No installation from an ISO; not moved while it runs with a screen |
 | DHCP on the node's bridge, with the address reserved for each VM | works |
 | caiman-api — REST + JWT + WebSocket, VM lifecycle, disk import, users with three roles | works |
 | Cluster — three or more nodes with one replicated record that holds every VM; a stopped member is detected; any node answers for every VM | works in a lab with three nodes |
 | Stores on NFS — one or several, mounted by every node by itself; a VM moves to another node, running or stopped | works in a lab, NFS 4.2 |
-| Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line and API; not in the console) |
+| Disks and volumes — up to eight disks per VM; volumes apart from any machine, attached and detached; disk counted by what was promised | works (command line, API and console) |
 | SAN — iSCSI targets logged in to by every node with multipath; a LUN as a store (LVM), machines that start from it and move while they run; SCSI persistent reservations before a machine is taken from a lost node | works in a lab against one test iSCSI target; no real array, no Fibre Channel |
 | Live migration — a running VM of the shared store moves to another node, stopped for some tens of milliseconds | works in a lab with three nested nodes; not measured on physical servers |
-| caiman-ui — React dashboard, interactive console | works (no TLS) |
+| caiman-ui — Havana, the console: machines, nodes, networks, storage, snapshots, backups, firewall, alerts, audit and logs, users and tokens, linked clusters; a manual in English and Spanish | works (no TLS; tenants and replicated stores are not in it) |
 | caiman-cni — NAT + bridge networking, address fixed per VM | works |
 | Installer ISO | works in a VM with UEFI; untested on physical hardware and in BIOS mode |
 | Disk conversion from qcow2 (Proxmox, libvirt): compressed images, backing chains, extended L2 | works, checked against qemu-img; an official Debian cloud image converted and booted |
@@ -53,17 +53,29 @@ real state, and dates are directional, not commitments.
 | Placement — a new or recovered VM goes to the node with most room; a node can be emptied before maintenance | works in a lab with three nested nodes |
 | DRS — advice on evening the nodes out, applied by an administrator or by the cluster itself, at three levels; rules to keep machines apart or on some nodes | works in a lab; counts what machines were given, not what they use |
 | Console for several clusters — one browser signed in to many, with joint lists of machines, nodes and events | works; seen against one real cluster only |
-| Distributed storage | scaffolding |
+| Replicated stores — volumes kept on two or three nodes' own disks (DRBD 9), and machines that start from them | partial, in a lab: a machine is not yet started elsewhere by itself when its node is lost, nor moved while it runs; no snapshots or backups of it |
+| Snapshots and clones — of a stopped or a running machine, with or without memory; whole copies on a LUN | works in a lab; a running machine only on XFS with reflink or btrfs |
+| Backups — only changed blocks read, plans, a second copy elsewhere, locks, a vault (`caiman-vault`), encrypted stores | works in a lab; no single files, no S3; not measured against other products |
+| Networks — several cards, trunks, limits, capture, mirror; internal networks with a name; encryption between nodes (WireGuard) | works in a lab; a node's bridge changed from Caimanos is not tried on a node installed from the ISO |
+| Directories, tokens, audit, logs — LDAP, Active Directory, PAM; tokens for programs; a chained audit; logs of every node | works in a lab; seen against OpenLDAP and Samba, not a Microsoft domain; no OpenID Connect or SAML |
+| Tenants — closed spaces with their machines, volumes, users, tokens and quotas | partial, in a lab: no networks of their own yet, not in the console |
+| Links between clusters — two independent clusters asked with one account; a machine sent off, copied while running, or moved while running | works in a lab between a cluster of three nodes and one of a single node |
+| History and alerts — thirty days of use per node and machine; rules, a silent node, a full store; a webhook | works in a lab |
+| A screen, keyboard and mouse for a machine, in the console | works in a lab; not saved with the machine's memory or moved while it runs yet |
 | Micro-segmentation — groups of machines and allow rules between them, API, CLI and console | works in a lab with three nested nodes, for what comes in and what goes out, up to 10,000 rules a group; what a machine has open goes with it on a live move |
 | HA / auto-failover | works in a lab with three nested nodes on one NFS server; not tested on physical servers |
 
 The runtime works on a single node, nodes form a cluster, and the virtual
 machines of a node that dies start again on the others when their disks are
-on shared NFS storage or on a LUN of a SAN. All of that is tested in a lab of nested nodes, not on
-physical servers. A running virtual machine moves between nodes, new ones are
-placed where there is room, and the cluster can even its nodes out. Storage of
-Caimanos's own still needs implementation. Phase 4 was brought forward and is
-being worked on now.
+on shared NFS storage or on a LUN of a SAN. A running virtual machine moves
+between nodes and to another, linked cluster; new ones are placed where
+there is room. Around that there are snapshots, backups, a firewall between
+machines, users from a directory, an audit, tenants and alerts.
+
+**All of it is tested in a lab of three nested nodes, and none of it on
+physical servers.** In features the phases below are well advanced; in
+maturity nothing has moved until an official ISO runs on real hardware
+under a real load. That is what weighs most now, more than another feature.
 
 ---
 
@@ -95,7 +107,10 @@ is solid.
       only after this lands.
 - [ ] virtio-net in the small demo guest image (its kernel is built without
       `CONFIG_VIRTIO_NET`).
-- [ ] LVM thin-pool local storage with snapshots.
+- [x] Snapshots, of a stopped or a running machine, with or without its
+      memory, and clones from them. By sharing blocks on XFS with reflink
+      or btrfs, and as whole copies on a LUN; not with LVM thin pools,
+      which were the first idea.
 - [ ] Internal cleanup: unify `state.json` vocabulary, normalise per-VM file
       layout, unify component versions, repository hygiene. (`caiman-microseg`,
       which never built, has been removed.)
@@ -106,8 +121,12 @@ is solid.
       FACS table, the serial port and clock were declared beside the PCI host
       bridge instead of under it, and the e1000 reported a link change on
       every control write.
-- [ ] Windows guests, open work: graphical console, a CD-ROM or second disk
-      to install from an ISO, MSI-X, virtio drivers, Hyper-V interfaces.
+- [x] A screen for machines: a plain graphics card, a PS/2 keyboard and
+      mouse, seen and used from the console. Windows needs no driver.
+- [ ] A machine with a screen saved with its memory and moved while it
+      runs (written, not merged).
+- [ ] Windows guests, open work: a CD-ROM or second disk to install from an
+      ISO, MSI-X, virtio drivers, Hyper-V interfaces.
 
 **Outcome:** a single-node hypervisor that is honest, reproducible, and safe to
 hand to an evaluator.
@@ -238,8 +257,30 @@ on live migration.
       removed. Tested in the lab with a power cut and a cut path.
 - [ ] The same against a real array, and over Fibre Channel. Growing and
       cloning a disk on a LUN.
-- [ ] Stores, the SAN and volumes in the console.
-- [ ] Caimanos Storage — distributed block storage (vSAN-style).
+- [x] Stores, the SAN and volumes in the console.
+- [x] Replicated stores, first pieces: volumes kept on two or three nodes'
+      own disks with DRBD 9, and machines that start from one. In the lab.
+- [ ] Replicated stores, what is left: a machine started on another node
+      when its node is lost (written, not merged), moved while it runs,
+      snapshots, backups, the console.
+- [x] Backups: stopped and running machines, only the changed blocks
+      read, plans, a second copy in another store, locks, a vault the
+      cluster cannot delete from, encrypted stores with a key that is
+      written out.
+- [ ] Backups: single files, consistency inside the guest, object storage
+      (S3), and a measure against other products.
+- [x] Networks: up to eight cards a machine, trunk cards, a limit, a
+      capture and a mirror per card; internal networks with a name;
+      encryption between nodes with WireGuard; the nodes check that each
+      VLAN reaches them; a node's bridge and bond changed with a guard.
+- [x] A firewall between machines (micro-segmentation): groups and rules,
+      IPv4 and IPv6, in the API, the command line and the console.
+- [x] History of use for thirty days, and alerts with a webhook.
+- [x] Links between independent clusters: one account for both, joint
+      lists, and a machine sent switched off, copied while it runs, or
+      moved while it runs on a network both clusters have.
+- [ ] Links: a destination of several nodes seen in the lab; machines on
+      LUN stores at either end.
 - [x] Live migration end-to-end (pre-copy; dirty-page tracking). Measured in
       the nested lab: stopped for 6 to 20 ms; a 1 GiB machine moves in
       1.1 to 1.2 s. Memory goes straight between monitors, sealed and
@@ -272,9 +313,15 @@ workloads. This is also what enables warm and continuous Bridge sync.
 
 **Goal:** make Caimanos deployable in regulated and public-sector environments.
 
-- [ ] Identity federation (Keycloak; SPID / CIE / eIDAS connectors for
-      public-sector identity).
-- [ ] Tamper-evident audit logging, per-tenant scoping.
+- [x] People from a directory: LDAP, Active Directory and the nodes' own
+      accounts (PAM), with groups mapped to roles. Tokens for programs.
+- [ ] Identity federation (OpenID Connect, SAML; SPID / CIE / eIDAS
+      connectors for public-sector identity).
+- [x] An audit of every change, sign-in and refusal, chained on each node
+      and verified on demand; the logs of every node read from any.
+- [x] Tenants: closed spaces in a cluster, with quotas.
+- [ ] Tenants: networks of their own (written, not merged); audit and
+      backups by tenant; the console.
 - [ ] Workload portability (clean export/import, no lock-in).
 - [ ] Service-level indicator and SLA reporting (built on the existing
       monitoring stack).
@@ -290,6 +337,8 @@ infrastructure and stand behind in front of an auditor.
 **Goal:** the developer-facing layer — push code, get a running service — on top
 of the now-hardened sovereign runtime.
 
+- [ ] Workers: an OCI image run in a small virtual machine of its own.
+      Designed; nothing built, and it waits for the official ISO.
 - [ ] Git push / Dockerfile / buildpack -> build -> deploy.
 - [ ] Managed data services (PostgreSQL, Redis) provisioned on-cluster.
 - [ ] Self-service developer portal and environments.
@@ -310,7 +359,7 @@ not on the critical path:
   machine's own interface. In the API, the CLI and the console, on the internal
   network and the site's networks, for what comes in and for what a
   machine opens, with a list of what was dropped. What a machine has open goes with it on a live
-  move. IPv6 is not tested. There is no kernel
+  move, over IPv4 and IPv6. There is no kernel
   module and no eBPF program: the skeletons of both (`caiman_net.ko`,
   `microseg/`) never worked and were removed.
 - **Network speed of a machine**. The virtio card handed over one
@@ -320,9 +369,8 @@ not on the critical path:
   through the tunnel. Next, in this order: offloads for the guest
   (checksum, segmentation, merged buffers), which is what the tunnel
   lacks; then `vhost-net`; and figures from physical servers.
-- **Tokens for programs**. A token lasts 24 hours and the only credential
-  is the administrator password. A tool that manages a cluster from
-  outside needs long-lived tokens or accounts with limited rights.
+- **Tokens for programs**: done. A program signs in with a token of its
+  own, with a role, good for 90 days unless told otherwise.
 - **MCP / AI integration** (MCP server + embedded assistant). Compelling, but it
   does not move migration or reliability forward, so it is deliberately not
   pulled ahead of the phases above.
@@ -333,7 +381,8 @@ not on the critical path:
 
 The project leaves alpha and makes production claims only when:
 
-- Live migration, HA, and distributed storage are `works`, not `scaffolding`.
+- Live migration, HA, and replicated storage work on physical servers, not
+  only in a lab of nested nodes.
 - Performance targets are replaced by **measured, published benchmarks**.
 - A clean upgrade path exists and breaking changes are no longer expected.
 
