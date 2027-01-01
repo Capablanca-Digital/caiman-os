@@ -220,7 +220,12 @@ async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Resp
         }
     }
     // Room for it in what the tenant may have, kept until it is made.
-    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0), networks: 0 };
+    // With no size asked, its disk is as large as the image it is made of.
+    let of_the_image = match (req.tenant.is_some() && req.disk_gib.is_none(), req.base_image.as_deref()) {
+        (true, Some(image)) => std::fs::metadata(images::file_of(image)).map(|m| m.len().div_ceil(1 << 30)).unwrap_or(0),
+        _ => 0,
+    };
+    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(of_the_image), networks: 0 };
     let held = match tenants::hold(req.tenant.as_deref(), ask).await {
         Ok(held) => held,
         Err(no) => return no,
@@ -2372,6 +2377,7 @@ async fn main() {
             .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
             .route("/api/tenants/:name/machines/:id", axum::routing::put(give_machine_h))
             .route("/api/tenants/:name/networks/:network", axum::routing::put(tenants::allow_network).delete(tenants::disallow_network))
+            .route("/api/tenants/:name/backup-stores/:store", axum::routing::put(tenants::allow_store).delete(tenants::disallow_store))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))

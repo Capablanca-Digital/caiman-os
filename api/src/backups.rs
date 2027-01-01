@@ -72,6 +72,9 @@ pub struct Entry {
     /// mounts: `server`, `export` and `options` say nothing then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<VaultAt>,
+    /// The tenants whose backups may be taken to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
 }
 
 impl Entry {
@@ -147,6 +150,154 @@ async fn called(asked: Option<&str>) -> Result<Entry> {
 /// The stores of backups there are: (id, name).
 pub(crate) async fn stores_named() -> Vec<(String, String)> {
     entered().await.into_iter().map(|s| (s.id, s.name)).collect()
+}
+
+// ---- whose a backup is ----------------------------------------------------------------
+
+/// Whether whoever asks may see it: within a tenant, only what is the
+/// tenant's; the provider, all of it.
+fn theirs(backup: &Backup) -> bool {
+    match crate::tenants::within() {
+        Some(tenant) => backup.tenant.as_deref() == Some(tenant.as_str()),
+        None => true,
+    }
+}
+
+/// The store a backup asked within a tenant goes to: one the tenant was
+/// let on, the only one when none is named.
+async fn let_on(tenant: &str, asked: Option<&str>) -> Result<Entry> {
+    let open: Vec<Entry> = entered().await.into_iter().filter(|s| s.vault.is_none() && s.allowed.iter().any(|t| t == tenant)).collect();
+    let invalid = |why: String| -> anyhow::Error { Refusal::Invalid(why).into() };
+    let names = || open.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ");
+    match asked.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(asked) => open.iter().find(|s| s.name == asked).cloned().ok_or_else(|| match open.is_empty() {
+            true => invalid(format!("the tenant {tenant} has no store of backups: the provider lets it on one (caimanos tenant backups allow {tenant} STORE)")),
+            false => invalid(format!("there is no store of backups called {asked}; there are {}", names())),
+        }),
+        None if open.len() == 1 => Ok(open[0].clone()),
+        None if open.is_empty() => Err(invalid(format!("the tenant {tenant} has no store of backups: the provider lets it on one (caimanos tenant backups allow {tenant} STORE)"))),
+        None => Err(invalid(format!("there are {} stores of backups; say which one: {}", open.len(), names()))),
+    }
+}
+
+/// How many backups each tenant has, and what they added to the stores
+/// when they were taken: what counts against what a tenant may keep. A
+/// copy of a backup in a second store is the provider's doing and is
+/// not counted. Read from the stores, and remembered for a moment.
+/// For each tenant: how many backups, and the bytes they added.
+type Kept = std::collections::HashMap<String, (u64, u64)>;
+static LAST: Mutex<Option<(std::time::Instant, Kept)>> = Mutex::new(None);
+
+pub async fn of_tenants() -> std::collections::HashMap<String, (u64, u64)> {
+    if let Some((at, all)) = LAST.lock().unwrap().as_ref() {
+        if at.elapsed() < Duration::from_secs(20) {
+            return all.clone();
+        }
+    }
+    let mut all: std::collections::HashMap<String, (u64, u64)> = Default::default();
+    for entry in entered().await {
+        let Ok(repo) = ready(&entry).await else { continue };
+        let read = tokio::time::timeout(Duration::from_secs(30), tokio::task::spawn_blocking(move || repo.list(None))).await;
+        for backup in read.ok().and_then(|r| r.ok()).unwrap_or_default() {
+            if let (Some(tenant), None) = (backup.tenant, backup.copied_from) {
+                let of = all.entry(tenant).or_default();
+                of.0 += 1;
+                of.1 += backup.stored_bytes;
+            }
+        }
+    }
+    *LAST.lock().unwrap() = Some((std::time::Instant::now(), all.clone()));
+    all
+}
+
+/// A backup was taken or deleted: what was remembered no longer holds.
+fn counted_again() {
+    *LAST.lock().unwrap() = None;
+}
+
+/// Let a tenant on a store of backups, or no longer. One it still has
+/// backups in is not taken from it.
+pub async fn allow(store: &str, tenant: &str, yes: bool) -> std::result::Result<Entry, (StatusCode, String)> {
+    let mut entry = called(Some(store)).await.map_err(|e| (StatusCode::NOT_FOUND, format!("{e:#}")))?;
+    if yes && entry.vault.is_some() {
+        return Err((StatusCode::BAD_REQUEST, format!("{} is a vault: a backup is taken to a store of the cluster and copied to the vault from there, which is the provider's to do", entry.name)));
+    }
+    if !yes {
+        if let Ok(repo) = ready(&entry).await {
+            let all = tokio::task::spawn_blocking(move || repo.list(None)).await.unwrap_or_default();
+            let has = all.iter().filter(|b| b.tenant.as_deref() == Some(tenant)).count();
+            if has > 0 {
+                return Err((StatusCode::CONFLICT, format!("the tenant {tenant} has {has} backup(s) in the store {}; delete them first", entry.name)));
+            }
+        }
+    }
+    let before = entry.allowed.clone();
+    entry.allowed.retain(|t| t != tenant);
+    if yes {
+        entry.allowed.push(tenant.to_string());
+        entry.allowed.sort();
+    }
+    if entry.allowed != before && !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "the store of backups could not be changed: the cluster has no majority right now, or this node's disk refused".into()));
+    }
+    Ok(entry)
+}
+
+const OWNED: &str = "tenants-backups-owned";
+
+/// Once in the life of a cluster, by its leader, when every node knows
+/// that a backup has an owner: the backups there were before that, of
+/// machines that are a tenant's now, are that tenant's. From then on a
+/// backup is of whose its machine was when it was taken.
+pub async fn own_what_was_taken(cluster: &caiman_cluster::Cluster) {
+    if cluster.get(OWNED).await.is_some() {
+        return;
+    }
+    let of: std::collections::HashMap<String, String> = registry::records(cluster).await.into_iter().filter_map(|r| r.tenant.map(|t| (r.id, t))).collect();
+    let mut given = 0;
+    for entry in entered().await.into_iter().filter(|s| s.vault.is_none()) {
+        // Another round, when a store cannot be read now.
+        let Ok(repo) = ready(&entry).await else { return };
+        let of = of.clone();
+        let done = off(move || {
+            let mut given = 0;
+            for backup in repo.list(None).into_iter().filter(|b| b.tenant.is_none() && b.sealed.is_none()) {
+                if let (Some(tenant), Some((_, dir))) = (of.get(&backup.machine_id), repo.find(&backup.id)) {
+                    repo.owned(&dir, tenant)?;
+                    given += 1;
+                }
+            }
+            Ok(given)
+        })
+        .await;
+        match done {
+            Ok(n) => given += n,
+            Err(e) => {
+                warn!("backups: the backups in {} could not be given their owner, and it is tried again: {e:#}", entry.name);
+                return;
+            }
+        }
+    }
+    if cluster.write(caiman_cluster::types::Command::Put { key: OWNED.into(), value: json!(Utc::now()) }).await.is_ok() && given > 0 {
+        counted_again();
+        note(Level::Info, None, format!("{given} backup(s) taken before backups had an owner are of the tenant their machine is of now."));
+    }
+}
+
+/// A tenant is removed: no store is open to it any more.
+pub async fn forget_tenant(tenant: &str) {
+    for mut entry in entered().await.into_iter().filter(|s| s.allowed.iter().any(|t| t == tenant)) {
+        entry.allowed.retain(|t| t != tenant);
+        let _ = keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await;
+    }
+}
+
+/// Why no more backups are taken of the machines of `tenant`, when it
+/// has as much in backups as it may keep.
+pub async fn full_for(tenant: &str) -> Option<String> {
+    let most = crate::tenants::backups_most(tenant).await?;
+    let (_, bytes) = of_tenants().await.get(tenant).copied().unwrap_or_default();
+    (bytes >= most << 30).then(|| format!("the tenant {tenant} is not allowed that much (backups: {} kept, of {most} GiB): delete some, or ask for more", size(bytes)))
 }
 
 /// The store with this id, if this node may use it now.
@@ -400,7 +551,7 @@ async fn store_shown(entry: &Entry) -> Value {
     let mut shown = json!({
         "id": entry.id, "name": entry.name, "protocol": "nfs", "server": entry.server, "export": entry.export, "options": entry.options,
         "path": dir_of(&entry.id), "createdAt": entry.created_at, "node": crate::alerts::this_node(),
-        "encrypted": entry.key.is_some(), "key": entry.key,
+        "encrypted": entry.key.is_some(), "key": entry.key, "allowed": entry.allowed,
     });
     if let Some(at) = &entry.vault {
         // The token is never given back.
@@ -458,6 +609,12 @@ async fn store_shown(entry: &Entry) -> Value {
 
 /// `GET /api/backups/stores`: each as this node has it.
 pub async fn stores() -> Response {
+    // Within a tenant: the ones it was let on, and only what it needs
+    // to name them. Where they are is the provider's.
+    if let Some(tenant) = crate::tenants::within() {
+        let open: Vec<Value> = entered().await.into_iter().filter(|s| s.allowed.contains(&tenant)).map(|s| json!({ "name": s.name, "encrypted": s.key.is_some(), "available": FAILED.lock().unwrap().get(&s.id).is_none() })).collect();
+        return Json(json!({ "stores": open })).into_response();
+    }
     let mut all = Vec::new();
     for entry in entered().await {
         all.push(store_shown(&entry).await);
@@ -527,7 +684,7 @@ async fn add_vault(name: String, at: VaultAt, key: Option<(std::sync::Arc<crate:
     if let Some(why) = wrong {
         return invalid(format!("the vault at {} was not added as a store of backups: {why}", at.url));
     }
-    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: Some(at) };
+    let entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server: String::new(), export: String::new(), options: String::new(), mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: Some(at), allowed: Vec::new() };
     if !keep(&format!("{KEY}{}", entry.id), serde_json::to_value(&entry).ok()).await {
         return not_now("the store of backups could not be written down: the cluster has no majority right now, or this node's disk refused");
     }
@@ -589,7 +746,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
             return invalid(format!("{server}:{export} is the store {}, where machines keep their disks: backups go somewhere else, so that losing one does not lose the other", same.name));
         }
     }
-    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: None };
+    let mut entry = Entry { id: format!("bs-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]), name, server, export, options, mark: String::new(), created_at: Utc::now(), key: key.as_ref().map(|(k, _)| k.id.clone()), vault: None, allowed: Vec::new() };
     let tried = {
         let entry = entry.clone();
         tokio::task::spawn_blocking(move || -> std::result::Result<(String, Option<String>), String> {
@@ -855,12 +1012,26 @@ const AT_A_TIME: usize = 2;
 /// every disk of the machine does.
 pub async fn take(UrlPath(id): UrlPath<String>, body: Option<Json<TakeRequest>>) -> Response {
     // Which plan a backup is of is not for whoever asks to say.
-    let req = TakeRequest { plan: None, ..body.map(|Json(b)| b).unwrap_or_default() };
+    let mut req = TakeRequest { plan: None, ..body.map(|Json(b)| b).unwrap_or_default() };
+    // Asked within a tenant: to a store the tenant was let on.
+    if let Some(tenant) = crate::tenants::within() {
+        match let_on(&tenant, req.store.as_deref()).await {
+            Ok(entry) => req.store = Some(entry.id),
+            Err(e) => return refused(e),
+        }
+    }
     take_wherever(id, req).await
 }
 
 /// Take a backup of a machine on the node that has it.
 pub(crate) async fn take_wherever(id: String, req: TakeRequest) -> Response {
+    // A tenant that keeps as much as it may is taken no more backups,
+    // whoever asks: nothing of what it has is deleted for it.
+    if let Some(tenant) = crate::tenants::of_machine(&id).await.flatten() {
+        if let Some(why) = full_for(&tenant).await {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": why }))).into_response();
+        }
+    }
     if let Some(answer) = registry::pass_on_with(&id, "backups", serde_json::to_value(&req).ok()).await {
         return answer;
     }
@@ -1121,6 +1292,7 @@ async fn take_to_the_end(id: &str, req: TakeRequest) -> Result<Value> {
             backup.seconds.round()
         ),
     );
+    counted_again();
     let mut answer = shown(&backup, &entry);
     if let Some(ms) = stopped {
         answer["stoppedMs"] = json!(ms);
@@ -1150,6 +1322,8 @@ async fn take_holding(id: &str, s: &VmState, alive: bool, repo: Repo, store: &st
         whole,
         running: alive,
         machine: json!({ "state": s, "groups": groups }),
+        // Of whose the machine is, as this node has it.
+        tenant: s.tenant.clone(),
     };
     if alive {
         let (dir, copies, stopped, asked) = at_a_moment(id, s, store).await?;
@@ -1220,13 +1394,14 @@ pub async fn list(Query(q): Query<ListQuery>) -> Response {
         },
         None => entered().await,
     };
+    let within = crate::tenants::within();
     let (mut all, mut unread) = (Vec::new(), Vec::new());
     for entry in stores {
         match ready(&entry).await {
             Ok(repo) => {
                 let read = tokio::time::timeout(Duration::from_secs(60), tokio::task::spawn_blocking(move || repo.list(None))).await;
                 match read {
-                    Ok(Ok(found)) => all.extend(found.into_iter().map(|b| (b.taken_at, shown(&b, &entry)))),
+                    Ok(Ok(found)) => all.extend(found.into_iter().filter(theirs).map(|b| (b.taken_at, shown(&b, &entry)))),
                     _ => unread.push(json!({ "store": entry.name, "reason": "its server did not answer in 60 s" })),
                 }
             }
@@ -1235,6 +1410,14 @@ pub async fn list(Query(q): Query<ListQuery>) -> Response {
     }
     if let Some(vm) = q.vm.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         all.retain(|(_, b)| b["machineId"] == json!(vm) || b["machineName"] == json!(vm));
+    }
+    // Within a tenant, only of the stores it was let on, and not why.
+    if let Some(tenant) = &within {
+        let open: Vec<String> = entered().await.into_iter().filter(|s| s.allowed.iter().any(|t| t == tenant)).map(|s| s.name).collect();
+        unread.retain(|u| u["store"].as_str().is_some_and(|name| open.iter().any(|o| o == name)));
+        for one in unread.iter_mut() {
+            one["reason"] = json!("it cannot be read right now");
+        }
     }
     all.sort_by_key(|b| std::cmp::Reverse(b.0));
     Json(json!({ "backups": all.into_iter().map(|(_, b)| b).collect::<Vec<_>>(), "unread": unread })).into_response()
@@ -1260,7 +1443,8 @@ async fn found(id: &str, store: Option<&str>) -> Result<(Backup, PathBuf, Repo, 
         match ready(&entry).await {
             Ok(repo) => {
                 let (looked, id) = (repo.clone(), id.to_string());
-                if let Some((backup, dir)) = off(move || Ok(looked.find(&id))).await? {
+                // One that is another's is not there, for whoever asks.
+                if let Some((backup, dir)) = off(move || Ok(looked.find(&id))).await?.filter(|(backup, _)| theirs(backup)) {
                     here.push((backup, dir, repo, entry));
                 }
             }
@@ -1408,6 +1592,7 @@ pub async fn delete(UrlPath(id): UrlPath<String>, Query(at): Query<Where>) -> Re
     if let Err(e) = off(move || repo.delete(&dir)).await {
         return refused(e);
     }
+    counted_again();
     note(
         Level::Info,
         Some((&backup.machine_id, &backup.machine_name)),
@@ -1558,6 +1743,17 @@ pub async fn restore(UrlPath(id): UrlPath<String>, Json(req): Json<RestoreReques
     if req.over || req.disk.is_some() {
         return invalid("a backup is put back over the machine it was taken of, all of it or one disk, with POST /api/backups/:id/restore-over, which is the administrator's (caimanos backup restore ID --over)");
     }
+    // Where a machine goes is the provider's to say.
+    if crate::tenants::own() && (req.node.is_some() || req.storage.is_some()) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "an account of a tenant restores a backup as a new machine with a name: its node and its store are the provider's to say" }))).into_response();
+    }
+    // Asked within a tenant: a backup of the tenant, looked at here,
+    // since the node that restores it is not told who asked.
+    if crate::tenants::within().is_some() {
+        if let Err(e) = found(&id, req.from.as_deref()).await {
+            return refused(e);
+        }
+    }
     if let Some(node) = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         let Some(cluster) = crate::cluster::current().await else {
             return invalid("this node is in no cluster, so a backup cannot be restored on another one");
@@ -1591,6 +1787,10 @@ pub async fn restore_over(UrlPath(id): UrlPath<String>, body: Option<Json<Restor
     }
     // Where the machine is: only its node has its disks to hand.
     let machine = match found(&id, req.from.as_deref()).await {
+        // Within a tenant, only over a machine that is still the tenant's.
+        Ok((backup, ..)) if crate::tenants::within().is_some() && crate::tenants::of_machine(&backup.machine_id).await.flatten() != backup.tenant => {
+            return invalid(format!("the machine {} is no longer of the tenant this backup is of: restore it as a new machine", backup.machine_name));
+        }
         Ok((backup, ..)) => backup.machine_id,
         Err(e) => return refused(e),
     };
@@ -1844,6 +2044,40 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         .collect();
     let mut labels = was.labels.clone();
     labels.insert("caiman.restored-from".into(), backup.id.clone());
+    // A backup of a tenant comes back as a machine of that tenant: on
+    // a network of its own, the one it was on if that is still there and
+    // its first one if not; in the groups it was in that are still its
+    // own; and within what the tenant may have.
+    let (mut network, mut groups, mut held) = (was.network.clone(), groups, None);
+    if let Some(tenant) = backup.tenant.as_deref() {
+        if !crate::tenants::is_open(tenant) {
+            cleared(stage).await;
+            return Err(Refusal::NotNow(format!("the backup is of the tenant {tenant}, which is switched off or is no more: nothing is made in it")).into());
+        }
+        network = match crate::tenants::network_for(Some(tenant), was.network.as_deref()).await {
+            Ok(network) => network,
+            Err(_) => match crate::tenants::network_for(Some(tenant), None).await {
+                Ok(network) => network,
+                Err(why) => {
+                    cleared(stage).await;
+                    return Err(invalid(why));
+                }
+            },
+        };
+        let there: Vec<String> = match crate::cluster::current().await {
+            Some(cluster) => crate::firewall::groups(&cluster).await.into_iter().map(|g| g.name).collect(),
+            None => Vec::new(),
+        };
+        groups.retain(|g| crate::firewall::owner_of(g) == Some(tenant) && there.contains(g));
+        let ask = crate::tenants::Amount { machines: 1, cpus: backup.cpus as u64, mem_mib: backup.mem_mib, disk_gib: backup.disks.iter().map(|d| d.bytes.div_ceil(1 << 30)).sum(), networks: 0 };
+        match crate::tenants::hold(Some(tenant), ask).await {
+            Ok(kept) => held = Some(kept),
+            Err(no) => {
+                cleared(stage).await;
+                return Ok(no);
+            }
+        }
+    }
     let request = CreateVmRequest {
         copies: None,
         node: None,
@@ -1864,7 +2098,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         cmdline: None,
         labels: Some(labels),
         net_mode: was.net_mode.clone(),
-        network: was.network.clone(),
+        network,
         ip: None,
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
@@ -1875,10 +2109,13 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         clone_takes: true,
         groups,
         placed_because: None,
-        tenant: None,
+        tenant: backup.tenant.clone(),
         arriving: None,
     };
     let answer = crate::create_here(request).await;
+    if let Some(held) = held {
+        crate::tenants::let_go(held).await;
+    }
     cleared(stage).await;
     if answer.status().is_success() {
         note(
@@ -1906,7 +2143,7 @@ mod tests {
         let noise = |seed: u8| -> Vec<u8> { (0..(6u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 11) as u8 ^ seed).collect() };
         std::fs::write(&boot, noise(1)).unwrap();
         std::fs::write(&data, noise(2)).unwrap();
-        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, plan: None, store: "bs-test".into(), whole: false, running: false, machine: json!({}) };
+        let of = Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 1, mem_mib: 512, by: None, note: None, node: None, plan: None, store: "bs-test".into(), whole: false, running: false, machine: json!({}), tenant: None };
         let sources = [Source::read_whole("boot", boot.clone()), Source::read_whole("disk-1", data.clone())];
         let backup = repo.take(of, &sources, &Going::default()).unwrap();
         let (_, dir) = repo.find(&backup.id).unwrap();

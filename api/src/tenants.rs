@@ -94,6 +94,11 @@ pub struct Quota {
     /// Internal networks of its own. The cluster has so many in all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub networks: Option<u64>,
+    /// What its backups may add to the stores in all, in GiB: counted
+    /// by what each added when it was taken. With that much kept, no
+    /// more are taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_gib: Option<u64>,
 }
 
 impl Quota {
@@ -265,6 +270,13 @@ pub async fn let_go(held: Held) {
     }
 }
 
+/// The most GiB the backups of `tenant` may add to the stores, when it
+/// has such a limit: read from the record as this node has it.
+pub async fn backups_most(tenant: &str) -> Option<u64> {
+    let cluster = crate::cluster::current().await?;
+    as_it_stands(&cluster, tenant).await?.1.quota?.backup_gib
+}
+
 /// What the machine `id` was given, with its disks: what a tenant that
 /// receives it must have room for.
 pub async fn of_the_machine(cluster: &caiman_cluster::Cluster, id: &str) -> Amount {
@@ -425,8 +437,17 @@ pub fn is_theirs(method: &Method, path: &str) -> Result<(), &'static str> {
         ["firewall", "groups", _] | ["firewall", "groups", _, "rules"] | ["firewall", "groups", _, "rules", _] => !reads,
         ["firewall", "machines", _] => *method == Method::PUT,
         ["firewall", "machines", _, "dropped"] => reads,
+        // The backups of its machines: taken to the stores it was let
+        // on, seen, read again, protected, deleted and restored. The
+        // stores themselves, plans, the key, copies to a second store
+        // and locks are the provider's.
+        ["backups"] | ["backups", "stores"] => reads,
+        ["backups", "stores" | "plans" | "key" | "running", ..] => false,
+        ["backups", _] => true,
+        ["backups", _, "verify" | "restore" | "restore-over"] => *method == Method::POST,
         ["vms"] | ["vms", _] => true,
         ["vms", _, what] => match *what {
+            "backups" => *method == Method::POST,
             "clone" | "start" | "stop" | "force-stop" | "reboot" | "reset" | "pause" | "continue" | "suspend" | "console" | "disks" | "snapshots" => true,
             // One more card, on one of its networks.
             "nics" => reads || *method == Method::POST,
@@ -548,7 +569,7 @@ fn said_plainly(value: &mut Value, suffix: &str) {
 pub async fn answered(path: &str, answer: Response) -> Response {
     let json = answer.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
     let firewall = path.starts_with("/api/firewall");
-    if !own() || !json || !(path.starts_with("/api/vms") || firewall) {
+    if !own() || !json || !(path.starts_with("/api/vms") || path.starts_with("/api/backups") || firewall) {
         return answer;
     }
     let (mut parts, body) = answer.into_parts();
@@ -646,13 +667,21 @@ async fn holdings(cluster: &caiman_cluster::Cluster, name: &str) -> Value {
     let tokens = cluster.list(TOKENS).await.into_iter().filter(|(_, v)| v["tenant"].as_str() == Some(name)).count();
     let networks = crate::networks::all().await.iter().filter(|n| n.tenant.as_deref() == Some(name)).count();
     let groups = crate::firewall::count_of(cluster, name).await;
-    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens, "networks": networks, "groups": groups })
+    let (backups, backup_bytes) = crate::backups::of_tenants().await.get(name).copied().unwrap_or_default();
+    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens, "networks": networks, "groups": groups, "backups": backups, "backupBytes": backup_bytes })
+}
+
+/// What the backups of a tenant added to the stores, in GiB, any part
+/// of one counted as one.
+async fn kept_in_backups(tenant: &str) -> u64 {
+    crate::backups::of_tenants().await.get(tenant).map(|of| of.1.div_ceil(1 << 30)).unwrap_or(0)
 }
 
 async fn shown(cluster: &caiman_cluster::Cluster, tenant: &Tenant) -> Value {
     let mut shown = json!(tenant);
     shown["has"] = holdings(cluster, &tenant.name).await;
     shown["given"] = json!(given(cluster, &tenant.name).await);
+    shown["given"]["backupGib"] = json!(kept_in_backups(&tenant.name).await);
     shown
 }
 
@@ -668,7 +697,11 @@ pub async fn mine() -> Response {
         Err(no) => return no,
     };
     match as_it_stands(&cluster, &name).await {
-        Some((_, tenant)) => Json(json!({ "id": tenant.id, "name": tenant.name, "description": tenant.description, "quota": tenant.quota, "given": given(&cluster, &name).await })).into_response(),
+        Some((_, tenant)) => {
+            let mut mine = json!({ "id": tenant.id, "name": tenant.name, "description": tenant.description, "quota": tenant.quota, "given": given(&cluster, &name).await });
+            mine["given"]["backupGib"] = json!(kept_in_backups(&name).await);
+            Json(mine).into_response()
+        }
         None => refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
     }
 }
@@ -695,6 +728,40 @@ async fn allowed(me: Claims, name: String, network: String, yes: bool) -> Respon
         Ok(now) => {
             note(Level::Info, None, if yes { format!("{} let the tenant {name} on the network {network}.", me.sub) } else { format!("{} took the network {network} from the tenant {name}.", me.sub) });
             Json(json!({ "network": now.name, "allowed": now.allowed })).into_response()
+        }
+        Err((status, why)) => refuse(status, why),
+    }
+}
+
+/// `PUT /api/tenants/:name/backup-stores/:store` -- let the backups of
+/// a tenant's machines be taken to a store of backups by the tenant.
+pub async fn allow_store(Extension(me): Extension<Claims>, Path((name, store)): Path<(String, String)>) -> Response {
+    store_allowed(me, name, store, true).await
+}
+
+/// `DELETE /api/tenants/:name/backup-stores/:store` -- no longer.
+pub async fn disallow_store(Extension(me): Extension<Claims>, Path((name, store)): Path<(String, String)>) -> Response {
+    store_allowed(me, name, store, false).await
+}
+
+async fn store_allowed(me: Claims, name: String, store: String, yes: bool) -> Response {
+    if find(&name).is_none() {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}"));
+    }
+    if yes {
+        if !is_open(&name) {
+            return refuse(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it");
+        }
+        if let Some(cluster) = crate::cluster::current().await {
+            if let Some(node) = members_that_do_not_know(&cluster, 3).await {
+                return refuse(StatusCode::CONFLICT, format!("{node} runs a version that does not know the backups of tenants: update it first"));
+            }
+        }
+    }
+    match crate::backups::allow(&store, &name, yes).await {
+        Ok(now) => {
+            note(Level::Info, None, if yes { format!("{} let the tenant {name} on the store of backups {}.", me.sub, now.name) } else { format!("{} took the store of backups {} from the tenant {name}.", me.sub, now.name) });
+            Json(json!({ "store": now.name, "allowed": now.allowed })).into_response()
         }
         Err((status, why)) => refuse(status, why),
     }
@@ -799,7 +866,7 @@ async fn first_network(cluster: &caiman_cluster::Cluster, name: &str) {
 
 async fn first_network_of(cluster: &caiman_cluster::Cluster, was: Value, tenant: Tenant) {
     let name = tenant.name.as_str();
-    if tenant.networked || !tenant.active || members_that_do_not_know(cluster, KNOWS).await.is_some() {
+    if tenant.networked || !tenant.active || members_that_do_not_know(cluster, 2).await.is_some() {
         return;
     }
     if let Err(why) = crate::networks::make_default(name).await {
@@ -816,8 +883,8 @@ async fn first_network_of(cluster: &caiman_cluster::Cluster, was: Value, tenant:
 }
 
 /// What this version knows of tenants: 1, that there are tenants; 2,
-/// that a network may be a tenant's.
-const KNOWS: u64 = 2;
+/// that a network may be a tenant's; 3, that a backup may be.
+const KNOWS: u64 = 3;
 
 fn knows_key(node: u64) -> String {
     format!("node/{node}/tenants")
@@ -835,6 +902,9 @@ pub async fn say_so() {
             if cluster.status().role == "leader" {
                 for tenant in all().into_iter().filter(|t| !t.networked) {
                     first_network(&cluster, &tenant.name).await;
+                }
+                if members_that_do_not_know(&cluster, 3).await.is_none() {
+                    crate::backups::own_what_was_taken(&cluster).await;
                 }
             }
         }
@@ -884,6 +954,11 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
         tenant.active = active;
     }
     if let Some(quota) = change.quota {
+        if quota.backup_gib.is_some() {
+            if let Some(node) = members_that_do_not_know(&cluster, 3).await {
+                return refuse(StatusCode::CONFLICT, format!("{node} runs a version that does not know the backups of tenants: update it first"));
+            }
+        }
         tenant.quota = (!quota.is_none()).then_some(quota);
     }
     if tenant != before {
@@ -899,7 +974,7 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
                 None => "no limit".to_string(),
                 Some(q) => {
                     let one = |what: &str, most: Option<u64>| most.map(|n| format!("{what} {n}")).unwrap_or_else(|| format!("{what} any"));
-                    format!("{}, {}, {}, {}, {}", one("machines", q.machines), one("processors", q.cpus), one("memory MiB", q.mem_mib), one("disk GiB", q.disk_gib), one("networks", q.networks))
+                    format!("{}, {}, {}, {}, {}", one("machines", q.machines), one("processors", q.cpus), one("memory MiB", q.mem_mib), one("disk GiB", q.disk_gib), one("networks", q.networks)) + &format!(", {}", one("backups GiB", q.backup_gib))
                 }
             };
             note(Level::Info, None, format!("{} set what the tenant {} may be given: {} (it was: {}).", me.sub, tenant.name, said(&tenant.quota), said(&before.quota)));
@@ -923,7 +998,7 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
         return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}"));
     };
     let has = holdings(&cluster, &name).await;
-    let left: Vec<String> = ["machines", "volumes", "users", "tokens"].iter().filter(|what| has[**what].as_u64().unwrap_or(0) > 0).map(|what| format!("{} {what}", has[*what])).collect();
+    let left: Vec<String> = ["machines", "volumes", "users", "tokens", "backups"].iter().filter(|what| has[**what].as_u64().unwrap_or(0) > 0).map(|what| format!("{} {what}", has[*what])).collect();
     if !left.is_empty() {
         return refuse(StatusCode::CONFLICT, format!("the tenant {name} still has {}: a tenant is removed when it has nothing", left.join(", ")));
     }
@@ -936,6 +1011,7 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
     known().write().unwrap().remove(&name);
     crate::networks::forget_those_of(&name).await;
     crate::firewall::forget_those_of(&name).await;
+    crate::backups::forget_tenant(&name).await;
     note(Level::Info, None, format!("{} removed the tenant {} ({}).", me.sub, tenant.name, tenant.id));
     Json(json!({ "removed": tenant.name, "id": tenant.id })).into_response()
 }
@@ -1070,12 +1146,19 @@ mod tests {
         assert!(may(Method::GET, "/api/firewall") && may(Method::POST, "/api/firewall/groups") && may(Method::DELETE, "/api/firewall/groups/web") && may(Method::PUT, "/api/firewall/groups/web"));
         assert!(may(Method::POST, "/api/firewall/groups/web/rules") && may(Method::PUT, "/api/firewall/groups/web/rules") && may(Method::DELETE, "/api/firewall/groups/web/rules/r-1"));
         assert!(may(Method::PUT, "/api/firewall/machines/vm-1") && may(Method::GET, "/api/firewall/machines/vm-1/dropped") && !may(Method::POST, "/api/firewall"));
+        // The backups of its machines; not where they go, nor plans, the key, copies or locks.
+        assert!(may(Method::GET, "/api/backups") && may(Method::GET, "/api/backups/stores") && may(Method::POST, "/api/vms/vm-1/backups"));
+        assert!(may(Method::GET, "/api/backups/bk-1") && may(Method::PUT, "/api/backups/bk-1") && may(Method::DELETE, "/api/backups/bk-1"));
+        assert!(may(Method::POST, "/api/backups/bk-1/verify") && may(Method::POST, "/api/backups/bk-1/restore") && may(Method::POST, "/api/backups/bk-1/restore-over"));
+        for (method, path) in [(Method::POST, "/api/backups/stores"), (Method::DELETE, "/api/backups/stores/bs-1"), (Method::POST, "/api/backups/stores/bs-1/clean"), (Method::POST, "/api/backups/plans"), (Method::POST, "/api/backups/plans/bp-1/run"), (Method::POST, "/api/backups/key"), (Method::DELETE, "/api/backups/running/job-1"), (Method::POST, "/api/backups/bk-1/copy"), (Method::POST, "/api/backups/bk-1/lock"), (Method::POST, "/api/backups")] {
+            assert!(!may(method, path), "{path}");
+        }
         assert!(may(Method::DELETE, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/auth/password"));
         // The platform, and everything that reaches beyond the tenant.
         for path in [
-            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks/web", "/api/networks/web/check", "/api/firewall/groups", "/api/firewall/groups/web", "/api/firewall/machines/vm-1", "/api/firewall/status", "/api/backups", "/api/backups/stores", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
+            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks/web", "/api/networks/web/check", "/api/firewall/groups", "/api/firewall/groups/web", "/api/firewall/machines/vm-1", "/api/firewall/status", "/api/backups/plans", "/api/backups/key", "/api/backups/running", "/api/backups/stores/bs-1", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
             "/api/everywhere/vms", "/api/tenants", "/api/tenants/acme", "/api/gpus", "/api/imports", "/api/arrivals", "/api/volumes/space", "/api/usage/cluster", "/api/usage/nodes/n1", "/api/auth/sources", "/api/auth/admin-password", "/api/vms/vm-1/placement", "/api/vms/vm-1/backups",
             "/api/vms/vm-1/nics/0/capture", "/api/vms/vm-1/nics/0/mirror", "/api/vms/vm-1/nics/0", "/api/some/route/of/tomorrow",
         ] {
@@ -1088,7 +1171,7 @@ mod tests {
 
     #[test]
     fn what_is_asked_is_held_against_what_the_tenant_may_have() {
-        let quota = Quota { machines: Some(2), cpus: Some(4), mem_mib: None, disk_gib: Some(10), networks: Some(1) };
+        let quota = Quota { machines: Some(2), cpus: Some(4), mem_mib: None, disk_gib: Some(10), networks: Some(1), backup_gib: None };
         let used = Amount { machines: 1, cpus: 3, mem_mib: 4096, disk_gib: 10, networks: 1 };
         // Fits: one machine more, one processor more, any memory.
         assert_eq!(over("acme", &quota, used, Amount { machines: 1, cpus: 1, mem_mib: 1 << 20, disk_gib: 0, networks: 0 }), None);

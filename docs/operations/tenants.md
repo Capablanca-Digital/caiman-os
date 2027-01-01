@@ -180,6 +180,76 @@ nowhere else, unless the provider lets them on a network of the site.
   A cluster holds 200 internal networks in all.
 - Removing a tenant removes its networks; it must have no machines.
 
+## The backups of a tenant
+
+A backup is of whose its machine was when it was taken, for good. It
+stays the tenant's when the machine is deleted, and it does not change
+hands when the machine does: a backup taken while a machine was the
+provider's stays the provider's after the machine is given to a tenant.
+
+The stores of backups are the provider's. A tenant takes backups only
+to a store the provider let it on:
+
+    caimanos tenant backups allow acme nightly      # acme may take backups to the store nightly
+    caimanos tenant backups disallow acme nightly   # refused while acme has backups in it
+
+An account of the tenant sees such a store by its name and whether it
+is encrypted, and nothing of where it is or how much room it has. With
+one store open, it need not be named.
+
+What an account of a tenant does with the backups of the tenant's
+machines (`caimanos backup ...`, or `--tenant NAME` as the provider):
+
+| | operator | administrator |
+|---|---|---|
+| take a backup of a machine, list them, show one | yes | yes |
+| read one again (`verify`) | yes | yes |
+| restore one as a new machine | yes | yes |
+| protect one, delete one | no | yes |
+| put one back over the machine it was taken of | no | yes |
+
+A backup of another tenant, or of the provider, is not there for it:
+asking for one by its id answers as for a backup that does not exist.
+
+Restored as a new machine, a backup of a tenant is a machine of that
+tenant, whoever restores it, the provider outside the tenant too. It
+counts against what the tenant may be given, as any new machine does.
+It goes on the network the machine was on, if the tenant still has it,
+and on its `default` network if not; it is in the firewall groups it
+was in that are still the tenant's. An account of the tenant names
+neither node nor store for it. A backup is put back over its machine
+by an account of the tenant only while that machine is the tenant's.
+
+The provider's own doings stay the provider's: adding and removing
+stores, cleaning them, the key of backups, vaults, copying a backup to
+another store, locking one, and plans. A plan of the provider that
+covers a tenant's machine takes backups that are the tenant's.
+
+When this version first runs on every node, the backups there were
+before, of machines that are a tenant's at that moment, become that
+tenant's. That happens once.
+
+### How much a tenant keeps in backups
+
+`caimanos tenant quota acme --backups 200G` sets how much the backups
+of the tenant may add to the stores in all. What is counted is what
+each backup added when it was taken, after what the store already had
+was left out; a copy of a backup in a second store is not counted. A
+tenant that keeps that much is taken no more backups, by its accounts
+or by the provider or by a plan, until some are deleted or the limit
+is raised. Nothing is ever deleted because of the limit.
+
+The count is an estimate, and errs on the side of counting too much:
+backups share pieces, so deleting one gives the store back less than
+was counted for it, or more than was counted for a later one that
+leaned on it. It is read from the stores and remembered for 20
+seconds on each node, so a backup taken through one node counts on
+another a moment later. A store that cannot be read is not counted
+while it cannot.
+
+A tenant that has backups is not removed, and a store it has backups
+in is not taken from it.
+
 ## What a tenant may be given
 
 The provider says the most a tenant may be given, of five things:
@@ -219,14 +289,18 @@ machines, processors, memory, disk and networks.
   changes them.
 
 What is not counted: a machine made from an image with no disk size
-asked takes the size of the image, and counts as no disk; a machine
-restored from a backup, imported, or arrived from another cluster is
-the provider's until it is given, and counts when it is; snapshots and
-backups.
+asked, a copy of one, or one restored from a backup, all made before
+this version, count as no disk (from this version on, such a machine
+counts the size its first disk has: the image's, or that of the disk
+it is a copy of); the further disks of a copy, or of a machine
+restored from a backup, once it is made (there must be room for them
+when it is made); a machine imported, or arrived from another cluster, is the
+provider's until it is given, and counts when it is; snapshots.
+Backups have a limit of their own, above.
 
 ## What is not here yet
 
-- Snapshots and backups are not counted in what a tenant may have.
+- Snapshots are not counted in what a tenant may have.
 - The groups of the firewall are not counted in what a tenant may be
   given: there is one ceiling, 64, the same for every tenant.
 - No two networks of a cluster may share addresses, so a tenant cannot
@@ -236,7 +310,12 @@ backups.
   (`caimanos --tenant acme vm set NAME --network default`, stopped).
 - An account of a tenant cannot ask for a store or a second disk
   layout: its machines go where the provider's defaults put them.
-- Backups, alerts and the audit are the provider's only.
+- Plans of backups, alerts and the audit are the provider's only. What
+  is being backed up or restored right now (`caimanos backup running`)
+  is not shown to an account of a tenant, nor can it call it off.
+- With nodes of an older version in the cluster, one of them that
+  protects or locks a backup of a tenant writes it back without its
+  owner, and it is the provider's from then on.
 - Users of a tenant are kept by Caimanos: no directory (LDAP, AD) gives
   users to a tenant yet.
 - An account of a tenant does not reach linked clusters.

@@ -475,6 +475,8 @@ fn store_for_people(s: &Value) -> Value {
     let mut s = s.clone();
     s["from"] = match s["url"].as_str() {
         Some(url) => json!(format!("vault {url}{}", if s["encrypted"] == json!(true) { ", encrypted" } else { "" })),
+        // Within a tenant, where a store is is not said.
+        None if s["server"].is_null() => json!(if s["encrypted"] == json!(true) { "the provider's, encrypted" } else { "the provider's" }),
         None => json!(format!("{}:{}{}", s["server"].as_str().unwrap_or(""), s["export"].as_str().unwrap_or(""), if s["encrypted"] == json!(true) { ", encrypted" } else { "" })),
     };
     s["ready"] = json!(if s["available"] == json!(true) { "yes" } else { "NO" });

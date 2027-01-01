@@ -53,6 +53,10 @@ pub enum Tenant {
         /// How many internal networks of its own.
         #[arg(long, value_name = "N|none")]
         networks: Option<String>,
+        /// How much its backups may add to the stores in all, as 200G.
+        /// With that much kept, no more are taken of its machines.
+        #[arg(long, value_name = "SIZE|none")]
+        backups: Option<String>,
     },
     /// Let the machines of a tenant on a network of the site, or no
     /// longer. A tenant has internal networks of its own without this
@@ -60,6 +64,12 @@ pub enum Tenant {
     Network {
         #[command(subcommand)]
         command: OnNetwork,
+    },
+    /// Let a tenant take backups of its machines to a store of backups,
+    /// or no longer. Without one, a tenant takes no backups.
+    Backups {
+        #[command(subcommand)]
+        command: OnStore,
     },
     /// What the tenant asked within may be given, and what it has: for
     /// an account of a tenant, its own; for the provider, with --tenant.
@@ -92,6 +102,14 @@ pub enum Tenant {
         #[arg(long, value_name = "NETWORK")]
         network: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum OnStore {
+    /// Let TENANT take backups to the store of backups STORE.
+    Allow { tenant: String, store: String },
+    /// No longer. Refused while the tenant has backups in it.
+    Disallow { tenant: String, store: String },
 }
 
 #[derive(Subcommand)]
@@ -136,7 +154,7 @@ fn limit(typed: &str, per: Option<char>) -> Done<Value> {
 
 /// What a tenant may have and has, a line for each thing.
 fn quota_rows(tenant: &Value) -> Vec<Value> {
-    [("machines", "machines", ""), ("processors", "cpus", ""), ("memory", "memMib", " MiB"), ("disk", "diskGib", " GiB"), ("networks", "networks", "")]
+    [("machines", "machines", ""), ("processors", "cpus", ""), ("memory", "memMib", " MiB"), ("disk", "diskGib", " GiB"), ("networks", "networks", ""), ("backups", "backupGib", " GiB")]
         .into_iter()
         .map(|(what, key, unit)| {
             let most = match tenant["quota"][key].as_u64() {
@@ -196,14 +214,14 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
             let answer = run.api.put(&format!("/api/tenants/{name}"), Some(json!({ "active": true }))).await?;
             told(run, &answer, format!("The tenant {name} is switched on again."));
         }
-        Tenant::Quota { name, machines, cpus, memory, disk, networks } => {
+        Tenant::Quota { name, machines, cpus, memory, disk, networks, backups } => {
             let mut answer = run.api.get(&format!("/api/tenants/{name}")).await?;
-            if machines.is_some() || cpus.is_some() || memory.is_some() || disk.is_some() || networks.is_some() {
+            if machines.is_some() || cpus.is_some() || memory.is_some() || disk.is_some() || networks.is_some() || backups.is_some() {
                 let mut quota = match answer["quota"].clone() {
                     Value::Object(quota) => Value::Object(quota),
                     _ => json!({}),
                 };
-                for (key, typed, per) in [("machines", &machines, None), ("cpus", &cpus, None), ("memMib", &memory, Some('M')), ("diskGib", &disk, Some('G')), ("networks", &networks, None)] {
+                for (key, typed, per) in [("machines", &machines, None), ("cpus", &cpus, None), ("memMib", &memory, Some('M')), ("diskGib", &disk, Some('G')), ("networks", &networks, None), ("backupGib", &backups, Some('G'))] {
                     if let Some(typed) = typed {
                         quota[key] = limit(typed, per)?;
                     }
@@ -229,6 +247,15 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
             let path = format!("/api/tenants/{tenant}/networks/{network}");
             let answer = if yes { run.api.put(&path, None).await? } else { run.api.delete(&path).await? };
             told(run, &answer, if yes { format!("The machines of the tenant {tenant} may be on the network {network}.") } else { format!("The tenant {tenant} is no longer let on the network {network}.") });
+        }
+        Tenant::Backups { command } => {
+            let (tenant, store, yes) = match command {
+                OnStore::Allow { tenant, store } => (tenant, store, true),
+                OnStore::Disallow { tenant, store } => (tenant, store, false),
+            };
+            let path = format!("/api/tenants/{tenant}/backup-stores/{store}");
+            let answer = if yes { run.api.put(&path, None).await? } else { run.api.delete(&path).await? };
+            told(run, &answer, if yes { format!("The tenant {tenant} may take backups of its machines to the store {store}.") } else { format!("The tenant {tenant} is no longer let on the store of backups {store}.") });
         }
         Tenant::Give { machine: which, to, network } => {
             let id = machine(run, &which).await?;

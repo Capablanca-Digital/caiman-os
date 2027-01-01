@@ -9,6 +9,27 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Tenants: backups of their own
+
+- A backup has an owner: the tenant its machine was of when it was
+  taken. An account of a tenant takes backups of the tenant's machines,
+  lists them, reads them again and restores them; its administrator
+  protects and deletes them and puts one back over its machine. A
+  backup of another tenant or of the provider is not there for it.
+- The stores of backups stay the provider's. A tenant takes backups to
+  the stores it was let on: `caimanos tenant backups allow TENANT STORE`.
+- A backup of a tenant restored as a new machine is a machine of that
+  tenant, on its network and within what it may be given.
+- A sixth limit: `caimanos tenant quota NAME --backups 200G`, what the
+  backups of the tenant may add to the stores. With that much kept, no
+  more are taken; nothing is deleted. See `docs/operations/tenants.md`.
+- Every node must run this version before a store is opened to a
+  tenant or that limit is set.
+- A machine made from an image with no disk size asked, a copy of a
+  machine and one restored from a backup now have the size of their
+  first disk written down, and it counts against what a tenant may be
+  given. Before, they counted as no disk.
+
 ### Tenants: a firewall of their own
 
 - The groups and rules of the firewall have an owner. A tenant's
