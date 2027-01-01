@@ -1270,6 +1270,9 @@ Eight rules come with Caimanos; they can be changed and switched off, not remove
 | `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
 | `node-silent` | a node has not answered for 2 minutes | Grave |
 | `node-network` | a network of the site has not reached a node for 3 minutes (see [Networks](#when-a-network-does-not-reach-a-node)) | Grave |
+| `node-clock` | a node's clock is more than 1 second from the leader's for 2 minutes | Warning |
+| `node-clock-high` | a node's clock is more than 2 seconds from the leader's for 2 minutes: from there on no machine is moved to or from it while running | Grave |
+| `node-clock-unsynced` | a node's system says its clock has not been kept by the network (NTP) for 10 minutes | Warning |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
 | `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |

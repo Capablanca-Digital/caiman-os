@@ -460,8 +460,25 @@ pub async fn members() -> Json<Value> {
     }))
 }
 
+/// Each node's clock was read against the clock of the node that answers;
+/// it is said against the leader's, so that every node says the same, and
+/// the same as the alerts do. Where the leader's could not be read, none
+/// is said.
+fn against_the_leader(nodes: &mut [Value]) {
+    let leader = nodes.iter().find(|n| n["leader"] == json!(true)).and_then(|n| n["clockAheadMs"].as_i64());
+    for node in nodes {
+        let ahead = node["clockAheadMs"].as_i64().zip(leader).map(|(its, leader)| its - leader);
+        node["clockAheadMs"] = json!(ahead);
+    }
+}
+
 fn local_node() -> Value {
-    serde_json::to_value(NodeMetrics::collect(VmState::list_all().len())).unwrap_or(Value::Null)
+    let mut node = serde_json::to_value(NodeMetrics::collect(VmState::list_all().len())).unwrap_or(Value::Null);
+    if let Some(fields) = node.as_object_mut() {
+        // Whether its system says its clock is kept by the network (NTP).
+        fields.insert("clockSynced".into(), json!(crate::clock::synced()));
+    }
+    node
 }
 
 /// Every node of the cluster with its figures; alone, just this one.
@@ -473,12 +490,22 @@ pub async fn nodes() -> Json<Value> {
     let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
     let http = cluster.http();
     let cluster = &cluster;
-    let asked = status.members.iter().map(|member| {
+    // The clocks first, and by themselves: each is read from how long its
+    // answer takes, and gathering this node's own figures holds this
+    // thread for a fifth of a second, which a question asked beside it
+    // would count as the other node's.
+    let clocks = futures::future::join_all(status.members.iter().map(|member| {
+        let (http, me, at) = (http.clone(), cluster.id(), cluster.reach(&member.addr));
+        async move { if member.id == me { Some(0) } else { crate::clock::ahead_ms(&http, &at).await } }
+    }))
+    .await;
+    let asked = status.members.iter().zip(clocks).map(|(member, ahead)| {
         let (http, secret, me) = (http.clone(), secret.trim().to_string(), cluster.id());
         let at = cluster.reach(&member.addr);
         async move {
             let mut node = if member.id == me {
-                Some(local_node())
+                // Off the threads that serve the others: it waits to count.
+                tokio::task::spawn_blocking(local_node).await.ok()
             } else {
                 // Each member reports its own figures; a member that does
                 // not answer is listed all the same, as unreachable.
@@ -501,6 +528,7 @@ pub async fn nodes() -> Json<Value> {
                 if !reachable {
                     fields.insert("status".into(), json!("UNREACHABLE"));
                 }
+                fields.insert("clockAheadMs".into(), json!(ahead));
                 fields.insert("clusterId".into(), json!(member.id.to_string()));
                 fields.insert("clusterAddr".into(), json!(member.addr));
                 fields.insert("leader".into(), json!(member.leader));
@@ -509,7 +537,9 @@ pub async fn nodes() -> Json<Value> {
             node.clone()
         }
     });
-    Json(Value::Array(futures::future::join_all(asked).await))
+    let mut nodes = futures::future::join_all(asked).await;
+    against_the_leader(&mut nodes);
+    Json(Value::Array(nodes))
 }
 
 /// This node's own figures, for the other members.
@@ -643,6 +673,24 @@ pub async fn command(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clocks_of_the_nodes_are_said_against_the_leader_s_whoever_answers() {
+        // Asked to n1, whose clock is 3 s ahead of the others; n2 leads.
+        let mut nodes = vec![
+            json!({ "hostname": "n2", "leader": true, "clockAheadMs": -2990 }),
+            json!({ "hostname": "n3", "leader": false, "clockAheadMs": -2985 }),
+            json!({ "hostname": "n1", "leader": false, "clockAheadMs": 0 }),
+            json!({ "hostname": "n4", "leader": false, "clockAheadMs": null }),
+        ];
+        against_the_leader(&mut nodes);
+        let said: Vec<Value> = nodes.iter().map(|n| n["clockAheadMs"].clone()).collect();
+        assert_eq!(said, [json!(0), json!(5), json!(2990), Value::Null]);
+        // The leader does not answer: nothing to say it against.
+        let mut nodes = vec![json!({ "leader": true, "clockAheadMs": null }), json!({ "leader": false, "clockAheadMs": 0 })];
+        against_the_leader(&mut nodes);
+        assert_eq!(nodes[1]["clockAheadMs"], Value::Null);
+    }
 
     #[test]
     fn an_address_is_a_bare_origin() {
