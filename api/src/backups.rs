@@ -894,6 +894,9 @@ fn cannot_be_taken(s: &VmState, suspended: bool, alive: bool) -> Option<String> 
     let Some(boot) = s.disk_path.as_deref() else {
         return Some(format!("{name} has no disk of its own to back up"));
     };
+    if crate::replicated::of_path(boot).is_some() {
+        return Some(format!("{name} is on a replicated store, and a machine there is not backed up yet"));
+    }
     if let Some(d) = s.disks.iter().find(|d| d.device) {
         return Some(format!("the disk {} of {name} is a device of its node, and only disks that Caimanos made are backed up", d.id));
     }
@@ -1842,6 +1845,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
     let mut labels = was.labels.clone();
     labels.insert("caiman.restored-from".into(), backup.id.clone());
     let request = CreateVmRequest {
+        copies: None,
         node: None,
         storage: Some(storage),
         name: name.clone(),
@@ -1864,12 +1868,15 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         ip: None,
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
+        display: Some(was.display),
+        clock: was.clock.clone(),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
         clone_disks,
         clone_takes: true,
         groups,
         placed_because: None,
+        tenant: None,
         arriving: None,
     };
     let answer = crate::create_here(request).await;

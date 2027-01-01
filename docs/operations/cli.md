@@ -144,6 +144,8 @@ API's defaults.
 | `--ssh-key KEY\|FILE` | A public key allowed in as root. May be repeated |
 | `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
 | `--nested` | Let the machine run virtual machines of its own |
+| `--display` | Give the machine a screen (see [A machine's screen](#a-machines-screen)). Needs `--firmware` |
+| `--clock utc\|ZONE` | What the clock on the machine's board shows: `utc` (the usual, what Linux expects) or a time zone such as `Europe/Madrid`, whose wall clock it then shows, summer and winter (what Windows expects). `vm set --clock` changes it on a stopped machine. Either way, the time the system sets the clock to is kept for its next start |
 | `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
 
 **Where a new machine goes.** With `--node`, there. Without it, in a
@@ -268,7 +270,7 @@ more copy while it lasts.
 
 Not yet: a machine with a block device of the node as a disk, or with
 disks on a LUN and disks that are files; a running machine on a LUN,
-or with an emulated NVMe disk or e1000 card; a clone from a snapshot
+or one that may run virtual machines of its own; a clone from a snapshot
 kept on a LUN.
 A disk taken away from the machine after a snapshot cannot be put back
 by it, and going back to that snapshot is refused. Deleting a machine
@@ -493,6 +495,61 @@ starts there all the same: running comes first.
 
     caimanos vm log web-1 -n 50     # the last 50 lines of its console
     caimanos vm history web-1       # what has happened to it
+
+### A machine's screen
+
+A machine that starts from its own disk can have a screen: a plain
+graphics card, with no acceleration, that its firmware and its system draw
+on. It is what a system that says nothing on its serial port needs, Windows
+above all: Windows has no driver for the card and needs none, it goes on
+drawing on the screen the firmware made, at 1280 x 800.
+
+```
+caimanos vm create win --firmware --display ...   # made with one
+caimanos vm set win --display on                  # given one, stopped
+caimanos vm screenshot win                        # what is on it, in win.png
+caimanos vm screenshot win -f /tmp/now.png
+```
+
+`vm screenshot` is for administrators and operators, as the serial console
+is. A machine without a screen is exactly what it was.
+
+With the screen come a keyboard and a mouse, the plain ones every system
+has a driver for (PS/2). From the command line:
+
+```
+caimanos vm key win ctrl+alt+delete          # keys held together
+caimanos vm key win tab tab enter            # one after another
+caimanos vm type win 'Passw0rd!' --enter     # a text, and Enter
+caimanos vm mouse win --move 200,-100        # right and up
+caimanos vm mouse win --click left
+caimanos vm mouse win --wheel 3              # three notches down
+```
+
+`vm type` presses the keys a keyboard with the US layout has for each
+character: the machine reads keys, not letters, so a system set to another
+layout reads some signs as others. What is typed is kept nowhere: the audit
+says who typed on which machine, not what. The mouse only knows how far it
+moved, not where the pointer is, and a system speeds a fast pointer up:
+look with `vm screenshot` where it ended.
+
+The screen is in Havana too, in the machine's Console tab: live, with the
+keyboard and the mouse (see the manual).
+
+What is not there yet:
+
+- The firmware does not read the keyboard: its own menus, before the
+  system starts, cannot be used.
+- A machine with a screen is saved whole, and so is one with an NVMe disk
+  or an e1000 card, which is what a Windows without other drivers uses: it
+  takes snapshots while it runs, with its memory too, and is moved while
+  it runs. A monitor from before this cannot receive such a machine: stop
+  and start the machines of a node once after updating it. A backup of
+  such a machine is still taken with it shut down.
+- The node's firmware (`/var/lib/caiman/firmware/CAIMAN-UEFI.fd`) must be
+  one built with the video driver (`firmware/build-cloudhv.sh` since this
+  was added). With an older one the machine starts as before and its
+  screen stays off.
 
 ## Cluster and nodes
 
@@ -956,14 +1013,18 @@ an event.
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent`, `network`, `space` or `backup`; `--for` is from 1 to 59
-minutes; `--level` is `warn` or `error`. Seven rules come with Caimanos:
+`--measure` is `cpu`, `memory`, `silent`, `network`, `clock`, `unsynced`, `space` or `backup`; `--for` is from 1 to 59
+minutes; `--level` is `warn` or `error`. These rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
 has not answered for 2 minutes, level error), `node-network` (a node that
 a network of the site has not reached for 3 minutes, level error; see
-[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `store-space` (a store more
+[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `node-clock` (a node whose clock is more than 1 second from the leader's
+for 2 minutes), `node-clock-high` (more than 2 seconds, level error: from
+there on no machine is moved to or from it while running),
+`node-clock-unsynced` (a node whose system says its clock has not been
+kept by the network, NTP, for 10 minutes), `store-space` (a store more
 than 85 % used), `store-space-high` (more than 95 % used, level error) and
 `vm-backup` (a machine that a plan of backups covers, without a backup for
 more than 2 days).
@@ -1511,6 +1572,22 @@ administrator's.
     caimanos user enable ana
     caimanos user passwd ana                  # a new password, when she forgot hers
     caimanos user remove ana
+
+Tenants (see [tenants.md](tenants.md)): closed spaces with their own
+machines, volumes, users and tokens. `--tenant NAME` on any command asks
+within one.
+
+    caimanos tenant create acme
+    caimanos tenant list
+    caimanos --tenant acme user add ana --role admin    # she signs in as ana@acme
+    caimanos --tenant acme vm list
+    caimanos tenant give web-1 --to acme --network default
+    caimanos --tenant acme network create web           # a network of acme's own
+    caimanos tenant network allow acme dmz              # acme may use the network of the site dmz
+    caimanos --tenant acme firewall group create db     # a group of acme's own, and its rules
+    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G --networks 5
+    caimanos --tenant acme tenant usage
+    caimanos tenant disable acme
 
 | Role | May |
 |---|---|

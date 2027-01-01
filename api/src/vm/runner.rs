@@ -146,6 +146,45 @@ fn seed_dir_for(id: &str, disk: Option<&str>) -> String {
     }
 }
 
+/// What a request says the clock on a machine's board shows: nothing for
+/// UTC ("utc", or nothing said), or a time zone by its name in the tz
+/// database, as that database writes it.
+pub fn clock_of(word: Option<&str>) -> Result<Option<String>> {
+    match word.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(word) if word.eq_ignore_ascii_case("utc") => Ok(None),
+        Some(word) => match word.parse::<chrono_tz::Tz>() {
+            Ok(zone) => Ok(Some(zone.name().to_string())),
+            Err(_) => anyhow::bail!("clock: {word} is not \"utc\" nor a time zone of the tz database (such as Europe/Madrid)"),
+        },
+    }
+}
+
+/// Where the time a guest sets its board clock to is kept between
+/// starts: beside its disk, so that it is there for whichever node
+/// starts the machine next when the disk is on a shared store.
+fn clock_file_for(id: &str, disk: Option<&str>) -> String {
+    match disk.and_then(|d| std::path::Path::new(d).parent()) {
+        Some(home) if home.ends_with(id) => home.join("clock").to_string_lossy().into_owned(),
+        _ => format!("/var/lib/caiman/vms/{id}/clock"),
+    }
+}
+
+/// What the monitor is told about the machine's clock.
+fn clock_args(id: &str, disk: Option<&str>, clock: Option<&str>) -> Vec<String> {
+    let file = clock_file_for(id, disk);
+    if let Some(home) = std::path::Path::new(&file).parent() {
+        let _ = std::fs::create_dir_all(home);
+    }
+    vec!["--clock".into(), clock.unwrap_or("utc").into(), "--clock-file".into(), file]
+}
+
+/// Why a machine cannot have a screen, when it cannot: the screen is made
+/// by the firmware, and a machine started straight from a kernel has none.
+pub fn display_refused(display: bool, firmware: bool) -> Option<String> {
+    (display && !firmware).then(|| "a screen needs firmware boot: the firmware is what makes it".to_string())
+}
+
 /// Turn what a request says about firmware into a file: `"default"`,
 /// `"compat"`, or a path of the caller's choosing.
 fn resolve_firmware(requested: &str) -> String {
@@ -212,6 +251,10 @@ pub struct CreateVmRequest {
     /// it is shared when the cluster has a store this node can use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage:    Option<String>,
+    /// On a replicated store: how many nodes keep a copy of its disk, 2
+    /// or 3. Two when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies:     Option<u8>,
     pub name:       String,
     pub cpus:       Option<u8>,
     pub mem_mib:    Option<u64>,
@@ -249,6 +292,14 @@ pub struct CreateVmRequest {
     /// Let the guest run virtual machines of its own (a Caimanos node inside a
     /// VM, for instance). Off unless asked for.
     pub nested_virt: Option<bool>,
+    /// Give the machine a screen. Firmware boot only. Off unless asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<bool>,
+    /// What the clock on its board shows: "utc" (the usual, what Linux
+    /// expects) or a time zone such as "Europe/Madrid", whose wall clock
+    /// it then shows (what Windows expects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
     /// Grow the VM's disk to this many GiB after cloning it from the base
     /// image. Never shrinks it. 4096 at most.
     pub disk_gib:  Option<u64>,
@@ -274,6 +325,11 @@ pub struct CreateVmRequest {
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_because: Option<String>,
+    /// The tenant it is made for. Set by the node that was asked, from
+    /// who asked and never from what they sent, and carried to the node
+    /// that makes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     /// A machine that comes from a linked cluster: what it keeps of what
     /// it was there. Set by this node, as `clone_of`.
     #[serde(skip)]
@@ -479,11 +535,13 @@ pub async fn connect_anew(state: &mut VmState, network: Option<&str>, ip: Option
         // On the shared store for a shared machine: not on a serving thread.
         // Of a machine on a LUN this node may not have read the seed yet.
         crate::lvm::fetch_seed(state).await?;
+        crate::replicated::fetch_seed(state).await?;
         let taken = tokio::task::spawn_blocking(move || if dir.join("user-data").is_file() { super::seed::renew(&dir, &id, &mac, net, mtu).map(Some) } else { Ok(None) })
             .await
             .context("writing the machine's seed")??;
         if taken.is_some() {
             crate::lvm::keep_seed(state).await?;
+            crate::replicated::keep_seed(state).await?;
         }
         return Ok(taken);
     }
@@ -559,7 +617,11 @@ pub async fn spawn_vm_on(mut req: CreateVmRequest, node_name: &str, prepared: Op
         let copied = tokio::task::spawn_blocking(move || std::fs::metadata(from).map(|m| m.len()).unwrap_or(0)).await.unwrap_or(0);
         let first = copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30)) + req.clone_disks.iter().map(|d| d.bytes).sum::<u64>();
         let store = home.as_ref().and_then(|dir| crate::stores::id_of_path(&dir.join("disk.img").to_string_lossy()));
-        crate::space::may_promise(store.as_deref(), first).await?;
+        // Of a replicated store nothing is promised that its disks do not
+        // have: that is looked at where the volume is placed.
+        if home.as_deref().and_then(crate::replicated::store_of_home).is_none() {
+            crate::space::may_promise(store.as_deref(), first).await?;
+        }
     }
     // On an external network the address is the site's or the one asked
     // for; behind NAT it comes from the cluster's own range.
@@ -603,6 +665,7 @@ pub async fn spawn_vm_on(mut req: CreateVmRequest, node_name: &str, prepared: Op
         },
     };
     let on_a_lun = home.as_deref().and_then(crate::lvm::store_of_home);
+    let on_replicas = home.as_deref().and_then(crate::replicated::store_of_home);
     match spawn_reserved(req, node_name, prepared, id.clone(), fixed_ip.as_deref(), home, external).await {
         Ok(state) => {
             crate::registry::created(&state, fixed_ip.as_deref(), arriving.is_some()).await;
@@ -618,6 +681,9 @@ pub async fn spawn_vm_on(mut req: CreateVmRequest, node_name: &str, prepared: Op
             } else {
                 if let Some(store) = on_a_lun {
                     crate::lvm::unmade(&store, &id).await;
+                }
+                if let Some(store) = on_replicas {
+                    crate::replicated::unmade(&store, &id).await;
                 }
                 let _ = delete_vm(&id);
             }
@@ -681,6 +747,10 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
     let firmware = req.firmware.is_some();
     device_choice("disk bus", req.disk_bus.as_deref(), "nvme", firmware)?;
     device_choice("network model", req.net_model.as_deref(), "e1000", firmware)?;
+    if let Some(why) = display_refused(req.display.unwrap_or(false), firmware) {
+        anyhow::bail!(why);
+    }
+    clock_of(req.clock.as_deref())?;
     if req.disk_gib.is_some_and(|gib| gib == 0 || gib > 4096) {
         anyhow::bail!("diskGib must be between 1 and 4096");
     }
@@ -729,6 +799,27 @@ async fn spawn_reserved(
     // cluster's own heartbeats among them.
     let cloned = match prepared {
         Some(p) => Ok(p.path),
+        // On a replicated store the disk is a volume of it with a copy on
+        // this node, as large as what is copied into it or as asked.
+        None if home.as_deref().and_then(crate::replicated::store_of_home).is_some() => {
+            let store = home.as_deref().and_then(crate::replicated::store_of_home).unwrap_or_default();
+            if !req.clone_disks.is_empty() {
+                Err(crate::registry::Refusal::Invalid("a machine with more than one disk is not copied to a replicated store yet".into()).into())
+            } else {
+                let source = match &req.clone_of {
+                    Some(source) => std::path::PathBuf::from(source),
+                    None => crate::images::file_of(&base),
+                };
+                let copied = {
+                    let source = source.clone();
+                    tokio::task::spawn_blocking(move || std::fs::metadata(source).map(|m| m.len())).await.context("asking the image its size")?
+                };
+                match copied {
+                    Ok(copied) => crate::replicated::make_boot(&store, &id, copied.max(req.disk_gib.unwrap_or(0).saturating_mul(1 << 30)), source, req.clone_of.is_some(), req.copies.unwrap_or(2) as usize).await,
+                    Err(e) => Err(anyhow::anyhow!("{} cannot be read: {e}", source.display())),
+                }
+            }
+        }
         // On a LUN the disk is a logical volume, as large as what is
         // copied into it or as asked, and every block of it is written.
         None if home.as_deref().and_then(crate::lvm::store_of_home).is_some() => {
@@ -814,6 +905,8 @@ async fn spawn_reserved(
     let net_mode = req.net_mode.clone().unwrap_or_else(|| "nat".into());
 
     let nested_virt = req.nested_virt.unwrap_or(false);
+    let display = req.display.unwrap_or(false);
+    let clock = clock_of(req.clock.as_deref())?;
     if let Some(gib) = req.disk_gib {
         if gib == 0 || gib > 4096 {
             anyhow::bail!("diskGib must be between 1 and 4096");
@@ -821,7 +914,7 @@ async fn spawn_reserved(
         // Only a disk of the VM's own: the shared fallback image is not ours to resize.
         match disk.as_deref() {
             // A logical volume was made of that size.
-            Some(path) if crate::lvm::of_path(path).is_some() => {}
+            Some(path) if crate::lvm::of_path(path).is_some() || crate::replicated::of_path(path).is_some() => {}
             Some(path) if path.starts_with(&format!("/var/lib/caiman/vms/{id}/")) || crate::shared::holds(path) => VmState::grow_disk(path, gib)?,
             _ => anyhow::bail!("diskGib needs a disk of the VM's own (a base image)"),
         }
@@ -873,6 +966,8 @@ async fn spawn_reserved(
         zone: "caiman-zone-1".to_string(),
         autostart:     false,
         nested_virt,
+        display,
+        clock,
         project_id:    None,
         user_id:       None,
         security_groups: vec![],
@@ -885,6 +980,7 @@ async fn spawn_reserved(
         mac:           mac.clone(),
         uplink:        uplink.clone(),
         labels:        req.labels.unwrap_or_default(),
+        tenant:        req.tenant.clone(),
         created_at:    Utc::now(),
         started_at:    None,
         cpu_usage_pct: 0.0,
@@ -892,6 +988,7 @@ async fn spawn_reserved(
         net_rx_mbps:   0.0,
         net_tx_mbps:   0.0,
         uptime_secs:   0,
+        unknown: Default::default(),
     };
     state.save()?;
 
@@ -959,6 +1056,7 @@ async fn spawn_reserved(
             // Of a machine on a LUN, kept on its volume too: that is where
             // another node reads it from.
             crate::lvm::keep_seed(&state).await?;
+            crate::replicated::keep_seed(&state).await?;
             Some(dir)
         }
         None => None,
@@ -995,6 +1093,10 @@ async fn spawn_reserved(
     if nested_virt {
         cmd.arg("--nested-virt");
     }
+    if display {
+        cmd.arg("--display");
+    }
+    cmd.args(clock_args(&id, state.disk_path.as_deref(), state.clock.as_deref()));
 
     attach_console(&mut cmd, &id)?;
 
@@ -1057,7 +1159,7 @@ async fn spawn_reserved(
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1138,6 +1240,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     }
     // Its volumes on a LUN are active only where it runs, and from now.
     crate::lvm::activate_for(&state, incoming.is_some()).await?;
+    crate::replicated::ready_for(&state, incoming.is_some()).await?;
 
     let kernel   = state.kernel.clone();
     let initrd   = state.initrd.clone().unwrap_or_else(|| "/var/lib/caiman/kernels/caiman-initrd.img".into());
@@ -1246,6 +1349,10 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     if state.nested_virt {
         cmd.arg("--nested-virt");
     }
+    if state.display {
+        cmd.arg("--display");
+    }
+    cmd.args(clock_args(id, state.disk_path.as_deref(), state.clock.as_deref()));
 
     attach_console(&mut cmd, id)?;
 
@@ -1341,7 +1448,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1448,8 +1555,18 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
         }
     }
     state.status = VmStatus::ShutOff;
+    // Said here and not left to whoever waits for the monitor to end:
+    // a machine this API adopted when it started has nobody waiting, and
+    // it went on saying "Running" once stopped.
+    state.power_state = power_once_ended(std::path::Path::new(&saved_path(&state.id)).exists()).to_string();
     state.pid    = None;
     state.save()
+}
+
+/// What a machine whose monitor has ended is: suspended if it left its
+/// memory saved, and stopped otherwise.
+fn power_once_ended(saved: bool) -> &'static str {
+    if saved { "Suspended" } else { "Stopped" }
 }
 
 /// Delete a VM and cleanup network
@@ -1645,6 +1762,13 @@ mod gone_tests {
     use std::os::unix::process::CommandExt;
 
     #[test]
+    fn a_machine_whose_monitor_ended_is_stopped_or_suspended() {
+        // What `kill_vm` says too: it used to leave "Running" there.
+        assert_eq!(power_once_ended(false), "Stopped");
+        assert_eq!(power_once_ended(true), "Suspended");
+    }
+
+    #[test]
     fn a_killed_monitor_is_waited_for_with_what_it_started() {
         // A leader of its own group with a child that outlives it for a
         // moment, as the monitor's second process does.
@@ -1703,6 +1827,20 @@ mod boot_args_tests {
     #[test]
     fn virtio_is_the_default_and_is_not_passed_on() {
         assert_eq!(device_choice("disk bus", None, "nvme", false).unwrap(), None);
+        // A screen is the firmware's to make.
+        assert_eq!(clock_of(None).unwrap(), None);
+        assert_eq!(clock_of(Some("UTC")).unwrap(), None);
+        assert_eq!(clock_of(Some(" Europe/Madrid ")).unwrap().as_deref(), Some("Europe/Madrid"));
+        assert!(format!("{:#}", clock_of(Some("Madrid")).unwrap_err()).contains("tz database"));
+        assert_eq!(clock_file_for("vm-1", Some("/mnt/store/vm-1/disk.img")), "/mnt/store/vm-1/clock");
+        assert_eq!(clock_file_for("vm-1", Some("/dev/mapper/lun-3")), "/var/lib/caiman/vms/vm-1/clock");
+        assert!(display_refused(true, false).unwrap().contains("firmware"));
+        assert_eq!(display_refused(true, true), None);
+        assert_eq!(display_refused(false, false), None);
+        let mut req: CreateVmRequest = serde_json::from_str(r#"{"name":"k","display":true}"#).unwrap();
+        assert!(check_request(&req).unwrap_err().to_string().contains("a screen needs firmware boot"));
+        req.firmware = Some("default".into());
+        assert!(check_request(&req).is_ok());
         assert_eq!(device_choice("disk bus", Some("virtio"), "nvme", false).unwrap(), None);
         assert!(device_args(None, None).is_empty());
     }

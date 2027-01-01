@@ -17,6 +17,8 @@ const NODES: &[Column] = &[
     ("memory mib", &["memTotalMib", "mem_total_mib"]),
     ("machines", &["vmCount", "vm_count"]),
     ("up secs", &["uptimeSecs", "uptime_secs"]),
+    ("clock from leader ms", &["clockAheadMs"]),
+    ("clock kept", &["clockSynced"]),
 ];
 const MEMBERS: &[Column] = &[
     ("id", &["id"]),

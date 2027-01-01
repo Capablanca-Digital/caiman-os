@@ -101,7 +101,7 @@ pub fn dir_of(id: &str) -> PathBuf {
 
 /// Which store `path` is in, by where it is. Looks at nothing.
 pub fn id_of_path(path: &str) -> Option<String> {
-    if let Some((store, _)) = crate::lvm::of_path(path) {
+    if let Some((store, _)) = crate::lvm::of_path(path).or_else(|| crate::replicated::of_path(path)) {
         return Some(store);
     }
     let path = Path::new(path);
@@ -171,8 +171,14 @@ pub async fn id_called(cluster: &Cluster, asked: &str) -> Result<String> {
     if let Some(store) = all.iter().find(|s| s.id == asked).or_else(|| all.iter().find(|s| s.name == asked)) {
         return Ok(store.id.clone());
     }
+    // One kept on the nodes' own disks: a machine is made on it as on any.
+    let replicated = crate::replicated::stores(cluster).await;
+    if let Some(store) = replicated.iter().find(|s| s.id == asked).or_else(|| replicated.iter().find(|s| s.name == asked)) {
+        return Ok(store.id.clone());
+    }
     let mut known: Vec<&str> = vec![DEFAULT];
     known.extend(all.iter().map(|s| s.name.as_str()));
+    known.extend(replicated.iter().map(|s| s.name.as_str()));
     Err(Refusal::Invalid(format!("there is no store called {asked}; there are {}", known.join(", "))).into())
 }
 
@@ -180,6 +186,9 @@ pub async fn id_called(cluster: &Cluster, asked: &str) -> Result<String> {
 pub async fn name_of(cluster: &Cluster, id: &str) -> String {
     if id == DEFAULT {
         return DEFAULT.to_string();
+    }
+    if id.starts_with("rs-") {
+        return crate::replicated::stores(cluster).await.into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_else(|| id.to_string());
     }
     find(cluster, id).await.map(|s| s.name).unwrap_or_else(|| id.to_string())
 }
@@ -203,6 +212,9 @@ pub async fn marks(cluster: &Cluster) -> BTreeMap<String, String> {
 pub async fn ready(cluster: &Cluster, id: &str) -> Result<PathBuf> {
     if id == DEFAULT {
         return crate::shared::ready(cluster).await;
+    }
+    if id.starts_with("rs-") {
+        return crate::replicated::ready_here(cluster, id).await;
     }
     let Some(store) = find(cluster, id).await else { bail!("the cluster has no store {id}") };
     let name = store.name.clone();
@@ -476,6 +488,10 @@ async fn round(cluster: &Cluster, said: &mut Option<Value>) {
         }
         mine.insert(id.clone(), standing(cluster, &id).await);
     }
+    // Those kept on the nodes' own disks: usable where the node gave one.
+    for store in crate::replicated::stores(cluster).await {
+        mine.insert(store.id.clone(), standing(cluster, &store.id).await);
+    }
     // A store on a LUN is not mounted, so nothing above says when this
     // node loses it or has it back.
     static LOST: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -525,6 +541,9 @@ pub(crate) fn space(dir: &Path) -> Option<(u64, u64)> {
 
 /// How a store stands on this member: usable or why not, and its room.
 pub async fn standing(cluster: &Cluster, id: &str) -> Value {
+    if id.starts_with("rs-") {
+        return crate::replicated::standing(cluster, id).await;
+    }
     let path = dir_of(id);
     if find(cluster, id).await.is_some_and(|s| s.is_lun()) {
         return match ready(cluster, id).await {
@@ -712,7 +731,7 @@ pub async fn add(Json(req): Json<AddRequest>) -> Response {
         return invalid(why);
     }
     let all = entered(&cluster).await;
-    if name == DEFAULT || all.iter().any(|s| s.name == name) {
+    if name == DEFAULT || all.iter().any(|s| s.name == name) || crate::replicated::store_called(&cluster, &name).await.is_some() {
         return invalid(format!("there is a store called {name} already"));
     }
     if let Some(same) = all.iter().find(|s| s.server == server && s.export == export) {
@@ -782,7 +801,7 @@ async fn add_on_a_lun(cluster: &Cluster, name: String, req: AddRequest) -> Respo
         return invalid("a store on a LUN is given the LUN's WWID, as caimanos san luns shows it");
     }
     let all = entered(cluster).await;
-    if name == DEFAULT || all.iter().any(|s| s.name == name) {
+    if name == DEFAULT || all.iter().any(|s| s.name == name) || crate::replicated::store_called(&cluster, &name).await.is_some() {
         return invalid(format!("there is a store called {name} already"));
     }
     if let Some(same) = all.iter().find(|s| s.wwid.as_deref() == Some(wwid.as_str())) {
@@ -959,6 +978,11 @@ pub async fn status() -> Json<Value> {
     if let Some(cluster) = crate::cluster::current().await {
         let mut stores = serde_json::Map::new();
         for store in entered(&cluster).await {
+            let mut stands = standing(&cluster, &store.id).await;
+            stands["name"] = json!(store.name);
+            stores.insert(store.id, stands);
+        }
+        for store in crate::replicated::stores(&cluster).await {
             let mut stands = standing(&cluster, &store.id).await;
             stands["name"] = json!(store.name);
             stores.insert(store.id, stands);

@@ -721,6 +721,7 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
     let mut labels = was.labels.clone();
     labels.insert("caiman.arrived-from".into(), a.from.clone());
     let request = CreateVmRequest {
+        copies: None,
         node: None,
         storage: Some(a.storage.clone()),
         name: a.name.clone(),
@@ -743,12 +744,15 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         ip: if a.network.is_some() { a.keeps_ip.clone() } else { None },
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
+        display: Some(was.display),
+        clock: was.clock.clone(),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
         clone_disks,
         clone_takes: true,
         groups: a.offer.groups.clone(),
         placed_because: None,
+        tenant: None,
         arriving: Some(Arriving {
             id: a.keeps_id.clone(),
             ip: if a.network.is_none() { a.keeps_ip.clone() } else { None },
@@ -1143,6 +1147,9 @@ fn cannot_be_sent(s: &VmState, suspended: bool, snapshots: usize, req: &SendRequ
     let Some(boot) = s.disk_path.as_deref() else {
         return Some(format!("{name} has no disk of its own to send"));
     };
+    if crate::replicated::of_path(boot).is_some() {
+        return Some(format!("{name} is on a replicated store, and a machine is not sent from there yet"));
+    }
     if crate::lvm::of_path(boot).is_some() {
         return Some(format!("{name} is on a store made of a LUN, and a machine is not sent from there yet"));
     }

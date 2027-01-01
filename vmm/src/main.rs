@@ -13,6 +13,7 @@ mod acpi;
 mod cmdline;
 mod console;
 mod control;
+mod watch;
 mod device;
 mod disk;
 mod kvm;
@@ -112,6 +113,25 @@ struct Args {
     #[arg(long)]
     no_reboot: bool,
 
+    /// Give the machine a screen: a plain graphics card the firmware and
+    /// the guest draw on (see `device/display.rs`). What is on it is read
+    /// with the `screen` order. Needs --firmware, built with the driver for
+    /// it. A machine with a screen cannot be saved or moved yet.
+    #[arg(long, requires = "firmware")]
+    display: bool,
+
+    /// What the clock on the machine's board shows: "utc", or the wall
+    /// clock of a time zone by its tz database name ("Europe/Madrid"),
+    /// which is how Windows expects to find it. Summer and winter time
+    /// are followed.
+    #[arg(long, value_parser = |word: &str| device::platform::parse_clock(word).map(|_| word.to_string()), default_value = "utc")]
+    clock: String,
+
+    /// Keep in this file the time the guest sets its board clock to, and
+    /// start the clock from it: what the battery does for a real one.
+    #[arg(long)]
+    clock_file: Option<std::path::PathBuf>,
+
     /// Serve the serial console on this Unix socket instead of on standard
     /// input and output. Whoever connects gets the recent output and then
     /// talks to the guest, byte for byte. The socket lasts as long as the VM:
@@ -152,6 +172,12 @@ struct Args {
 
 /// Parse `aa:bb:cc:dd:ee:ff`. A network card's own address is never a
 /// group address, so those are refused.
+/// Where the screen is on the PCI bus: the last slot.
+const DISPLAY_PCI_SLOT: u8 = 31;
+/// The KVM memory slot of the screen's memory; the machine's own memory
+/// has the first three.
+const DISPLAY_MEMORY_SLOT: u32 = 16;
+
 /// The network cards a machine may have, the first one counted.
 const MOST_NICS: usize = 8;
 
@@ -536,7 +562,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     }
 
     // -- 3. ACPI tables + kernel -------------------------------------------
-    let acpi_rsdp = acpi::install(&mem, args.cpus)?;
+    let acpi_rsdp = acpi::install(&mem, args.cpus, args.display)?;
     info!("ACPI tables at {acpi_rsdp:#x} ({} vCPU)", args.cpus);
     smbios::install(&mem, &smbios::Identity {
         uuid:   args.uuid.unwrap_or_else(|| smbios::uuid_from_id(&args.vm_id)),
@@ -709,6 +735,33 @@ async fn run(args: Args) -> Result<VmEnd> {
         }
     }
 
+    // The screen, in the last slot of the bus whatever else the machine
+    // has: a disk or a card more or less never moves it.
+    let screen = if args.display {
+        anyhow::ensure!(virtio_pci, "--display needs --virtio-bus pci");
+        let screen = device::display::Screen::new()?;
+        let (vm, host) = (Arc::clone(&vm), screen.host_address());
+        let mut at_now = None;
+        let slot = pci_bus.add_device_at(DISPLAY_PCI_SLOT, Box::new(screen.pci_device(Box::new(move |at| {
+            let region = |guest_phys_addr, memory_size| kvm_bindings::kvm_userspace_memory_region { slot: DISPLAY_MEMORY_SLOT, flags: 0, guest_phys_addr, memory_size, userspace_addr: host };
+            // A slot is moved by taking it away and giving it again.
+            if let Some(was) = at_now.take() {
+                // SAFETY: a size of zero only removes the slot.
+                unsafe { vm.vm_fd().set_user_memory_region(region(was, 0)) }.context("taking the screen's memory from where it was")?;
+            }
+            if let Some(at) = at {
+                // SAFETY: `host` is the screen's own mapping, of this size, for the life of the process.
+                unsafe { vm.vm_fd().set_user_memory_region(region(at, device::display::VRAM_SIZE as u64)) }.context("KVM_SET_USER_MEMORY_REGION for the screen")?;
+                at_now = Some(at);
+            }
+            Ok(())
+        }))));
+        info!("display: at pci 00:{slot:02x}.0, {} MiB", device::display::VRAM_SIZE >> 20);
+        Some(screen)
+    } else {
+        None
+    };
+
     // -- 6. Serial + vCPUs ------------------------------------------------
     let serial_irqfd = Arc::new(vmm_sys_util::eventfd::EventFd::new(0).context("serial irqfd")?);
     vm.vm_fd().register_irqfd(&serial_irqfd, 4).map_err(|e| anyhow::anyhow!("serial irqfd: {e}"))?;
@@ -722,11 +775,20 @@ async fn run(args: Args) -> Result<VmEnd> {
     // Power-off, reset and vCPU exits are reported here by the vCPU threads.
     let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
     let platform = Arc::new(Platform::new(vm_events_tx));
+    platform.set_clock(device::platform::parse_clock(&args.clock).map_err(anyhow::Error::msg)?, args.clock_file.clone());
     {
         let vm = Arc::clone(&vm);
         platform.set_sci_line(Box::new(move |level| {
             let _ = vm.vm_fd().set_irq_line(device::platform::SCI_IRQ as u32, level);
         }));
+    }
+    // A machine with a screen has a keyboard and a mouse to go with it.
+    if args.display {
+        let vm = Arc::clone(&vm);
+        platform.set_input(Arc::new(device::i8042::I8042::new(Box::new(move |irq, level| {
+            let _ = vm.vm_fd().set_irq_line(irq, level);
+        }))));
+        info!("keyboard and mouse: i8042 at ports 0x60 and 0x64");
     }
 
     let halt = kvm::vcpu::Halt::new(&vm, args.cpus as usize);
@@ -748,6 +810,7 @@ async fn run(args: Args) -> Result<VmEnd> {
         },
         disk: disk_hold.clone(),
         moving: Mutex::new(None),
+        screen,
     });
     // A saved machine: its memory replaces what the start loaded, and its
     // state goes into the machine just built. The vCPUs take theirs below.
@@ -902,6 +965,12 @@ async fn run(args: Args) -> Result<VmEnd> {
                 let _ = blk.irqfd.write(1);
             }
         }
+        for nvme in _nvme.iter().chain(_more_nvme.iter()) {
+            nvme.go_on();
+        }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.go_on();
+        }
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             let mut state = net.state.lock().unwrap();
             if let Ok(kick) = state.kick() {
@@ -924,6 +993,9 @@ async fn run(args: Args) -> Result<VmEnd> {
         // Each card says where the machine is now, on its own network.
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             net.tell_presence();
+        }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.tell_presence();
         }
         halt.go();
     }

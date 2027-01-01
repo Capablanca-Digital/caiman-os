@@ -155,6 +155,14 @@ pub struct VmState {
     /// The guest may run virtual machines of its own.
     #[serde(default)]
     pub nested_virt:     bool,
+    /// It has a screen: a graphics card its firmware and system draw on.
+    #[serde(default)]
+    pub display:         bool,
+    /// The time zone whose wall clock the clock on its board shows, by
+    /// its tz database name; none for UTC, which is written "utc" so that
+    /// whoever reads a machine is told either way.
+    #[serde(default, with = "clock_word")]
+    pub clock:           Option<String>,
 
     // Console
     pub pty:             Option<String>,
@@ -174,6 +182,11 @@ pub struct VmState {
     #[serde(default)]
     pub net_model:       Option<String>,
     pub labels:          std::collections::HashMap<String, String>,
+    /// The tenant it was made for: see `tenants.rs`. The cluster's record
+    /// is what says whose a machine is; this is what the record is given
+    /// when the machine is entered in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant:          Option<String>,
     pub project_id:      Option<String>,
     pub user_id:         Option<String>,
     pub security_groups: Vec<String>,
@@ -195,6 +208,13 @@ pub struct VmState {
     pub net_tx_mbps:     f64,
     #[serde(default)]
     pub uptime_secs:     u64,
+
+    /// What the file says that this version does not know: fields a newer
+    /// version wrote. They are kept and written back as they came, so
+    /// that a node still on an older version does not lose them for the
+    /// machine by rewriting its state.
+    #[serde(flatten)]
+    pub unknown:         std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// `comm` is what `/proc/<pid>/comm` holds, if the process exists.
@@ -500,5 +520,64 @@ pub mod tests_support {
             "diskBus": null, "netModel": null, "labels": {}, "projectId": null, "userId": null, "securityGroups": [],
             "createdAt": "2026-12-11T00:00:00Z", "startedAt": null, "launchedAt": null, "terminatedAt": null
         })
+    }
+}
+
+#[cfg(test)]
+mod keeps_what_it_does_not_know {
+    use super::*;
+
+    #[test]
+    fn a_field_from_a_newer_version_is_written_back() {
+        let mut file = tests_support::minimal("m");
+        file["somethingNewer"] = serde_json::json!({"on": true, "size": 3});
+        let state: VmState = serde_json::from_value(file).unwrap();
+        assert_eq!(state.unknown.len(), 1);
+        let back: serde_json::Value = serde_json::from_str(&serde_json::to_string_pretty(&state).unwrap()).unwrap();
+        assert_eq!(back["somethingNewer"], serde_json::json!({"on": true, "size": 3}));
+        let again: VmState = serde_json::from_value(back).unwrap();
+        assert_eq!(again.unknown, state.unknown);
+    }
+
+    #[test]
+    fn a_file_with_nothing_unknown_keeps_nothing() {
+        let state: VmState = serde_json::from_value(tests_support::minimal("m")).unwrap();
+        assert!(state.unknown.is_empty());
+        let back: serde_json::Value = serde_json::to_value(&state).unwrap();
+        assert!(back.get("unknown").is_none());
+    }
+}
+
+/// A machine's clock as it is written: "utc", or the name of its zone.
+mod clock_word {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(clock: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(clock.as_deref().unwrap_or("utc"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.filter(|word| !word.is_empty() && !word.eq_ignore_ascii_case("utc")))
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Kept {
+        #[serde(default, with = "super::clock_word")]
+        clock: Option<String>,
+    }
+
+    #[test]
+    fn a_clock_in_utc_is_written_as_such_and_read_back_as_none() {
+        let read = |text: &str| serde_json::from_str::<Kept>(text).unwrap().clock;
+        assert_eq!(serde_json::to_string(&Kept { clock: None }).unwrap(), r#"{"clock":"utc"}"#);
+        assert_eq!(serde_json::to_string(&Kept { clock: Some("Europe/Madrid".into()) }).unwrap(), r#"{"clock":"Europe/Madrid"}"#);
+        // As a version before machines had a clock wrote it, and as this one does.
+        assert_eq!(read("{}"), None);
+        assert_eq!(read(r#"{"clock":null}"#), None);
+        assert_eq!(read(r#"{"clock":"utc"}"#), None);
+        assert_eq!(read(r#"{"clock":"Europe/Madrid"}"#).as_deref(), Some("Europe/Madrid"));
     }
 }

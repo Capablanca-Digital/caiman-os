@@ -34,6 +34,7 @@ const ONE: &[Column] = &[
     ("disk gib", &["diskSizeGib"]),
     ("storage", &["storeName", "storage"]),
     ("firmware", &["firmware"]),
+    ("clock", &["clock"]),
     ("fault", &["fault", "error"]),
 ];
 
@@ -403,6 +404,17 @@ pub enum Vm {
         /// one does not start.
         #[arg(long, value_name = "BUS", value_parser = ["virtio", "nvme"])]
         disk_bus: Option<String>,
+        /// Give it a screen, or take it away: a plain graphics card its
+        /// firmware and its system draw on, which `vm screenshot` reads.
+        /// Only for a machine that starts from its own disk.
+        #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
+        display: Option<String>,
+        /// What the clock on its board shows: "utc" (what Linux expects)
+        /// or a time zone such as Europe/Madrid, whose wall clock it
+        /// then shows, summer and winter (what Windows expects). The
+        /// time the system sets the clock to is kept either way.
+        #[arg(long, value_name = "utc|ZONE")]
+        clock: Option<String>,
         /// Put it on another network: a named network of the site, or
         /// "default" for the internal one. Without --ip it takes the
         /// address that network gives.
@@ -518,6 +530,51 @@ pub enum Vm {
         #[arg(long)]
         live: bool,
     },
+    /// What is on the machine's screen now, saved as a PNG. For a
+    /// machine that has a screen (`vm set --display on`) and is running.
+    Screenshot {
+        vm: String,
+        /// The file to write; the machine's name and ".png" when not given.
+        #[arg(short = 'f', long, value_name = "FILE")]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Press keys on the machine's keyboard, one after another: a key by
+    /// itself (`enter`, `f8`, `a`) or several held together
+    /// (`ctrl+alt+delete`, `win+r`). For a machine that has a screen.
+    Key {
+        vm: String,
+        /// The keys: enter, esc, tab, space, backspace, delete, insert,
+        /// home, end, pageup, pagedown, up, down, left, right, f1 to f12,
+        /// a letter or a digit, with ctrl, alt, altgr, shift or win held
+        /// before a plus sign. Or a key by the name browsers give it
+        /// (NumpadEnter, IntlBackslash).
+        #[arg(required = true, value_name = "KEYS")]
+        keys: Vec<String>,
+    },
+    /// Type a text on the machine's keyboard, as on a keyboard with the
+    /// US layout: the machine reads keys, not letters, so one set to
+    /// another layout reads some of them as other characters.
+    Type {
+        vm: String,
+        text: String,
+        /// Press Enter after the text.
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Move the machine's mouse, click or turn its wheel.
+    Mouse {
+        vm: String,
+        /// Move it by so many points: right and down, or left and up with
+        /// a minus sign (--move=-200,-100).
+        #[arg(long = "move", value_name = "RIGHT,DOWN", allow_hyphen_values = true)]
+        by: Option<String>,
+        /// Click a button, after moving.
+        #[arg(long, value_parser = ["left", "right", "middle"], value_name = "BUTTON")]
+        click: Option<String>,
+        /// Turn the wheel so many notches down, or up with a minus sign.
+        #[arg(long, value_name = "NOTCHES", allow_hyphen_values = true)]
+        wheel: Option<i32>,
+    },
     /// What the machine has written to its console.
     Log {
         vm: String,
@@ -582,6 +639,9 @@ pub struct Create {
     /// Where its disk goes: local, shared (the default when the node has the shared store), or another store by name (see: caimanos store list).
     #[arg(long, value_name = "WHERE")]
     pub storage: Option<String>,
+    /// On a replicated store: how many nodes keep a copy of its disk, 2 (the default, with a third node to break ties) or 3.
+    #[arg(long, value_name = "2|3")]
+    pub copies: Option<u8>,
     /// A public key allowed to log in as root: the key itself or a file holding it. May be repeated.
     #[arg(long = "ssh-key", value_name = "KEY|FILE")]
     pub ssh_keys: Vec<String>,
@@ -600,6 +660,13 @@ pub struct Create {
     /// Let the machine run virtual machines of its own.
     #[arg(long)]
     pub nested: bool,
+    /// Give the machine a screen (see `vm set --display`). Needs --firmware.
+    #[arg(long)]
+    pub display: bool,
+    /// What the clock on its board shows: "utc" (the usual) or a time
+    /// zone such as Europe/Madrid (see `vm set --clock`).
+    #[arg(long, value_name = "utc|ZONE")]
+    pub clock: Option<String>,
 }
 
 /// `1024`, `512M`, `2G` as MiB.
@@ -631,10 +698,13 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     put("ip", c.ip.as_ref().map(|v| json!(v)));
     put("node", c.node.as_ref().map(|v| json!(v)));
     put("storage", c.storage.as_ref().map(|v| json!(v)));
+    put("copies", c.copies.map(|v| json!(v)));
     put("firmware", c.firmware.as_ref().map(|v| json!(v)));
     put("diskBus", c.disk_bus.as_ref().map(|v| json!(v)));
     put("netModel", c.net_model.as_ref().map(|v| json!(v)));
     put("nestedVirt", c.nested.then_some(json!(true)));
+    put("display", c.display.then_some(json!(true)));
+    put("clock", c.clock.as_ref().map(|v| json!(v)));
     if !c.ssh_keys.is_empty() {
         let mut keys = Vec::new();
         for given in &c.ssh_keys {
@@ -674,6 +744,147 @@ pub async fn find(run: &mut Run, wanted: &str) -> Done<Value> {
     }
 }
 
+/// Where a screenshot goes when no file is given: the machine's name,
+/// with whatever a file name cannot hold made a dash.
+fn screenshot_file(name: &str) -> std::path::PathBuf {
+    let safe: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
+    format!("{}.png", if safe.trim_matches(|c| c == '.' || c == '-').is_empty() { "screen" } else { safe.as_str() }).into()
+}
+
+/// The key a short name means, by the name the machine's keyboard knows
+/// it under. A name it does not know goes as it is: the API says so.
+fn key_named(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let known = match lower.as_str() {
+        "ctrl" | "control" => "ControlLeft",
+        "alt" => "AltLeft",
+        "altgr" => "AltRight",
+        "shift" => "ShiftLeft",
+        "win" | "meta" | "super" => "MetaLeft",
+        "enter" | "return" => "Enter",
+        "esc" | "escape" => "Escape",
+        "tab" => "Tab",
+        "space" => "Space",
+        "backspace" => "Backspace",
+        "del" | "delete" => "Delete",
+        "ins" | "insert" => "Insert",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" => "PageUp",
+        "pagedown" | "pgdn" => "PageDown",
+        "up" => "ArrowUp",
+        "down" => "ArrowDown",
+        "left" => "ArrowLeft",
+        "right" => "ArrowRight",
+        "menu" => "ContextMenu",
+        "printscreen" | "prtsc" => "PrintScreen",
+        "capslock" => "CapsLock",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let mut letters = lower.chars();
+    match (letters.next(), letters.as_str()) {
+        (Some(c), "") if c.is_ascii_lowercase() => format!("Key{}", c.to_ascii_uppercase()),
+        (Some(c), "") if c.is_ascii_digit() => format!("Digit{c}"),
+        (Some('f'), number) if number.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) => format!("F{number}"),
+        _ => name.to_string(),
+    }
+}
+
+/// Keys held together: each pressed in the order written, and released
+/// in the other.
+fn chord_events(chord: &str) -> Result<Vec<String>, String> {
+    let keys: Vec<String> = chord.split('+').map(key_named).collect();
+    if keys.iter().any(|k| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return Err(format!("\"{chord}\" is not a key, nor keys joined with +"));
+    }
+    Ok(keys.iter().map(|k| format!("+{k}")).chain(keys.iter().rev().map(|k| format!("-{k}"))).collect())
+}
+
+/// The key that types `c` on a US keyboard, and whether Shift is held.
+fn us_key(c: char) -> Option<(String, bool)> {
+    const PLAIN: &str = "`-=[]\\;',./ ";
+    const SHIFTED: &str = "~_+{}|:\"<>?";
+    const NAMES: [&str; 12] = ["Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash", "Space"];
+    const OVER_DIGITS: &str = ")!@#$%^&*(";
+    Some(match c {
+        'a'..='z' => (format!("Key{}", c.to_ascii_uppercase()), false),
+        'A'..='Z' => (format!("Key{c}"), true),
+        '0'..='9' => (format!("Digit{c}"), false),
+        '\n' => ("Enter".into(), false),
+        '\t' => ("Tab".into(), false),
+        _ => {
+            if let Some(n) = PLAIN.chars().position(|p| p == c) {
+                (NAMES[n].into(), false)
+            } else if let Some(n) = SHIFTED.chars().position(|p| p == c) {
+                (NAMES[n].into(), true)
+            } else {
+                (format!("Digit{}", OVER_DIGITS.chars().position(|p| p == c)?), true)
+            }
+        }
+    })
+}
+
+fn typed_events(text: &str) -> Result<Vec<String>, String> {
+    let mut events = Vec::new();
+    for c in text.chars() {
+        let (key, shift) = us_key(c).ok_or_else(|| format!("\"{c}\" is not on a US keyboard: type letters without accents, digits and signs"))?;
+        if shift {
+            events.push("+ShiftLeft".to_string());
+        }
+        events.extend([format!("+{key}"), format!("-{key}")]);
+        if shift {
+            events.push("-ShiftLeft".to_string());
+        }
+    }
+    Ok(events)
+}
+
+fn mouse_events(by: Option<&str>, click: Option<&str>, wheel: Option<i32>) -> Result<Vec<String>, String> {
+    let mut events = Vec::new();
+    if let Some(by) = by {
+        let moved = by.split_once(',').and_then(|(x, y)| Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?)));
+        let (mut x, mut y) = moved.filter(|(x, y)| x.abs() <= 10_000 && y.abs() <= 10_000).ok_or_else(|| format!("--move {by}: give two numbers, right and down, such as 200,-100"))?;
+        // In short steps: a system makes a long jump longer still (it
+        // speeds the pointer up), and a pointer that crawls goes where it is sent.
+        while (x, y) != (0, 0) {
+            let (dx, dy) = (x.clamp(-20, 20), y.clamp(-20, 20));
+            events.push(format!("m{dx},{dy}"));
+            (x, y) = (x - dx, y - dy);
+        }
+    }
+    if let Some(button) = click {
+        let held = match button { "left" => 1, "right" => 2, _ => 4 };
+        events.extend([format!("b{held}"), "b0".to_string()]);
+    }
+    if let Some(turns) = wheel {
+        if turns == 0 || turns.abs() > 100 {
+            return Err("--wheel: between 1 and 100 notches, or -1 and -100".into());
+        }
+        events.push(format!("w{turns}"));
+    }
+    if events.is_empty() {
+        return Err("nothing to do with the mouse: --move, --click or --wheel".into());
+    }
+    Ok(events)
+}
+
+/// Keys and mouse for a machine, a few at a time: its keyboard holds
+/// only so many for a system that is slow to read them.
+async fn send_input(run: &mut Run, vm: &Value, events: Vec<String>) -> Done {
+    let path = format!("/api/vms/{}/console/input", id_of(vm));
+    let mut first = true;
+    for some in events.chunks(32) {
+        if !std::mem::take(&mut first) {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        run.api.post(&path, Some(json!({ "events": some }))).await?;
+    }
+    Ok(())
+}
+
 fn id_of(vm: &Value) -> String {
     vm["id"].as_str().unwrap_or_default().to_string()
 }
@@ -694,9 +905,23 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             let vm = find(run, &vm).await?;
             let mut shown = vec![vm.clone()];
             by_node_name(run, &mut shown).await;
+            // One on a replicated store: where its copies are, which only
+            // the machine asked for by itself says.
+            let copies = match vm["diskPath"].as_str().is_some_and(|d| d.starts_with("/dev/caiman-repl/")) {
+                true => run.api.get(&format!("/api/vms/{}", id_of(&vm))).await.ok().map(|v| v["copies"].clone()).filter(|c| c.is_array()),
+                false => None,
+            };
             if run.out.format == crate::output::Format::Table {
                 run.out.one(&shown[0], ONE);
+                if let Some(copies) = &copies {
+                    let each: Vec<String> = copies.as_array().into_iter().flatten().map(|c| format!("{} ({})", c["node"].as_str().unwrap_or("?"), c["state"].as_str().unwrap_or("?"))).collect();
+                    run.out.say(format!("Copies: {}.", each.join(", ")));
+                }
             } else {
+                let mut vm = vm.clone();
+                if let Some(copies) = copies {
+                    vm["copies"] = copies;
+                }
                 run.out.one(&vm, ONE);
             }
         }
@@ -733,7 +958,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, network, ip, apart, nodes } => {
+        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, display, clock, network, ip, apart, nodes } => {
             if apart.is_some() || nodes.is_some() {
                 let mut rules = serde_json::Map::new();
                 if let Some(group) = &apart {
@@ -752,7 +977,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
                     if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
                 ));
-                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && network.is_none() && ip.is_none() {
+                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && display.is_none() && clock.is_none() && network.is_none() && ip.is_none() {
                     return Ok(());
                 }
             }
@@ -772,6 +997,12 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if let Some(bus) = &disk_bus {
                 body.insert("diskBus".into(), json!(bus));
             }
+            if let Some(display) = &display {
+                body.insert("display".into(), json!(display == "on"));
+            }
+            if let Some(clock) = &clock {
+                body.insert("clock".into(), json!(clock));
+            }
             if let Some(network) = &network {
                 body.insert("network".into(), json!(network));
             }
@@ -779,7 +1010,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 body.insert("ip".into(), json!(ip));
             }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --network, --ip, --apart or --nodes"));
+                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --display, --clock, --network, --ip, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
@@ -1123,6 +1354,42 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.whatever(&moved);
             }
         }
+        Vm::Screenshot { vm, file } => {
+            use base64::Engine;
+            let found = find(run, &vm).await?;
+            let taken = run.api.get(&format!("/api/vms/{}/console/screen", id_of(&found))).await?;
+            let picture = taken["png"].as_str().and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok()).filter(|png| png.starts_with(b"\x89PNG")).ok_or_else(|| Fail::other("the API answered without a picture"))?;
+            let file = file.unwrap_or_else(|| screenshot_file(found["name"].as_str().unwrap_or(&vm)));
+            std::fs::write(&file, &picture).map_err(|e| Fail::other(format!("writing {}: {e}", file.display())))?;
+            run.out.say(format!("The screen of {}, {} x {}, is in {}.", called(&found), taken["width"], taken["height"], file.display()));
+        }
+        Vm::Key { vm, keys } => {
+            let mut events = Vec::new();
+            for chord in &keys {
+                events.extend(chord_events(chord).map_err(Fail::usage)?);
+            }
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Pressed on {}: {}.", called(&found), keys.join(", ")));
+        }
+        Vm::Type { vm, text, enter } => {
+            let mut events = typed_events(&text).map_err(Fail::usage)?;
+            if enter {
+                events.extend(chord_events("enter").map_err(Fail::usage)?);
+            }
+            if events.is_empty() {
+                return Err(Fail::usage("nothing to type"));
+            }
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Typed on {}: {} characters{}.", called(&found), text.chars().count(), if enter { " and Enter" } else { "" }));
+        }
+        Vm::Mouse { vm, by, click, wheel } => {
+            let events = mouse_events(by.as_deref(), click.as_deref(), wheel).map_err(Fail::usage)?;
+            let found = find(run, &vm).await?;
+            send_input(run, &found, events).await?;
+            run.out.say(format!("Done with the mouse of {}.", called(&found)));
+        }
         Vm::Log { vm, lines } => {
             let found = find(run, &vm).await?;
             let log = run.api.get(&format!("/api/vms/{}/console", id_of(&found))).await?;
@@ -1218,6 +1485,59 @@ mod tests {
     fn only_what_was_said_is_sent() {
         let body = request(&create(&["web"])).unwrap();
         assert_eq!(body, json!({ "name": "web", "cpus": 1, "memMib": 1024 }));
+    }
+
+    #[test]
+    fn a_screen_is_asked_for_only_when_said_and_a_screenshot_has_a_file_name() {
+        assert_eq!(request(&create(&["win", "--firmware", "--display"])).unwrap()["display"], json!(true));
+        assert!(request(&create(&["web", "--firmware"])).unwrap().get("display").is_none());
+        assert_eq!(request(&create(&["win", "--firmware", "--clock", "Europe/Madrid"])).unwrap()["clock"], json!("Europe/Madrid"));
+        assert!(request(&create(&["web", "--firmware"])).unwrap().get("clock").is_none());
+        assert_eq!(screenshot_file("win-2025"), std::path::PathBuf::from("win-2025.png"));
+        assert_eq!(screenshot_file("mi máquina/1"), std::path::PathBuf::from("mi-máquina-1.png"));
+        assert_eq!(screenshot_file("../.."), std::path::PathBuf::from("screen.png"));
+    }
+
+    #[test]
+    fn keys_are_pressed_in_order_and_released_in_the_other() {
+        assert_eq!(chord_events("ctrl+alt+delete").unwrap(), ["+ControlLeft", "+AltLeft", "+Delete", "-Delete", "-AltLeft", "-ControlLeft"]);
+        assert_eq!(chord_events("Enter").unwrap(), ["+Enter", "-Enter"]);
+        assert_eq!(chord_events("win+r").unwrap(), ["+MetaLeft", "+KeyR", "-KeyR", "-MetaLeft"]);
+        assert_eq!(chord_events("F8").unwrap(), ["+F8", "-F8"]);
+        assert_eq!(chord_events("5").unwrap(), ["+Digit5", "-Digit5"]);
+        // A name of the keyboard's own goes as it is.
+        assert_eq!(chord_events("NumpadEnter").unwrap(), ["+NumpadEnter", "-NumpadEnter"]);
+        assert!(chord_events("ctrl+").is_err());
+        assert!(chord_events("a b").is_err());
+    }
+
+    #[test]
+    fn a_text_is_typed_as_on_a_us_keyboard() {
+        assert_eq!(typed_events("aB1").unwrap(), ["+KeyA", "-KeyA", "+ShiftLeft", "+KeyB", "-KeyB", "-ShiftLeft", "+Digit1", "-Digit1"]);
+        assert_eq!(typed_events("!? \\").unwrap(), ["+ShiftLeft", "+Digit1", "-Digit1", "-ShiftLeft", "+ShiftLeft", "+Slash", "-Slash", "-ShiftLeft", "+Space", "-Space", "+Backslash", "-Backslash"]);
+        assert_eq!(typed_events("\"|").unwrap(), ["+ShiftLeft", "+Quote", "-Quote", "-ShiftLeft", "+ShiftLeft", "+Backslash", "-Backslash", "-ShiftLeft"]);
+        assert!(typed_events("ñ").unwrap_err().contains("US keyboard"));
+    }
+
+    #[test]
+    fn the_mouse_goes_in_short_steps_and_a_click_is_down_and_up() {
+        assert_eq!(mouse_events(Some("45,-5"), Some("left"), None).unwrap(), ["m20,-5", "m20,0", "m5,0", "b1", "b0"]);
+        assert_eq!(mouse_events(None, Some("right"), Some(-2)).unwrap(), ["b2", "b0", "w-2"]);
+        assert!(mouse_events(None, None, None).is_err());
+        assert!(mouse_events(Some("45"), None, None).is_err());
+        match crate::Cli::parse_from(["caimanos", "vm", "mouse", "win", "--move", "-200,-100", "--wheel", "-1"]).command {
+            crate::Command::Vm(Vm::Mouse { by, wheel, .. }) => assert_eq!((by.as_deref(), wheel), (Some("-200,-100"), Some(-1))),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_screenshot_takes_its_file_beside_the_options_every_command_has() {
+        // -o is how to show the answer, for every command: the file is -f.
+        match crate::Cli::parse_from(["caimanos", "vm", "screenshot", "win", "-f", "/tmp/now.png", "-o", "json"]).command {
+            crate::Command::Vm(Vm::Screenshot { vm, file }) => assert_eq!((vm.as_str(), file), ("win", Some("/tmp/now.png".into()))),
+            _ => unreachable!(),
+        }
     }
 
     #[test]

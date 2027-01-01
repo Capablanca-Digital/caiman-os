@@ -13,6 +13,8 @@ pub struct Api {
     own_token: bool,
     /// A linked cluster to ask, through the one this talks to.
     beyond: Option<String>,
+    /// A tenant to ask within, for an account of the provider.
+    tenant: Option<String>,
     http: reqwest::Client,
 }
 
@@ -24,7 +26,7 @@ impl Api {
             .user_agent(concat!("caimanos-cli/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("an HTTP client");
-        Self { base: base.trim_end_matches('/').to_string(), own_token: token.is_some(), token, beyond: None, http }
+        Self { base: base.trim_end_matches('/').to_string(), own_token: token.is_some(), token, beyond: None, tenant: None, http }
     }
 
     /// Ask the linked cluster `cluster` from here on: what belongs to the
@@ -32,6 +34,13 @@ impl Api {
     /// for whoever is signed in.
     pub fn at(&mut self, cluster: String) {
         self.beyond = Some(cluster);
+    }
+
+    /// Ask within the tenant `tenant` from here on: what is listed is the
+    /// tenant's, what is made is made for it, and nothing of another's
+    /// is touched.
+    pub fn within(&mut self, tenant: String) {
+        self.tenant = Some(tenant);
     }
 
     fn url(&self, path: &str) -> String {
@@ -153,6 +162,9 @@ impl Api {
     async fn call_within(&mut self, method: Method, path: &str, body: Option<Value>, patience: Option<std::time::Duration>) -> Done<Value> {
         let token = self.token().await?;
         let mut request = self.http.request(method, self.url(path)).bearer_auth(token);
+        if let Some(tenant) = &self.tenant {
+            request = request.header("x-caiman-tenant", tenant);
+        }
         if let Some(patience) = patience {
             request = request.timeout(patience);
         }

@@ -256,6 +256,58 @@ impl NvmeState {
         debug!("nvme: controller reset");
     }
 
+    /// The controller as the guest left it, for saving a machine: its
+    /// registers and where each queue is and how far along. Taken with
+    /// the worker held, so no command is half done.
+    pub fn saved(&self) -> serde_json::Value {
+        use serde_json::json;
+        let sq: Vec<_> = self.sq.iter().map(|q| q.as_ref().map(|q| json!([q.base, q.size, q.head, q.tail, q.cqid]))).collect();
+        let cq: Vec<_> = self.cq.iter().map(|q| q.as_ref().map(|q| json!([q.base, q.size, q.head, q.tail, q.phase, q.interrupts]))).collect();
+        json!({
+            "cc": self.cc, "csts": self.csts, "intms": self.intms, "aqa": self.aqa, "asq": self.asq, "acq": self.acq,
+            "sq": sq, "cq": cq, "parked_aers": self.parked_aers, "blocks": self.blocks,
+        })
+    }
+
+    pub fn restore(&mut self, saved: &serde_json::Value) -> Result<()> {
+        let n = |v: &serde_json::Value, what: &str| v.as_u64().ok_or_else(|| anyhow::anyhow!("the saved NVMe disk lacks {what}"));
+        anyhow::ensure!(n(&saved["blocks"], "its size")? == self.blocks, "the saved NVMe disk had {} blocks and this one has {}", saved["blocks"], self.blocks);
+        let queues = |key: &str| saved[key].as_array().filter(|q| q.len() == MAX_IO_QUEUES + 1).ok_or_else(|| anyhow::anyhow!("the saved NVMe disk's queues are missing"));
+        let mut sq = Vec::new();
+        for q in queues("sq")? {
+            sq.push(match q.as_array() {
+                None => None,
+                Some(q) if q.len() == 5 => {
+                    let (base, size, head, tail, cqid) = (n(&q[0], "a queue")?, n(&q[1], "a queue")? as u32, n(&q[2], "a queue")? as u32, n(&q[3], "a queue")? as u32, n(&q[4], "a queue")? as usize);
+                    anyhow::ensure!(size >= 2 && head < size && tail < size && cqid <= MAX_IO_QUEUES, "a saved NVMe submission queue is damaged");
+                    Some(SubmissionQueue { base, size, head, tail, cqid })
+                }
+                Some(_) => anyhow::bail!("a saved NVMe submission queue is damaged"),
+            });
+        }
+        let mut cq = Vec::new();
+        for q in queues("cq")? {
+            cq.push(match q.as_array() {
+                None => None,
+                Some(q) if q.len() == 6 => {
+                    let (base, size, head, tail) = (n(&q[0], "a queue")?, n(&q[1], "a queue")? as u32, n(&q[2], "a queue")? as u32, n(&q[3], "a queue")? as u32);
+                    anyhow::ensure!(size >= 2 && head < size && tail < size, "a saved NVMe completion queue is damaged");
+                    Some(CompletionQueue { base, size, head, tail, phase: q[4].as_bool().unwrap_or(true), interrupts: q[5].as_bool().unwrap_or(true) })
+                }
+                Some(_) => anyhow::bail!("a saved NVMe completion queue is damaged"),
+            });
+        }
+        self.cc = n(&saved["cc"], "its registers")? as u32;
+        self.csts = n(&saved["csts"], "its registers")? as u32;
+        self.intms = n(&saved["intms"], "its registers")? as u32;
+        self.aqa = n(&saved["aqa"], "its registers")? as u32;
+        self.asq = n(&saved["asq"], "its registers")?;
+        self.acq = n(&saved["acq"], "its registers")?;
+        self.parked_aers = saved["parked_aers"].as_u64().unwrap_or(0) as usize;
+        (self.sq, self.cq) = (sq, cq);
+        Ok(())
+    }
+
     /// Doorbell `index` 2y is the tail of submission queue y, 2y+1 the head
     /// of completion queue y.
     fn write_doorbell(&mut self, index: usize, val: u32) -> bool {
@@ -703,6 +755,15 @@ impl PciDevice for NvmePciDevice {
         &mut self.config
     }
 
+    fn saved(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "config": self.config.saved(), "nvme": self.state.lock().unwrap().saved() }))
+    }
+
+    fn restore(&mut self, saved: &serde_json::Value) -> Result<()> {
+        self.config.restore(&saved["config"])?;
+        self.state.lock().unwrap().restore(&saved["nvme"])
+    }
+
     fn bar_read(&mut self, offset: u64, data: &mut [u8]) {
         let st = self.state.lock().unwrap();
         // Registers are 32 or 64 bits wide; serve any access from the dwords
@@ -765,6 +826,13 @@ impl Nvme {
         Ok(NvmePciDevice { config, state: self.state.clone(), kick: self.kick.try_clone()? })
     }
 
+    /// A restored machine goes on: the doorbells rung and the interrupts
+    /// on their way when it was saved did not travel with it.
+    pub fn go_on(&self) {
+        let _ = self.kick.write(1);
+        self.state.lock().unwrap().raise_irq_if_pending();
+    }
+
     /// Wire the level-triggered interrupt and start the worker.
     pub fn start(&self, vm_fd: &VmFd, gsi: u32, mem: Arc<GuestMemory>) -> Result<()> {
         let resample = EventFd::new(0).context("nvme resample eventfd")?;
@@ -789,8 +857,21 @@ impl Nvme {
         thread::Builder::new()
             .name("nvme".into())
             .spawn(move || {
+                // Commands are run with the gate held, each to its end: a
+                // save never finds one taken and not answered, and while
+                // the machine is being saved none is taken.
+                let gate = crate::snapshot::gate();
                 while kick.read().is_ok() {
-                    state.lock().unwrap().process(&mem);
+                    loop {
+                        let working = gate.lock().unwrap();
+                        if crate::snapshot::frozen() {
+                            drop(working);
+                            thread::sleep(std::time::Duration::from_millis(1));
+                            continue;
+                        }
+                        state.lock().unwrap().process(&mem);
+                        break;
+                    }
                 }
             })
             .context("spawning NVMe worker")?;
@@ -1178,5 +1259,36 @@ mod tests {
         let mut bar = [0u8; 4];
         nvme.config().read(0x10, &mut bar);
         assert_eq!(bar[0] & 0x7, 0x0, "32-bit memory BAR, see pci_device()");
+    }
+
+    #[test]
+    fn a_saved_controller_goes_on_with_the_commands_it_had() {
+        let mut r = Rig::with_io_queues("saved");
+        // Two reads asked for and not yet run when the machine is saved,
+        // and one completion the guest has not taken.
+        r.submit(1, Rig::command(0x02, 1, 1, (BUF, 0), [0, 0, 0]));
+        r.st.process(&r.mem);
+        r.submit(1, Rig::command(0x02, 2, 1, (BUF, 0), [0, 0, 0]));
+        r.submit(1, Rig::command(0x02, 3, 1, (BUF, 0), [1, 0, 0]));
+        let saved: serde_json::Value = serde_json::from_str(&r.st.saved().to_string()).unwrap();
+
+        // The same disk and memory under a controller just made.
+        r.st.cc = 0;
+        r.st.reset();
+        assert!(!r.st.process(&r.mem));
+        r.st.restore(&saved).unwrap();
+        assert_eq!(r.st.saved(), saved);
+        assert!(r.st.irq_pending());
+        assert!(r.st.process(&r.mem));
+        assert_eq!(r.reap(1).unwrap().cid, 1);
+        assert_eq!(r.reap(1).unwrap().cid, 2);
+        assert_eq!(r.reap(1).unwrap().cid, 3);
+
+        let mut damaged = saved.clone();
+        damaged["blocks"] = serde_json::json!(1);
+        assert!(r.st.restore(&damaged).unwrap_err().to_string().contains("blocks"));
+        let mut damaged = saved.clone();
+        damaged["sq"][1][2] = serde_json::json!(1_000_000);
+        assert!(r.st.restore(&damaged).is_err());
     }
 }

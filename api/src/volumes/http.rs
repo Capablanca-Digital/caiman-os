@@ -92,6 +92,14 @@ async fn shown(book: &Book, volume: &Volume) -> Value {
         });
         v["store"] = json!(store);
     }
+    // Which nodes keep the copies is the provider's to know.
+    if let (Kind::Replicated, Some(cluster), false) = (volume.backend, book.cluster(), crate::tenants::own()) {
+        if let Value::Object(more) = crate::replicated::shown_of(cluster, volume, false).await {
+            for (key, value) in more {
+                v[key] = value;
+            }
+        }
+    }
     v
 }
 
@@ -101,8 +109,15 @@ async fn shown(book: &Book, volume: &Volume) -> Value {
 pub async fn list() -> Response {
     let book = Book::here().await;
     let mut all = Vec::new();
+    let within = crate::tenants::within();
     for volume in book.all().await {
-        all.push(shown(&book, &volume).await);
+        let whose = crate::tenants::of_volume(&volume).await;
+        if within.is_some() && whose != within {
+            continue;
+        }
+        let mut shown = shown(&book, &volume).await;
+        shown["tenant"] = json!(whose);
+        all.push(shown);
     }
     Json(json!(all)).into_response()
 }
@@ -111,7 +126,14 @@ pub async fn list() -> Response {
 pub async fn get(Path(id): Path<String>) -> Response {
     let book = Book::here().await;
     match book.get(&id).await {
-        Some((_, volume)) => Json(shown(&book, &volume).await).into_response(),
+        Some((_, volume)) => {
+            let mut v = shown(&book, &volume).await;
+            // How each copy stands, asked of the volume's nodes.
+            if let (Kind::Replicated, Some(cluster), false) = (volume.backend, book.cluster(), crate::tenants::own()) {
+                v["copies"] = crate::replicated::shown_of(cluster, &volume, true).await["copies"].take();
+            }
+            Json(v).into_response()
+        }
         None => not_found(&id),
     }
 }
@@ -140,15 +162,47 @@ pub struct CreateRequest {
     /// the LUN held there. Absent, the volume is zeroed whole.
     #[serde(default)]
     pub erase: Option<bool>,
+    /// The tenant it is made for. Set by the node that was asked, from
+    /// who asked and never from what they sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// For a replicated volume: 2 copies, or 3. Two when absent.
+    #[serde(default)]
+    pub copies: Option<u8>,
 }
 
 /// `POST /api/volumes`
-pub async fn create(Json(req): Json<CreateRequest>) -> Response {
+pub async fn create(Json(mut req): Json<CreateRequest>) -> Response {
+    req.tenant = crate::tenants::within();
+    if req.tenant.as_deref().is_some_and(|tenant| !crate::tenants::is_open(tenant)) {
+        return not_now("that tenant is switched off: nothing is made in it");
+    }
+    // Where a volume is kept is the provider's to say.
+    if crate::tenants::own() && (req.node.is_some() || req.device.is_some() || req.backend == "device") {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "an account of a tenant does not name a node or a device of a node for a volume" }))).into_response();
+    }
+    // Room for it in what the tenant may have, kept until it is made.
+    let held = match crate::tenants::hold(req.tenant.as_deref(), crate::tenants::Amount { disk_gib: req.size_gib.unwrap_or(0), ..Default::default() }).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let answer = create_asked(req).await;
+    crate::tenants::let_go(held).await;
+    answer
+}
+
+async fn create_asked(req: CreateRequest) -> Response {
     let book = Book::here().await;
     let kind = match Kind::parse(&req.backend) {
         Ok(kind) => kind,
         Err(e) => return invalid(e.to_string()),
     };
+    if kind == Kind::Replicated {
+        return match crate::events::spawn_for_who_asked(async move { create_replicated(&book, req).await }).await {
+            Ok(answer) => answer,
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": format!("making the volume: {e}") }))).into_response(),
+        };
+    }
     match (&req.node, kind.of_one_node(), book.cluster()) {
         (None, _, _) => {}
         (Some(_), false, _) => return invalid("a shared volume is on the store, not on one node: do not name a node"),
@@ -188,7 +242,46 @@ pub async fn create_for_peers(headers: HeaderMap, Json(req): Json<CreateRequest>
     to_the_end(Book::here().await, req, kind).await
 }
 
+/// A volume of a replicated store: the node asked sees to it, and has
+/// each node that is to keep it do its part.
+async fn create_replicated(book: &Book, req: CreateRequest) -> Response {
+    let Some(cluster) = book.cluster() else {
+        return invalid("this node is in no cluster, and a replicated volume is kept on several nodes");
+    };
+    if let Some(why) = super::name_refused(&req.name) {
+        return invalid(why);
+    }
+    if req.node.is_some() || req.device.is_some() || req.cache.is_some() {
+        return invalid("a replicated volume is given by its store and its size: its nodes are chosen among those with a disk in the store, and it is always written past the node's cache");
+    }
+    let (Some(store), Some(gib)) = (req.store.as_deref(), req.size_gib) else {
+        return invalid("a replicated volume is given by store, a replicated store of the cluster, and sizeGib");
+    };
+    if let Err(e) = book.may_write() {
+        return refused(e);
+    }
+    let volume = match crate::replicated::create(cluster, req.name.clone(), store, gib, req.copies.unwrap_or(2) as usize, req.tenant.clone()).await {
+        Ok(volume) => volume,
+        Err(e) => return refused(e),
+    };
+    let mut v = shown(book, &volume).await;
+    let copies = crate::replicated::shown_of(cluster, &volume, true).await["copies"].take();
+    if !crate::tenants::own() {
+        v["copies"] = copies.clone();
+    }
+    let nodes: Vec<String> = copies.as_array().into_iter().flatten().map(|c| format!("{}{}", c["node"].as_str().unwrap_or("?"), if c["copy"] == json!(true) { "" } else { " (breaks the tie)" })).collect();
+    // What a tenant reads of its events names no node.
+    match &volume.tenant {
+        Some(_) => note(Level::Info, None, format!("Volume {} ({}) made: {} GiB, replicated.", volume.name, volume.id, volume.bytes >> 30)),
+        None => note(Level::Info, None, format!("Volume {} ({}) made: {} GiB, replicated on {}.", volume.name, volume.id, volume.bytes >> 30, nodes.join(", "))),
+    }
+    (StatusCode::CREATED, Json(v)).into_response()
+}
+
 async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Response {
+    if kind == Kind::Replicated {
+        return invalid("a replicated volume is asked of the member that makes it, not of one of its nodes");
+    }
     if let Some(why) = super::name_refused(&req.name) {
         return invalid(why);
     }
@@ -308,6 +401,7 @@ async fn create_here(book: &Book, req: CreateRequest, mut kind: Kind) -> Respons
         attached_to: None,
         with_machine: false,
         created_at: chrono::Utc::now(),
+        tenant: req.tenant,
     };
     match book.swap(&id, None, Some(&volume)).await {
         Ok(true) => {}
@@ -403,6 +497,10 @@ async fn delete_here(book: &Book, id: &str) -> Response {
             return refused(e);
         }
     }
+    // Each node of a replicated volume takes its part of it down.
+    if let (Kind::Replicated, Some(cluster)) = (volume.backend, book.cluster()) {
+        crate::replicated::delete(cluster, &volume).await;
+    }
     let gone = volume.clone();
     let deleted = off(move || backend::for_volume(&gone).delete(&gone)).await;
     give_back(held).await;
@@ -435,6 +533,21 @@ pub struct AttachRequest {
 
 /// `POST /api/volumes/:id/attach`
 pub async fn attach(Path(id): Path<String>, Json(req): Json<AttachRequest>) -> Response {
+    // A volume goes on a machine of whose it is: the tenant's on the
+    // tenant's, the provider's on the provider's.
+    let book = Book::here().await;
+    let Some((_, volume)) = book.get(&id).await else { return not_found(&id) };
+    let whose = crate::tenants::of_volume(&volume).await;
+    match crate::tenants::of_machine(&req.vm).await {
+        Some(machine) if machine == whose => {}
+        Some(_) if crate::tenants::own() => return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("there is no machine {}", req.vm) }))).into_response(),
+        Some(machine) => {
+            let of = |tenant: &Option<String>| tenant.clone().map(|t| format!("of the tenant {t}")).unwrap_or_else(|| "the provider's".into());
+            return invalid(format!("the volume is {} and the machine is {}: a volume goes on a machine of whose it is", of(&whose), of(&machine)));
+        }
+        // Not in the record, so nobody's that can be told: not yet.
+        None => return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("there is no machine {}", req.vm) }))).into_response(),
+    }
     asked_of_machine(&req.vm, Ask::Attach { volume: id }).await
 }
 

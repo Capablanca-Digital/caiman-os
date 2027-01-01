@@ -511,6 +511,13 @@ pub fn watch(cluster: &Cluster, lun_stores: &[String]) {
     }
 }
 
+/// That `node` has not responded to this node, the leader, for as long as
+/// a node is given anywhere; None when it has, or not for that long yet.
+pub fn silent_for(node: u64) -> Option<String> {
+    let limit = crate::timing::now().take_after;
+    SILENT.lock().unwrap().get(&node).filter(|since| since.elapsed() >= limit).map(|since| format!("has not responded for {} s", since.elapsed().as_secs()))
+}
+
 /// Why the machines `node` runs from the store on a LUN are to be taken
 /// from it, if they are: it has not responded, or has said it cannot use
 /// the store, for as long as a node is given anywhere.

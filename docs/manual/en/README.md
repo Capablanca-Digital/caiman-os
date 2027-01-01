@@ -179,7 +179,7 @@ Pressing a row opens a panel on the right. The left edge of the panel can be dra
 At the top, the name, the identifier, the node and the state. Below, three buttons, **Console**, the one for the most usual action (**Shut down** if it is running, **Start** if it is stopped) and **Move**, and the **⋯** button, which opens the menu with every action. Then, seven tabs:
 
 - **Summary**: CPU and memory right now, with their drawing; **What it used**, the chart of what the machine used over the last hour, day, 7 days or 30 days (the line is the average, the band reaches the peak and a gap is a while stopped or with no reading; if it ran on several nodes, because it was moved, it is shown as one series and the line underneath says which; memory is what the node has given it, not what is in use inside it, and is drawn up to 100 % while the box at the cursor gives the exact figure); and the facts of the machine in four sections: **Info** (state, vCPUs, memory, how long it has been up), **Network** (address, MAC, network and card; the button beside copies the address or the MAC), **Placement** (node and where the disk lives) and **System** (boot, kind of disk, dates of creation and of start, identifier).
-- **Console**: the machine's serial console.
+- **Console**: the machine's console: its serial port and, if it has a screen, its screen.
 - **Disks**: the boot disk and the attached volumes, with **Add a disk**.
 - **Network**: its network cards, with **Add a card** (see [The network cards of a machine](#the-network-cards-of-a-machine)).
 - **Snapshots**: its snapshots (see [The snapshots of a machine](#the-snapshots-of-a-machine)).
@@ -189,6 +189,18 @@ At the top, the name, the identifier, the node and the state. Below, three butto
 ![Serial console](../img/04-maquina-consola.jpg)
 
 **Console** shows what the machine writes to its serial port. To send it a line, type it below and press **Send** or Enter. Someone with the read-only role does not see consoles.
+
+**The machine's screen.** A machine made with a screen (`caimanos vm create --display`, or `caimanos vm set NAME --display on` while it is stopped) shows two buttons in **Console**, **Screen** and **Serial port**. **Screen** is what its system draws, as it draws it: it is how a Windows is used, which says next to nothing on its serial port.
+
+![The screen of a machine with Windows](../img/04-maquina-pantalla.jpg)
+
+- At the top it says **Live** and the size of the screen. **Screen off** means the system has not started drawing yet, or has stopped.
+- To use the keyboard and the mouse, click the screen: from then on they are the machine's, and the foot says so. **Escape** gives them back. It is so because the machine's mouse only knows how far it moved, not where the pointer is.
+- The keys your browser or your desktop keep for themselves have a button each: **Ctrl+Alt+Del**, **Win**, **Esc** and **Alt+Tab**.
+- **Large** takes the screen to the whole window; **Back to the panel** brings it back.
+- The machine reads keys, not letters: it types with the keyboard layout its own system is set to, not with yours.
+- If it says the monitor is from before this, stop the machine and start it once.
+- What is typed is not kept. **Audit** has who opened the screen of which machine, as with the serial console.
 
 ### The actions menu
 
@@ -1258,6 +1270,9 @@ Eight rules come with Caimanos; they can be changed and switched off, not remove
 | `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
 | `node-silent` | a node has not answered for 2 minutes | Grave |
 | `node-network` | a network of the site has not reached a node for 3 minutes (see [Networks](#when-a-network-does-not-reach-a-node)) | Grave |
+| `node-clock` | a node's clock is more than 1 second from the leader's for 2 minutes | Warning |
+| `node-clock-high` | a node's clock is more than 2 seconds from the leader's for 2 minutes: from there on no machine is moved to or from it while running | Grave |
+| `node-clock-unsynced` | a node's system says its clock has not been kept by the network (NTP) for 10 minutes | Warning |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
 | `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |

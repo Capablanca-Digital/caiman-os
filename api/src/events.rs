@@ -56,6 +56,10 @@ pub struct Event {
     /// cluster does by itself has nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The tenant it was asked within, when it was within one: see
+    /// `tenants.rs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 tokio::task_local! {
@@ -90,8 +94,8 @@ where
     F::Output: Send + 'static,
 {
     match asking() {
-        Some(who) => tokio::spawn(BY.scope(who, work)),
-        None => tokio::spawn(work),
+        Some(who) => tokio::spawn(BY.scope(who, crate::tenants::spawn_within(work))),
+        None => tokio::spawn(crate::tenants::spawn_within(work)),
     }
 }
 
@@ -122,6 +126,7 @@ pub fn note(level: Level, vm: Option<(&str, &str)>, text: impl Into<String>) {
         vm_name: vm.map(|(_, name)| name.to_string()).filter(|n| !n.is_empty()),
         text: text.into(),
         by: asking(),
+        tenant: crate::tenants::within(),
     };
     let mut waiting = waiting().lock().unwrap();
     waiting.push_back(event);
@@ -234,6 +239,20 @@ pub async fn list(Query(asked): Query<Asked>) -> Json<Value> {
     let pending: Vec<Event> = waiting().lock().unwrap().iter().cloned().collect();
     let unwritten = pending.len();
     events.extend(pending);
+    // Within a tenant: what was asked within it, and what happened to
+    // its machines. An account of the tenant is not told on which node.
+    if let Some(tenant) = crate::tenants::within() {
+        let machines: std::collections::HashSet<String> = match crate::cluster::current().await {
+            Some(cluster) => crate::registry::records(&cluster).await.into_iter().filter(|r| r.tenant.as_deref() == Some(tenant.as_str())).map(|r| r.id).collect(),
+            None => Default::default(),
+        };
+        events.retain(|e| e.tenant.as_deref() == Some(tenant.as_str()) || e.vm.as_ref().is_some_and(|vm| machines.contains(vm)));
+        if crate::tenants::own() {
+            for event in &mut events {
+                event.node = String::new();
+            }
+        }
+    }
     let limit = asked.limit.unwrap_or(200).clamp(1, KEPT);
     Json(json!({ "events": chosen(events, asked.vm.as_deref(), limit), "unwritten": unwritten }))
 }
@@ -251,6 +270,7 @@ mod tests {
             vm_name: None,
             text: text.into(),
             by: None,
+            tenant: None,
         }
     }
 

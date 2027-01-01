@@ -51,6 +51,13 @@ pub struct Network {
     /// the nodes, on no bridge of the site (see inner.rs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal: Option<Internal>,
+    /// The tenant it is of: an internal network a tenant has for its
+    /// machines, kept as `name@tenant`. Absent: the provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// On a network of the site: the tenants whose machines may be on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -444,7 +451,24 @@ pub async fn run() {
 
 /// `GET /api/networks`
 pub async fn list() -> Json<Value> {
-    let networks = all().await;
+    // Within a tenant: its networks, and those of the site it was let on.
+    let within = crate::tenants::within();
+    let networks: Vec<Network> = all().await.into_iter().filter(|n| within.as_deref().is_none_or(|t| n.tenant.as_deref() == Some(t) || n.allowed.iter().any(|a| a == t))).collect();
+    if crate::tenants::own() {
+        let vms = crate::registry::networks_in_use().await;
+        let shown: Vec<Value> = networks
+            .iter()
+            .map(|n| {
+                json!({
+                    "name": crate::tenants::plain(&n.name), "cidr": n.cidr, "gateway": n.gateway, "vlan": n.vlan, "createdAt": n.created_at,
+                    "internal": n.internal.as_ref().map(|i| json!({ "wayOut": i.way_out })),
+                    "own": n.tenant.is_some(),
+                    "machines": vms.iter().filter(|v| **v == n.name).count(),
+                })
+            })
+            .collect();
+        return Json(json!({ "networks": shown }));
+    }
     let cluster = crate::cluster::current().await;
     let vms = crate::registry::networks_in_use().await;
     let mut out = Vec::new();
@@ -530,7 +554,7 @@ async fn made_internal(mut network: Network, way_out: bool, existing: &[Network]
 }
 
 /// What is wrong with a network as asked for, if anything.
-fn checked(new: NewNetwork) -> Result<Network, String> {
+fn checked(new: NewNetwork, of_a_tenant: bool) -> Result<Network, String> {
     let name = new.name.trim().to_lowercase();
     let good_name = !name.is_empty()
         && name.len() <= 32
@@ -540,7 +564,7 @@ fn checked(new: NewNetwork) -> Result<Network, String> {
     if !good_name {
         return Err("a network's name is 1 to 32 lowercase letters, digits and hyphens".into());
     }
-    if name == "default" || name == "nat" {
+    if !of_a_tenant && (name == "default" || name == "nat") {
         return Err(format!("{name} is the name of each node's own network behind NAT"));
     }
     if let Some(vlan) = new.vlan {
@@ -562,7 +586,7 @@ fn checked(new: NewNetwork) -> Result<Network, String> {
             None => return Err("a gateway needs the network's range too".into()),
         }
     }
-    Ok(Network { name, vlan: new.vlan, cidr, gateway, internal: None, created_at: Utc::now() })
+    Ok(Network { name, vlan: new.vlan, cidr, gateway, internal: None, tenant: None, allowed: Vec::new(), created_at: Utc::now() })
 }
 
 fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Response {
@@ -571,18 +595,59 @@ fn refuse(status: StatusCode, why: impl Into<String>) -> axum::response::Respons
 
 /// `POST /api/networks`
 pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
-    let (internal, way_out) = (new.internal, new.way_out);
-    let mut network = match checked(new) {
+    let within = crate::tenants::within();
+    if let Some(tenant) = within.as_deref() {
+        if let Err(no) = crate::tenants::may_have_networks(tenant).await {
+            return no;
+        }
+        if new.vlan.is_some() || new.gateway.is_some() {
+            return refuse(StatusCode::BAD_REQUEST, "a network of a tenant is an internal one, carried by Caimanos between the nodes: it has no VLAN, and its gateway is the first address of its range");
+        }
+    }
+    // Room for it in what the tenant may have, kept until it is made.
+    let held = match crate::tenants::hold(within.as_deref(), crate::tenants::Amount { networks: 1, ..Default::default() }).await {
+        Ok(held) => held,
+        Err(no) => return no,
+    };
+    let answer = make(new, within).await;
+    crate::tenants::let_go(held).await;
+    answer
+}
+
+/// Make the first network of a tenant: `default`, with a way out.
+pub async fn make_default(tenant: &str) -> Result<(), String> {
+    let new = NewNetwork { name: "default".into(), vlan: None, cidr: None, gateway: None, internal: true, way_out: Some(true) };
+    let answer = make(new, Some(tenant.to_string())).await;
+    if answer.status().is_success() || answer.status() == StatusCode::CONFLICT {
+        Ok(())
+    } else {
+        Err(format!("the network default of the tenant {tenant} could not be made ({})", answer.status()))
+    }
+}
+
+async fn make(new: NewNetwork, within: Option<String>) -> axum::response::Response {
+    // A network of a tenant is always an internal one.
+    let (internal, way_out) = (new.internal || within.is_some(), new.way_out);
+    let mut network = match checked(new, within.is_some()) {
         Ok(network) => network,
         Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
     };
+    let asked = network.name.clone();
+    if let Some(tenant) = &within {
+        network.name = crate::tenants::full(&asked, tenant);
+        network.tenant = Some(tenant.clone());
+    }
     let existing = all().await;
     if existing.iter().any(|n| n.name == network.name) {
-        return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name));
+        return refuse(StatusCode::CONFLICT, format!("there is already a network named {asked}"));
     }
     if internal {
         network = match made_internal(network, way_out.unwrap_or(true), &existing).await {
             Ok(network) => network,
+            // Whose the range it runs into is, is not an account of a tenant's to know.
+            Err(why) if crate::tenants::own() && why.contains(" runs into ") => {
+                return refuse(StatusCode::BAD_REQUEST, format!("{} is not free: leave the range out and one is chosen", why.split(" runs into ").next().unwrap_or("that range")))
+            }
             Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
         };
     } else if way_out.is_some() {
@@ -598,7 +663,7 @@ pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
                     if let Some(vni) = vni {
                         crate::inner::leave_vni(vni).await;
                     }
-                    return refuse(StatusCode::CONFLICT, format!("there is already a network named {}", network.name));
+                    return refuse(StatusCode::CONFLICT, format!("there is already a network named {asked}"));
                 }
                 Err(e) => {
                     if let Some(vni) = vni {
@@ -620,21 +685,33 @@ pub async fn create(Json(new): Json<NewNetwork>) -> axum::response::Response {
         Level::Info,
         None,
         match &network.internal {
+            Some(i) if network.tenant.is_some() => format!("The network {asked} was made: {}{}.", network.cidr.as_deref().unwrap_or("?"), if i.way_out { "" } else { ", with no way out" }),
             Some(i) => format!("An administrator made the internal network {}, {}{}.", network.name, network.cidr.as_deref().unwrap_or("?"), if i.way_out { "" } else { ", with no way out" }),
             None => format!("An administrator made the network {}{}.", network.name, network.vlan.map(|v| format!(", VLAN {v}")).unwrap_or_default()),
         },
     );
+    if crate::tenants::own() {
+        return (StatusCode::CREATED, Json(json!({ "name": asked, "cidr": network.cidr, "gateway": network.gateway, "internal": network.internal.as_ref().map(|i| json!({ "wayOut": i.way_out })), "own": true }))).into_response();
+    }
     (StatusCode::CREATED, Json(json!(network))).into_response()
 }
 
 /// `DELETE /api/networks/:name`
-pub async fn delete(Path(name): Path<String>) -> axum::response::Response {
-    let Some(found) = find(&name).await else {
-        return refuse(StatusCode::NOT_FOUND, format!("there is no network named {name}"));
+pub async fn delete(Path(asked): Path<String>) -> axum::response::Response {
+    // Within a tenant a name is that of one of its networks, and no other's.
+    let within = crate::tenants::within();
+    let name = match &within {
+        Some(tenant) => crate::tenants::full(crate::tenants::plain(&asked), tenant),
+        None => asked.clone(),
+    };
+    let another = within.as_deref().is_some_and(|tenant| asked.split_once('@').is_some_and(|(_, of)| of != tenant));
+    let found = match find(&name).await {
+        Some(found) if !another && (within.is_none() || found.tenant == within) => found,
+        _ => return refuse(StatusCode::NOT_FOUND, format!("there is no network named {asked}")),
     };
     let using = crate::registry::networks_in_use().await.into_iter().filter(|n| *n == name).count();
     if using > 0 {
-        return refuse(StatusCode::CONFLICT, format!("{using} virtual machine{} on the network {name}; delete or move them first", if using == 1 { " is" } else { "s are" }));
+        return refuse(StatusCode::CONFLICT, format!("{using} virtual machine{} on the network {asked}; delete or move them first", if using == 1 { " is" } else { "s are" }));
     }
     match crate::cluster::current().await {
         Some(cluster) => {
@@ -652,8 +729,69 @@ pub async fn delete(Path(name): Path<String>) -> axum::response::Response {
     if let Some(internal) = &found.internal {
         crate::inner::leave_vni(internal.vni).await;
     }
-    note(Level::Info, None, format!("An administrator removed the network {name}."));
-    Json(json!({ "deleted": name })).into_response()
+    note(Level::Info, None, if found.tenant.is_some() { format!("The network {} was removed.", crate::tenants::plain(&name)) } else { format!("An administrator removed the network {name}.") });
+    Json(json!({ "deleted": asked })).into_response()
+}
+
+/// Put `network` in the record as it is now, in place of `before`.
+async fn rewrite(before: &Network, network: &Network) -> Result<(), String> {
+    match crate::cluster::current().await {
+        Some(cluster) => {
+            let put = Command::Swap { key: format!("{PREFIX}{}", network.name), expect: Some(json!(before)), value: Some(json!(network)) };
+            match cluster.write(put).await {
+                Ok(reply) if reply.applied => Ok(()),
+                Ok(_) => Err("that network was changed meanwhile; look again".into()),
+                Err(e) => Err(format!("the cluster cannot be changed right now: {e:#}")),
+            }
+        }
+        None => {
+            let all: Vec<Network> = read_file().into_iter().map(|n| if n.name == network.name { network.clone() } else { n }).collect();
+            write_file(&all).map_err(|e| format!("the change could not be saved: {e}"))
+        }
+    }
+}
+
+/// Let the machines of `tenant` on the network of the site `name`, or no
+/// longer. Says the network as it is afterwards.
+pub async fn allow(name: &str, tenant: &str, yes: bool) -> Result<Network, (StatusCode, String)> {
+    let Some(before) = find(name).await else { return Err((StatusCode::NOT_FOUND, format!("there is no network named {name}"))) };
+    if before.internal.is_some() || before.tenant.is_some() {
+        return Err((StatusCode::BAD_REQUEST, format!("{name} is an internal network: a tenant is let on a network of the site, and has internal ones of its own")));
+    }
+    let mut network = before.clone();
+    network.allowed.retain(|t| t != tenant);
+    if yes {
+        network.allowed.push(tenant.to_string());
+        network.allowed.sort();
+    } else {
+        let full = crate::registry::networks_of_tenant(tenant).await;
+        let using = full.iter().filter(|n| *n == name).count();
+        if using > 0 {
+            return Err((StatusCode::CONFLICT, format!("{using} machine{} of the tenant {tenant} {} on the network {name}; move them first", if using == 1 { "" } else { "s" }, if using == 1 { "is" } else { "are" })));
+        }
+    }
+    if network != before {
+        rewrite(&before, &network).await.map_err(|why| (StatusCode::CONFLICT, why))?;
+    }
+    Ok(network)
+}
+
+/// Remove every network of a tenant that is being removed. They have no
+/// machines: the tenant has none.
+pub async fn forget_those_of(tenant: &str) {
+    for network in all().await.into_iter().filter(|n| n.tenant.as_deref() == Some(tenant)) {
+        if let Some(cluster) = crate::cluster::current().await {
+            let _ = cluster.write(Command::Delete { key: format!("{PREFIX}{}", network.name) }).await;
+        }
+        if let Some(internal) = &network.internal {
+            crate::inner::leave_vni(internal.vni).await;
+        }
+    }
+    for network in all().await.into_iter().filter(|n| n.allowed.iter().any(|t| t == tenant)) {
+        let mut without = network.clone();
+        without.allowed.retain(|t| t != tenant);
+        let _ = rewrite(&network, &without).await;
+    }
 }
 
 #[cfg(test)]
@@ -661,7 +799,7 @@ mod tests {
     use super::*;
 
     fn net(vlan: Option<u16>, cidr: Option<&str>, gateway: Option<&str>) -> Network {
-        Network { name: "servers".into(), vlan, cidr: cidr.map(str::to_string), gateway: gateway.map(str::to_string), internal: None, created_at: Utc::now() }
+        Network { name: "servers".into(), vlan, cidr: cidr.map(str::to_string), gateway: gateway.map(str::to_string), internal: None, tenant: None, allowed: Vec::new(), created_at: Utc::now() }
     }
 
     #[test]
@@ -724,7 +862,7 @@ mod tests {
     #[test]
     fn a_network_as_asked_for_is_checked() {
         let ask = |name: &str, vlan, cidr: Option<&str>, gw: Option<&str>| {
-            checked(NewNetwork { name: name.into(), vlan, cidr: cidr.map(str::to_string), gateway: gw.map(str::to_string), internal: false, way_out: None })
+            checked(NewNetwork { name: name.into(), vlan, cidr: cidr.map(str::to_string), gateway: gw.map(str::to_string), internal: false, way_out: None }, false)
         };
         let good = ask(" Servers-20 ", Some(20), Some("10.0.20.0/24"), Some("10.0.20.1")).unwrap();
         assert_eq!((good.name.as_str(), good.vlan), ("servers-20", Some(20)));

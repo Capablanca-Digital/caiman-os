@@ -105,6 +105,7 @@ pub fn of(kind: Kind) -> Box<dyn Backend> {
         Kind::Device => Box::new(Devices),
         // Which store is told by a volume's path: see `for_volume`.
         Kind::Lun => Box::new(Lvm { store: String::new() }),
+        Kind::Replicated => Box::new(Replicated),
     }
 }
 
@@ -113,6 +114,42 @@ pub fn for_volume(volume: &Volume) -> Box<dyn Backend> {
     match volume.backend {
         Kind::Lun => Box::new(Lvm { store: store_of(&volume.path) }),
         kind => of(kind),
+    }
+}
+
+/// Volumes of a replicated store. Making and deleting one is the work of
+/// several nodes, done by [`crate::replicated`]; here is what one node
+/// does for a machine of its own.
+pub struct Replicated;
+
+impl Backend for Replicated {
+    fn create(&self, _id: &str, _source: Source) -> Result<Made> {
+        bail!("a replicated volume is made by the nodes that keep it, together")
+    }
+
+    fn delete(&self, _volume: &Volume) -> Result<()> {
+        Ok(())
+    }
+
+    /// The device is there on every node of the volume, always.
+    fn connect(&self, volume: &Volume) -> Result<Connected> {
+        crate::replicated::usable_here(volume)?;
+        Ok(Connected { path: volume.path.clone() })
+    }
+
+    fn disconnect(&self, _volume: &Volume) -> Result<()> {
+        Ok(())
+    }
+
+    /// DRBD lets only the side that sees most of the volume's nodes
+    /// write: when this node is that side, has its copy up to date and is
+    /// not joined to the node that had the volume, that node cannot be
+    /// writing to it.
+    fn previous_may_write(&self, volume: &Volume, previous: u64) -> StillWriting {
+        match crate::replicated::sees_gone(&volume.id, previous) {
+            true => StillWriting::No,
+            false => StillWriting::Maybe,
+        }
     }
 }
 
@@ -286,6 +323,7 @@ mod tests {
             attached_to: None,
             with_machine: false,
             created_at: chrono::Utc::now(),
+            tenant: None,
         }
     }
 

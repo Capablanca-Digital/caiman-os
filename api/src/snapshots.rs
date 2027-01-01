@@ -127,7 +127,9 @@ pub const MEMORY: &str = "memory";
 /// and memory, which a snapshot has by themselves.
 pub fn built_as(state: &VmState) -> String {
     let or_usual = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
-    format!("mac={} net={} network={} disk={} card={} nested={}", state.mac, or_usual(&state.net_mode), or_usual(&state.network), or_usual(&state.disk_bus), or_usual(&state.net_model), state.nested_virt)
+    // A screen is said only when there is one: a snapshot taken before
+    // machines could have one says the same as it always did.
+    format!("mac={} net={} network={} disk={} card={} nested={}{}", state.mac, or_usual(&state.net_mode), or_usual(&state.network), or_usual(&state.disk_bus), or_usual(&state.net_model), state.nested_virt, if state.display { " screen=true" } else { "" })
 }
 
 impl Snapshot {

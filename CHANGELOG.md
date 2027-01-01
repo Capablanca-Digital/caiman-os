@@ -9,6 +9,14 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Added
+
+- The ISO carries DRBD 9.3.5 (`drbd.ko`, `drbd_transport_tcp.ko`) built
+  for its own kernel, and `drbd-utils`, so a node installed from it can
+  hold replicated volumes. The module is compiled without the network and
+  without LINBIT's patch service: the patch for Debian's kernel is kept in
+  `iso/drbd`. `usage-count` is off in the image.
+
 ### Fixed
 
 - `caimanos cluster join --token` sent the token of the join as the
@@ -61,6 +69,205 @@ What follows is on `main` and in no ISO yet.
 - A guest sees the new number where the monitor's version shows: the
   SMBIOS tables and the firmware revision of the emulated NVMe disk.
 
+
+
+### Time: a machine's board clock, and the clocks of the nodes
+
+- The clock on a machine's board shows UTC, as before, or the wall
+  clock of a time zone (`caimanos vm create --clock Europe/Madrid`,
+  `vm set --clock`), through summer and winter time: Windows takes
+  that clock for local time, and one with no network to correct itself
+  by came up with the wrong hour. And what a system writes into its
+  clock is now its time: the clock runs from it, and it is kept for the
+  machine's next start, on a saved machine and across a move.
+- The clocks of the nodes are watched. The leader compares the clock of
+  every node with its own each minute, and each node says whether its
+  system keeps its clock by the network (NTP). Three rules come with
+  Caimanos: `node-clock` (more than 1 second apart for 2 minutes),
+  `node-clock-high` (more than 2 seconds, from where machines are no
+  longer moved while running) and `node-clock-unsynced` (not kept by
+  the network for 10 minutes). `caimanos node list` shows both.
+  Caimanos does not set a node's clock: that is its system's to do.
+- A machine stopped at once (`caimanos vm kill`) after its node's API
+  had been restarted went on saying `power Running` with `status
+  SHUT_OFF`: nothing was left waiting for its monitor to say otherwise.
+  It says `Stopped` now.
+
+
+
+### Tenants: a firewall of their own
+
+- The groups and rules of the firewall have an owner. A tenant's
+  administrator makes the tenant's groups, writes their rules and says
+  which of the tenant's machines is in which (`caimanos firewall ...`
+  as an account of the tenant, or `--tenant NAME` as the provider). A
+  rule names groups of the same tenant, a range or `any`; a machine is
+  in groups of whose it is. Two tenants may use the same names. See
+  `docs/operations/tenants.md`.
+### Replicated stores: a lost node (second piece, second half)
+
+- A machine that starts from a replicated store is started on another
+  node when its own is lost: the leader gives it, after the node has not
+  responded for as long as a node is given anywhere, to a node that keeps
+  a copy of its disk, sees most of the disk's nodes, has its copy up to
+  date and is itself cut from the lost node. Nothing is given on the
+  leader's word alone: the node that takes it says so of its own DRBD.
+- A node that stops seeing most of the nodes of a machine's disk kills
+  the machine within seconds (DRBD refuses its writes from the first
+  one), and starts it again when it sees them again if nobody took it.
+- A node that was cut off joins the others again by itself and its copy
+  is brought up to date. Copies that DRBD refuses to join are told in an
+  event and left for a person.
+- An event when a volume is down to one copy up to date, and when it is
+  whole again.
+- DRBD gives a silent node up in 2 to 3 s instead of 6 to 10.
+- One DRBD command at a time on a node. One that never returns from the
+  kernel (seen once in the lab, taking a deleted volume down) no longer
+  holds the API: an event says so, and the node asks nothing more of
+  DRBD until it is restarted.
+### A screen for machines (fourth piece: saved with the machine)
+
+- The monitor saves and puts back the graphics card with what is on the
+  screen, the keyboard and the mouse, an NVMe disk and an e1000 card. A
+  machine with any of them, as a Windows without other drivers has, can
+  take a snapshot while it runs, with its memory too, and be moved while
+  it runs. Until now it had to be shut down for either. Its backups are
+  still taken with it shut down.
+- An e1000 card says where the machine is when it arrives on a node, as a
+  virtio card does.
+
+### Tenants: networks of their own
+
+- Every tenant has internal networks of its own, and its machines are
+  on them and nowhere else: a tenant is born with the network
+  `default` (with a way out), and its administrator makes more
+  (`caimanos network create web`, with a range picked by Caimanos or
+  asked). A machine of a tenant reaches its network and the outside,
+  and neither another tenant, the provider's machines, nor the nodes.
+  The provider may let a tenant on a network of the site (`caimanos
+  tenant network allow TENANT NETWORK`) and limit how many networks it
+  has (`tenant quota --networks`). The accounts of a tenant now make
+  and clone their machines. A machine is given to a tenant, or taken
+  back, with the network it goes on (`--network`). See
+  `docs/operations/tenants.md`.
+### A machine's state keeps what an older version does not know
+
+- A node on an older version that rewrote a machine's state dropped
+  whatever a newer version had written there that it did not know (it
+  happened in the laboratory: a machine lost its screen). From this
+  version on, what a node does not know in the file is kept and written
+  back. Versions before this one still drop it.
+
+### A screen for machines (third piece: in the console)
+
+- Havana shows the screen of a machine that has one, in the machine's
+  Console tab beside its serial port, and takes its keyboard and mouse: a
+  click on the screen gives them to the machine, Escape takes them back,
+  and Ctrl+Alt+Del, Win, Esc and Alt+Tab have a button each.
+- `GET /api/vms/:id/console/screen/ws`: the screen as it changes, each
+  piece a small PNG with where it belongs, and keys and mouse the other
+  way. The same door as the serial console: administrators and operators,
+  and a line in the audit for who opened it. No library was added to the
+  console for it.
+- The monitor's `screen-watch` order sends what changes on the screen,
+  looked at twenty times a second, to at most four watchers.
+
+### A screen for machines (second piece: keyboard and mouse)
+
+- A machine with a screen has a keyboard and a mouse too: the PC's
+  keyboard controller (i8042) with a PS/2 keyboard and a PS/2 mouse with a
+  wheel, which every system has a driver for. A machine without a screen
+  has neither, and its ACPI tables say so as before.
+- `caimanos vm key NAME ctrl+alt+delete`, `caimanos vm type NAME TEXT` and
+  `caimanos vm mouse NAME --move 200,-100 --click left`
+  (`POST /api/vms/:id/console/input`) press keys, type and move the mouse.
+  For administrators and operators. What is typed is not kept: the audit
+  says who typed on which machine.
+- Not yet: the screen in Havana, and the keyboard in the firmware's own
+  menus.
+
+### A screen for machines (first piece: looking at it)
+
+- A machine that starts from its own disk can be given a screen
+  (`caimanos vm create --display`, `caimanos vm set NAME --display on`,
+  `display` in the API): the monitor gives it a plain graphics card (the
+  "bochs display"), the firmware, now built with edk2's video driver,
+  makes a UEFI screen of it at 1280 x 800, and the machine's system draws
+  on that. Windows needs no driver for it.
+- `caimanos vm screenshot NAME` (`GET /api/vms/:id/console/screen`) saves
+  what is on the screen as a PNG. For administrators and operators.
+- Not yet: keyboard and mouse, the screen in Havana, moving a machine with
+  a screen while it runs or taking a snapshot of it with its memory (both
+  are refused with that reason). See `docs/operations/cli.md`.
+- The firmware on each node has to be built again for this
+  (`firmware/build-cloudhv.sh`); machines without a screen are not
+  touched by the new one.
+
+
+### Replicated stores: machines that start from one (second piece, first half)
+
+- `caimanos vm create NAME --storage STORE`, with a replicated store,
+  makes the machine's own disk a volume of that store, with a copy on
+  the node the machine is made on and another on a second node
+  (`--copies 3` for three), and keeps its seed on a small volume beside
+  it. `caimanos vm show NAME` tells where its copies are and how each
+  stands.
+- Such a machine runs only on a node that keeps a copy of all it has.
+  Stopped, it is moved to another of those nodes (`caimanos vm move`)
+  and started there; emptying a node takes a stopped one only to such a
+  node. A replicated volume is attached to it when its copies are on the
+  same nodes.
+- Not yet, and refused with the reason: moving it while it runs,
+  snapshots, clones, backups, sending it to another
+  cluster, the console.
+
+### Tenants: the most each may be given
+
+- The provider sets how many machines, processors, how much memory and
+  how much disk a tenant may be given: `caimanos tenant quota NAME
+  --machines N --cpus N --memory 64G --disk 500G`, `none` to lift one.
+  It counts what machines and volumes were given, not what they use,
+  and is looked at when something is made or grows; what does not fit
+  is refused, saying how much there is. Two requests at once on two
+  nodes do not both take the same room. A tenant reads its own with
+  `caimanos tenant usage`. See `docs/operations/tenants.md`.
+
+### Tenants: closed spaces in a cluster (first piece)
+
+- A cluster can be shared by tenants. A tenant has its machines, its
+  volumes, its users (`ana@acme`, with one of the three roles within the
+  tenant) and the tokens of its programs. An account of a tenant sees and
+  touches what is the tenant's; what is another's answers "not found",
+  and what is the platform's is refused. Everything that has no tenant is
+  the provider's, as everything was.
+- `caimanos tenant create|list|show|describe|disable|enable|remove|give|take`,
+  and `--tenant NAME` on any command for an account of the provider to
+  ask within a tenant. `/api/tenants` in the API.
+- Not in this piece: quotas, networks of a tenant, backups and audit by
+  tenant, directories, Havana. Until tenants have networks, an account
+  of a tenant does not make machines: the provider makes them for it.
+  See `docs/operations/tenants.md`.
+- Every node must run this version before the first tenant is made.
+
+### Replicated stores: volumes kept on the nodes' own disks (first piece)
+
+- A store with no server and no SAN: each node gives it one disk
+  (`caimanos store add replicated --name NAME`, then `caimanos store pool
+  add NAME --node NODE --device /dev/DISK` on two nodes at least), and
+  each volume made on it (`caimanos volume create NAME --backend
+  replicated --store STORE --size 10G`) is kept on two nodes at once,
+  with a third taking part with no copy to break the tie; `--copies 3`
+  keeps three. A write is answered when every copy that can be reached
+  has it on disk. `caimanos volume show` tells how each copy stands.
+- It rests on DRBD 9, which is a kernel module the node must have, with
+  its tools: a node without them is told apart in `caimanos store show`
+  and keeps no copy. Only the side that sees most of a volume's nodes
+  may write to it.
+- In this piece a replicated volume is a data volume, attached to a
+  machine whose own disk is on its node, on one of the volume's nodes.
+  Not yet: machines that start from one, starting a machine elsewhere
+  when its node is lost, carrying a running machine, snapshots and
+  backups of these volumes, the console. See `docs/operations/storage.md`.
 
 ### No leftover where a machine was arriving when the sender's API ended
 
@@ -1920,6 +2127,12 @@ It is built: it is now under **In this cluster**, with a link to Firewall.
   2026-12-15: volumes, several stores, the SAN, stores on a LUN, nodes
   and machines changed from the console, and the console's import page.
   `docs/operations/storage.md` is new.
+- As of 2026-12-31 they say what has come since: snapshots, backups, the
+  firewall, cards and internal networks, directories and the audit,
+  tenants, links between clusters, replicated stores, a machine's
+  screen. The README's comparison says where each cell of the other
+  products comes from. The site's two pictures of the console are new,
+  taken of today's console with made-up data.
 
 ---
 

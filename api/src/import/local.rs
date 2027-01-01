@@ -56,6 +56,10 @@ pub struct ImportRequest {
     pub net_mode: Option<String>,
     pub root_password: Option<String>,
     pub ssh_keys: Option<Vec<String>>,
+    /// Give the machine a screen.
+    pub display: Option<bool>,
+    /// What the clock on its board shows: "utc" or a time zone.
+    pub clock: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -240,6 +244,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
     });
 
     let create = CreateVmRequest {
+        copies: None,
         network: None,
         ip: None,
         more_networks: vec![],
@@ -263,12 +268,15 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         labels: Some(HashMap::from([("caiman.imported-from".to_string(), req.image.clone())])),
         net_mode: req.net_mode,
         nested_virt: None,
+        display: req.display,
+        clock: req.clock,
         disk_gib: None,
         clone_of: None,
         clone_disks: vec![],
         clone_takes: false,
         groups: vec![],
         placed_because: None,
+        tenant: None,
         arriving: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());

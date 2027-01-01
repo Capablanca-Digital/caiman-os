@@ -39,6 +39,9 @@
 #   DEBIAN_MIRROR   Debian mirror (default http://deb.debian.org/debian)
 #   MAX_ISO_MB      the build fails over this ISO size (default 600)
 #   MAX_SYSTEM_MB   the build fails over this installed size (default 1500)
+#   DRBD_VERSION    DRBD kernel module built into the system (default 9.3.5)
+#   DRBD_SHA256     checksum its source must have
+#   DRBD_URL        where its source is fetched from
 set -euo pipefail
 
 VERSION=${1:-dev}
@@ -49,6 +52,11 @@ DEBIAN_SECURITY=${DEBIAN_SECURITY:-http://security.debian.org/debian-security}
 MAX_ISO_MB=${MAX_ISO_MB:-600}
 MAX_SYSTEM_MB=${MAX_SYSTEM_MB:-1500}
 WORK=${WORK:-/var/tmp/caiman-iso-build}
+# Replicated volumes rest on DRBD 9; Debian's kernel carries 8.4. The module
+# is built here against the kernel of the ISO.
+DRBD_VERSION=${DRBD_VERSION:-9.3.5}
+DRBD_SHA256=${DRBD_SHA256:-9153b96feb3c9e47ad3de31c2eb0f8b5f6ae0486ff6fcad55a3738cb75831ea1}
+DRBD_URL=${DRBD_URL:-https://pkg.linbit.com/downloads/drbd/9/drbd-$DRBD_VERSION.tar.gz}
 OUT=${OUT:-$PWD}
 TARGET=x86_64-unknown-linux-musl
 
@@ -191,6 +199,8 @@ DEB_PACKAGES=(
     iptables nftables conntrack
     # stores: NFS, iSCSI with multipath, LVM on a LUN, SCSI reservations
     nfs-common open-iscsi multipath-tools sg3-utils lvm2
+    # replicated volumes: the tools of DRBD (its module is built below)
+    drbd-utils
     # disks, for the installer and for volumes
     parted fdisk dosfstools e2fsprogs util-linux
     # small tools the API or a person on the console needs
@@ -240,6 +250,68 @@ for old in "${KERNELS[@]}"; do
 done
 [[ -f $ROOTFS/boot/vmlinuz-$KVER ]] || die "the kernel image of $KVER is missing"
 ok "kernel $KVER"
+
+# ---------------------------------------------------------------------------
+step "DRBD $DRBD_VERSION for kernel $KVER"
+
+# DRBD adapts its source to a kernel with patches that its makefile either
+# finds beside the source, makes with a recent coccinelle, or asks a service
+# of LINBIT for, sending it what the kernel looks like. Caimanos asks nobody:
+# the patch for Debian's kernel is kept in iso/drbd, named by the identifier
+# DRBD computes for that kernel, and the module is compiled with the network
+# taken away. A kernel that needs another patch fails here, by name.
+mkdir -p "$WORK/cache"
+DRBD_TARBALL=$WORK/cache/drbd-$DRBD_VERSION.tar.gz
+echo "$DRBD_SHA256  $DRBD_TARBALL" | sha256sum -c --status 2>/dev/null \
+    || curl -fsSL --retry 3 -o "$DRBD_TARBALL" "$DRBD_URL" || die "the source of DRBD could not be fetched from $DRBD_URL"
+echo "$DRBD_SHA256  $DRBD_TARBALL" | sha256sum -c --status || die "the source of DRBD does not have the checksum $DRBD_SHA256"
+
+# What building needs is installed for the build alone and taken out after.
+in_root dpkg-query -W -f='${Package}\n' | sort > "$WORK/packages-before-drbd.txt"
+in_root apt-get -q -y install "linux-headers-$KVER" gcc-12 libc6-dev make patch libelf-dev binutils >>"$WORK/apt.log" 2>&1 \
+    || { tail -n 20 "$WORK/apt.log"; die "the kernel headers and the compiler could not be installed"; }
+DRBD_SRC=/usr/src/drbd-$DRBD_VERSION
+rm -rf "$ROOTFS$DRBD_SRC"
+tar -xzf "$DRBD_TARBALL" -C "$ROOTFS/usr/src"
+[[ -d $ROOTFS$DRBD_SRC/drbd/drbd-kernel-compat ]] || die "the source of DRBD is not laid out as expected"
+for patch in "$ISO_DIR"/drbd/compat-*.patch; do
+    id=$(basename "$patch" .patch); id=${id#compat-}
+    install -D -m 644 "$patch" "$ROOTFS$DRBD_SRC/drbd/drbd-kernel-compat/cocci_cache/$id/compat.patch"
+done
+# SPAAS=false: never the service. unshare -n: and no network to reach it by.
+if ! unshare -n chroot "$ROOTFS" env LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+        make -C "$DRBD_SRC/drbd" KDIR="/lib/modules/$KVER/build" CC=gcc-12 SPAAS=false -j"$(nproc)" >"$WORK/drbd.log" 2>&1; then
+    tail -n 40 "$WORK/drbd.log"
+    die "DRBD $DRBD_VERSION does not build for kernel $KVER without asking outside. If the lines above name a compat patch that is missing, that patch has to be made once and added to iso/drbd (see docs/operations/iso.md)"
+fi
+DRBD_COMPAT=$(grep -hoE 'cocci_cache/[0-9a-f]{32}' "$WORK/drbd.log" | sort -u | sed 's|.*/||' | tr '\n' ' ')
+install -d "$ROOTFS/lib/modules/$KVER/updates"
+for module in drbd drbd_transport_tcp; do
+    built=$(find "$ROOTFS$DRBD_SRC/drbd" -name "$module.ko" | head -n 1)
+    [[ -n $built ]] || { tail -n 20 "$WORK/drbd.log"; die "the build of DRBD left no $module.ko"; }
+    install -m 644 "$built" "$ROOTFS/lib/modules/$KVER/updates/$module.ko"
+    in_root strip --strip-debug "/lib/modules/$KVER/updates/$module.ko"
+done
+rm -rf "$ROOTFS$DRBD_SRC"
+in_root depmod -a "$KVER"
+comm -13 "$WORK/packages-before-drbd.txt" <(in_root dpkg-query -W -f='${Package}\n' | sort) > "$WORK/packages-for-drbd.txt"
+mapfile -t BUILD_ONLY < "$WORK/packages-for-drbd.txt"
+(( ${#BUILD_ONLY[@]} == 0 )) || in_root apt-get -q -y purge "${BUILD_ONLY[@]}" >>"$WORK/apt.log" 2>&1 \
+    || { tail -n 20 "$WORK/apt.log"; die "what was installed to build DRBD could not be taken out again"; }
+in_root depmod -a "$KVER"
+# The module modprobe will load is the one built here, for this kernel.
+[[ $(in_root modinfo -k "$KVER" -F version drbd) == "$DRBD_VERSION" ]] \
+    || die "the drbd module of the system is not $DRBD_VERSION but '$(in_root modinfo -k "$KVER" -F version drbd 2>&1)'"
+for module in drbd drbd_transport_tcp; do
+    [[ $(in_root modinfo -k "$KVER" -F vermagic "$module") == "$KVER "* ]] || die "the module $module was not built for kernel $KVER"
+    [[ $(in_root modinfo -k "$KVER" -F filename "$module") == */updates/* ]] || die "the module $module modprobe would load is not the one built here"
+done
+# DRBD's tools would tell LINBIT of each node they run on unless told not to.
+conf=$ROOTFS/etc/drbd.d/global_common.conf
+[[ -f $conf ]] || die "the DRBD tools left no $conf"
+sed -i -E 's/^([[:space:]]*)usage-count[[:space:]]+[a-z]+;/\1usage-count no;/' "$conf"
+grep -qE '^[[:space:]]*usage-count[[:space:]]+no;' "$conf" || die "usage-count could not be set to no in $conf"
+ok "drbd and drbd_transport_tcp $DRBD_VERSION, compat patch ${DRBD_COMPAT:-unknown}, built with no network"
 
 # ---------------------------------------------------------------------------
 step "Caimanos system files"
@@ -292,12 +364,12 @@ done
 # Every tool the API runs has to be there: a node that lacks one fails
 # later and far from here.
 for tool in ip bridge tc wg systemd-run iptables iptables-restore nft conntrack mount.nfs iscsiadm multipath multipathd \
-            sg_persist lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk journalctl \
+            sg_persist drbdadm drbdsetup drbdmeta lvcreate vgs pvcreate wipefs blkid systemctl modprobe ssh-keygen sfdisk journalctl \
             mkfs.ext4 mkfs.vfat update-initramfs grub-install agetty chpasswd; do
     in_root sh -c "command -v $tool >/dev/null || [ -x /lib/udev/$tool ]" || die "the system lacks '$tool'"
 done
 # The kernel modules Caimanos loads on demand must be in the image.
-for module in kvm_intel kvm_amd vxlan wireguard nf_conntrack_bridge softdog tun bridge 8021q; do
+for module in kvm_intel kvm_amd vxlan wireguard nf_conntrack_bridge softdog tun bridge 8021q drbd drbd_transport_tcp; do
     # A module's file may be spelled with hyphens where its name has underscores.
     file=${module//_/[_-]}
     find "$ROOTFS/lib/modules" -name "$file.ko*" | grep -q . \
@@ -379,6 +451,7 @@ step "Size"
     echo "Caimanos $VERSION on Debian $DEBIAN_SUITE, kernel $KVER"
     echo "ISO:              $ISO_MB MB (limit $MAX_ISO_MB)"
     echo "Installed system: $SYSTEM_MB MB (limit $MAX_SYSTEM_MB), $PACKAGE_COUNT packages"
+    echo "DRBD module:      $DRBD_VERSION, $(( $(du -sk "$ROOTFS/lib/modules/$KVER/updates" | cut -f1) / 1024 )) MB, compat patch ${DRBD_COMPAT:-unknown}"
     echo "Largest packages (MB):"
     awk -F'\t' '{ printf "  %6.1f  %s\n", $1 / 1024, $2 }' "$WORK/largest.txt"
 } | tee "$OUT/$ISO_NAME.size.txt"

@@ -160,3 +160,30 @@ at the top of the script.
 Released ISOs are built by the `Build ISO` workflow. Before tagging a
 version, run that workflow by hand, download the ISO it produces and install
 it. v1.4.0 skipped that step and shipped binaries that crashed at start.
+
+### The DRBD module
+
+Replicated volumes rest on DRBD 9, and Debian's kernel carries 8.4, so the
+build compiles DRBD (`DRBD_VERSION`, 9.3.5) against the kernel of the ISO
+and puts `drbd.ko` and `drbd_transport_tcp.ko` under `updates/`, where they
+come before the kernel's own. The source is fetched from `DRBD_URL` and must
+have the checksum `DRBD_SHA256`; it is GPL-2.0.
+
+DRBD adapts its source to each kernel with a patch. Its makefile looks for
+the patch beside the source, makes it with coccinelle (1.2 or later; Debian
+12 carries 1.1.1, which cannot), or asks a service of LINBIT for it, sending
+what the kernel looks like. **The build of the ISO asks nobody**: the patch
+is kept in `iso/drbd/compat-<identifier>.patch`, the module is compiled with
+`SPAAS=false` and with the network taken away, and the build fails if the
+module that `modprobe drbd` would load is not the one built there.
+
+When Debian publishes a kernel for which DRBD computes another identifier,
+the build fails and names it. The patch is then made once, on any machine,
+with coccinelle 1.3.1 built from source (`./autogen && ./configure
+--enable-python && make`) ahead in the `PATH`, by compiling DRBD from its
+git tag against that kernel's headers; the file it leaves in
+`drbd/drbd-kernel-compat/cocci_cache/<identifier>/compat.patch` is added to
+`iso/drbd`.
+
+An installed node that takes a new kernel needs the module built for it:
+kernel and module go together.
