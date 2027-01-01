@@ -27,6 +27,15 @@ What follows is on `main` and in no ISO yet.
 - Not yet: moving one to the node that only breaks the tie, or to another
   cluster; moving a copy to another node.
 
+### Tenants: a firewall of their own
+
+- The groups and rules of the firewall have an owner. A tenant's
+  administrator makes the tenant's groups, writes their rules and says
+  which of the tenant's machines is in which (`caimanos firewall ...`
+  as an account of the tenant, or `--tenant NAME` as the provider). A
+  rule names groups of the same tenant, a range or `any`; a machine is
+  in groups of whose it is. Two tenants may use the same names. See
+  `docs/operations/tenants.md`.
 ### Replicated stores: a lost node (second piece, second half)
 
 - A machine that starts from a replicated store is started on another

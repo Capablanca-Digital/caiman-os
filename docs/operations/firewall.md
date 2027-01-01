@@ -211,6 +211,9 @@ Groups, rules and which machines are in a group are the administrator's.
 An operator runs machines but does not decide what reaches them; operators
 and read-only accounts see the groups and rules.
 
+In a cluster shared by tenants each tenant has groups of its own, which
+its administrator keeps; see [tenants.md](tenants.md).
+
 ## What a node needs
 
 The `nftables` package (`nft`) and a Linux kernel with
