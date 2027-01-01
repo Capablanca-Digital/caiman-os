@@ -27,6 +27,17 @@ What follows is on `main` and in no ISO yet.
   the network for 10 minutes). `caimanos node list` shows both.
   Caimanos does not set a node's clock: that is its system's to do.
 
+### A screen for machines (fourth piece: saved with the machine)
+
+- The monitor saves and puts back the graphics card with what is on the
+  screen, the keyboard and the mouse, an NVMe disk and an e1000 card. A
+  machine with any of them, as a Windows without other drivers has, can
+  take a snapshot while it runs, with its memory too, and be moved while
+  it runs. Until now it had to be shut down for either. Its backups are
+  still taken with it shut down.
+- An e1000 card says where the machine is when it arrives on a node, as a
+  virtio card does.
+
 ### Tenants: networks of their own
 
 - Every tenant has internal networks of its own, and its machines are

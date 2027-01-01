@@ -190,7 +190,9 @@ At the top, the name, the identifier, the node and the state. Below, three butto
 
 **Console** shows what the machine writes to its serial port. To send it a line, type it below and press **Send** or Enter. Someone with the read-only role does not see consoles.
 
-**The machine's screen.** A machine made with a screen (`caimanos vm create --display`, or `caimanos vm set NAME --display on` while it is stopped) shows two buttons in **Console**, **Screen** and **Serial port**. **Screen** is what its system draws, as it draws it: it is how a Windows is used, which says next to nothing on its serial port. *Screenshot with a real machine pending.*
+**The machine's screen.** A machine made with a screen (`caimanos vm create --display`, or `caimanos vm set NAME --display on` while it is stopped) shows two buttons in **Console**, **Screen** and **Serial port**. **Screen** is what its system draws, as it draws it: it is how a Windows is used, which says next to nothing on its serial port.
+
+![The screen of a machine with Windows](../img/04-maquina-pantalla.jpg)
 
 - At the top it says **Live** and the size of the screen. **Screen off** means the system has not started drawing yet, or has stopped.
 - To use the keyboard and the mouse, click the screen: from then on they are the machine's, and the foot says so. **Escape** gives them back. It is so because the machine's mouse only knows how far it moved, not where the pointer is.

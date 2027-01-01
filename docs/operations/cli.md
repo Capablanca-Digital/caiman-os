@@ -270,7 +270,7 @@ more copy while it lasts.
 
 Not yet: a machine with a block device of the node as a disk, or with
 disks on a LUN and disks that are files; a running machine on a LUN,
-or with an emulated NVMe disk or e1000 card; a clone from a snapshot
+or one that may run virtual machines of its own; a clone from a snapshot
 kept on a LUN.
 A disk taken away from the machine after a snapshot cannot be put back
 by it, and going back to that snapshot is refused. Deleting a machine
@@ -540,9 +540,12 @@ What is not there yet:
 
 - The firmware does not read the keyboard: its own menus, before the
   system starts, cannot be used.
-- A machine with a screen is not moved while it runs and takes no snapshot
-  with its memory; it says so when asked. So DRS and emptying a node leave
-  it where it is.
+- A machine with a screen is saved whole, and so is one with an NVMe disk
+  or an e1000 card, which is what a Windows without other drivers uses: it
+  takes snapshots while it runs, with its memory too, and is moved while
+  it runs. A monitor from before this cannot receive such a machine: stop
+  and start the machines of a node once after updating it. A backup of
+  such a machine is still taken with it shut down.
 - The node's firmware (`/var/lib/caiman/firmware/CAIMAN-UEFI.fd`) must be
   one built with the video driver (`firmware/build-cloudhv.sh` since this
   was added). With an older one the machine starts as before and its

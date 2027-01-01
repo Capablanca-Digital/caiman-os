@@ -145,6 +145,7 @@ impl Platform {
             "pm_running_nanos": pm.started.elapsed().as_nanos() as u64,
             "cmos_index": cmos.index, "cmos_ram": cmos.ram.to_vec(), "clock_adjust": cmos.adjust,
             "reset_control": *self.reset_control.lock().unwrap(),
+            "input": self.input.get().map(|input| input.saved()),
         })
     }
 
