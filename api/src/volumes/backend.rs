@@ -141,10 +141,15 @@ impl Backend for Replicated {
         Ok(())
     }
 
-    /// DRBD lets only the side with most of the volume's nodes write, but
-    /// nothing here asks it yet: the machine waits.
-    fn previous_may_write(&self, _volume: &Volume, _previous: u64) -> StillWriting {
-        StillWriting::Maybe
+    /// DRBD lets only the side that sees most of the volume's nodes
+    /// write: when this node is that side, has its copy up to date and is
+    /// not joined to the node that had the volume, that node cannot be
+    /// writing to it.
+    fn previous_may_write(&self, volume: &Volume, previous: u64) -> StillWriting {
+        match crate::replicated::sees_gone(&volume.id, previous) {
+            true => StillWriting::No,
+            false => StillWriting::Maybe,
+        }
     }
 }
 

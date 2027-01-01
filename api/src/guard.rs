@@ -647,16 +647,21 @@ pub async fn run() {
             since.entry(store.clone()).or_insert((0, since_beat)).0 += 1;
         }
         let lost = stores_to_kill(&since, crate::timing::now().own_limit);
+        // A replicated store has no beats. What tells there is whether
+        // this node still sees most of the nodes of a machine's volumes:
+        // DRBD refuses its writes from the moment it does not.
+        let cut: std::collections::BTreeMap<String, Duration> =
+            running.iter().filter_map(|vm| crate::replicated::without_majority(vm).filter(|d| *d >= crate::replicated::KILL_AFTER).map(|d| (vm.id.clone(), d))).collect();
         if running.is_empty() {
             release_watchdog();
             calm_a_watchdog_left_counting();
             said_kill.clear();
-        } else if lost.is_empty() {
+        } else if lost.is_empty() && cut.is_empty() {
             feed_watchdog();
             said_kill.clear();
         } else {
             let names: std::collections::BTreeMap<String, String> = crate::stores::entered(&cluster).await.into_iter().map(|s| (s.id, s.name)).collect();
-            said_kill.retain(|store| lost.contains(store));
+            said_kill.retain(|store| lost.contains(store) || cut.contains_key(store));
             for store in &lost {
                 if said_kill.insert(store.clone()) {
                     let (count, since_beat) = since[store];
@@ -669,6 +674,23 @@ pub async fn run() {
                 }
             }
             for (mut vm, used) in running.into_iter().zip(uses) {
+                if let Some(without) = cut.get(&vm.id) {
+                    if said_kill.insert(vm.id.clone()) {
+                        error!("guard: this node has not seen most of the nodes of the replicated volumes of {} for {}s. It is being killed, so that it can be started whole", vm.id, without.as_secs());
+                    }
+                    if killed().lock().unwrap().insert(vm.id.clone()) {
+                        crate::events::note(
+                            crate::events::Level::Error,
+                            Some((&vm.id, &vm.name)),
+                            format!(
+                                "The node stopped seeing most of the nodes that keep this machine's disk, {} s ago, and killed it: from that moment nothing it writes is kept. It is started again here when the node sees them again, unless another node has started it by then.",
+                                without.as_secs()
+                            ),
+                        );
+                    }
+                    let _ = crate::vm::runner::kill_vm(&mut vm);
+                    continue;
+                }
                 // The first of its stores that is lost is the one named.
                 let Some(store) = used.iter().find(|store| lost.contains(store)) else { continue };
                 if killed().lock().unwrap().insert(vm.id.clone()) {
@@ -686,7 +708,7 @@ pub async fn run() {
             }
             // The watchdog is fed only once they are really gone; if they
             // cannot be killed, the kernel takes the node down.
-            let left = shared_machines_running().iter().any(|vm| watched_for(vm).iter().any(|store| lost.contains(store)));
+            let left = shared_machines_running().iter().any(|vm| cut.contains_key(&vm.id) || watched_for(vm).iter().any(|store| lost.contains(store)));
             if !left {
                 feed_watchdog();
             }
