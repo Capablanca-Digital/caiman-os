@@ -461,7 +461,14 @@ pub async fn members() -> Json<Value> {
 }
 
 fn local_node() -> Value {
-    serde_json::to_value(NodeMetrics::collect(VmState::list_all().len())).unwrap_or(Value::Null)
+    let mut node = serde_json::to_value(NodeMetrics::collect(VmState::list_all().len())).unwrap_or(Value::Null);
+    if let Some(fields) = node.as_object_mut() {
+        // Whether its system says its clock is kept by the network (NTP),
+        // and what time it has, for whoever asks to compare with its own.
+        fields.insert("clockSynced".into(), json!(crate::clock::synced()));
+        fields.insert("nowMs".into(), json!(chrono::Utc::now().timestamp_millis()));
+    }
+    node
 }
 
 /// Every node of the cluster with its figures; alone, just this one.
@@ -477,6 +484,7 @@ pub async fn nodes() -> Json<Value> {
         let (http, secret, me) = (http.clone(), secret.trim().to_string(), cluster.id());
         let at = cluster.reach(&member.addr);
         async move {
+            let (asked_at, asked) = (chrono::Utc::now().timestamp_millis(), std::time::Instant::now());
             let mut node = if member.id == me {
                 Some(local_node())
             } else {
@@ -494,6 +502,14 @@ pub async fn nodes() -> Json<Value> {
                 }
             };
             let reachable = node.is_some();
+            // Its clock against the clock of the node that answers this,
+            // at the middle of the question: 0 for that node itself.
+            let took = asked.elapsed().as_millis() as i64;
+            let ahead = match node.as_ref().and_then(|n| n["nowMs"].as_i64()) {
+                Some(_) if member.id == me => Some(0),
+                Some(theirs) if took < 1000 => Some(theirs - (asked_at + took / 2)),
+                _ => None,
+            };
             // A silent member keeps the name it gave while it answered.
             let known = if reachable { String::new() } else { crate::timing::name_of(cluster, member.id).await };
             let node = node.get_or_insert_with(|| json!({ "hostname": known, "status": "UNREACHABLE" }));
@@ -501,6 +517,8 @@ pub async fn nodes() -> Json<Value> {
                 if !reachable {
                     fields.insert("status".into(), json!("UNREACHABLE"));
                 }
+                fields.remove("nowMs");
+                fields.insert("clockAheadMs".into(), json!(ahead));
                 fields.insert("clusterId".into(), json!(member.id.to_string()));
                 fields.insert("clusterAddr".into(), json!(member.addr));
                 fields.insert("leader".into(), json!(member.leader));

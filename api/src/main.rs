@@ -24,6 +24,7 @@ use tracing::info;
 mod address;
 mod audit;
 mod alerts;
+mod clock;
 mod alerts_out;
 mod screen;
 mod gpu;
