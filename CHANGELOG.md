@@ -9,6 +9,20 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Tenants: networks of their own
+
+- Every tenant has internal networks of its own, and its machines are
+  on them and nowhere else: a tenant is born with the network
+  `default` (with a way out), and its administrator makes more
+  (`caimanos network create web`, with a range picked by Caimanos or
+  asked). A machine of a tenant reaches its network and the outside,
+  and neither another tenant, the provider's machines, nor the nodes.
+  The provider may let a tenant on a network of the site (`caimanos
+  tenant network allow TENANT NETWORK`) and limit how many networks it
+  has (`tenant quota --networks`). The accounts of a tenant now make
+  and clone their machines. A machine is given to a tenant, or taken
+  back, with the network it goes on (`--network`). See
+  `docs/operations/tenants.md`.
 ### A machine's state keeps what an older version does not know
 
 - A node on an older version that rewrote a machine's state dropped
@@ -80,6 +94,7 @@ What follows is on `main` and in no ISO yet.
   starting it elsewhere by itself when its node is lost (the second
   half of this piece), snapshots, clones, backups, sending it to another
   cluster, the console.
+
 ### Tenants: the most each may be given
 
 - The provider sets how many machines, processors, how much memory and

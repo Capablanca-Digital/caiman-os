@@ -70,6 +70,10 @@ pub struct Tenant {
     /// The most it may be given. Absent: no limit of any kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<Quota>,
+    /// Its first network, `default`, was made for it. Once: a tenant
+    /// that removes it is not given another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub networked: bool,
 }
 
 /// The most a tenant may be given of each thing, counted by what its
@@ -87,6 +91,9 @@ pub struct Quota {
     /// The disks of its machines, as they were asked, and its volumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_gib: Option<u64>,
+    /// Internal networks of its own. The cluster has so many in all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub networks: Option<u64>,
 }
 
 impl Quota {
@@ -107,6 +114,8 @@ pub struct Amount {
     pub mem_mib: u64,
     #[serde(default)]
     pub disk_gib: u64,
+    #[serde(default)]
+    pub networks: u64,
 }
 
 impl Amount {
@@ -116,6 +125,7 @@ impl Amount {
             cpus: self.cpus + more.cpus,
             mem_mib: self.mem_mib + more.mem_mib,
             disk_gib: self.disk_gib + more.disk_gib,
+            networks: self.networks + more.networks,
         }
     }
     fn is_nothing(&self) -> bool {
@@ -132,6 +142,7 @@ pub fn over(tenant: &str, quota: &Quota, used: Amount, ask: Amount) -> Option<St
         ("processors", "", quota.cpus, used.cpus, ask.cpus),
         ("memory", " MiB", quota.mem_mib, used.mem_mib, ask.mem_mib),
         ("disk", " GiB", quota.disk_gib, used.disk_gib, ask.disk_gib),
+        ("networks", "", quota.networks, used.networks, ask.networks),
     ];
     let short: Vec<String> = all
         .into_iter()
@@ -170,6 +181,7 @@ pub async fn given(cluster: &caiman_cluster::Cluster, name: &str) -> Amount {
             given.disk_gib += volume.bytes.div_ceil(1 << 30);
         }
     }
+    given.networks = crate::networks::all().await.iter().filter(|n| n.tenant.as_deref() == Some(name)).count() as u64;
     given
 }
 
@@ -258,7 +270,7 @@ pub async fn let_go(held: Held) {
 pub async fn of_the_machine(cluster: &caiman_cluster::Cluster, id: &str) -> Amount {
     let mut amount = Amount::default();
     if let Some(record) = crate::registry::record(cluster, id).await {
-        amount = Amount { machines: 1, cpus: record.cpus as u64, mem_mib: record.mem_mib, disk_gib: record.disk_gib.unwrap_or(0) };
+        amount = Amount { machines: 1, cpus: record.cpus as u64, mem_mib: record.mem_mib, disk_gib: record.disk_gib.unwrap_or(0), networks: 0 };
     }
     for volume in crate::volumes::book::Book::here().await.all().await {
         if volume.with_machine && volume.attached_to.as_deref() == Some(id) {
@@ -266,6 +278,61 @@ pub async fn of_the_machine(cluster: &caiman_cluster::Cluster, id: &str) -> Amou
         }
     }
     amount
+}
+
+// ---- the networks of a tenant ---------------------------------------------------------------
+
+/// The name a thing of a tenant is kept by: `web@acme`.
+pub fn full(name: &str, tenant: &str) -> String {
+    format!("{name}@{tenant}")
+}
+
+/// The name a tenant calls it by: `web` for `web@acme`.
+pub fn plain(name: &str) -> &str {
+    name.split_once('@').map_or(name, |(plain, _)| plain)
+}
+
+/// The network a card of a machine of `tenant` goes on when `asked` is
+/// what was said: one of the tenant's own, or one of the site it was let
+/// on, and never the machines' own network, which is the provider's. For
+/// a machine of the provider: never a network of a tenant.
+pub async fn network_for(tenant: Option<&str>, asked: Option<&str>) -> Result<Option<String>, String> {
+    let asked = asked.map(str::trim).filter(|n| !n.is_empty());
+    let Some(tenant) = tenant else {
+        return match asked {
+            Some(name) if name.contains('@') => Err(format!("{name} is a network of a tenant: a machine of the provider is not put on it")),
+            other => Ok(other.map(str::to_string)),
+        };
+    };
+    let name = asked.unwrap_or("default");
+    if let Some((_, other)) = name.split_once('@') {
+        if other != tenant {
+            return Err(format!("there is no network named {name}"));
+        }
+    }
+    let own = full(plain(name), tenant);
+    if crate::networks::find(&own).await.is_some_and(|n| n.tenant.as_deref() == Some(tenant)) {
+        return Ok(Some(own));
+    }
+    match crate::networks::find(name).await {
+        Some(network) if network.allowed.iter().any(|t| t == tenant) => Ok(Some(network.name)),
+        _ if asked.is_none() => Err(format!("the tenant {tenant} has no network named default, so say which of its networks the machine goes on (caimanos network list)")),
+        _ => Err(format!("there is no network named {name}")),
+    }
+}
+
+/// Whether networks can be made for `tenant` now: it is on, and every
+/// node knows that a network may be a tenant's.
+pub async fn may_have_networks(tenant: &str) -> Result<(), Response> {
+    if !is_open(tenant) {
+        return Err(refuse(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it"));
+    }
+    if let Some(cluster) = crate::cluster::current().await {
+        if let Some(node) = members_that_do_not_know(&cluster, 2).await {
+            return Err(refuse(StatusCode::CONFLICT, format!("{node} runs a version that does not know the networks of tenants: update it first")));
+        }
+    }
+    Ok(())
 }
 
 // ---- which tenant a request is within ---------------------------------------------------
@@ -316,7 +383,6 @@ pub fn of_name(name: &str) -> Option<&str> {
 }
 
 pub const NOT_THEIRS: &str = "This is the provider's: an account of a tenant sees and changes what is the tenant's";
-pub const NOT_YET: &str = "An account of a tenant does not make machines yet: the provider makes them for the tenant until tenants have networks and quotas of their own";
 
 /// Which tenant `claims` ask within, with `headers` as they came.
 pub fn scope_of(claims: &Claims, headers: &HeaderMap) -> Result<Option<Scope>, (StatusCode, String)> {
@@ -349,20 +415,22 @@ pub fn is_theirs(method: &Method, path: &str) -> Result<(), &'static str> {
         ["events"] | ["images"] => reads,
         ["usage", "vms", ..] => reads,
         ["volumes"] | ["volumes", _] | ["volumes", _, "attach" | "detach"] => parts.get(1) != Some(&"space"),
-        ["vms"] if reads => true,
-        ["vms"] => return Err(NOT_YET),
-        ["vms", _] => true,
+        // Its own internal networks: made and removed by its administrator.
+        ["networks"] => reads || *method == Method::POST,
+        ["networks", _] => *method == Method::DELETE,
+        ["vms"] | ["vms", _] => true,
         ["vms", _, what] => match *what {
-            "clone" => return Err(NOT_YET),
-            "start" | "stop" | "force-stop" | "reboot" | "reset" | "pause" | "continue" | "suspend" | "console" | "disks" | "snapshots" => true,
-            // Which networks a machine is on is not the tenant's to say
-            // until it has networks.
-            "nics" => reads,
+            "clone" | "start" | "stop" | "force-stop" | "reboot" | "reset" | "pause" | "continue" | "suspend" | "console" | "disks" | "snapshots" => true,
+            // One more card, on one of its networks.
+            "nics" => reads || *method == Method::POST,
             // Where a machine is, what it is sent to, what it carries
             // and where it is copied are the provider's.
             _ => false,
         },
         ["vms", _, "disks", _] | ["vms", _, "snapshots", _] | ["vms", _, "snapshots", _, "revert"] => true,
+        // A card taken away. How fast it goes, what it is copied to and
+        // what is captured of it are the provider's.
+        ["vms", _, "nics", n] => *method == Method::DELETE && *n != "trunk",
         _ => false,
     };
     if yes {
@@ -410,12 +478,66 @@ pub async fn holds(tenant: &str, path: &str) -> bool {
 pub fn seen(mut vm: Value) -> Value {
     if own() {
         if let Some(fields) = vm.as_object_mut() {
-            for hidden in ["node", "nodeName", "ownerId", "ownerAddr", "takenFrom", "onlyOn", "apart", "placedBecause", "zone", "hypervisor"] {
+            for hidden in HIDDEN {
                 fields.remove(hidden);
+            }
+            // Its networks by the names it gives them.
+            if let Some(Value::String(network)) = fields.get_mut("network") {
+                *network = plain(network).to_string();
+            }
+            for nic in fields.get_mut("nics").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::String(network)) = nic.get_mut("network") {
+                    *network = plain(network).to_string();
+                }
             }
         }
     }
     vm
+}
+
+const HIDDEN: [&str; 10] = ["node", "nodeName", "ownerId", "ownerAddr", "takenFrom", "onlyOn", "apart", "placedBecause", "zone", "hypervisor"];
+
+/// The same through all of an answer, whatever its shape: what is said
+/// of a machine when it is made, changed, started or given a card.
+fn seen_through(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for hidden in HIDDEN {
+                fields.remove(hidden);
+            }
+            if let Some(Value::String(network)) = fields.get_mut("network") {
+                *network = plain(network).to_string();
+            }
+            for name in fields.get_mut("networks").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Value::String(network) = name {
+                    *network = plain(network).to_string();
+                }
+            }
+            fields.values_mut().for_each(seen_through);
+        }
+        Value::Array(all) => all.iter_mut().for_each(seen_through),
+        _ => {}
+    }
+}
+
+/// An answer about machines, as an account of a tenant is given it:
+/// every handler's answer goes through here, so that none tells where a
+/// machine is or the provider's name for a network.
+pub async fn answered(path: &str, answer: Response) -> Response {
+    let json = answer.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    if !own() || !json || !path.starts_with("/api/vms") {
+        return answer;
+    }
+    let (mut parts, body) = answer.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 16 << 20).await else {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "the answer could not be read");
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    seen_through(&mut value);
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(value.to_string()))
 }
 
 /// The machines of a list that whoever asks may see.
@@ -494,7 +616,8 @@ async fn holdings(cluster: &caiman_cluster::Cluster, name: &str) -> Value {
     }
     let users = cluster.list(USERS).await.into_iter().filter(|(_, v)| v["tenant"].as_str() == Some(name)).count();
     let tokens = cluster.list(TOKENS).await.into_iter().filter(|(_, v)| v["tenant"].as_str() == Some(name)).count();
-    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens })
+    let networks = crate::networks::all().await.iter().filter(|n| n.tenant.as_deref() == Some(name)).count();
+    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens, "networks": networks })
 }
 
 async fn shown(cluster: &caiman_cluster::Cluster, tenant: &Tenant) -> Value {
@@ -518,6 +641,33 @@ pub async fn mine() -> Response {
     match as_it_stands(&cluster, &name).await {
         Some((_, tenant)) => Json(json!({ "id": tenant.id, "name": tenant.name, "description": tenant.description, "quota": tenant.quota, "given": given(&cluster, &name).await })).into_response(),
         None => refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
+    }
+}
+
+/// `PUT /api/tenants/:name/networks/:network` -- let the machines of a
+/// tenant on a network of the site.
+pub async fn allow_network(Extension(me): Extension<Claims>, Path((name, network)): Path<(String, String)>) -> Response {
+    allowed(me, name, network, true).await
+}
+
+/// `DELETE /api/tenants/:name/networks/:network` -- no longer.
+pub async fn disallow_network(Extension(me): Extension<Claims>, Path((name, network)): Path<(String, String)>) -> Response {
+    allowed(me, name, network, false).await
+}
+
+async fn allowed(me: Claims, name: String, network: String, yes: bool) -> Response {
+    if find(&name).is_none() {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}"));
+    }
+    if let (true, Err(no)) = (yes, may_have_networks(&name).await) {
+        return no;
+    }
+    match crate::networks::allow(&network, &name, yes).await {
+        Ok(now) => {
+            note(Level::Info, None, if yes { format!("{} let the tenant {name} on the network {network}.", me.sub) } else { format!("{} took the network {network} from the tenant {name}.", me.sub) });
+            Json(json!({ "network": now.name, "allowed": now.allowed })).into_response()
+        }
+        Err((status, why)) => refuse(status, why),
     }
 }
 
@@ -590,10 +740,10 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<New>) -> R
     // Every member must know what a tenant is before there is one: a
     // node that does not would answer for the tenant's machines to
     // anyone it lets in.
-    if let Some(behind) = members_that_do_not_know(&cluster).await {
+    if let Some(behind) = members_that_do_not_know(&cluster, 1).await {
         return refuse(StatusCode::CONFLICT, format!("{behind} does not run a version that knows of tenants, or does not answer: every node of the cluster must before the first tenant is made"));
     }
-    let tenant = Tenant { id: fresh_id(), name: new.name, description, active: true, created: Utc::now(), quota: None };
+    let tenant = Tenant { id: fresh_id(), name: new.name, description, active: true, created: Utc::now(), quota: None, networked: false };
     let put = Command::Swap { key: format!("{PREFIX}{}", tenant.name), expect: None, value: Some(json!(tenant)) };
     match cluster.write(put).await {
         Ok(reply) if reply.applied => {}
@@ -602,10 +752,44 @@ pub async fn create(Extension(me): Extension<Claims>, Json(new): Json<New>) -> R
     }
     known().write().unwrap().insert(tenant.name.clone(), tenant.clone());
     note(Level::Info, None, format!("{} made the tenant {} ({}).", me.sub, tenant.name, tenant.id));
+    // As it was just written: this node may not read it back yet.
+    first_network_of(&cluster, json!(tenant), tenant.clone()).await;
+    let tenant = known().read().unwrap().get(&tenant.name).cloned().unwrap_or(tenant);
     (StatusCode::CREATED, Json(shown(&cluster, &tenant).await)).into_response()
 }
 
 /// Where a member says that it knows of tenants.
+/// Give a tenant its first network, `default`, if it was never given
+/// one and every node knows the networks of tenants. A tenant made
+/// before tenants had networks gets it from the leader, which looks now
+/// and then.
+async fn first_network(cluster: &caiman_cluster::Cluster, name: &str) {
+    let Some((was, tenant)) = as_it_stands(cluster, name).await else { return };
+    first_network_of(cluster, was, tenant).await
+}
+
+async fn first_network_of(cluster: &caiman_cluster::Cluster, was: Value, tenant: Tenant) {
+    let name = tenant.name.as_str();
+    if tenant.networked || !tenant.active || members_that_do_not_know(cluster, KNOWS).await.is_some() {
+        return;
+    }
+    if let Err(why) = crate::networks::make_default(name).await {
+        tracing::warn!("tenants: {why}");
+        return;
+    }
+    let mut now = tenant.clone();
+    now.networked = true;
+    if let Ok(reply) = cluster.write(Command::Swap { key: format!("{PREFIX}{name}"), expect: Some(was), value: Some(json!(now)) }).await {
+        if reply.applied {
+            known().write().unwrap().insert(now.name.clone(), now);
+        }
+    }
+}
+
+/// What this version knows of tenants: 1, that there are tenants; 2,
+/// that a network may be a tenant's.
+const KNOWS: u64 = 2;
+
 fn knows_key(node: u64) -> String {
     format!("node/{node}/tenants")
 }
@@ -616,8 +800,13 @@ pub async fn say_so() {
     loop {
         if let Some(cluster) = crate::cluster::current().await {
             let key = knows_key(cluster.id());
-            if cluster.get(&key).await != Some(json!(1)) {
-                let _ = cluster.write(Command::Put { key, value: json!(1) }).await;
+            if cluster.get(&key).await != Some(json!(KNOWS)) {
+                let _ = cluster.write(Command::Put { key, value: json!(KNOWS) }).await;
+            }
+            if cluster.status().role == "leader" {
+                for tenant in all().into_iter().filter(|t| !t.networked) {
+                    first_network(&cluster, &tenant.name).await;
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -625,9 +814,9 @@ pub async fn say_so() {
 }
 
 /// The first member that has not said it knows of tenants, by its address.
-async fn members_that_do_not_know(cluster: &caiman_cluster::Cluster) -> Option<String> {
+async fn members_that_do_not_know(cluster: &caiman_cluster::Cluster, what: u64) -> Option<String> {
     for member in cluster.status().members {
-        if member.id != cluster.id() && cluster.get(&knows_key(member.id)).await != Some(json!(1)) {
+        if member.id != cluster.id() && cluster.get(&knows_key(member.id)).await.and_then(|v| v.as_u64()).is_none_or(|knows| knows < what) {
             return Some(crate::registry::node_name(cluster, member.id).await);
         }
     }
@@ -681,7 +870,7 @@ pub async fn change(Extension(me): Extension<Claims>, Path(name): Path<String>, 
                 None => "no limit".to_string(),
                 Some(q) => {
                     let one = |what: &str, most: Option<u64>| most.map(|n| format!("{what} {n}")).unwrap_or_else(|| format!("{what} any"));
-                    format!("{}, {}, {}, {}", one("machines", q.machines), one("processors", q.cpus), one("memory MiB", q.mem_mib), one("disk GiB", q.disk_gib))
+                    format!("{}, {}, {}, {}, {}", one("machines", q.machines), one("processors", q.cpus), one("memory MiB", q.mem_mib), one("disk GiB", q.disk_gib), one("networks", q.networks))
                 }
             };
             note(Level::Info, None, format!("{} set what the tenant {} may be given: {} (it was: {}).", me.sub, tenant.name, said(&tenant.quota), said(&before.quota)));
@@ -716,6 +905,7 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
         Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, format!("the cluster cannot be changed right now: {e:#}")),
     }
     known().write().unwrap().remove(&name);
+    crate::networks::forget_those_of(&name).await;
     note(Level::Info, None, format!("{} removed the tenant {} ({}).", me.sub, tenant.name, tenant.id));
     Json(json!({ "removed": tenant.name, "id": tenant.id })).into_response()
 }
@@ -725,24 +915,61 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
 pub struct Given {
     /// Give it back to the provider instead.
     #[serde(default)]
-    back: bool,
+    pub back: bool,
+    /// The network its first card goes on as it changes hands: one of
+    /// the tenant's when it is given, one of the provider's (or
+    /// `default`) when it is taken back. The machine must be stopped.
+    #[serde(default)]
+    pub network: Option<String>,
 }
 
 /// `PUT /api/tenants/:name/machines/:id` -- a machine becomes the
 /// tenant's, with the disks and snapshots that go with it; or, with
 /// `back`, the provider's again.
-pub async fn give_machine(Extension(me): Extension<Claims>, Path((name, id)): Path<(String, String)>, given: Option<Json<Given>>) -> Response {
+pub async fn give_machine(me: Claims, name: String, id: String, back: bool, moves: bool) -> Response {
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
     };
-    let back = given.is_some_and(|Json(given)| given.back);
     match find(&name) {
         Some(tenant) if tenant.active || back => {}
         Some(_) => return refuse(StatusCode::CONFLICT, format!("the tenant {name} is switched off: nothing is given to it")),
         None => return refuse(StatusCode::NOT_FOUND, format!("there is no tenant {name}")),
     }
     let to = if back { None } else { Some(name.clone()) };
+    // Whose it is comes before where it is: what is another's is not
+    // told on which network it is.
+    if let Some(record) = crate::registry::record(&cluster, &id).await {
+        if back && record.tenant.as_deref() != Some(name.as_str()) {
+            return refuse(StatusCode::NOT_FOUND, format!("there is no machine {id}"));
+        }
+        if let (false, Some(other)) = (back, record.tenant.as_deref().filter(|other| *other != name)) {
+            return refuse(StatusCode::BAD_REQUEST, format!("{} is of the tenant {other}: it is taken back from it before it is given to another", record.name));
+        }
+    }
+    // A machine of a tenant is on the tenant's networks and no others, so
+    // one that is given, or taken back, is first put where it may be.
+    if let Some((first, more)) = crate::registry::networks_of_machine(&cluster, &id).await {
+        let wrong = match &to {
+            Some(tenant) => {
+                let mut wrong = None;
+                for network in first.clone().into_iter().filter(|_| !moves).chain(more.clone()) {
+                    if !crate::networks::find(&network).await.is_some_and(|n| n.tenant.as_deref() == Some(tenant.as_str()) || n.allowed.iter().any(|t| t == tenant)) {
+                        wrong = Some(format!("it is on the network {network}, which the tenant {tenant} may not use"));
+                    }
+                }
+                if first.is_none() && !moves {
+                    wrong = Some("its first card is on the machines' own network, which is the provider's".to_string());
+                }
+                wrong.map(|why| format!("{why}: stop it and give it with the network of the tenant it goes on (caimanos tenant give MACHINE --to {tenant} --network default)"))
+            }
+            // Taken back: its first card moves with it when a network is said.
+            None => first.into_iter().filter(|_| !moves).chain(more).find(|n| n.contains('@')).map(|network| format!("it is on the network {network}, which is the tenant's: stop it and take it with the network of the provider it goes on (caimanos tenant take MACHINE --from {name} --network default)")),
+        };
+        if let Some(why) = wrong {
+            return refuse(StatusCode::CONFLICT, format!("the machine is not given: {why}"));
+        }
+    }
     // A machine that is given counts, whole, against what the tenant may have.
     let held = match hold(to.as_deref(), of_the_machine(&cluster, &id).await).await {
         Ok(held) => held,
@@ -766,6 +993,13 @@ pub async fn give_machine(Extension(me): Extension<Claims>, Path((name, id)): Pa
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_answer_about_a_machine_is_gone_through_whole() {
+        let mut answer = json!({ "vm": { "name": "a", "nodeName": "nodo-1", "network": "web@acme", "nics": [{ "network": "default@acme", "node": 3 }] }, "networks": ["web@acme", "dmz"] });
+        seen_through(&mut answer);
+        assert_eq!(answer, json!({ "vm": { "name": "a", "network": "web", "nics": [{ "network": "default" }] }, "networks": ["web", "dmz"] }));
+    }
+
     use super::*;
 
     #[test]
@@ -790,6 +1024,11 @@ mod tests {
         for path in ["/api/vms", "/api/vms/vm-1", "/api/vms/vm-1/disks", "/api/vms/vm-1/snapshots", "/api/vms/vm-1/nics", "/api/volumes", "/api/volumes/vol-1", "/api/events", "/api/images", "/api/usage/vms/vm-1", "/api/usage/vms/vm-1/network", "/api/users", "/api/auth/tokens", "/api/auth/me"] {
             assert!(may(Method::GET, path), "{path}");
         }
+        // Its networks and the cards of its machines.
+        assert!(may(Method::GET, "/api/networks") && may(Method::POST, "/api/networks") && may(Method::DELETE, "/api/networks/web"));
+        assert!(!may(Method::POST, "/api/networks/web/check") && !may(Method::PUT, "/api/networks/web"));
+        assert!(may(Method::POST, "/api/vms") && may(Method::POST, "/api/vms/vm-1/clone") && may(Method::POST, "/api/vms/vm-1/nics") && may(Method::DELETE, "/api/vms/vm-1/nics/2"));
+        assert!(!may(Method::POST, "/api/vms/vm-1/nics/trunk") && !may(Method::DELETE, "/api/vms/vm-1/nics/trunk") && !may(Method::PUT, "/api/vms/vm-1/nics/1") && !may(Method::PUT, "/api/vms/vm-1/nics/1/mirror"));
         for path in ["/api/vms/vm-1/start", "/api/vms/vm-1/stop", "/api/vms/vm-1/snapshots", "/api/vms/vm-1/snapshots/s/revert", "/api/vms/vm-1/disks", "/api/volumes", "/api/volumes/vol-1/attach", "/api/users", "/api/auth/tokens"] {
             assert!(may(Method::POST, path), "{path}");
         }
@@ -802,37 +1041,35 @@ mod tests {
         assert!(may(Method::PUT, "/api/auth/password"));
         // The platform, and everything that reaches beyond the tenant.
         for path in [
-            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks", "/api/firewall", "/api/firewall/machines/vm-1", "/api/backups", "/api/backups/stores", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
+            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks/web", "/api/networks/web/check", "/api/firewall", "/api/firewall/machines/vm-1", "/api/backups", "/api/backups/stores", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
             "/api/everywhere/vms", "/api/tenants", "/api/tenants/acme", "/api/gpus", "/api/imports", "/api/arrivals", "/api/volumes/space", "/api/usage/cluster", "/api/usage/nodes/n1", "/api/auth/sources", "/api/auth/admin-password", "/api/vms/vm-1/placement", "/api/vms/vm-1/backups",
             "/api/vms/vm-1/nics/0/capture", "/api/vms/vm-1/nics/0/mirror", "/api/vms/vm-1/nics/0", "/api/some/route/of/tomorrow",
         ] {
             assert!(!may(Method::GET, path), "{path}");
         }
-        for path in ["/api/vms/vm-1/move", "/api/vms/vm-1/migrate", "/api/vms/vm-1/send", "/api/vms/vm-1/nics", "/api/vms/vm-1/nics/trunk", "/api/images/x/share", "/api/events"] {
+        for path in ["/api/vms/vm-1/move", "/api/vms/vm-1/migrate", "/api/vms/vm-1/send", "/api/vms/vm-1/nics/trunk", "/api/images/x/share", "/api/events"] {
             assert!(!may(Method::POST, path), "{path}");
         }
-        // Not yet, and told so.
-        assert_eq!(is_theirs(&Method::POST, "/api/vms"), Err(NOT_YET));
-        assert_eq!(is_theirs(&Method::POST, "/api/vms/vm-1/clone"), Err(NOT_YET));
     }
 
     #[test]
     fn what_is_asked_is_held_against_what_the_tenant_may_have() {
-        let quota = Quota { machines: Some(2), cpus: Some(4), mem_mib: None, disk_gib: Some(10) };
-        let used = Amount { machines: 1, cpus: 3, mem_mib: 4096, disk_gib: 10 };
+        let quota = Quota { machines: Some(2), cpus: Some(4), mem_mib: None, disk_gib: Some(10), networks: Some(1) };
+        let used = Amount { machines: 1, cpus: 3, mem_mib: 4096, disk_gib: 10, networks: 1 };
         // Fits: one machine more, one processor more, any memory.
-        assert_eq!(over("acme", &quota, used, Amount { machines: 1, cpus: 1, mem_mib: 1 << 20, disk_gib: 0 }), None);
+        assert_eq!(over("acme", &quota, used, Amount { machines: 1, cpus: 1, mem_mib: 1 << 20, disk_gib: 0, networks: 0 }), None);
         // One processor too many, and it says how many there are.
         let why = over("acme", &quota, used, Amount { machines: 1, cpus: 2, ..Default::default() }).unwrap();
         assert!(why.contains("acme") && why.contains("processors: 2 asked, 3 of 4 given already") && !why.contains("machines:"), "{why}");
         // The disk is full to the last GiB.
         assert!(over("acme", &quota, used, Amount { disk_gib: 1, ..Default::default() }).unwrap().contains("disk: 1 GiB asked, 10 of 10 GiB"));
+        assert!(over("acme", &quota, used, Amount { networks: 1, ..Default::default() }).unwrap().contains("networks: 1 asked, 1 of 1 given already"));
         // Over a limit that was lowered: the rest can still be given.
         let lowered = Quota { machines: Some(1), cpus: Some(1), ..Default::default() };
         assert_eq!(over("acme", &lowered, used, Amount { mem_mib: 512, disk_gib: 5, ..Default::default() }), None);
         assert!(over("acme", &lowered, used, Amount { machines: 1, ..Default::default() }).is_some());
         // No limit at all.
-        assert_eq!(over("acme", &Quota::default(), used, Amount { machines: 100, cpus: 100, mem_mib: 1 << 30, disk_gib: 1 << 20 }), None);
+        assert_eq!(over("acme", &Quota::default(), used, Amount { machines: 100, cpus: 100, mem_mib: 1 << 30, disk_gib: 1 << 20, networks: 500 }), None);
     }
 
     #[test]
@@ -853,5 +1090,19 @@ mod tests {
         let tenant: Tenant = serde_json::from_value(json!({ "id": "tn-0", "name": "acme", "active": true, "created": Utc::now() })).unwrap();
         assert_eq!(tenant.quota, None);
         assert!(json!(tenant).get("quota").is_none());
+    }
+
+    #[test]
+    fn a_thing_of_a_tenant_is_kept_by_its_name_and_the_tenant() {
+        assert_eq!(full("web", "acme"), "web@acme");
+        assert_eq!(plain("web@acme"), "web");
+        assert_eq!(plain("lab"), "lab");
+    }
+
+    #[tokio::test]
+    async fn a_machine_of_the_provider_goes_on_no_network_of_a_tenant() {
+        assert_eq!(network_for(None, None).await, Ok(None));
+        assert_eq!(network_for(None, Some("lab")).await, Ok(Some("lab".into())));
+        assert!(network_for(None, Some("web@acme")).await.unwrap_err().contains("network of a tenant"));
     }
 }
