@@ -164,6 +164,63 @@ impl I8042 {
         }
     }
 
+    /// What the controller, the keyboard and the mouse hold, for saving a
+    /// machine. A key still waiting is saved by its name.
+    pub fn saved(&self) -> serde_json::Value {
+        use serde_json::json;
+        let inner = self.inner.lock().unwrap();
+        let (k, m) = (&inner.keyboard, &inner.mouse);
+        let waiting: Vec<serde_json::Value> = k.waiting.iter().map(|said| match said {
+            Said::Byte(byte) => json!(byte),
+            Said::Key { key, down } => json!([KEYS[*key].0, down]),
+        }).collect();
+        json!({
+            "mode": inner.mode, "status": inner.status,
+            "output": inner.output.map(|(byte, mouse)| json!([byte, mouse])),
+            "answers": inner.answers.iter().collect::<Vec<_>>(),
+            "expecting": inner.expecting,
+            "keyboard": { "waiting": waiting, "scanning": k.scanning, "set": k.set, "expecting": k.expecting },
+            "mouse": {
+                "waiting": m.waiting.iter().collect::<Vec<_>>(), "reporting": m.reporting, "rate": m.rate,
+                "resolution": m.resolution, "rates": m.rates, "wheel": m.wheel, "buttons": m.buttons, "expecting": m.expecting,
+            },
+        })
+    }
+
+    /// Put back what `saved` gave. The interrupt lines are not touched:
+    /// they come back with the machine's interrupt controllers.
+    pub fn restore(&self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        anyhow::ensure!(saved.is_object(), "the saved machine has no keyboard and mouse, and this one has them");
+        let byte = |v: &serde_json::Value| v.as_u64().map(|n| n as u8);
+        let bytes = |v: &serde_json::Value| v.as_array().into_iter().flatten().filter_map(byte).collect::<VecDeque<u8>>();
+        let need = |v: &serde_json::Value, what: &str| byte(v).ok_or_else(|| anyhow::anyhow!("the saved keyboard and mouse lack {what}"));
+        let (k, m) = (&saved["keyboard"], &saved["mouse"]);
+        let mut inner = self.inner.lock().unwrap();
+        inner.mode = need(&saved["mode"], "the controller's mode")?;
+        inner.status = need(&saved["status"], "the controller's status")?;
+        inner.output = saved["output"].as_array().and_then(|o| Some((byte(o.first()?)?, o.get(1)?.as_bool()?)));
+        inner.answers = bytes(&saved["answers"]);
+        inner.expecting = byte(&saved["expecting"]);
+        inner.keyboard.waiting = k["waiting"].as_array().into_iter().flatten().filter_map(|said| match said.as_array() {
+            None => byte(said).map(Said::Byte),
+            Some(key) => Some(Said::Key { key: KEYS.iter().position(|known| Some(known.0) == key.first().and_then(|n| n.as_str()))?, down: key.get(1)?.as_bool()? }),
+        }).collect();
+        inner.keyboard.scanning = k["scanning"].as_bool().unwrap_or(true);
+        inner.keyboard.set = need(&k["set"], "the keyboard's scan code set")?;
+        inner.keyboard.expecting = byte(&k["expecting"]);
+        inner.mouse.waiting = bytes(&m["waiting"]);
+        inner.mouse.reporting = m["reporting"].as_bool().unwrap_or(false);
+        inner.mouse.rate = need(&m["rate"], "the mouse's rate")?;
+        inner.mouse.resolution = need(&m["resolution"], "the mouse's resolution")?;
+        for (rate, saved) in inner.mouse.rates.iter_mut().zip(m["rates"].as_array().into_iter().flatten()) {
+            *rate = byte(saved).unwrap_or(0);
+        }
+        inner.mouse.wheel = m["wheel"].as_bool().unwrap_or(false);
+        inner.mouse.buttons = byte(&m["buttons"]).unwrap_or(0);
+        inner.mouse.expecting = byte(&m["expecting"]);
+        Ok(())
+    }
+
     /// A key goes down or comes up. False if there is no key of that name.
     pub fn key(&self, name: &str, down: bool) -> bool {
         let Some(key) = KEYS.iter().position(|k| k.0 == name) else { return false };
@@ -681,5 +738,31 @@ mod tests {
         assert_eq!(all[0], 0x08);
         assert_eq!(&all[1..3], [0x47, 0x39]);
         assert_eq!(&all[3..], [1, 0]);
+    }
+
+    #[test]
+    fn a_saved_keyboard_and_mouse_go_on_where_they_were() {
+        let (c, _) = controller();
+        // The guest asks for the wheel and for reports, and a key and a
+        // movement are waiting when the machine is saved.
+        for rate in [200u8, 100, 80] {
+            c.io_write(COMMAND_PORT, &[0xD4]); c.io_write(DATA_PORT, &[0xF3]);
+            c.io_write(COMMAND_PORT, &[0xD4]); c.io_write(DATA_PORT, &[rate]);
+        }
+        c.io_write(COMMAND_PORT, &[0xD4]); c.io_write(DATA_PORT, &[0xF4]);
+        read_all(&c);
+        assert!(c.key("KeyA", true));
+        assert!(c.key("KeyA", false));
+        c.mouse(5, -3, 1, Some(1));
+        let saved = c.saved();
+
+        let (other, lines) = controller();
+        other.restore(&serde_json::from_str(&saved.to_string()).unwrap()).unwrap();
+        assert!(lines.lock().unwrap().is_empty(), "restoring raises no line by itself");
+        assert_eq!(other.saved(), saved);
+        assert_eq!(read_all(&other), read_all(&c));
+
+        let (bare, _) = controller();
+        assert!(bare.restore(&serde_json::Value::Null).is_err());
     }
 }

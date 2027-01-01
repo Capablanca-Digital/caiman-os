@@ -792,8 +792,6 @@ async fn run(args: Args) -> Result<VmEnd> {
             Some("a machine that may run virtual machines of its own cannot be saved yet".into())
         } else if !virtio_pci {
             Some("a machine whose devices are not on the PCI bus cannot be saved yet".into())
-        } else if args.display {
-            Some("a machine with a screen cannot be saved or moved yet".into())
         } else {
             None
         },
@@ -954,6 +952,12 @@ async fn run(args: Args) -> Result<VmEnd> {
                 let _ = blk.irqfd.write(1);
             }
         }
+        for nvme in _nvme.iter().chain(_more_nvme.iter()) {
+            nvme.go_on();
+        }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.go_on();
+        }
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             let mut state = net.state.lock().unwrap();
             if let Ok(kick) = state.kick() {
@@ -976,6 +980,9 @@ async fn run(args: Args) -> Result<VmEnd> {
         // Each card says where the machine is now, on its own network.
         for net in e1000.is_none().then_some(&vnet).into_iter().chain(more_net.iter().map(|(net, _)| net)) {
             net.tell_presence();
+        }
+        for card in e1000.iter().map(|(card, _)| card).chain(more_e1000.iter().map(|(card, _, _)| card)) {
+            card.tell_presence();
         }
         halt.go();
     }

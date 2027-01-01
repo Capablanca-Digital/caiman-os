@@ -183,6 +183,62 @@ impl E1000State {
         s
     }
 
+    /// The card as the guest left it, for saving a machine: every
+    /// register, the EEPROM and the PHY, the shifter behind EECD, and the
+    /// frame being put together for sending. Taken with the worker held.
+    pub fn saved(&self) -> serde_json::Value {
+        use serde_json::json;
+        let hex = |bytes: &mut dyn Iterator<Item = u8>| bytes.map(|b| format!("{b:02x}")).collect::<String>();
+        let (c, p) = (&self.ctx, &self.pkt);
+        json!({
+            "regs": hex(&mut self.regs.iter().flat_map(|r| r.to_le_bytes())),
+            "eeprom": self.eeprom.to_vec(), "phy": self.phy.to_vec(),
+            "icr": self.icr, "ims": self.ims, "io_addr": self.io_addr,
+            "ee": [self.ee_old, self.ee_in, self.ee_bits_in, self.ee_bit_out, self.ee_reading as u32],
+            "ctx": { "at": [c.ipcss, c.ipcso, c.ipcse, c.tucss, c.tucso, c.tucse, c.hdr_len, c.mss], "ipv4": c.ipv4, "tcp": c.tcp, "tse": c.tse },
+            "pkt": { "data": hex(&mut p.data.iter().copied()), "popts": p.popts, "segment": p.segment, "legacy_sum": p.legacy_sum.map(|(a, b)| [a, b]), "oversized": p.oversized },
+        })
+    }
+
+    pub fn restore(&mut self, saved: &serde_json::Value) -> Result<()> {
+        fn unhex(text: Option<&str>, what: &str) -> Result<Vec<u8>> {
+            let text = text.filter(|t| t.len() % 2 == 0 && t.is_ascii()).ok_or_else(|| anyhow::anyhow!("the saved e1000 card lacks {what}"))?;
+            (0..text.len() / 2).map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(Into::into)).collect()
+        }
+        let n = |v: &serde_json::Value, what: &str| v.as_u64().ok_or_else(|| anyhow::anyhow!("the saved e1000 card lacks {what}"));
+        let regs = unhex(saved["regs"].as_str(), "its registers")?;
+        anyhow::ensure!(regs.len() == self.regs.len() * 4, "the saved e1000 card's registers are not whole");
+        let list = |key: &str, len: usize| saved[key].as_array().filter(|l| l.len() == len).ok_or_else(|| anyhow::anyhow!("the saved e1000 card lacks its {key}"));
+        let (eeprom, phy, ee, at) = (list("eeprom", 64)?, list("phy", 32)?, list("ee", 5)?, saved["ctx"]["at"].as_array().filter(|l| l.len() == 8).ok_or_else(|| anyhow::anyhow!("the saved e1000 card lacks its sending context"))?);
+        let data = unhex(saved["pkt"]["data"].as_str(), "the frame it was sending")?;
+
+        for (reg, bytes) in self.regs.iter_mut().zip(regs.chunks_exact(4)) {
+            *reg = u32::from_le_bytes(bytes.try_into().unwrap());
+        }
+        for (word, saved) in self.eeprom.iter_mut().zip(eeprom) { *word = saved.as_u64().unwrap_or(0xFFFF) as u16 }
+        for (word, saved) in self.phy.iter_mut().zip(phy) { *word = saved.as_u64().unwrap_or(0) as u16 }
+        self.icr = n(&saved["icr"], "its interrupt cause")? as u32;
+        self.ims = n(&saved["ims"], "its interrupt mask")? as u32;
+        self.io_addr = saved["io_addr"].as_u64().unwrap_or(0) as u32;
+        let e = |i: usize| ee[i].as_u64().unwrap_or(0) as u32;
+        (self.ee_old, self.ee_in, self.ee_bits_in, self.ee_bit_out, self.ee_reading) = (e(0), e(1), e(2), e(3), e(4) != 0);
+        let a = |i: usize| at[i].as_u64().unwrap_or(0) as usize;
+        let c = &saved["ctx"];
+        self.ctx = TxContext {
+            ipcss: a(0), ipcso: a(1), ipcse: a(2), tucss: a(3), tucso: a(4), tucse: a(5), hdr_len: a(6), mss: a(7),
+            ipv4: c["ipv4"].as_bool().unwrap_or(false), tcp: c["tcp"].as_bool().unwrap_or(false), tse: c["tse"].as_bool().unwrap_or(false),
+        };
+        let p = &saved["pkt"];
+        self.pkt = TxPacket {
+            data,
+            popts: p["popts"].as_u64().unwrap_or(0) as u8,
+            segment: p["segment"].as_bool().unwrap_or(false),
+            legacy_sum: p["legacy_sum"].as_array().and_then(|l| Some((l.first()?.as_u64()? as usize, l.get(1)?.as_u64()? as usize))),
+            oversized: p["oversized"].as_bool().unwrap_or(false),
+        };
+        Ok(())
+    }
+
     fn init_eeprom(&mut self) {
         let e = &mut self.eeprom;
         for i in 0..3 {
@@ -758,6 +814,15 @@ impl PciDevice for E1000PciDevice {
         &mut self.config
     }
 
+    fn saved(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "config": self.config.saved(), "e1000": self.state.lock().unwrap().saved() }))
+    }
+
+    fn restore(&mut self, saved: &serde_json::Value) -> Result<()> {
+        self.config.restore(&saved["config"])?;
+        self.state.lock().unwrap().restore(&saved["e1000"])
+    }
+
     fn bar_read(&mut self, offset: u64, data: &mut [u8]) {
         self.reg_read(offset as u32, data);
     }
@@ -802,6 +867,8 @@ pub struct E1000 {
     pub state: Arc<Mutex<E1000State>>,
     irqfd: EventFd,
     kick: EventFd,
+    /// How many more times to say on the network where the machine is.
+    presence: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl E1000 {
@@ -809,7 +876,7 @@ impl E1000 {
         let irqfd = EventFd::new(0).context("e1000 irqfd")?;
         let kick = EventFd::new(libc::EFD_NONBLOCK).context("e1000 kick")?;
         let state = E1000State::new(mac, irqfd.try_clone()?);
-        Ok(Self { state: Arc::new(Mutex::new(state)), irqfd, kick })
+        Ok(Self { state: Arc::new(Mutex::new(state)), irqfd, kick, presence: Default::default() })
     }
 
     pub fn pci_device(&self) -> Result<E1000PciDevice> {
@@ -819,6 +886,20 @@ impl E1000 {
         config.set_memory_bar0(BAR_SIZE);
         config.set_io_bar1(IO_BAR_PORTS);
         Ok(E1000PciDevice { config, state: self.state.clone(), kick: self.kick.try_clone()? })
+    }
+
+    /// A restored machine goes on: what the guest rang for and the
+    /// interrupt on its way when it was saved did not travel with it.
+    pub fn go_on(&self) {
+        let _ = self.kick.write(1);
+        self.state.lock().unwrap().raise_irq_if_pending();
+    }
+
+    /// The machine has arrived on this node: say so on the card's
+    /// network, as a virtio card does, so the bridges learn the way.
+    pub fn tell_presence(&self) {
+        self.presence.store(4, std::sync::atomic::Ordering::Release);
+        let _ = self.kick.write(1);
     }
 
     /// Wire the level-triggered interrupt and start moving frames between
@@ -845,17 +926,36 @@ impl E1000 {
         info!("e1000: running on TAP '{}'", tap.name());
         let state = self.state.clone();
         let kick = self.kick.try_clone()?;
+        let presence = Arc::clone(&self.presence);
         thread::Builder::new()
             .name("e1000".into())
-            .spawn(move || worker(state, kick, tap, mem))
+            .spawn(move || worker(state, kick, tap, mem, presence))
             .context("spawning e1000 worker")?;
         Ok(())
     }
 }
 
-fn worker(state: Arc<Mutex<E1000State>>, kick: EventFd, mut tap: Tap, mem: Arc<GuestMemory>) {
+fn worker(state: Arc<Mutex<E1000State>>, kick: EventFd, mut tap: Tap, mem: Arc<GuestMemory>, presence: Arc<std::sync::atomic::AtomicU32>) {
+    use std::sync::atomic::Ordering;
     let mut buf = vec![0u8; 0x1_0000];
+    // Frames are moved with the gate held: a save never finds the rings
+    // half written, and while the machine is being saved none is moved.
+    let gate = crate::snapshot::gate();
     loop {
+        let working = gate.lock().unwrap();
+        if crate::snapshot::frozen() {
+            drop(working);
+            thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        }
+        let telling = presence.load(Ordering::Acquire);
+        if telling > 0 {
+            presence.store(telling - 1, Ordering::Release);
+            let mac = state.lock().unwrap().mac;
+            if let Err(e) = tap.send(&crate::virtio::net::presence_frame(mac)) {
+                debug!("e1000: tap send: {e}");
+            }
+        }
         let frames = state.lock().unwrap().transmit(&mem);
         for f in &frames {
             if let Err(e) = tap.send(f) {
@@ -880,8 +980,11 @@ fn worker(state: Arc<Mutex<E1000State>>, kick: EventFd, mut tap: Tap, mem: Arc<G
             libc::pollfd { fd: kick.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: tap.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
+        drop(working);
         let watched = if can_receive { 2 } else { 1 };
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), watched, -1) };
+        // Said a few times, a tenth of a second apart, in case one is lost.
+        let wait = if presence.load(Ordering::Acquire) > 0 { 100 } else { -1 };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), watched, wait) };
         if ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             warn!("e1000: poll failed, stopping");
             return;
@@ -1335,5 +1438,31 @@ mod tests {
         dev.config().read(0x10, &mut bars);
         assert_eq!(bars[0] & 0x7, 0, "32-bit memory BAR");
         assert_eq!(bars[4] & 0x1, 1, "I/O BAR");
+    }
+
+    #[test]
+    fn a_saved_card_comes_back_as_it_was() {
+        let mut r = Rig::new().with_rx();
+        r.st.write(IMS, 0xFFFF);
+        assert!(r.st.receive(&r.mem, &frame(MAC, 100)));
+        r.st.pkt.data = vec![1, 2, 3];
+        r.st.pkt.legacy_sum = Some((14, 30));
+        r.st.ctx.mss = 1460;
+        r.st.ctx.tse = true;
+        let saved: serde_json::Value = serde_json::from_str(&r.st.saved().to_string()).unwrap();
+
+        let irq = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        let mut other = E1000State::new(MAC, irq.try_clone().unwrap());
+        other.restore(&saved).unwrap();
+        assert_eq!(other.saved(), saved);
+        assert!(other.irq_pending());
+        assert_eq!(other.rx_ring(), r.st.rx_ring());
+        assert_eq!((other.pkt.data.clone(), other.pkt.legacy_sum, other.ctx.mss, other.ctx.tse), (vec![1, 2, 3], Some((14, 30)), 1460, true));
+        // It goes on receiving into the same ring.
+        assert!(other.receive(&r.mem, &frame(MAC, 100)));
+
+        let mut damaged = saved.clone();
+        damaged["regs"] = serde_json::json!("00");
+        assert!(other.restore(&damaged).is_err());
     }
 }
