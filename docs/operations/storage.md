@@ -2,9 +2,11 @@
 
 Status: **works in a lab** of three nested nodes, on one NFS server and
 one test iSCSI target (LIO) with two portals. **Not tried against a real
-array, over Fibre Channel, or on physical servers.** Everything here is
-done from the command line (`caimanos`, see [cli.md](./cli.md)) or the
-API; the Havana console does not show stores, the SAN or volumes yet.
+array, over Fibre Channel, or on physical servers.** This page uses
+the command line (`caimanos`, see [cli.md](./cli.md)). The Storage page
+of the Havana console does the same from a browser for volumes, stores
+on NFS and on a LUN, and the SAN; replicated stores are not in the
+console yet.
 
 What this page covers:
 
@@ -194,11 +196,10 @@ which take room all the same.
 
 ## What is not here yet
 
-- Stores, the SAN and volumes in the Havana console.
-- Snapshots.
+- Replicated stores in the Havana console.
 - Adding a disk or a volume to a running machine.
 - Growing a volume.
-- Storage of Caimanos's own, replicated between nodes.
+- For replicated stores, what the section below lists as not yet.
 
 ## Replicated stores: the nodes' own disks
 

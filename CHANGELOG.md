@@ -2002,6 +2002,12 @@ It is built: it is now under **In this cluster**, with a link to Firewall.
   2026-12-15: volumes, several stores, the SAN, stores on a LUN, nodes
   and machines changed from the console, and the console's import page.
   `docs/operations/storage.md` is new.
+- As of 2026-12-31 they say what has come since: snapshots, backups, the
+  firewall, cards and internal networks, directories and the audit,
+  tenants, links between clusters, replicated stores, a machine's
+  screen. The README's comparison says where each cell of the other
+  products comes from. The site's two pictures of the console are new,
+  taken of today's console with made-up data.
 
 ---
 
