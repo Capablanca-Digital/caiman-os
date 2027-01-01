@@ -172,6 +172,10 @@ async fn account(cluster: &Cluster, most: usize) -> Value {
         });
         if let Some(has) = picture.capacity.get(id) {
             node["fullPct"] = json!(fullness(has, load, &set.limits) / 10);
+            node["memForMachinesMib"] = json!(crate::placement::for_machines(has, &set.limits));
+            if let Some(over) = crate::placement::over(Some(has), load, &set.limits) {
+                node["memOverMib"] = json!(over);
+            }
             node["cores"] = json!(has.cores);
             node["memMib"] = json!(has.mem_mib);
         }

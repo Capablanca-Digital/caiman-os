@@ -37,6 +37,43 @@ half its memory given and a quarter of its vCPU is 50 % full.
 `GET /api/cluster/placement` shows, node by node, what it has, what was
 given and what is left.
 
+### The limits hold wherever a machine is put
+
+The same count is made when somebody names the node. A machine is
+refused, with what is left on that node and which node has room, when it
+would leave its node past the limits:
+
+- made on a node that was named (`caimanos vm create --node`), cloned,
+  restored from a backup or imported;
+- started, since a machine that is off takes no room in the count;
+- moved, running, to a node that was named.
+
+A machine that is off can be moved anywhere: it is counted when it is
+started. What the cluster does by itself (recovering the machines of a
+lost node, emptying a node, evening the nodes out) already chose nodes
+with room, and does not change.
+
+An administrator of the cluster can do it all the same:
+
+    caimanos vm start web-2 --force
+    caimanos vm create big --memory 8G --node nodo-3 --force
+    caimanos vm move web-1 --to nodo-3 --force
+
+`--force` is refused to operators and to the administrators of a tenant,
+and each use leaves an event that says who, which machine and by how
+much. `vm clone` and `backup restore --as` take it too.
+
+### A node past the limit
+
+A node can be past the limit already: machines made there by name before
+this was looked at, a use of `--force`, or a limit that was lowered.
+Nothing is done to its machines. `caimanos drs status` marks it
+(`OVER THE LIMIT by 768 MiB`), `GET /api/cluster/placement` and
+`GET /api/drs` give `memOverMib` for it, and the rule of alerts
+`node-over-limit` raises a warning until what its machines were given is
+within the limit again. The rule has no mark of its own: the mark is
+the limit (`caimanos drs set --memory-pct`).
+
 ## Placement
 
 - A machine **made without naming a node**, with its disk and its image

@@ -9,6 +9,29 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### The limits of memory and processors hold wherever a machine is put
+
+First piece of memory overcommit: before more memory than there is can
+be given out safely, the limit has to hold.
+
+- The limits of the cluster (`caimanos drs set --memory-pct
+  --vcpus-per-core`) were looked at only when the cluster chose the
+  node. They are looked at now too when a machine is made on a node that
+  was named, cloned, restored from a backup or imported, when it is
+  started, and when it is moved running to a node that was named. The
+  refusal says what is left on that node and which node has room.
+- **This refuses what used to pass**: starting a machine on a node that
+  is full, or making one there by naming the node.
+- `--force` on `vm create`, `vm start`, `vm move`, `vm clone` and
+  `backup restore` does it all the same. Only an administrator of the
+  cluster may, and each use leaves an event with who asked.
+- A node whose machines were given more than it may give is marked in
+  `caimanos drs status`, carries `memOverMib` in `GET /api/drs` and
+  `GET /api/cluster/placement`, and raises the new rule of alerts
+  `node-over-limit` (measure `given`).
+- Not in the console yet: Havana shows the refusal as any other, and has
+  no way to force.
+
 ### Time: a machine's board clock, and the clocks of the nodes
 
 - The clock on a machine's board shows UTC, as before, or the wall

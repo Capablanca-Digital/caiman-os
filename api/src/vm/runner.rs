@@ -325,6 +325,10 @@ pub struct CreateVmRequest {
     /// one, for the machine's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_because: Option<String>,
+    /// Make it even if its node is left past the cluster's limits of
+    /// memory and processors. The cluster's administrator's to say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
     /// The tenant it is made for. Set by the node that was asked, from
     /// who asked and never from what they sent, and carried to the node
     /// that makes it.

@@ -182,7 +182,19 @@ async fn demo_cluster(State(store): State<SharedDemo>) -> Json<Value> {
 
 // - Real mode handlers -
 
-async fn create_vm(Json(mut req): Json<CreateVmRequest>) -> axum::response::Response {
+/// Past the cluster's limits by force is for its administrator to say:
+/// not an operator, and not the administrator of a tenant. The answer to
+/// anyone else who asks for it.
+pub(crate) fn may_not_force(me: Option<&auth::Claims>) -> Option<axum::response::Response> {
+    let me = me?;
+    (me.role != auth::ROLE_ADMIN || me.tenant.is_some())
+        .then(|| err(StatusCode::FORBIDDEN, "only an administrator of the cluster may pass its limits with force").into_response())
+}
+
+async fn create_vm(me: Option<axum::Extension<auth::Claims>>, Json(mut req): Json<CreateVmRequest>) -> axum::response::Response {
+    if let Some(no) = req.force.then(|| may_not_force(me.as_ref().map(|me| &me.0))).flatten() {
+        return no;
+    }
     // Whose it will be is said by who asks, never by what they sent.
     req.tenant = tenants::within();
     if req.tenant.as_deref().is_some_and(|tenant| !tenants::is_open(tenant)) {
@@ -297,6 +309,15 @@ async fn create_here(req: CreateVmRequest) -> axum::response::Response {
 async fn create_to_the_end(req: CreateVmRequest) -> axum::response::Response {
     let hostname = sysinfo::System::host_name().unwrap_or_else(|| "node".into());
     let placed_because = req.placed_because.clone();
+    // On this node because somebody named it, or because what it is made
+    // of is here: it must fit all the same. One that arrives from another
+    // cluster is made stopped, and is counted when it is started.
+    if req.arriving.is_none() {
+        let what = format!("{} is being made", req.name);
+        if let Err(e) = registry::room_here(req.cpus.unwrap_or(1) as u32, req.mem_mib.unwrap_or(256), None, req.force, &what).await {
+            return refused(e);
+        }
+    }
     match spawn_vm(req, &hostname).await {
         Ok(mut s)  => {
             // The other disks a clone was given are volumes that go with
@@ -1181,6 +1202,10 @@ struct CloneRequest {
     /// of from the machine as it is now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
+    /// Make it even if its node is left past the cluster's limits. The
+    /// cluster's administrator's to say.
+    #[serde(default)]
+    force: bool,
 }
 
 /// `POST /api/vms/:id/clone`: a new machine with a copy of every disk
@@ -1188,7 +1213,10 @@ struct CloneRequest {
 /// be stopped, unless the copy is made from one of its snapshots
 /// (`snapshot`): then it is the snapshot's disks that are copied, and
 /// the original is not touched. The copy starts, as any new machine does.
-async fn clone_vm_h(Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
+async fn clone_vm_h(me: Option<axum::Extension<auth::Claims>>, Path(id): Path<String>, Json(req): Json<CloneRequest>) -> axum::response::Response {
+    if let Some(no) = req.force.then(|| may_not_force(me.as_ref().map(|me| &me.0))).flatten() {
+        return no;
+    }
     // A copy is of the tenant of what it copies, and counts as much.
     let held = match cluster::current().await {
         Some(cluster) => match tenants::hold(tenants::of_machine(&id).await.flatten().as_deref(), tenants::of_the_machine(&cluster, &id).await).await {
@@ -1291,6 +1319,13 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
     if !others.is_empty() && s.disk_path.as_deref().is_some_and(|d| lvm::of_path(d).is_some()) {
         return not_now(format!("{} starts from a store on a LUN and has more than one disk: a clone of such a machine is not made yet", s.name));
     }
+    // The copy starts, on this node: asked before the disks are copied,
+    // and again when it is made.
+    if !req.force {
+        if let Err(e) = registry::room_here(cpus as u32, mem_mib, None, false, "").await {
+            return refused(e);
+        }
+    }
     let mut clone_disks = Vec::new();
     for (source, disk_id, cache) in others {
         let bytes = {
@@ -1347,6 +1382,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         placed_because: None,
         // A clone is of whose the machine it is made from is.
         tenant: tenants::of_machine(id).await.flatten(),
+        force: req.force,
         arriving: None,
     };
     let answer = create_here(request).await;
@@ -1693,16 +1729,41 @@ async fn suspend_to_the_end(id: &str) -> axum::response::Response {
     }
 }
 
-async fn start_vm_h(Path(id): Path<String>) -> axum::response::Response {
-    // A machine of another member of the cluster: that member does it.
-    if let Some(answer) = registry::pass_on(&id, "start").await {
-        return answer;
-    }
-    start_here(&id).await
+#[derive(serde::Deserialize, serde::Serialize, Default)]
+#[serde(default)]
+struct StartRequest {
+    /// Start it even if its node is left past the cluster's limits.
+    force: bool,
 }
 
-async fn start_here(id: &str) -> axum::response::Response {
+/// `POST /api/vms/:id/start`. With `{"force": true}`, even where its node
+/// has no room for it under the cluster's limits.
+async fn start_vm_h(me: Option<axum::Extension<auth::Claims>>, Path(id): Path<String>, body: Option<Json<StartRequest>>) -> axum::response::Response {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    if let Some(no) = req.force.then(|| may_not_force(me.as_ref().map(|me| &me.0))).flatten() {
+        return no;
+    }
+    // A machine of another member of the cluster: that member does it.
+    if let Some(answer) = registry::pass_on_with(&id, "start", serde_json::to_value(&req).ok()).await {
+        return answer;
+    }
+    start_here(&id, req.force).await
+}
+
+async fn start_here(id: &str, force: bool) -> axum::response::Response {
     let id = id.to_string();
+    // A machine that is off takes no room in the count, so this is where
+    // it is asked whether its node has room for it. One that is wanted
+    // running already (it ended badly, or is being started twice) is
+    // counted there and is not asked again.
+    if let (Ok(s), Some(cluster)) = (VmState::load(&id), cluster::current().await) {
+        let counted = registry::record(&cluster, &id).await.is_some_and(|r| r.desired == registry::Desired::Running);
+        if !counted {
+            if let Err(e) = registry::room_here(s.cpus as u32, s.mem_mib, Some(&id), force, "Being started").await {
+                return refused(e);
+            }
+        }
+    }
     if let Err(e) = on_this_node(&id, Some(registry::Desired::Running)).await {
         return refused(e);
     }
@@ -1802,7 +1863,7 @@ async fn delete_here(id: &str) -> axum::response::Response {
 
 /// What another member passes on to this one: a change to one of this
 /// node's machines. Shown the cluster's secret, not a user's token.
-async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)): Path<(String, String)>) -> axum::response::Response {
+async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)): Path<(String, String)>, body: Option<Json<Value>>) -> axum::response::Response {
     if !registry::is_from_a_member(&headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -1813,7 +1874,7 @@ async fn vm_action_for_peers(headers: axum::http::HeaderMap, Path((id, action)):
         "reset" => reset_here(&id).await,
         "pause" => hold_here(&id, true).await,
         "continue" => hold_here(&id, false).await,
-        "start" => start_here(&id).await,
+        "start" => start_here(&id, body.is_some_and(|Json(b)| b["force"] == true)).await,
         "force-stop" => force_stop_here(&id).await,
         "delete" => delete_here(&id).await,
         // A machine that was just moved here.
@@ -1835,7 +1896,10 @@ struct MoveRequest {
 }
 
 /// `POST /api/vms/:id/move`: hand a stopped machine to another member.
-async fn move_vm_h(Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum::response::Response {
+async fn move_vm_h(me: Option<axum::Extension<auth::Claims>>, Path(id): Path<String>, Json(req): Json<MoveRequest>) -> axum::response::Response {
+    if let Some(no) = req.how.force.then(|| may_not_force(me.as_ref().map(|me| &me.0))).flatten() {
+        return no;
+    }
     // Only its owner can give it away.
     if let Some(answer) = registry::pass_on_with(&id, "move", serde_json::to_value(&req).ok()).await {
         return answer;
@@ -2742,6 +2806,18 @@ mod size_tests {
 
 #[cfg(test)]
 mod clone_tests {
+
+    #[test]
+    fn past_the_limits_by_force_is_for_the_administrator_of_the_cluster() {
+        let me = |role: &str, tenant: Option<&str>| super::auth::Claims { sub: "ana".into(), role: role.into(), provider: "local".into(), gen: 0, tenant: tenant.map(str::to_string), exp: 0, iat: 0 };
+        assert!(super::may_not_force(Some(&me(super::auth::ROLE_ADMIN, None))).is_none());
+        assert_eq!(super::may_not_force(Some(&me(super::auth::ROLE_OPERATOR, None))).map(|no| no.status()), Some(axum::http::StatusCode::FORBIDDEN));
+        // The administrator of a tenant is not the cluster's.
+        assert_eq!(super::may_not_force(Some(&me(super::auth::ROLE_ADMIN, Some("acme")))).map(|no| no.status()), Some(axum::http::StatusCode::FORBIDDEN));
+        // What a member passes on was judged where it was asked.
+        assert!(super::may_not_force(None).is_none());
+    }
+
     use super::clone_disk_ids;
 
     #[test]

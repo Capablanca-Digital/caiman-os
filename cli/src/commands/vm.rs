@@ -361,7 +361,14 @@ pub enum Vm {
     /// Make a machine and start it.
     Create(Create),
     /// Start a stopped machine.
-    Start { vm: String },
+    Start {
+        vm: String,
+        /// Start it even if its node is left past the cluster's limits
+        /// of memory and processors (see: caimanos drs status). For an
+        /// administrator of the cluster; it is noted who did.
+        #[arg(long)]
+        force: bool,
+    },
     /// Ask the machine to shut down. Its system decides, and the machine
     /// is stopped once it has switched itself off.
     #[command(visible_alias = "shutdown")]
@@ -448,6 +455,10 @@ pub enum Vm {
         /// may be running then. The memory a snapshot holds is not used.
         #[arg(long, value_name = "SNAPSHOT")]
         snapshot: Option<String>,
+        /// Make it even if its node is left past the cluster's limits.
+        /// For an administrator of the cluster.
+        #[arg(long)]
+        force: bool,
     },
     /// The machine's disks: see them, give it one more, take one away.
     #[command(subcommand)]
@@ -496,6 +507,10 @@ pub enum Vm {
         /// on a processor for the seconds of the move, and sends more.
         #[arg(long)]
         no_compress: bool,
+        /// Move a running machine even if the node it goes to is left
+        /// past the cluster's limits. For an administrator of the cluster.
+        #[arg(long)]
+        force: bool,
     },
     /// Send a machine to a cluster linked with this one. Its disks go
     /// over the link and are read again there, whole, before the machine
@@ -636,6 +651,10 @@ pub struct Create {
     /// otherwise.
     #[arg(long, value_name = "NODE")]
     pub node: Option<String>,
+    /// Make it even if its node is left past the cluster's limits of
+    /// memory and processors. For an administrator of the cluster.
+    #[arg(long)]
+    pub force: bool,
     /// Where its disk goes: local, shared (the default when the node has the shared store), or another store by name (see: caimanos store list).
     #[arg(long, value_name = "WHERE")]
     pub storage: Option<String>,
@@ -697,6 +716,7 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     put("moreNetworks", (c.network.len() > 1).then(|| json!(c.network[1..])));
     put("ip", c.ip.as_ref().map(|v| json!(v)));
     put("node", c.node.as_ref().map(|v| json!(v)));
+    put("force", c.force.then(|| json!(true)));
     put("storage", c.storage.as_ref().map(|v| json!(v)));
     put("copies", c.copies.map(|v| json!(v)));
     put("firmware", c.firmware.as_ref().map(|v| json!(v)));
@@ -930,7 +950,15 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             run.out.say(format!("Created {}.", called(&made)));
             run.out.one(&made, ONE);
         }
-        Vm::Start { vm } => act(run, &vm, "start", "Started").await?,
+        Vm::Start { vm, force: false } => act(run, &vm, "start", "Started").await?,
+        Vm::Start { vm, force: true } => {
+            let found = find(run, &vm).await?;
+            let after = run.api.post(&format!("/api/vms/{}/start", id_of(&found)), Some(json!({ "force": true }))).await?;
+            run.out.say(format!("Started {}, by force if its node had no room for it.", called(&found)));
+            if run.out.format != crate::output::Format::Table {
+                run.out.one(if after.is_object() { &after } else { &found }, ONE);
+            }
+        }
         Vm::Stop { vm, wait } => {
             act(run, &vm, "stop", "Asked to shut down").await?;
             if let Some(seconds) = wait {
@@ -1021,9 +1049,12 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             }
             run.out.one(if after.is_object() { &after } else { &found }, ONE);
         }
-        Vm::Clone { vm, name, snapshot } => {
+        Vm::Clone { vm, name, snapshot, force } => {
             let found = find(run, &vm).await?;
             let mut asked = json!({ "name": name });
+            if force {
+                asked["force"] = json!(true);
+            }
             if let Some(snapshot) = &snapshot {
                 asked["snapshot"] = json!(snapshot);
             }
@@ -1304,9 +1335,12 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 run.out.say(format!("It could NOT be deleted here: {}. Delete it here by hand and do not start it.", sent["notDeletedBecause"].as_str().unwrap_or("no reason was given")));
             }
         }
-        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing, no_compress } => {
+        Vm::Move { vm, to, downtime, allow_stop, with_stop, verify, timing, no_compress, force } => {
             let found = find(run, &vm).await?;
             let mut body = json!({ "node": to, "allowStop": allow_stop, "withStop": with_stop, "verify": verify, "noCompress": no_compress });
+            if force {
+                body["force"] = json!(true);
+            }
             if let Some(ms) = downtime {
                 body["downtimeMs"] = json!(ms);
             }

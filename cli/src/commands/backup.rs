@@ -121,6 +121,10 @@ pub enum Backup {
         /// The node that makes it.
         #[arg(long)]
         node: Option<String>,
+        /// Make it even if its node is left past the cluster's limits.
+        /// For an administrator of the cluster.
+        #[arg(long, conflicts_with = "over")]
+        force: bool,
         /// The store of backups it is in, where it is in more than one.
         #[arg(long, value_name = "STORE")]
         from: Option<String>,
@@ -812,7 +816,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             }
             run.out.say(format!("Called off {job}: the {} of {} on {}. Nothing of it is kept.", said["what"].as_str().unwrap_or("work"), said["machine"].as_str().unwrap_or("its machine"), said["node"].as_str().unwrap_or("its node")));
         }
-        Backup::Restore { id, name, store, node, disk, from, .. } => {
+        Backup::Restore { id, name, store, node, disk, from, force, .. } => {
             if disk.is_some() {
                 return Err(Fail::usage("One disk alone is put back over the machine the backup was taken of: say --over, without --as."));
             }
@@ -821,6 +825,7 @@ pub async fn run(run: &mut Run, command: Backup) -> Done {
             if let Some(store) = store { body["storage"] = json!(store); }
             if let Some(node) = node { body["node"] = json!(node); }
             if let Some(from) = from { body["from"] = json!(from); }
+            if force { body["force"] = json!(true); }
             let made = run.api.post_long(&format!("/api/backups/{id}/restore"), Some(body)).await?;
             if run.out.format != Format::Table {
                 run.out.whatever(&made);

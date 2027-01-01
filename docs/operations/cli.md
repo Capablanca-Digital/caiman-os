@@ -166,6 +166,7 @@ each node has left; `--node` makes it there all the same.
 
     caimanos vm stop web-2          # asks its system to shut down; --wait 60 waits for it
     caimanos vm start web-2
+    caimanos vm start web-2 --force # an administrator: even past the cluster's limits
     caimanos vm reboot web-2        # asks it to shut down and starts it again
     caimanos vm kill web-2          # at once, as pulling the plug
     caimanos vm reset web-2         # at once, and started again
@@ -1013,14 +1014,16 @@ an event.
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent`, `network`, `clock`, `unsynced`, `space` or `backup`; `--for` is from 1 to 59
+`--measure` is `cpu`, `memory`, `silent`, `network`, `given`, `clock`, `unsynced`, `space` or `backup`; `--for` is from 1 to 59
 minutes; `--level` is `warn` or `error`. These rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
 has not answered for 2 minutes, level error), `node-network` (a node that
 a network of the site has not reached for 3 minutes, level error; see
-[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `node-clock` (a node whose clock is more than 1 second from the leader's
+[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `node-over-limit` (a node whose
+machines were given more memory than the cluster's limit allows; see
+[Placement](placement-drs.md#a-node-past-the-limit)), `node-clock` (a node whose clock is more than 1 second from the leader
 for 2 minutes), `node-clock-high` (more than 2 seconds, level error: from
 there on no machine is moved to or from it while running),
 `node-clock-unsynced` (a node whose system says its clock has not been

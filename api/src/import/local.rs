@@ -178,6 +178,14 @@ pub async fn start(Json(req): Json<ImportRequest>) -> impl IntoResponse {
         Err(e) => return bad(format!("{}: {e}", req.image)),
     };
 
+    // The machine starts on this node once its disk is converted: whether
+    // the node has room for it is said now, not minutes into that.
+    if let Some(cluster) = crate::cluster::current().await {
+        if let Some(why) = crate::registry::no_room_on(&cluster, cluster.id(), req.cpus.unwrap_or(1) as u32, req.mem_mib.unwrap_or(2048), None).await {
+            return (StatusCode::CONFLICT, Json(json!({ "error": format!("{why}. Give it less memory, or make room on this node first") }))).into_response();
+        }
+    }
+
     let job = Job {
         id: format!("imp-{}", &uuid::Uuid::new_v4().to_string()[..8]),
         image: req.image.clone(),
@@ -277,6 +285,7 @@ async fn run(job_id: &str, source: PathBuf, req: ImportRequest) -> Result<(), St
         groups: vec![],
         placed_because: None,
         tenant: None,
+        force: false,
         arriving: None,
     };
     let node = sysinfo::System::host_name().unwrap_or_else(|| "node".into());

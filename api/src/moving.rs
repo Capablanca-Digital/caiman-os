@@ -753,6 +753,7 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         groups: a.offer.groups.clone(),
         placed_because: None,
         tenant: None,
+        force: false,
         arriving: Some(Arriving {
             id: a.keeps_id.clone(),
             ip: if a.network.is_none() { a.keeps_ip.clone() } else { None },
