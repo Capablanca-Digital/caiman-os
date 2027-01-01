@@ -9,6 +9,16 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Tenants: a firewall of their own
+
+- The groups and rules of the firewall have an owner. A tenant's
+  administrator makes the tenant's groups, writes their rules and says
+  which of the tenant's machines is in which (`caimanos firewall ...`
+  as an account of the tenant, or `--tenant NAME` as the provider). A
+  rule names groups of the same tenant, a range or `any`; a machine is
+  in groups of whose it is. Two tenants may use the same names. See
+  `docs/operations/tenants.md`.
+
 ### Tenants: networks of their own
 
 - Every tenant has internal networks of its own, and its machines are

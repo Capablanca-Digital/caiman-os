@@ -1576,6 +1576,7 @@ within one.
     caimanos tenant give web-1 --to acme --network default
     caimanos --tenant acme network create web           # a network of acme's own
     caimanos tenant network allow acme dmz              # acme may use the network of the site dmz
+    caimanos --tenant acme firewall group create db     # a group of acme's own, and its rules
     caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G --networks 5
     caimanos --tenant acme tenant usage
     caimanos tenant disable acme

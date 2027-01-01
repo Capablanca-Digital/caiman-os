@@ -56,8 +56,8 @@ With `--tenant NAME` (or `CAIMANOS_TENANT`) any command is asked within
 that tenant: what is listed is the tenant's, what is made is made for
 it, and a machine or volume of another answers "not found".
 
-A machine in groups of the firewall is not given or taken: the groups
-are the cluster's, not the tenant's. Take it out of them first.
+A machine in groups of the firewall is not given or taken: its groups
+are of whose it is. Take it out of them first.
 
 Switching a tenant off ends its sessions and tokens on every node within
 a couple of seconds, and nothing is made in it. Its machines go on as
@@ -88,8 +88,42 @@ It may not:
   provider let it on, give it a trunk card, or capture what a card
   carries;
 - see or touch anything of the platform: nodes, stores, the SAN, DRS,
-  the networks of the site it was not let on, the firewall, backups,
-  alerts, the audit, logs, links with other clusters, images to import.
+  the networks of the site it was not let on, the groups of the
+  firewall that are not the tenant's, backups, alerts, the audit, logs, links with other clusters, images to import.
+
+## The firewall of a tenant
+
+The machines of one network of a tenant all reach each other, until the
+tenant says otherwise with groups and rules of its own (see
+[firewall.md](firewall.md) for what a group and a rule are).
+
+    caimanos --tenant acme firewall group create web
+    caimanos --tenant acme firewall group create db
+    caimanos --tenant acme firewall rule add db --from web --proto tcp --ports 5432
+    caimanos --tenant acme firewall vm db-1 --group db
+    caimanos --tenant acme firewall list
+    caimanos --tenant acme firewall dropped db-1
+
+- A group made within a tenant is the tenant's. Two tenants may both
+  have a group named `web`: the provider reads them as `web@acme` and
+  `web@beta`, each tenant as `web`. A tenant has 64 groups at most, and
+  a group 10,000 rules, as any group.
+- A rule of a tenant's group names a group of the same tenant, a range
+  of addresses, or `any`. It does not name a group of another tenant or
+  of the provider, and a rule of the provider does not name a group of
+  a tenant: the name answers "there is no group".
+- A machine is in groups of whose it is: a machine of a tenant in the
+  tenant's groups, a machine of the provider in the provider's.
+- Within the tenant it is the tenant's administrator who makes groups,
+  writes rules and says which machine is in which group; its operator
+  and its read-only accounts see them. An account of a tenant is told
+  whether its rules are in force on the nodes, not on which nodes, and
+  what was dropped on the way to one of its machines.
+- A clone is in the groups of the machine it was made from.
+- Removing a tenant removes its groups; it has no machines by then.
+- The rules of every tenant are in one table on every node. A rule
+  that lets in from `any` lets in what reaches the machine, and the
+  networks decide that first: another tenant's machines do not.
 
 ## The networks of a tenant
 
@@ -193,9 +227,8 @@ backups.
 ## What is not here yet
 
 - Snapshots and backups are not counted in what a tenant may have.
-- **The firewall is the provider's.** Groups and rules are not a
-  tenant's yet: the machines of one network of a tenant all reach each
-  other.
+- The groups of the firewall are not counted in what a tenant may be
+  given: there is one ceiling, 64, the same for every tenant.
 - No two networks of a cluster may share addresses, so a tenant cannot
   bring any range it likes.
 - A machine a tenant's network was made for before this version, on
