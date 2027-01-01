@@ -373,7 +373,7 @@ impl VirtioNet {
 
 /// A reverse-ARP request from `mac` to everyone: it asks for nothing
 /// anyone will answer, and every bridge that sees it notes where it came from.
-fn presence_frame(mac: [u8; 6]) -> Vec<u8> {
+pub(crate) fn presence_frame(mac: [u8; 6]) -> Vec<u8> {
     let mut f = Vec::with_capacity(60);
     f.extend_from_slice(&[0xff; 6]);
     f.extend_from_slice(&mac);
