@@ -123,6 +123,62 @@ impl Screen {
         self.registers.lock().unwrap()[INDEX_ENABLE] = 0;
     }
 
+    /// The registers and the card's memory, for saving a machine. The
+    /// memory goes as runs of equal points (how many, then the four bytes
+    /// they all hold), in hexadecimal: a desktop is mostly runs, and the
+    /// part of the memory nobody drew on is one.
+    pub fn saved(&self) -> serde_json::Value {
+        let registers = self.registers.lock().unwrap().to_vec();
+        // SAFETY: the whole mapping, which lives as long as the process;
+        // the machine is stopped while it is saved.
+        let memory = unsafe { std::slice::from_raw_parts(self.vram.0, VRAM_SIZE) };
+        let mut runs = String::new();
+        let mut points = memory.chunks_exact(4);
+        let mut held = points.next().map(|p| (1u32, p));
+        let mut put = |count: u32, point: &[u8]| {
+            use std::fmt::Write;
+            let _ = write!(runs, "{count:08x}{:02x}{:02x}{:02x}{:02x}", point[0], point[1], point[2], point[3]);
+        };
+        for point in points {
+            match &mut held {
+                Some((count, same)) if *same == point => *count += 1,
+                _ => {
+                    if let Some((count, same)) = held { put(count, same) }
+                    held = Some((1, point));
+                }
+            }
+        }
+        if let Some((count, same)) = held { put(count, same) }
+        serde_json::json!({ "registers": registers, "memory": runs })
+    }
+
+    pub fn restore(&self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        let registers = saved["registers"].as_array().filter(|r| r.len() == REGISTERS).ok_or_else(|| anyhow::anyhow!("the saved screen's registers are missing"))?;
+        let runs = saved["memory"].as_str().filter(|m| m.len() % 16 == 0 && m.is_ascii()).ok_or_else(|| anyhow::anyhow!("the saved screen's memory is missing or damaged"))?;
+        let mut at = 0usize;
+        for run in runs.as_bytes().chunks_exact(16) {
+            let run = std::str::from_utf8(run)?;
+            let count = u32::from_str_radix(&run[..8], 16)? as usize;
+            let point = u32::from_str_radix(&run[8..], 16)?.to_be_bytes();
+            anyhow::ensure!(count.checked_mul(4).and_then(|n| n.checked_add(at)).is_some_and(|end| end <= VRAM_SIZE), "the saved screen's memory is larger than the card's");
+            if point == [0; 4] {
+                // SAFETY: within the mapping, checked just above.
+                unsafe { std::ptr::write_bytes(self.vram.0.add(at), 0, count * 4) }
+            } else {
+                for i in 0..count { self.vram.write(at + i * 4, &point) }
+            }
+            at += count * 4;
+        }
+        anyhow::ensure!(at == VRAM_SIZE, "the saved screen's memory is not whole");
+        let mut mine = self.registers.lock().unwrap();
+        for (register, saved) in mine.iter_mut().zip(registers) {
+            *register = saved.as_u64().unwrap_or(0) as u16;
+        }
+        mine[INDEX_ID] = DISPI_ID5;
+        mine[INDEX_VIDEO_MEMORY_64K] = (VRAM_SIZE >> 16) as u16;
+        Ok(())
+    }
+
     /// Where the card's memory is in this process, for KVM.
     pub fn host_address(&self) -> u64 {
         self.vram.0 as u64
@@ -184,6 +240,19 @@ pub struct Display {
 impl PciDevice for Display {
     fn config(&self) -> &PciConfig { &self.config }
     fn config_mut(&mut self) -> &mut PciConfig { &mut self.config }
+
+    fn saved(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "config": self.config.saved(), "screen": self.screen.saved() }))
+    }
+
+    /// The memory goes back where the guest had put it, with what was on it.
+    fn restore(&mut self, saved: &serde_json::Value) -> anyhow::Result<()> {
+        self.config.restore(&saved["config"])?;
+        self.screen.restore(&saved["screen"])?;
+        self.config_written();
+        anyhow::ensure!(self.mapped_at == self.config.bar0_range().map(|(base, _)| base).filter(|base| super::pci::in_mmio_window(*base, VRAM_SIZE as u64)), "the screen's memory could not be put back where the machine had it");
+        Ok(())
+    }
 
     /// The guest may have moved BAR 0, or turned decoding on or off: the
     /// memory follows. While a guest sizes the BAR it reads as a place
@@ -464,5 +533,45 @@ mod tests {
         assert!(screen.picture().unwrap_err().to_string().contains("does not fit"));
         set(&mut bus, bar2, INDEX_BPP, 8);
         assert!(screen.picture().unwrap_err().to_string().contains("8 bits"));
+    }
+
+    #[test]
+    fn a_saved_screen_comes_back_as_it_was() {
+        let (mut bus, screen, slot, _) = plugged();
+        cfg_write32(&mut bus, slot, 0x10, 0xE000_0000);
+        let command = cfg_read32(&bus, slot, 0x04);
+        cfg_write32(&mut bus, slot, 0x04, command | 0x2);
+        {
+            let mut r = screen.registers.lock().unwrap();
+            (r[INDEX_XRES], r[INDEX_YRES], r[INDEX_BPP], r[INDEX_ENABLE]) = (1280, 800, 32, ENABLED);
+        }
+        screen.paint(0, 0, [1, 2, 3]);
+        screen.paint(7, 5, [200, 100, 50]);
+        screen.paint(1279, 799, [9, 8, 7]);
+        screen.vram.write(VRAM_SIZE - 4, &[0xAA, 0xBB, 0xCC, 0xDD]);
+        let saved = bus.saved().unwrap();
+        // Mostly runs: far smaller than the card's memory.
+        assert!(saved.to_string().len() < 4096, "{}", saved.to_string().len());
+
+        let (mut other, came, slot, maps) = plugged();
+        other.restore(&saved).unwrap();
+        assert_eq!(maps.lock().unwrap().last(), Some(&Some(0xE000_0000)));
+        assert_eq!(bars(&other, slot).0, 0xE000_0000);
+        let (was, is) = (screen.picture().unwrap(), came.picture().unwrap());
+        assert_eq!((is.width, is.height), (1280, 800));
+        assert!(was.rgb == is.rgb);
+        let mut last = [0u8; 4];
+        came.vram.read(VRAM_SIZE - 4, &mut last);
+        assert_eq!(last, [0xAA, 0xBB, 0xCC, 0xDD]);
+    }
+
+    #[test]
+    fn a_damaged_saved_screen_is_refused() {
+        let screen = Screen::new().unwrap();
+        let mut saved = screen.saved();
+        saved["memory"] = serde_json::json!("0000000100000000");
+        assert!(screen.restore(&saved).unwrap_err().to_string().contains("not whole"));
+        saved["memory"] = serde_json::json!("ffffffff00000000");
+        assert!(screen.restore(&saved).is_err());
     }
 }

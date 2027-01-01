@@ -1567,9 +1567,9 @@ async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) ->
 async fn take_running(id: &str, s: VmState, called: String, description: Option<String>, memory: bool, who: Option<String>) -> anyhow::Result<(Value, String)> {
     use std::time::Duration;
     let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
-    if s.disk_bus.is_some() || s.net_model.is_some() || s.nested_virt {
+    if s.nested_virt {
         return Err(not_now(format!(
-            "{} is running with an emulated NVMe disk, an e1000 card or virtual machines of its own, and a snapshot of such a machine while it runs has not been tried yet: shut it down and take it then",
+            "{} may run virtual machines of its own, and a snapshot of such a machine while it runs has not been tried yet: shut it down and take it then",
             s.name
         )));
     }

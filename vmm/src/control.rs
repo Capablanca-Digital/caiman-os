@@ -199,6 +199,9 @@ impl Machine {
         self.pci.lock().unwrap().restore(&state["pci"])?;
         self.serial.lock().unwrap().restore(&state["serial"]);
         self.platform.restore(&state["platform"]);
+        if let Some(input) = self.platform.input() {
+            input.restore(&state["platform"]["input"])?;
+        }
         Ok(())
     }
 
