@@ -1159,7 +1159,7 @@ async fn spawn_reserved(
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1448,7 +1448,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1555,8 +1555,18 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
         }
     }
     state.status = VmStatus::ShutOff;
+    // Said here and not left to whoever waits for the monitor to end:
+    // a machine this API adopted when it started has nobody waiting, and
+    // it went on saying "Running" once stopped.
+    state.power_state = power_once_ended(std::path::Path::new(&saved_path(&state.id)).exists()).to_string();
     state.pid    = None;
     state.save()
+}
+
+/// What a machine whose monitor has ended is: suspended if it left its
+/// memory saved, and stopped otherwise.
+fn power_once_ended(saved: bool) -> &'static str {
+    if saved { "Suspended" } else { "Stopped" }
 }
 
 /// Delete a VM and cleanup network
@@ -1750,6 +1760,13 @@ fn attach_console(cmd: &mut Command, id: &str) -> Result<()> {
 mod gone_tests {
     use super::*;
     use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn a_machine_whose_monitor_ended_is_stopped_or_suspended() {
+        // What `kill_vm` says too: it used to leave "Running" there.
+        assert_eq!(power_once_ended(false), "Stopped");
+        assert_eq!(power_once_ended(true), "Suspended");
+    }
 
     #[test]
     fn a_killed_monitor_is_waited_for_with_what_it_started() {

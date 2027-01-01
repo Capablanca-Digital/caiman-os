@@ -26,6 +26,10 @@ What follows is on `main` and in no ISO yet.
   longer moved while running) and `node-clock-unsynced` (not kept by
   the network for 10 minutes). `caimanos node list` shows both.
   Caimanos does not set a node's clock: that is its system's to do.
+- A machine stopped at once (`caimanos vm kill`) after its node's API
+  had been restarted went on saying `power Running` with `status
+  SHUT_OFF`: nothing was left waiting for its monitor to say otherwise.
+  It says `Stopped` now.
 
 
 ### Replicated stores: a lost node (second piece, second half)
