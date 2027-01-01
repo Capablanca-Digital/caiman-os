@@ -2092,7 +2092,12 @@ async fn take_over(cluster: &Cluster) {
     let file_ok = crate::guard::i_reach_the_store();
     let on_luns: Vec<String> = crate::stores::entered(cluster).await.into_iter().filter(|s| s.is_lun()).map(|s| s.id).collect();
     crate::pr::watch(cluster, &on_luns);
-    if !file_ok && on_luns.is_empty() {
+    // A replicated store has neither beats nor keys: there the leader
+    // goes by who responds, and gives a machine only to a node that keeps
+    // a copy and says itself that it can write to it and no longer sees
+    // the node that had it (`crate::replicated`).
+    let replicated = crate::replicated::any();
+    if !file_ok && on_luns.is_empty() && !replicated {
         return;
     }
     // The leader shares the machines out. If the leader is itself the node
@@ -2152,12 +2157,38 @@ async fn take_over(cluster: &Cluster) {
         if on_lun && why_lun.is_none() {
             continue;
         }
+        // One that starts from a replicated store is taken, by the leader
+        // alone, from a node that has not responded for long enough, and
+        // only if a node that keeps a copy can write to it and is itself
+        // cut from that node. A node that only stopped answering the
+        // leader, and still has its copies joined, keeps its machine.
+        let on_repl = first.starts_with("rs-");
+        let why_repl = match on_repl {
+            true if leading && !crate::guard::in_maintenance(cluster, lost).await => crate::pr::silent_for(lost),
+            _ => None,
+        };
+        if on_repl && why_repl.is_none() {
+            continue;
+        }
+        let (on_lun, why_lun) = (on_lun || on_repl, why_lun.or(why_repl));
         if !on_lun && (!file_ok || able.contains(&lost) || !crate::guard::gone_from(first, lost) || crate::guard::in_maintenance(cluster, lost).await) {
             continue;
         }
         // Only a node that has every store the machine keeps a disk on.
         let needs = needs_of(&old);
         let able: Vec<u64> = if on_lun { &there } else { &able }.iter().copied().filter(|id| *id != lost && crate::guard::has_all(&needs, *id, me) && crate::replicated::may_run(old.definition.as_ref(), *id)).collect();
+        let able = match on_repl {
+            true => {
+                let mut sure = Vec::new();
+                for id in able {
+                    if crate::replicated::can_take(cluster, old.definition.as_ref(), id, lost).await {
+                        sure.push(id);
+                    }
+                }
+                sure
+            }
+            false => able,
+        };
         // A machine of an external network goes only where that network is.
         let able = match &old.network {
             None => able.clone(),
@@ -2186,7 +2217,9 @@ async fn take_over(cluster: &Cluster) {
             Err(why_not) => {
                 warn!("cluster: {} ({}) was on a node that is gone, and no other node can take it", old.id, old.name);
                 if no_taker().lock().unwrap().insert(old.id.clone()) {
-                    let why = if why_not.is_empty() && on_lun {
+                    let why = if why_not.is_empty() && on_repl {
+                        "none of the nodes that keep a copy of its disk is responding, sees most of the disk's nodes, has its copy up to date and is cut from the lost node".to_string()
+                    } else if why_not.is_empty() && on_lun {
                         "none is both responding and able to use its store".to_string()
                     } else if why_not.is_empty() {
                         "none is both responding and writing to the shared store".to_string()
@@ -2207,6 +2240,18 @@ async fn take_over(cluster: &Cluster) {
                 crate::placement::put(&mut load, target, old.cpus as u32, old.mem_mib, old.apart.as_deref());
                 no_taker().lock().unwrap().remove(&old.id);
                 warn!("cluster: node {lost} is gone from the shared store; {} ({}) goes to node {target}", old.id, old.name);
+                if let (true, Some(why)) = (on_repl, &why_lun) {
+                    note(
+                        Level::Warn,
+                        Some((&old.id, &old.name)),
+                        format!(
+                            "{} {why}, and {} keeps a copy of this machine's disk, up to date, sees most of the disk's nodes and is no longer joined to that node. The machine is given to it.",
+                            node_name(cluster, lost).await,
+                            node_name(cluster, target).await
+                        ),
+                    );
+                    continue;
+                }
                 if let Some(why) = &why_lun {
                     note(
                         Level::Warn,
@@ -2247,7 +2292,11 @@ async fn given_up_by(cluster: &Cluster, lost: u64, record: &VmRecord) -> bool {
     // Gone from the store, it no longer writes to the disk the machine
     // starts from; each of its volumes is asked of its own backend.
     // One whose key this node took off the LUN writes nothing there either.
-    if stores_of(record).first().is_some_and(|first| crate::guard::gone_from(first, lost) || crate::pr::put_out_by_me(first, lost)) && crate::volumes::http::let_go_by(cluster, record, lost).await {
+    // Of one on a replicated store, DRBD says it: this node is the side
+    // that may write, and the lost node is not joined to it.
+    if stores_of(record).first().is_some_and(|first| crate::guard::gone_from(first, lost) || crate::pr::put_out_by_me(first, lost) || crate::replicated::boot_let_go(record.definition.as_ref(), lost))
+        && crate::volumes::http::let_go_by(cluster, record, lost).await
+    {
         return true;
     }
     let Some(addr) = cluster.status().members.into_iter().find(|m| m.id == lost).map(|m| m.addr) else {
@@ -2414,9 +2463,12 @@ async fn start_killed(cluster: &Cluster) {
         // one with files by this node's beats there, one on a LUN by its
         // key being on the LUN.
         let needs = needs_of(&record);
-        let back = |store: &String| match crate::lvm::usable_on(store, cluster.id()) {
-            None => crate::guard::reaching_for(store),
-            Some(_) => crate::pr::settled_for(store),
+        let back = |store: &String| match (crate::replicated::usable_on(store, cluster.id()), crate::lvm::usable_on(store, cluster.id())) {
+            // On a replicated store: this node has seen most of the nodes
+            // of its volumes again, without a break.
+            (Some(_), _) => crate::replicated::with_majority(record.definition.as_ref()),
+            (None, None) => crate::guard::reaching_for(store),
+            (None, Some(_)) => crate::pr::settled_for(store),
         };
         if needs.is_empty() || !needs.iter().all(|store| back(store).is_some_and(|d| d >= crate::guard::settled_after())) {
             continue;
