@@ -500,6 +500,9 @@ struct ResizeRequest {
     /// own disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display: Option<bool>,
+    /// What the clock on its board shows: "utc" or a time zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clock: Option<String>,
 }
 
 /// What a request to change the network or the address of a machine
@@ -592,8 +595,8 @@ fn name_refused(name: &str) -> Option<String> {
 }
 
 async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
-    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() && req.display.is_none() {
-        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network, ip or display".into()).into());
+    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() && req.display.is_none() && req.clock.is_none() {
+        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network, ip, display or clock".into()).into());
     }
     let name = req.name.as_deref().map(str::trim);
     if let Some(why) = size_refused(req.cpus, req.mem_mib).or_else(|| name.and_then(name_refused)) {
@@ -621,8 +624,16 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     if let Some(why) = vm::runner::display_refused(req.display.unwrap_or(false), s.firmware.is_some()) {
         return refused(registry::Refusal::Invalid(why).into());
     }
+    let clock = match req.clock.as_deref().map(|word| vm::runner::clock_of(Some(word))) {
+        Some(Ok(clock)) => Some(clock),
+        Some(Err(e)) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        None => None,
+    };
     let before = s.clone();
     s.display = req.display.unwrap_or(s.display);
+    if let Some(clock) = clock {
+        s.clock = clock;
+    }
     s.cpus = req.cpus.unwrap_or(s.cpus);
     s.mem_mib = req.mem_mib.unwrap_or(s.mem_mib);
     if let Some(name) = name {
@@ -687,6 +698,10 @@ fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
     }
     if before.display != after.display {
         said.push(if after.display { "with a screen" } else { "without a screen" }.into());
+    }
+    if before.clock != after.clock {
+        let shows = |c: &Option<String>| c.clone().unwrap_or_else(|| "UTC".into());
+        said.push(format!("its clock in {} instead of {}", shows(&after.clock), shows(&before.clock)));
     }
     said
 }
@@ -1202,6 +1217,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         more_networks: vec![],
         nested_virt: Some(s.nested_virt),
         display: Some(s.display),
+        clock: s.clock.clone(),
         disk_gib: None,
         clone_of: Some(first),
         clone_disks,

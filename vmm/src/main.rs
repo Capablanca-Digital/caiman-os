@@ -120,6 +120,18 @@ struct Args {
     #[arg(long, requires = "firmware")]
     display: bool,
 
+    /// What the clock on the machine's board shows: "utc", or the wall
+    /// clock of a time zone by its tz database name ("Europe/Madrid"),
+    /// which is how Windows expects to find it. Summer and winter time
+    /// are followed.
+    #[arg(long, value_parser = |word: &str| device::platform::parse_clock(word).map(|_| word.to_string()), default_value = "utc")]
+    clock: String,
+
+    /// Keep in this file the time the guest sets its board clock to, and
+    /// start the clock from it: what the battery does for a real one.
+    #[arg(long)]
+    clock_file: Option<std::path::PathBuf>,
+
     /// Serve the serial console on this Unix socket instead of on standard
     /// input and output. Whoever connects gets the recent output and then
     /// talks to the guest, byte for byte. The socket lasts as long as the VM:
@@ -763,6 +775,7 @@ async fn run(args: Args) -> Result<VmEnd> {
     // Power-off, reset and vCPU exits are reported here by the vCPU threads.
     let (vm_events_tx, vm_events) = std::sync::mpsc::channel();
     let platform = Arc::new(Platform::new(vm_events_tx));
+    platform.set_clock(device::platform::parse_clock(&args.clock).map_err(anyhow::Error::msg)?, args.clock_file.clone());
     {
         let vm = Arc::clone(&vm);
         platform.set_sci_line(Box::new(move |level| {

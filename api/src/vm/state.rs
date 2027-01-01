@@ -158,6 +158,10 @@ pub struct VmState {
     /// It has a screen: a graphics card its firmware and system draw on.
     #[serde(default)]
     pub display:         bool,
+    /// The time zone whose wall clock the clock on its board shows, by
+    /// its tz database name; none for UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock:           Option<String>,
 
     // Console
     pub pty:             Option<String>,

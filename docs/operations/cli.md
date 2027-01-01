@@ -145,6 +145,7 @@ API's defaults.
 | `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
 | `--nested` | Let the machine run virtual machines of its own |
 | `--display` | Give the machine a screen (see [A machine's screen](#a-machines-screen)). Needs `--firmware` |
+| `--clock utc\|ZONE` | What the clock on the machine's board shows: `utc` (the usual, what Linux expects) or a time zone such as `Europe/Madrid`, whose wall clock it then shows, summer and winter (what Windows expects). `vm set --clock` changes it on a stopped machine. Either way, the time the system sets the clock to is kept for its next start |
 | `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
 
 **Where a new machine goes.** With `--node`, there. Without it, in a
