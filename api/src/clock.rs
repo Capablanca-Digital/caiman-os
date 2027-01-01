@@ -38,10 +38,38 @@ pub fn synced() -> Option<bool> {
     (state >= 0).then_some(asked.status & libc::STA_UNSYNC == 0)
 }
 
+/// How many times a node's clock is asked for one reading.
+const ASKED_TIMES: usize = 3;
+
 /// How far ahead of this node's clock the clock of the node at `at` is,
-/// in milliseconds, read at the middle of the question. Nothing when it
-/// does not answer.
+/// in milliseconds. Nothing when it does not answer.
+///
+/// An answer says the other clock somewhere between the question and
+/// its return, and the middle is taken: so the reading can be wrong by
+/// up to half of what the answer took. It is asked a few times and the
+/// quickest answer is the one believed.
 pub async fn ahead_ms(http: &reqwest::Client, at: &str) -> Option<i64> {
+    let mut answers = Vec::new();
+    for _ in 0..ASKED_TIMES {
+        match once(http, at).await {
+            Some(answer) => answers.push(answer),
+            // Silent: asking again would only wait again.
+            None => break,
+        }
+    }
+    quickest(&answers)
+}
+
+/// Of the answers (how long each took, and the clock it gave), the one
+/// that took least, if any was quick enough to say anything.
+fn quickest(answers: &[(i64, i64)]) -> Option<i64> {
+    // An answer that took long says little about when it was given.
+    answers.iter().filter(|(took, _)| *took < 1000).min_by_key(|(took, _)| *took).map(|(_, ahead)| *ahead)
+}
+
+/// One question: how long the answer took, and how far ahead the clock
+/// it gave is of this node's at the middle of that time.
+async fn once(http: &reqwest::Client, at: &str) -> Option<(i64, i64)> {
     let (asked_at, asked) = (chrono::Utc::now().timestamp_millis(), std::time::Instant::now());
     let theirs = http
         .get(format!("{at}/cluster/fit"))
@@ -54,9 +82,7 @@ pub async fn ahead_ms(http: &reqwest::Client, at: &str) -> Option<i64> {
         .await
         .ok()?;
     let took = asked.elapsed().as_millis() as i64;
-    // An answer that took long says little about when it was given.
-    (took < 1000).then_some(())?;
-    Some(theirs["nowMs"].as_i64()? - (asked_at + took / 2))
+    Some((took, theirs["nowMs"].as_i64()? - (asked_at + took / 2)))
 }
 
 /// What the leader has read of each node's clock: when, and how many
@@ -148,6 +174,16 @@ mod tests {
         assert_eq!(apart("n-test", 1.0, 120, now), Verdict::Between);
         only(&[]);
         assert_eq!(apart("n-test", 1.0, 120, now), Verdict::Unknown);
+    }
+
+    #[test]
+    fn the_quickest_answer_is_the_one_believed() {
+        assert_eq!(quickest(&[]), None);
+        // The first answer opened the connection and took long: the next ones say it better.
+        assert_eq!(quickest(&[(240, 110), (3, 4), (5, -2)]), Some(4));
+        // None quick enough to say anything.
+        assert_eq!(quickest(&[(1000, 7), (1500, -300)]), None);
+        assert_eq!(quickest(&[(1500, -300), (999, 12)]), Some(12));
     }
 
     #[test]

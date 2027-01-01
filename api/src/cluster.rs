@@ -490,15 +490,22 @@ pub async fn nodes() -> Json<Value> {
     let secret = std::fs::read_to_string(secret_file()).unwrap_or_default();
     let http = cluster.http();
     let cluster = &cluster;
-    let asked = status.members.iter().map(|member| {
+    // The clocks first, and by themselves: each is read from how long its
+    // answer takes, and gathering this node's own figures holds this
+    // thread for a fifth of a second, which a question asked beside it
+    // would count as the other node's.
+    let clocks = futures::future::join_all(status.members.iter().map(|member| {
+        let (http, me, at) = (http.clone(), cluster.id(), cluster.reach(&member.addr));
+        async move { if member.id == me { Some(0) } else { crate::clock::ahead_ms(&http, &at).await } }
+    }))
+    .await;
+    let asked = status.members.iter().zip(clocks).map(|(member, ahead)| {
         let (http, secret, me) = (http.clone(), secret.trim().to_string(), cluster.id());
         let at = cluster.reach(&member.addr);
         async move {
-            // Its clock against this node's, asked by itself: the answer
-            // with its figures takes too long to say when it was given.
-            let ahead = if member.id == me { Some(0) } else { crate::clock::ahead_ms(&http, &at).await };
             let mut node = if member.id == me {
-                Some(local_node())
+                // Off the threads that serve the others: it waits to count.
+                tokio::task::spawn_blocking(local_node).await.ok()
             } else {
                 // Each member reports its own figures; a member that does
                 // not answer is listed all the same, as unreachable.
