@@ -268,7 +268,7 @@ echo "$DRBD_SHA256  $DRBD_TARBALL" | sha256sum -c --status || die "the source of
 
 # What building needs is installed for the build alone and taken out after.
 in_root dpkg-query -W -f='${Package}\n' | sort > "$WORK/packages-before-drbd.txt"
-in_root apt-get -q -y install "linux-headers-$KVER" gcc-12 libc6-dev make patch libelf-dev binutils >>"$WORK/apt.log" 2>&1 \
+in_root apt-get -q -y install "linux-headers-$KVER" gcc gcc-12 libc6-dev make patch libelf-dev binutils >>"$WORK/apt.log" 2>&1 \
     || { tail -n 20 "$WORK/apt.log"; die "the kernel headers and the compiler could not be installed"; }
 DRBD_SRC=/usr/src/drbd-$DRBD_VERSION
 rm -rf "$ROOTFS$DRBD_SRC"
