@@ -9,6 +9,24 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Replicated stores: moved while running (third piece)
+
+- A machine on a replicated store is moved while it runs to another node
+  that keeps a copy of all it has (`caimanos vm move`). Its volumes are
+  open on both nodes for a moment: DRBD is told so (`allow-two-primaries`)
+  for those volumes, between those two nodes and for the move alone, and
+  only when both copies are up to date and joined. Only one node ever
+  writes. What a stopped API left open to two nodes is closed when it
+  runs again.
+- Emptying a node takes such machines, running, to the other node with a
+  copy, and says how many replicated volumes the node leaves with one
+  copy, or with nobody to break a tie, while it is away.
+- Balancing moves them too, only between nodes with a copy.
+- In a cluster with no shared store, emptying and balancing know which
+  nodes are there by DRBD.
+- Not yet: moving one to the node that only breaks the tie, or to another
+  cluster; moving a copy to another node.
+
 ### Replicated stores: a lost node (second piece, second half)
 
 - A machine that starts from a replicated store is started on another

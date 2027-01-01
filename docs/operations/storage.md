@@ -259,13 +259,46 @@ where the copies are and how each stands.
 
 - The machine runs only on a node that keeps a copy of all it has: not
   on the node that only breaks the tie, though DRBD would allow it.
-- It is moved stopped, to another node with a copy. Moving it while it
-  runs is refused for now.
+- It is moved, running or stopped, to another node with a copy
+  (`caimanos vm move web --to node-2`). With two copies there is one
+  such node; with three, two.
 - A replicated volume is attached to it only when its copies are on the
   same nodes as the machine's disk; a volume of the shared store is
   attached as to any machine.
 - Snapshots, clones, backups, more disks made by size and sending it to
   another cluster are refused for now.
+
+Moving it while it runs.
+
+While a running machine is moved its disk is open on two nodes at once
+for a moment: on the node it leaves, which still writes, and on the node
+it goes to, whose monitor has opened it and waits. DRBD refuses that
+unless told, so Caimanos tells it (`allow-two-primaries`) for that
+machine's volumes, between those two nodes, for the move alone, and
+tells it otherwise when the move is over, however it ended. Only one of
+the two ever writes: the monitor that waits runs nothing until the other
+has stopped.
+
+- The move begins only if both nodes are joined for each volume, the
+  node the machine is on sees most of the volume's nodes and both copies
+  are up to date. Otherwise it is refused with the reason and the
+  machine goes on where it is.
+- A node whose API was stopped in the middle of a move finds, when it
+  runs again, what it left open to two nodes and closes it. A connection
+  on which both ends still have the volume open is in a move and is left
+  alone.
+- If the two nodes are cut from each other during the move, what is said
+  below of a lost node holds: the one left without most of the volume's
+  nodes can no longer write and kills the machine.
+- Emptying a node (`caimanos node drain`) takes its running machines to
+  the other node with a copy, if they fit there; those that do not stay,
+  and the drain says which and why. Before it begins it says how many
+  replicated volumes the node leaves with one copy while it is away, and
+  how many with nobody to break a tie. No copy is moved to another node.
+- Balancing moves these machines too, only between the nodes with a
+  copy: with two copies each has one other place to go.
+- In a cluster with no shared store, which node is there to take a
+  machine is told by DRBD: a node this one is joined to for some volume.
 
 When a node is lost.
 
@@ -315,5 +348,6 @@ What is not done yet.
 - A replicated volume that is not a machine's own disk is attached to a
   machine whose own disk is on its node, or to one on the same
   replicated nodes.
-- No carrying of a running machine, no snapshots, clones or backups of
-  these volumes, no moving a copy to another node, nothing in the console.
+- No carrying of a running machine to the node that only breaks the
+  tie or to another cluster, no snapshots, clones or backups of these
+  volumes, no moving a copy to another node, nothing in the console.

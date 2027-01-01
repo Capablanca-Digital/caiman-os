@@ -772,7 +772,7 @@ pub async fn place_elsewhere(cluster: &Cluster, r: &VmRecord) -> std::result::Re
     let members = cluster.status().members;
     let mut able = Vec::new();
     for m in &members {
-        if m.id != me && crate::guard::writing_to_the_store(m.id) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
+        if m.id != me && (crate::guard::writing_to_the_store(m.id) || crate::replicated::joined_to(m.id)) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
             able.push(m.id);
         }
     }
@@ -821,7 +821,7 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
     for m in &members {
         names.insert(m.id, node_name(cluster, m.id).await);
         addrs.insert(m.id, m.addr.clone());
-        if (m.id == me || crate::guard::writing_to_the_store(m.id)) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
+        if (m.id == me || crate::guard::writing_to_the_store(m.id) || crate::replicated::joined_to(m.id)) && !crate::guard::in_maintenance(cluster, m.id).await && !crate::drain::is_out(cluster, m.id).await {
             able.push(m.id);
         }
     }
@@ -834,16 +834,13 @@ pub async fn for_balancing(cluster: &Cluster) -> crate::drs::Picture {
         if r.storage.as_deref() != Some("shared") || r.desired != Desired::Running || r.moving_to.is_some() || !able.contains(&r.owner) {
             continue;
         }
-        // One on a replicated store is not carried running yet.
-        if crate::replicated::in_definition(r.definition.as_ref()) {
-            continue;
-        }
         // Only where its network is, only where it was tied to, and only
         // where every store it keeps a disk on is.
         let mut only_on = r.only_on.clone();
         let needs = needs_of(r);
         if needs.iter().any(|store| store != crate::stores::DEFAULT) || !able.iter().all(|id| crate::guard::has_all(&needs, *id, me)) {
-            let have: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me)).collect();
+            // And one on a replicated store, only where a copy of all it has is.
+            let have: Vec<u64> = able.iter().copied().filter(|id| crate::guard::has_all(&needs, *id, me) && crate::replicated::may_run(r.definition.as_ref(), *id)).collect();
             only_on = Some(only_on.map_or_else(|| have.clone(), |tied| tied.into_iter().filter(|id| have.contains(id)).collect()));
         }
         if let Some(network) = match &r.network {
@@ -1178,12 +1175,9 @@ async fn destination(id: &str, to: &str) -> Result<Destination> {
         )));
     }
     // One on a replicated store goes only to a node that keeps a copy of
-    // all it has, and not while it runs.
+    // all it has.
     let definition = serde_json::to_value(&state).ok();
     if crate::replicated::in_definition(definition.as_ref()) {
-        if state.is_alive() {
-            return Err(not_now(format!("{} is on a replicated store, and a machine there is not moved while it runs yet: shut it down and move it stopped", state.name)));
-        }
         if !crate::replicated::may_run(definition.as_ref(), target.id) {
             return Err(invalid(format!("{} is on a replicated store, and {} keeps no copy of it: it runs only on a node that keeps one (see: caimanos vm show {})", state.name, host_of(&addr), state.name)));
         }
@@ -1230,7 +1224,13 @@ pub async fn move_away(id: &str, to: &str, how: &HowToMove) -> Result<Value> {
     }
     let d = destination(id, to).await?;
     if d.state.is_alive() {
-        return carry(d, how).await;
+        // On a replicated store, its disks are open on both nodes for a
+        // moment: DRBD is told so for the move, and told otherwise after.
+        let (cluster, target, name) = (d.cluster.clone(), d.target, d.state.name.clone());
+        let opened = crate::replicated::open_to_both(&cluster, &d.state, target).await.map_err(|why| Refusal::NotNow(format!("{name} cannot be moved while running: {why}. It goes on running here")))?;
+        let carried = carry(d, how).await;
+        crate::replicated::back_to_one(&cluster, &opened, target).await;
+        return carried;
     }
     if crate::vm::runner::is_suspended(id) {
         return Err(Refusal::NotNow(format!(

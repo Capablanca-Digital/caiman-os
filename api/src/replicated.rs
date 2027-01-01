@@ -640,7 +640,11 @@ pub async fn part_for_peers(headers: HeaderMap, Path(Part { part }): Path<Part>,
             "prepare" => prepared(&layout, me),
             "begin" => begun(&layout, me),
             "drop" => dropped(&layout.volume, &layout.store),
-            other => Err(format!("there is no part called {other}")),
+            other => match (other.strip_prefix("both:"), other.strip_prefix("one:")) {
+                (Some(with), _) => to_both(&layout, me, with, true),
+                (_, Some(with)) => to_both(&layout, me, with, false),
+                _ => Err(format!("there is no part called {other}")),
+            },
         })
         .await
     };
@@ -1173,9 +1177,6 @@ pub async fn ready_for(state: &crate::vm::state::VmState, arriving: bool) -> Res
     if wanted.is_empty() {
         return Ok(());
     }
-    if arriving {
-        return Err(Refusal::NotNow(format!("{} is on replicated volumes, and a running machine is not carried with one yet: shut it down and move it stopped", state.name)).into());
-    }
     let Some(cluster) = crate::cluster::current().await else { anyhow::bail!("{} has a replicated volume, and this node is in no cluster", state.name) };
     let me = cluster.id();
     for (volume, with_copy) in wanted {
@@ -1189,7 +1190,13 @@ pub async fn ready_for(state: &crate::vm::state::VmState, arriving: bool) -> Res
                 return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which is kept on {nodes}: a machine runs on a node that keeps a copy of what it starts from", state.name)).into());
             }
         }
-        if let Err(why) = off(move || stands_here(&layout, me)).await {
+        // One that arrives running is opened here while the node it
+        // comes from still has it open: that node must have said so to
+        // DRBD at both ends, and this node's copy must be whole.
+        if arriving && !with_copy_only(&volume, &state.id) && !open_to_both_here(&volume) {
+            return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which the node it comes from has not opened to this one", state.name)).into());
+        }
+        if let Err(why) = off(move || stands_here(&layout, me, arriving)).await {
             return Err(Refusal::NotNow(format!("{} has the replicated volume {volume}, which cannot be used here now: {why}", state.name)).into());
         }
     }
@@ -1204,7 +1211,7 @@ pub async fn ready_for(state: &crate::vm::state::VmState, arriving: bool) -> Res
 
 /// This node's part of a volume is up, and this node sees most of the
 /// volume's nodes: what whoever opens its device needs.
-fn stands_here(layout: &Layout, me: u64) -> std::result::Result<(), String> {
+fn stands_here(layout: &Layout, me: u64, whole: bool) -> std::result::Result<(), String> {
     drbd_here()?;
     written(layout, me)?;
     if status_here(&layout.volume).is_none() {
@@ -1216,7 +1223,7 @@ fn stands_here(layout: &Layout, me: u64) -> std::result::Result<(), String> {
         let status = status_here(&layout.volume);
         let device = status.as_ref().map(|s| s["devices"][0].clone()).unwrap_or(Value::Null);
         let mine = layout.place_of(me).is_some_and(|(_, p)| p.copy);
-        let usable = device["quorum"] == json!(true) && (!mine || device["disk-state"] == "UpToDate" || began.elapsed() > Duration::from_secs(5));
+        let usable = device["quorum"] == json!(true) && (!mine || device["disk-state"] == "UpToDate" || (!whole && began.elapsed() > Duration::from_secs(5)));
         if usable {
             return Ok(());
         }
@@ -1236,6 +1243,216 @@ async fn names_of(cluster: &Cluster, layout: &Layout) -> String {
         names.push(node_called(cluster, &place.node).await);
     }
     names.join(", ")
+}
+
+// ---- carried while running ----------------------------------------------------------------
+//
+// A machine that is moved without stopping is, for a moment, open on two
+// nodes: the one it leaves, which still writes, and the one it goes to,
+// whose monitor has opened its disks and waits. DRBD refuses that unless
+// told, for that volume and between those two nodes, that both may have
+// it open (`allow-two-primaries`). It is told so for the move alone, and
+// told otherwise after it. Only one of the two ever writes: the monitor
+// that waits runs nothing until the other has stopped.
+
+/// The connections this node told DRBD may have a volume open at both
+/// ends: the volume and the other node's number in it, and since when.
+static TO_BOTH: Mutex<BTreeMap<(String, usize), Instant>> = Mutex::new(BTreeMap::new());
+/// How long a connection is left so before the round looks at whether
+/// the move it was for is over.
+const BOTH_AT_LEAST: Duration = Duration::from_secs(120);
+
+fn open_to_both_here(volume: &str) -> bool {
+    TO_BOTH.lock().unwrap().keys().any(|(v, _)| v == volume)
+}
+
+/// The seed of a machine is read into a file when it starts, and its
+/// volume is open on no node while it runs.
+fn with_copy_only(volume: &str, machine: &str) -> bool {
+    volume == seed_name(machine)
+}
+
+/// The volumes of a machine that its monitor keeps open while it runs.
+pub fn opened_by(state: &crate::vm::state::VmState) -> Vec<String> {
+    let mut volumes: Vec<String> = boot_of(state).into_iter().map(|(_, volume)| volume).collect();
+    volumes.extend(state.disks.iter().filter(|d| d.path.starts_with("/dev/drbd")).filter_map(|d| d.volume.clone()));
+    volumes
+}
+
+/// Why a volume cannot be opened at both this node and `other`, as this
+/// node's DRBD sees it: both ends joined, this node with most of the
+/// volume's nodes, and every copy of the two whole.
+pub fn not_for_both(layout: &Layout, me: u64, other: &str, status: &Value) -> Option<String> {
+    let Some((number, place)) = layout.places.iter().enumerate().find(|(_, p)| p.node == other) else {
+        return Some("the other node has no part in it".to_string());
+    };
+    let device = &status["devices"][0];
+    if device["quorum"] != json!(true) {
+        return Some("this node does not see most of its nodes".to_string());
+    }
+    if layout.place_of(me).is_some_and(|(_, p)| p.copy) && device["disk-state"] != "UpToDate" {
+        return Some(format!("the copy here is {}", device["disk-state"].as_str().unwrap_or("not known")));
+    }
+    let connection = status["connections"].as_array().into_iter().flatten().find(|c| c["peer-node-id"] == json!(number));
+    match connection {
+        Some(c) if c["connection-state"] == "Connected" => match place.copy && c["peer_devices"][0]["peer-disk-state"] != "UpToDate" {
+            true => Some(format!("the copy on the other node is {}", c["peer_devices"][0]["peer-disk-state"].as_str().unwrap_or("not known"))),
+            false => None,
+        },
+        _ => Some("the two nodes are not joined for it".to_string()),
+    }
+}
+
+/// Tell this node's DRBD that a volume may be open here and on `other`
+/// at once, or that it may not.
+fn to_both(layout: &Layout, me: u64, other: &str, on: bool) -> std::result::Result<(), String> {
+    let Some((number, _)) = layout.places.iter().enumerate().find(|(_, p)| p.node == other) else {
+        return Err(format!("the node {other} has no part in {}", layout.volume));
+    };
+    if layout.place_of(me).is_none() {
+        return Err(format!("this node has no part in {}", layout.volume));
+    }
+    let key = (layout.volume.clone(), number);
+    if on {
+        let status = status_here(&layout.volume).ok_or_else(|| format!("{} is not up here", layout.volume))?;
+        if let Some(why) = not_for_both(layout, me, other, &status) {
+            return Err(format!("{} cannot be open on two nodes now: {why}", layout.volume));
+        }
+        // Noted before it is so: what is noted and not so is put right
+        // by the round, what is so and not noted by nobody.
+        TO_BOTH.lock().unwrap().insert(key.clone(), Instant::now());
+    }
+    let word = if on { "--allow-two-primaries=yes" } else { "--allow-two-primaries=no" };
+    match tool("drbdsetup", &["net-options", &resource(&layout.volume), &number.to_string(), word], 20) {
+        Ok(_) => {
+            if !on {
+                TO_BOTH.lock().unwrap().remove(&key);
+            }
+            Ok(())
+        }
+        Err(why) => {
+            if on {
+                TO_BOTH.lock().unwrap().remove(&key);
+            }
+            Err(format!("DRBD did not take the change for {}: {why}", layout.volume))
+        }
+    }
+}
+
+/// Before a running machine is carried to `target`: every volume its
+/// monitor holds open is opened to the two nodes, at both ends. Gives
+/// the volumes, for [`back_to_one`]. Nothing is left open if one cannot be.
+pub async fn open_to_both(cluster: &Cluster, state: &crate::vm::state::VmState, target: u64) -> std::result::Result<Vec<Layout>, String> {
+    let me = cluster.id();
+    let mut opened = Vec::new();
+    let volumes = opened_by(state);
+    if volumes.is_empty() {
+        return Ok(opened);
+    }
+    let Some(addr) = addr_of(cluster, &target.to_string()) else { return Err("the other node is not a member".to_string()) };
+    for volume in volumes {
+        let Some(layout) = layout(cluster, &volume).await else {
+            back_to_one(cluster, &opened, target).await;
+            return Err(format!("the record does not know the replicated volume {volume}"));
+        };
+        if !layout.place_of(target).is_some_and(|(_, p)| p.copy) {
+            back_to_one(cluster, &opened, target).await;
+            return Err(format!("the other node keeps no copy of {volume}"));
+        }
+        opened.push(layout.clone());
+        let here = {
+            let (layout, other) = (layout.clone(), target.to_string());
+            off(move || to_both(&layout, me, &other, true)).await
+        };
+        let there = match here {
+            Ok(()) => ask(&addr, reqwest::Method::POST, &format!("/cluster/replicated/both:{me}"), serde_json::to_value(&layout).ok(), 30).await.map(|_| ()).map_err(|why| format!("the other node: {why}")),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = there {
+            back_to_one(cluster, &opened, target).await;
+            return Err(why);
+        }
+    }
+    Ok(opened)
+}
+
+/// After the move, however it ended: one node at a time again. What
+/// cannot be told now (the node that had the machine is still closing
+/// it, or does not answer) is told by each node's round.
+pub async fn back_to_one(cluster: &Cluster, opened: &[Layout], target: u64) {
+    let me = cluster.id();
+    let addr = addr_of(cluster, &target.to_string());
+    for layout in opened {
+        let here = {
+            let (layout, other) = (layout.clone(), target.to_string());
+            off(move || to_both(&layout, me, &other, false)).await
+        };
+        if let Err(why) = here {
+            info!("replicated: {why}; the round tries again");
+        }
+        if let Some(addr) = &addr {
+            if let Err(why) = ask(addr, reqwest::Method::POST, &format!("/cluster/replicated/one:{me}"), serde_json::to_value(layout).ok(), 30).await {
+                info!("replicated: {} is still open to two nodes on the other one ({why}); its round closes it", layout.volume);
+            }
+        }
+    }
+}
+
+/// Whether what DRBD shows of a resource says some connection of it may
+/// be open at both ends.
+pub fn shows_both(shown: &str) -> bool {
+    shown.lines().any(|line| {
+        let mut words = line.split(|c: char| c.is_whitespace() || c == ';').filter(|w| !w.is_empty());
+        words.next() == Some("allow-two-primaries") && words.next() == Some("yes")
+    })
+}
+
+/// The round's part: a connection left open to both ends, by a move that
+/// is over or by an API that was stopped in the middle of one, is closed.
+/// One on which both ends have the volume open is in a move: left alone.
+fn closed_to_one(mine: &[Layout], me: u64, first: bool) {
+    if first {
+        // What an earlier run of this program left: DRBD is asked.
+        for layout in mine {
+            if tool("drbdsetup", &["show", &resource(&layout.volume)], 20).is_ok_and(|shown| shows_both(&shown)) {
+                let long_ago = Instant::now().checked_sub(BOTH_AT_LEAST).unwrap_or_else(Instant::now);
+                let mut noted = TO_BOTH.lock().unwrap();
+                for (number, _) in layout.places.iter().enumerate().filter(|(_, p)| p.node != me.to_string()) {
+                    noted.entry((layout.volume.clone(), number)).or_insert(long_ago);
+                }
+            }
+        }
+    }
+    let due: Vec<(String, usize)> = TO_BOTH.lock().unwrap().iter().filter(|(_, since)| since.elapsed() >= BOTH_AT_LEAST).map(|(key, _)| key.clone()).collect();
+    for (volume, number) in due {
+        let Some(layout) = mine.iter().find(|l| l.volume == volume) else {
+            TO_BOTH.lock().unwrap().remove(&(volume, number));
+            continue;
+        };
+        if seen(&volume, |s| s.sight.writer && s.sight.written_elsewhere) != Some(false) {
+            continue;
+        }
+        let Some(other) = layout.places.get(number).map(|p| p.node.clone()) else { continue };
+        match to_both(layout, me, &other, false) {
+            Ok(()) => info!("replicated: {volume} is for one node at a time again"),
+            Err(why) => warn!("replicated: {why}"),
+        }
+    }
+}
+
+/// Whether this node's DRBD is joined to `id` for some volume: that node
+/// is alive and reached, by what carries the disks.
+pub fn joined_to(id: u64) -> bool {
+    SEEN.lock().unwrap().values().any(|s| s.at.elapsed() < FRESH && s.sight.joined.contains(&id))
+}
+
+/// What a node that goes away leaves short, of the volumes it has a part
+/// in: those left with one copy, and those left with nobody to break a tie.
+pub fn short_without(me: u64) -> (usize, usize) {
+    let mine = MINE.lock().unwrap();
+    let with_copy = mine.iter().filter(|l| l.place_of(me).is_some_and(|(_, p)| p.copy) && l.places.iter().filter(|p| p.copy).count() == 2).count();
+    let tie = mine.iter().filter(|l| l.place_of(me).is_some_and(|(_, p)| !p.copy)).count();
+    (with_copy, tie)
 }
 
 // ---- the disk a machine starts from -------------------------------------------------------
@@ -1493,7 +1710,7 @@ async fn seed_up(state: &crate::vm::state::VmState, store: &str) -> Result<Strin
     let volume = seed_name(&state.id);
     let Some(layout) = layout(&cluster, &volume).await else { anyhow::bail!("the record does not know the volume of the seed of {}", state.name) };
     let me = cluster.id();
-    off(move || stands_here(&layout, me)).await.map_err(|why| anyhow::anyhow!("the volume of the seed of {} cannot be used here now: {why}", state.name))?;
+    off(move || stands_here(&layout, me, false)).await.map_err(|why| anyhow::anyhow!("the volume of the seed of {} cannot be used here now: {why}", state.name))?;
     Ok(path_of(store, &volume))
 }
 
@@ -1906,6 +2123,8 @@ async fn round(cluster: &Cluster) {
                 }
             }
         }
+        static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        closed_to_one(&mine, me, FIRST.swap(false, std::sync::atomic::Ordering::AcqRel));
         Ok(raised)
     })
     .await;
@@ -2190,4 +2409,30 @@ mod tests {
         assert_eq!(said(true, "Diskless", None), "its copy is gone");
         assert_eq!(said(true, "Outdated", None), "behind");
     }
+    #[test]
+    fn a_volume_is_opened_to_two_nodes_only_when_both_copies_are_whole_and_joined() {
+        let place = |node: &str, copy: bool| Place { node: node.into(), copy, ip: "10.0.0.1".into() };
+        let l = Layout { volume: "v".into(), store: "rs-1".into(), number: 0, bytes: 1 << 30, places: vec![place("11", true), place("22", true), place("33", false)], ready: true, left: vec![], began_at: None };
+        let status = |quorum: bool, disk: &str, state: &str, peer: &str| {
+            json!({ "role": "Primary", "devices": [{ "quorum": quorum, "disk-state": disk }], "connections": [
+                { "peer-node-id": 1, "connection-state": state, "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": peer }] },
+                { "peer-node-id": 2, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "Diskless" }] } ] })
+        };
+        assert_eq!(not_for_both(&l, 11, "22", &status(true, "UpToDate", "Connected", "UpToDate")), None);
+        assert!(not_for_both(&l, 11, "22", &status(false, "UpToDate", "Connected", "UpToDate")).unwrap().contains("most of its nodes"));
+        assert!(not_for_both(&l, 11, "22", &status(true, "Inconsistent", "Connected", "UpToDate")).unwrap().contains("the copy here is Inconsistent"));
+        assert!(not_for_both(&l, 11, "22", &status(true, "UpToDate", "Connected", "SyncTarget")).unwrap().contains("the copy on the other node"));
+        assert!(not_for_both(&l, 11, "22", &status(true, "UpToDate", "Connecting", "DUnknown")).unwrap().contains("not joined"));
+        assert!(not_for_both(&l, 11, "44", &status(true, "UpToDate", "Connected", "UpToDate")).unwrap().contains("no part"));
+    }
+
+    #[test]
+    fn what_drbd_shows_says_whether_a_connection_is_open_to_both_ends() {
+        assert!(shows_both("    net {\n        allow-two-primaries yes;\n    }\n"));
+        assert!(shows_both("  net { }\n\tallow-two-primaries\tyes;"));
+        assert!(!shows_both("    net {\n        allow-two-primaries no;\n    }\n"));
+        assert!(!shows_both("    net { protocol C; }\n    # allow-two-primaries yes would go here\n"));
+        assert!(!shows_both(""));
+    }
+
 }
