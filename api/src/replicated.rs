@@ -230,9 +230,41 @@ pub fn chosen(pools: &[(String, u64)], members: &[String], bytes: u64, copies: u
 
 // ---- what is asked of the node -----------------------------------------------------
 
+/// One command at a time on a node. DRBD's own commands are not to be
+/// trusted with each other's company: seen in the lab, a `drbdsetup down`
+/// that never came back from the kernel on a node where the round and a
+/// request were taking the same resource down, with a status being read
+/// every two seconds.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 fn tool(program: &str, args: &[&str], limit: u64) -> std::result::Result<String, String> {
-    crate::san::run_for(program, args, Duration::from_secs(limit))
+    // A DRBD command that is held inside the kernel holds what it was
+    // working on. Nothing more is asked of DRBD on this node until it is
+    // gone, which takes restarting the node: more commands would only
+    // pile up behind it.
+    if program.starts_with("drbd") {
+        if let Some((pid, command)) = crate::san::stuck("drbd").into_iter().next() {
+            return Err(format!("an earlier DRBD command on this node never returned ({command}, process {pid}): nothing is asked of DRBD here until the node is restarted"));
+        }
+    }
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let answer = crate::san::run_for(program, args, Duration::from_secs(limit));
+    if program.starts_with("drbd") {
+        if let Some((pid, command)) = crate::san::stuck("drbd").into_iter().next() {
+            static SAID: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+            if SAID.lock().unwrap().insert(pid) {
+                tracing::error!("replicated: {command} (process {pid}) did not return and cannot be killed: it is held inside the kernel");
+                note(
+                    Level::Error,
+                    None,
+                    format!("A DRBD command on this node did not return and cannot be killed ({command}, process {pid}): it is held inside the kernel. This node takes no further part in looking after replicated volumes until it is restarted. Machines that run here go on running; move them and restart the node."),
+                );
+            }
+        }
+    }
+    answer
 }
+
 
 /// The version of the DRBD this node runs, if it is one that replicates
 /// among several nodes; or why this node cannot take part.
@@ -407,6 +439,10 @@ fn begun(layout: &Layout, me: u64) -> std::result::Result<(), String> {
 
 /// Take down this node's part of a volume, and delete its copy.
 fn dropped(volume: &str, store: &str) -> std::result::Result<(), String> {
+    // The round and a request from the node that deletes the volume both
+    // come here: one after the other, never the two at once.
+    static DROPPING: Mutex<()> = Mutex::new(());
+    let _one = DROPPING.lock().unwrap_or_else(|e| e.into_inner());
     if status_here(volume).is_some() {
         tool("drbdsetup", &["down", &resource(volume)], 60).map_err(|why| format!("DRBD could not take the volume down (is it open?): {why}"))?;
     }
@@ -1677,7 +1713,19 @@ async fn look(cluster: &Cluster) {
         return;
     }
     let me = cluster.id();
-    let Ok(text) = off(|| tool("drbdsetup", &["status", "--json"], 8)).await else { return };
+    // Not while another command is at work: this look only reads, and
+    // the next one is two seconds away.
+    let Ok(text) = off(|| match ONE_AT_A_TIME.try_lock() {
+        Ok(free) => {
+            drop(free);
+            tool("drbdsetup", &["status", "--json"], 8)
+        }
+        Err(_) => Err("another command is at work".to_string()),
+    })
+    .await
+    else {
+        return;
+    };
     let all: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
     let now = Instant::now();
     let mut join: Vec<(String, usize)> = Vec::new();
@@ -2098,6 +2146,19 @@ mod tests {
         // A machine that starts from a file is not this module's to answer for.
         assert!(!boot_let_go(Some(&json!({ "diskPath": "/var/lib/caiman/shared/vm-9/disk.img" })), 11));
         assert!(with_majority(Some(&json!({ "diskPath": "/var/lib/caiman/shared/vm-9/disk.img" }))).is_none());
+    }
+
+    #[test]
+    fn nothing_is_asked_of_drbd_behind_a_command_held_in_the_kernel() {
+        // A process that is there (this one) stands for the one that is held.
+        crate::san::STUCK.lock().unwrap().push((std::process::id(), "drbdsetup down caiman-vm-held".to_string()));
+        // One that is gone is forgotten.
+        crate::san::STUCK.lock().unwrap().push((u32::MAX - 7, "drbdsetup down caiman-vm-gone".to_string()));
+        let held = crate::san::stuck("drbd");
+        assert_eq!(held.len(), 1);
+        let refused = tool("drbdsetup", &["status", "--json"], 5).unwrap_err();
+        assert!(refused.contains("never returned") && refused.contains("caiman-vm-held"), "{refused}");
+        crate::san::STUCK.lock().unwrap().clear();
     }
 
     #[test]

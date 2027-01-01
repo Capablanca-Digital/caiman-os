@@ -300,6 +300,16 @@ by volume. Each node looks at its volumes every two seconds.
   `timeout 20; ping-int 3; ping-timeout 10; connect-int 5`); writes to a
   volume wait that long when one of its copies vanishes.
 
+A DRBD command that never returns. Seen once in the lab: on the node
+that only broke the tie, `drbdsetup down` of a deleted machine's volume
+stayed inside the kernel for good, where it cannot be killed. Caimanos
+gives DRBD one command at a time on a node, so that its own commands do
+not meet, and if one is ever held like that an event says so and the
+node asks nothing more of DRBD until it is restarted: machines running
+there go on running, but the node no longer looks after replicated
+volumes nor takes machines. Move them and restart the node. The cause
+inside DRBD is not known.
+
 What is not done yet.
 
 - A replicated volume that is not a machine's own disk is attached to a

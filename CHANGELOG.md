@@ -26,6 +26,10 @@ What follows is on `main` and in no ISO yet.
 - An event when a volume is down to one copy up to date, and when it is
   whole again.
 - DRBD gives a silent node up in 2 to 3 s instead of 6 to 10.
+- One DRBD command at a time on a node. One that never returns from the
+  kernel (seen once in the lab, taking a deleted volume down) no longer
+  holds the API: an event says so, and the node asks nothing more of
+  DRBD until it is restarted.
 ### Tenants: networks of their own
 
 - Every tenant has internal networks of its own, and its machines are
