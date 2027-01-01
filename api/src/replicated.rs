@@ -24,9 +24,12 @@
 //! device becomes its writer by opening it, and stops being so when the
 //! monitor ends (DRBD's `auto-promote`).
 //!
-//! Not here yet: starting a machine elsewhere when its node is lost (the
-//! backend answers "maybe"), coming back alone from having been cut off,
-//! carrying a running machine, making a lost copy again on another node.
+//! When a node is lost its machines are started on another node that
+//! keeps a copy, and a node that was cut off joins the others again by
+//! itself: see "when a node is lost", below.
+//!
+//! Not here yet: carrying a running machine, making a lost copy again on
+//! another node.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -65,6 +68,14 @@ const FIRST_PORT: u32 = 7900;
 const MOST_VOLUMES: u32 = 20_000;
 /// How many nodes a volume's metadata has room for, so that a copy can be
 /// added or moved later without making it again.
+/// How soon a node that went silent is given up on, in DRBD's own
+/// settings (tenths of a second, but for `ping-int` and `connect-int`,
+/// in seconds). DRBD as it comes waits 6 s for an answer and looks at an
+/// idle node every 10 s: in the lab a machine's writes stood still for
+/// 7 to 11 s when the other copy vanished. With these a node that does
+/// not answer for 2 s is asked whether it is there and given 1 s to say
+/// so, and an idle one is looked at every 3 s.
+const NET: &str = "timeout 20; ping-int 3; ping-timeout 10; connect-int 5;";
 const PEERS: &str = "--max-peers=7";
 
 /// One replicated store.
@@ -165,7 +176,7 @@ pub fn config_of(layout: &Layout, me: u64, host: &str) -> String {
     let (minor, port) = (FIRST_MINOR + layout.number, FIRST_PORT + layout.number);
     let group = vg(&layout.store);
     let mut text = format!(
-        "# Written by Caimanos for the volume {}. Changes made here are lost.\nresource {} {{\n  options {{ quorum majority; on-no-quorum io-error; }}\n  net {{ protocol C; }}\n",
+        "# Written by Caimanos for the volume {}. Changes made here are lost.\nresource {} {{\n  options {{ quorum majority; on-no-quorum io-error; }}\n  net {{ protocol C; {NET} }}\n",
         layout.volume,
         resource(&layout.volume)
     );
@@ -219,9 +230,41 @@ pub fn chosen(pools: &[(String, u64)], members: &[String], bytes: u64, copies: u
 
 // ---- what is asked of the node -----------------------------------------------------
 
+/// One command at a time on a node. DRBD's own commands are not to be
+/// trusted with each other's company: seen in the lab, a `drbdsetup down`
+/// that never came back from the kernel on a node where the round and a
+/// request were taking the same resource down, with a status being read
+/// every two seconds.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 fn tool(program: &str, args: &[&str], limit: u64) -> std::result::Result<String, String> {
-    crate::san::run_for(program, args, Duration::from_secs(limit))
+    // A DRBD command that is held inside the kernel holds what it was
+    // working on. Nothing more is asked of DRBD on this node until it is
+    // gone, which takes restarting the node: more commands would only
+    // pile up behind it.
+    if program.starts_with("drbd") {
+        if let Some((pid, command)) = crate::san::stuck("drbd").into_iter().next() {
+            return Err(format!("an earlier DRBD command on this node never returned ({command}, process {pid}): nothing is asked of DRBD here until the node is restarted"));
+        }
+    }
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let answer = crate::san::run_for(program, args, Duration::from_secs(limit));
+    if program.starts_with("drbd") {
+        if let Some((pid, command)) = crate::san::stuck("drbd").into_iter().next() {
+            static SAID: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+            if SAID.lock().unwrap().insert(pid) {
+                tracing::error!("replicated: {command} (process {pid}) did not return and cannot be killed: it is held inside the kernel");
+                note(
+                    Level::Error,
+                    None,
+                    format!("A DRBD command on this node did not return and cannot be killed ({command}, process {pid}): it is held inside the kernel. This node takes no further part in looking after replicated volumes until it is restarted. Machines that run here go on running; move them and restart the node."),
+                );
+            }
+        }
+    }
+    answer
 }
+
 
 /// The version of the DRBD this node runs, if it is one that replicates
 /// among several nodes; or why this node cannot take part.
@@ -396,6 +439,10 @@ fn begun(layout: &Layout, me: u64) -> std::result::Result<(), String> {
 
 /// Take down this node's part of a volume, and delete its copy.
 fn dropped(volume: &str, store: &str) -> std::result::Result<(), String> {
+    // The round and a request from the node that deletes the volume both
+    // come here: one after the other, never the two at once.
+    static DROPPING: Mutex<()> = Mutex::new(());
+    let _one = DROPPING.lock().unwrap_or_else(|e| e.into_inner());
     if status_here(volume).is_some() {
         tool("drbdsetup", &["down", &resource(volume)], 60).map_err(|why| format!("DRBD could not take the volume down (is it open?): {why}"))?;
     }
@@ -1452,6 +1499,364 @@ async fn seed_up(state: &crate::vm::state::VmState, store: &str) -> Result<Strin
 
 // ---- for the life of the API ---------------------------------------------------------------
 
+// ---- when a node is lost ----------------------------------------------------------------
+//
+// A replicated store has no beats to tell who is there. DRBD knows it of
+// each volume: which of its nodes this one is joined to, and whether they
+// are most of them. So this node looks at its volumes every couple of
+// seconds, and that look is what answers:
+//
+// - the guard, which kills a machine whose node no longer sees most of
+//   the nodes of what it starts from. DRBD refuses its writes from that
+//   moment whatever this API does; the machine is killed so that it can be
+//   started whole, here when the nodes are back or on another node;
+// - the leader, which gives the machines of a member that stopped
+//   responding only to a node that keeps a copy, sees most of the volume's
+//   nodes, has its own copy up to date and is itself no longer joined to
+//   that member;
+// - the node that was cut off, which joins the others again by itself.
+
+/// How often a node looks at how its volumes stand.
+const LOOK: Duration = Duration::from_secs(2);
+/// A look older than this says nothing.
+const FRESH: Duration = Duration::from_secs(10);
+/// A machine is killed when its node has been without most of the nodes
+/// of one of its volumes for this long: two looks, so that it is not one
+/// bad reading.
+pub const KILL_AFTER: Duration = Duration::from_secs(4);
+/// How often a node that DRBD left apart from another is told to join it.
+const JOIN_EVERY: Duration = Duration::from_secs(15);
+/// Apart for this long in spite of that, a person is told.
+const APART_FOR: Duration = Duration::from_secs(90);
+/// A volume with one copy up to date for this long, a person is told.
+const ONE_COPY_FOR: Duration = Duration::from_secs(60);
+
+/// How a volume stands, as one of its nodes sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sight {
+    /// This node sees most of the volume's nodes: it may write.
+    pub majority: bool,
+    /// This node keeps a copy and it is up to date.
+    pub whole: bool,
+    /// The volume is open for writing here.
+    pub writer: bool,
+    /// It is open for writing on another node this one is joined to.
+    pub written_elsewhere: bool,
+    /// The members this node is joined to, and those it is not.
+    pub joined: BTreeSet<u64>,
+    pub apart: BTreeSet<u64>,
+    /// Those DRBD gave up joining, with the number DRBD knows each by.
+    pub alone: Vec<(usize, u64)>,
+    /// The copies up to date, this node's among them.
+    pub copies: usize,
+}
+
+/// What `status`, DRBD's own account of a volume on the member `me`, says.
+pub fn sight_of(layout: &Layout, me: u64, status: &Value) -> Sight {
+    let device = &status["devices"][0];
+    let mine = layout.place_of(me).is_some_and(|(_, p)| p.copy);
+    let mut sight = Sight {
+        majority: device["quorum"] == json!(true),
+        whole: mine && device["disk-state"] == "UpToDate",
+        writer: status["role"] == "Primary",
+        ..Default::default()
+    };
+    sight.copies = sight.whole as usize;
+    for (at, place) in layout.places.iter().enumerate() {
+        let Ok(id) = place.node.parse::<u64>() else { continue };
+        if id == me {
+            continue;
+        }
+        let connection = status["connections"].as_array().into_iter().flatten().find(|c| c["peer-node-id"] == json!(at));
+        match connection {
+            Some(c) if c["connection-state"] == "Connected" => {
+                sight.joined.insert(id);
+                sight.written_elsewhere |= c["peer-role"] == "Primary";
+                if place.copy && c["peer_devices"][0]["peer-disk-state"] == "UpToDate" {
+                    sight.copies += 1;
+                }
+            }
+            Some(c) => {
+                sight.apart.insert(id);
+                if c["connection-state"] == "StandAlone" {
+                    sight.alone.push((at, id));
+                }
+            }
+            None => {
+                sight.apart.insert(id);
+            }
+        }
+    }
+    sight
+}
+
+/// What this node last saw of one of its volumes, and since when.
+struct Seen {
+    sight: Sight,
+    at: Instant,
+    without_since: Option<Instant>,
+    with_since: Option<Instant>,
+    tried: BTreeMap<u64, Instant>,
+    alone_since: BTreeMap<u64, Instant>,
+    said_alone: BTreeSet<u64>,
+    few_since: Option<Instant>,
+    said_few: bool,
+}
+
+static SEEN: Mutex<BTreeMap<String, Seen>> = Mutex::new(BTreeMap::new());
+/// The volumes this node has a part in, as the last round found them.
+static MINE: Mutex<Vec<Layout>> = Mutex::new(Vec::new());
+
+fn seen<T>(volume: &str, read: impl FnOnce(&Seen) -> T) -> Option<T> {
+    SEEN.lock().unwrap().get(volume).filter(|s| s.at.elapsed() < FRESH).map(read)
+}
+
+fn volumes_of(state: &crate::vm::state::VmState) -> Vec<String> {
+    volumes_in(serde_json::to_value(state).ok().as_ref())
+}
+
+/// For how long this node has been without most of the nodes of a volume
+/// of this machine. None when it sees them, when the machine has no such
+/// volume, and when there is no telling: DRBD itself refuses the writes of
+/// a node that is cut off, so nothing is killed on a doubt.
+pub fn without_majority(state: &crate::vm::state::VmState) -> Option<Duration> {
+    volumes_of(state).iter().filter_map(|volume| seen(volume, |s| s.without_since.map(|since| since.elapsed())).flatten()).max()
+}
+
+/// For how long this node has seen, without a break, most of the nodes of
+/// every replicated volume of the machine described. None when it does
+/// not see them now, or cannot tell.
+pub fn with_majority(definition: Option<&Value>) -> Option<Duration> {
+    let volumes = volumes_in(definition);
+    if volumes.is_empty() {
+        return None;
+    }
+    volumes.iter().map(|volume| seen(volume, |s| s.with_since.map(|since| since.elapsed())).flatten()).min().flatten()
+}
+
+/// Whether this node knows that the member `lost` cannot be writing to
+/// `volume`: this node sees most of the volume's nodes, its own copy is up
+/// to date, and it is not joined to that member. DRBD lets only one side
+/// write, and this is that side.
+pub fn sees_gone(volume: &str, lost: u64) -> bool {
+    seen(volume, |s| s.sight.majority && s.sight.whole && s.sight.apart.contains(&lost)).unwrap_or(false)
+}
+
+/// The same of the disk a machine starts from and of its seed. False of
+/// a machine that does not start from a replicated store.
+pub fn boot_let_go(definition: Option<&Value>, lost: u64) -> bool {
+    let Some((_, volume)) = definition.and_then(|d| d.get("diskPath")).and_then(Value::as_str).and_then(of_path) else { return false };
+    sees_gone(&volume, lost) && sees_gone(&seed_name(&volume), lost)
+}
+
+/// Whether the cluster has any replicated store with a disk in it.
+pub fn any() -> bool {
+    POOLS.lock().unwrap().values().any(|nodes| !nodes.is_empty())
+}
+
+/// Whether the member `candidate` could start now the machine described,
+/// which the member `lost` had: asked of the candidate itself, of every
+/// replicated volume of the machine.
+pub async fn can_take(cluster: &Cluster, definition: Option<&Value>, candidate: u64, lost: u64) -> bool {
+    let volumes = volumes_in(definition);
+    if volumes.is_empty() {
+        return false;
+    }
+    for volume in volumes {
+        let Some(layout) = layout(cluster, &volume).await else { return false };
+        let status = if candidate == cluster.id() {
+            let volume = layout.volume.clone();
+            off(move || Ok(status_here(&volume))).await.ok().flatten()
+        } else {
+            match addr_of(cluster, &candidate.to_string()) {
+                Some(addr) => ask(&addr, reqwest::Method::GET, &format!("/cluster/replicated/volumes/{}", layout.volume), None, 3).await.ok().map(|v| v["status"].clone()).filter(|s| !s.is_null()),
+                None => None,
+            }
+        };
+        let Some(status) = status else { return false };
+        let sight = sight_of(&layout, candidate, &status);
+        if !(sight.majority && sight.whole && sight.apart.contains(&lost)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether this node is the one to say that a volume is down to one
+/// copy: the one that writes to it, or, of a volume nobody writes to, the
+/// first of its nodes among those that see each other.
+fn says_few(layout: &Layout, me: u64, sight: &Sight) -> bool {
+    if !sight.majority || sight.copies > 1 {
+        return false;
+    }
+    let first = layout.places.iter().filter_map(|p| p.node.parse::<u64>().ok()).find(|id| *id == me || sight.joined.contains(id));
+    sight.writer || (!sight.written_elsewhere && first == Some(me))
+}
+
+/// What a volume is called in a sentence, and the machine it is the disk
+/// of, if it is one's.
+async fn called_of(cluster: &Cluster, volume: &str) -> (String, Option<(String, String)>) {
+    if let Ok(vm) = crate::vm::state::VmState::load(volume) {
+        return ("Its disk".to_string(), Some((vm.id, vm.name)));
+    }
+    match Book::Cluster(cluster.clone()).get(volume).await {
+        Some((_, v)) => (format!("The volume {}", v.name), None),
+        None => (format!("The volume {volume}"), None),
+    }
+}
+
+/// One look at every volume this node has a part in.
+async fn look(cluster: &Cluster) {
+    let mine = MINE.lock().unwrap().clone();
+    if mine.is_empty() {
+        SEEN.lock().unwrap().clear();
+        return;
+    }
+    let me = cluster.id();
+    // Not while another command is at work: this look only reads, and
+    // the next one is two seconds away.
+    let Ok(text) = off(|| match ONE_AT_A_TIME.try_lock() {
+        Ok(free) => {
+            drop(free);
+            tool("drbdsetup", &["status", "--json"], 8)
+        }
+        Err(_) => Err("another command is at work".to_string()),
+    })
+    .await
+    else {
+        return;
+    };
+    let all: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+    let now = Instant::now();
+    let mut join: Vec<(String, usize)> = Vec::new();
+    // (volume, member, what happened): told after the lock is let go.
+    let mut tell: Vec<(String, Option<u64>, &'static str)> = Vec::new();
+    {
+        let mut book = SEEN.lock().unwrap();
+        book.retain(|volume, _| mine.iter().any(|l| &l.volume == volume));
+        for layout in &mine {
+            let name = resource(&layout.volume);
+            let Some(status) = all.iter().find(|r| r["name"] == json!(name)) else {
+                // Not up here: the round brings it up.
+                book.remove(&layout.volume);
+                continue;
+            };
+            let sight = sight_of(layout, me, status);
+            let entry = book.entry(layout.volume.clone()).or_insert_with(|| Seen {
+                sight: Sight::default(),
+                at: now,
+                without_since: None,
+                with_since: None,
+                tried: BTreeMap::new(),
+                alone_since: BTreeMap::new(),
+                said_alone: BTreeSet::new(),
+                few_since: None,
+                said_few: false,
+            });
+            entry.at = now;
+            match sight.majority {
+                true => {
+                    entry.without_since = None;
+                    entry.with_since.get_or_insert(now);
+                }
+                false => {
+                    entry.with_since = None;
+                    entry.without_since.get_or_insert(now);
+                }
+            }
+            // Left apart by DRBD: it does that to a node that comes back
+            // while it still has the volume open for writing, and does not
+            // try again by itself. Once nothing here has it open this node
+            // asks to join; DRBD then brings its copy up to date from the
+            // side that went on writing. If DRBD refuses again and again,
+            // both sides were written to: that is for a person.
+            let gone: Vec<u64> = sight.alone.iter().map(|(_, id)| *id).collect();
+            entry.alone_since.retain(|id, _| gone.contains(id));
+            entry.tried.retain(|id, _| gone.contains(id));
+            for id in entry.said_alone.clone() {
+                if !gone.contains(&id) {
+                    entry.said_alone.remove(&id);
+                    tell.push((layout.volume.clone(), Some(id), "joined"));
+                }
+            }
+            for (number, id) in &sight.alone {
+                let since = *entry.alone_since.entry(*id).or_insert(now);
+                if !(sight.writer && !sight.majority) && entry.tried.get(id).is_none_or(|at| at.elapsed() >= JOIN_EVERY) {
+                    entry.tried.insert(*id, now);
+                    join.push((name.clone(), *number));
+                }
+                if since.elapsed() >= APART_FOR && entry.said_alone.insert(*id) {
+                    tell.push((layout.volume.clone(), Some(*id), "apart"));
+                }
+            }
+            // The seed is on the same nodes as the disk: said once, of the disk.
+            let few = says_few(layout, me, &sight) && !layout.volume.ends_with("-seed");
+            match few {
+                true => {
+                    let since = *entry.few_since.get_or_insert(now);
+                    if since.elapsed() >= ONE_COPY_FOR && !entry.said_few {
+                        entry.said_few = true;
+                        tell.push((layout.volume.clone(), None, "few"));
+                    }
+                }
+                false => {
+                    entry.few_since = None;
+                    if std::mem::take(&mut entry.said_few) && sight.copies > 1 {
+                        tell.push((layout.volume.clone(), None, "whole"));
+                    }
+                }
+            }
+            entry.sight = sight;
+        }
+    }
+    if !join.is_empty() {
+        let _ = off(move || {
+            for (name, number) in join {
+                match tool("drbdsetup", &["connect", &name, &number.to_string()], 20) {
+                    Ok(_) => info!("replicated: {name} was left apart from node {number} of the volume; asked to join it again"),
+                    Err(why) => warn!("replicated: {name} could not be told to join node {number} of the volume again: {why}"),
+                }
+            }
+            Ok(())
+        })
+        .await;
+    }
+    for (volume, member, what) in tell {
+        let (subject, vm) = called_of(cluster, &volume).await;
+        let vm = vm.as_ref().map(|(id, name)| (id.as_str(), name.as_str()));
+        let other = match member {
+            Some(id) => registry::node_name(cluster, id).await,
+            None => String::new(),
+        };
+        match what {
+            "apart" => note(
+                Level::Error,
+                vm,
+                format!("{subject} has a copy on this node and one on {other} that do not join again: DRBD refuses, as it does when both were written to while apart. Nothing is done about it alone: a person has to say which copy is kept."),
+            ),
+            "joined" => note(Level::Info, vm, format!("{subject}: the copy on this node and the one on {other} are joined again.")),
+            "few" => {
+                let missing = match layout(cluster, &volume).await {
+                    Some(l) => {
+                        let sight = seen(&volume, |s| s.sight.clone()).unwrap_or_default();
+                        let mut names = Vec::new();
+                        for place in l.places.iter().filter(|p| p.copy) {
+                            if place.node.parse::<u64>().is_ok_and(|id| sight.apart.contains(&id)) {
+                                names.push(node_called(cluster, &place.node).await);
+                            }
+                        }
+                        names.join(", ")
+                    }
+                    None => String::new(),
+                };
+                let which = if missing.is_empty() { "the others are behind or catching up".to_string() } else { format!("{missing} is missing") };
+                note(Level::Warn, vm, format!("{subject} has only one copy up to date: {which}. Until another copy is up to date, losing the node that has it loses the disk."));
+            }
+            _ => note(Level::Info, vm, format!("{subject} has more than one copy up to date again.")),
+        }
+    }
+}
+
 /// Keep this node's part of every volume up, and take down its part of
 /// those that are going.
 async fn round(cluster: &Cluster) {
@@ -1467,6 +1872,7 @@ async fn round(cluster: &Cluster) {
         }
     }
     let mine: Vec<Layout> = all.into_iter().filter(|l| l.ready && l.place_of(me).is_some()).collect();
+    *MINE.lock().unwrap() = mine.clone();
     let going: Vec<Layout> = cluster.list(GONE).await.iter().filter_map(|(_, v)| parsed::<Layout>(v)).filter(|l| l.left.contains(&me.to_string())).collect();
     if mine.is_empty() && going.is_empty() {
         return;
@@ -1512,6 +1918,14 @@ async fn round(cluster: &Cluster) {
 
 /// Runs for the life of the API.
 pub async fn run() {
+    tokio::spawn(async {
+        loop {
+            if let Some(cluster) = crate::cluster::current().await {
+                look(&cluster).await;
+            }
+            tokio::time::sleep(LOOK).await;
+        }
+    });
     loop {
         if let Some(cluster) = crate::cluster::current().await {
             round(&cluster).await;
@@ -1536,6 +1950,7 @@ mod tests {
         assert!(text.contains("resource caiman-vol-0000abcd {"), "{text}");
         assert!(text.contains("quorum majority; on-no-quorum io-error;"));
         assert!(text.contains("protocol C;"));
+        assert!(text.contains("net { protocol C; timeout 20; ping-int 3; ping-timeout 10; connect-int 5; }"), "{text}");
         // Its own section by the node's name, the others by their member.
         assert!(text.contains("on caiman-member-11 { node-id 0; address 10.0.0.1:7907; device /dev/drbd1007 minor 1007; disk /dev/caimanr-rs-11112222/vol-0000abcd; meta-disk /dev/caimanr-rs-11112222/vol-0000abcd-md; }"), "{text}");
         assert!(text.contains("on nodo-2 { node-id 1; address 10.0.0.2:7907;"), "{text}");
@@ -1627,6 +2042,123 @@ mod tests {
         assert!(chosen(&pools[..2], &members[..2], 1 << 30, 2, None).unwrap_err().contains("third node"));
         // A disk of a node that left the cluster does not count.
         assert!(chosen(&pools, &members[1..2], 1 << 30, 2, None).unwrap_err().contains("1 have one"));
+    }
+
+    #[test]
+    fn what_a_node_sees_of_a_volume() {
+        // The layout: members 11 and 22 keep a copy, 33 breaks the tie.
+        let l = layout(2);
+        // Member 22, with 11 gone and 33 there: it may write, and 11 cannot.
+        let taker = json!({
+            "name": "caiman-vol-0000abcd", "role": "Secondary",
+            "devices": [{ "disk-state": "UpToDate", "quorum": true }],
+            "connections": [
+                { "peer-node-id": 0, "connection-state": "Connecting", "peer-role": "Unknown", "peer_devices": [{ "peer-disk-state": "DUnknown" }] },
+                { "peer-node-id": 2, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "Diskless" }] }
+            ]
+        });
+        let seen = sight_of(&l, 22, &taker);
+        assert!(seen.majority && seen.whole && !seen.writer && !seen.written_elsewhere);
+        assert_eq!(seen.apart, BTreeSet::from([11]));
+        assert_eq!(seen.joined, BTreeSet::from([33]));
+        assert_eq!(seen.copies, 1);
+        assert!(seen.alone.is_empty());
+        // It is the one to say the volume is down to one copy: 11, which
+        // comes first, is not among those it sees.
+        assert!(says_few(&l, 22, &seen));
+        // The node that breaks the tie keeps no copy: it never takes.
+        let tie = json!({ "role": "Secondary", "devices": [{ "disk-state": "Diskless", "quorum": true }], "connections": [{ "peer-node-id": 1, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "UpToDate" }] }] });
+        let seen = sight_of(&l, 33, &tie);
+        assert!(seen.majority && !seen.whole);
+        assert_eq!(seen.copies, 1);
+        assert!(!says_few(&l, 33, &seen), "22, which it sees, comes before it");
+        // Member 11, cut off with the machine running: no majority, and
+        // DRBD has given up on 22.
+        let cut = json!({
+            "role": "Primary",
+            "devices": [{ "disk-state": "UpToDate", "quorum": false }],
+            "connections": [
+                { "peer-node-id": 1, "connection-state": "StandAlone", "peer-role": "Unknown", "peer_devices": [{ "peer-disk-state": "DUnknown" }] },
+                { "peer-node-id": 2, "connection-state": "Connecting", "peer-role": "Unknown", "peer_devices": [{ "peer-disk-state": "DUnknown" }] }
+            ]
+        });
+        let seen = sight_of(&l, 11, &cut);
+        assert!(!seen.majority && seen.writer);
+        assert_eq!(seen.alone, vec![(1, 22)]);
+        assert_eq!(seen.apart, BTreeSet::from([22, 33]));
+        assert!(!says_few(&l, 11, &seen), "a node without most of them says nothing of the volume");
+        // All there, the machine on 11: two copies, nothing to say.
+        let whole = json!({
+            "role": "Secondary",
+            "devices": [{ "disk-state": "UpToDate", "quorum": true }],
+            "connections": [
+                { "peer-node-id": 0, "connection-state": "Connected", "peer-role": "Primary", "peer_devices": [{ "peer-disk-state": "UpToDate" }] },
+                { "peer-node-id": 2, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "Diskless" }] }
+            ]
+        });
+        let seen = sight_of(&l, 22, &whole);
+        assert_eq!(seen.copies, 2);
+        assert!(seen.written_elsewhere && seen.apart.is_empty() && !says_few(&l, 22, &seen));
+        // The other copy catching up: one copy, and the writer says so.
+        let behind = json!({
+            "role": "Primary",
+            "devices": [{ "disk-state": "UpToDate", "quorum": true }],
+            "connections": [
+                { "peer-node-id": 1, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "Inconsistent" }] },
+                { "peer-node-id": 2, "connection-state": "Connected", "peer-role": "Secondary", "peer_devices": [{ "peer-disk-state": "Diskless" }] }
+            ]
+        });
+        let seen = sight_of(&l, 11, &behind);
+        assert_eq!(seen.copies, 1);
+        assert!(says_few(&l, 11, &seen));
+    }
+
+    #[test]
+    fn a_lost_node_is_known_not_to_write_only_by_the_side_that_may() {
+        let put = |volume: &str, sight: Sight, at: Instant| {
+            let majority = sight.majority;
+            SEEN.lock().unwrap().insert(
+                volume.to_string(),
+                Seen { sight, at, without_since: (!majority).then_some(at), with_since: majority.then_some(at), tried: BTreeMap::new(), alone_since: BTreeMap::new(), said_alone: BTreeSet::new(), few_since: None, said_few: false },
+            );
+        };
+        let now = Instant::now();
+        let good = Sight { majority: true, whole: true, apart: BTreeSet::from([11]), ..Default::default() };
+        put("vm-gone1", good.clone(), now);
+        put("vm-gone1-seed", good.clone(), now);
+        assert!(sees_gone("vm-gone1", 11));
+        assert!(!sees_gone("vm-gone1", 33), "a node it is joined to may be writing");
+        let machine = json!({ "diskPath": "/dev/caiman-repl/rs-0000test/vm-gone1" });
+        assert!(boot_let_go(Some(&machine), 11));
+        assert!(with_majority(Some(&machine)).is_some());
+        // Its seed not known to be let go: the machine waits.
+        put("vm-gone1-seed", Sight { whole: false, ..good.clone() }, now);
+        assert!(!boot_let_go(Some(&machine), 11));
+        // Without most of the nodes nothing is known of the others.
+        put("vm-gone2", Sight { majority: false, ..good.clone() }, now);
+        assert!(!sees_gone("vm-gone2", 11));
+        assert!(with_majority(Some(&json!({ "diskPath": "/dev/caiman-repl/rs-0000test/vm-gone2" }))).is_none());
+        // An old look says nothing, either way.
+        if let Some(long_ago) = now.checked_sub(Duration::from_secs(60)) {
+            put("vm-gone3", good, long_ago);
+            assert!(!sees_gone("vm-gone3", 11));
+        }
+        // A machine that starts from a file is not this module's to answer for.
+        assert!(!boot_let_go(Some(&json!({ "diskPath": "/var/lib/caiman/shared/vm-9/disk.img" })), 11));
+        assert!(with_majority(Some(&json!({ "diskPath": "/var/lib/caiman/shared/vm-9/disk.img" }))).is_none());
+    }
+
+    #[test]
+    fn nothing_is_asked_of_drbd_behind_a_command_held_in_the_kernel() {
+        // A process that is there (this one) stands for the one that is held.
+        crate::san::STUCK.lock().unwrap().push((std::process::id(), "drbdsetup down caiman-vm-held".to_string()));
+        // One that is gone is forgotten.
+        crate::san::STUCK.lock().unwrap().push((u32::MAX - 7, "drbdsetup down caiman-vm-gone".to_string()));
+        let held = crate::san::stuck("drbd");
+        assert_eq!(held.len(), 1);
+        let refused = tool("drbdsetup", &["status", "--json"], 5).unwrap_err();
+        assert!(refused.contains("never returned") && refused.contains("caiman-vm-held"), "{refused}");
+        crate::san::STUCK.lock().unwrap().clear();
     }
 
     #[test]

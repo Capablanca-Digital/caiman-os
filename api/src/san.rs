@@ -99,6 +99,17 @@ pub(crate) fn installed(program: &str) -> Option<PathBuf> {
 #[cfg(test)]
 pub(crate) static STAND_INS: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
+/// Commands that did not end when killed, with their process: held inside
+/// the kernel. They stay until the node is restarted.
+pub(crate) static STUCK: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Those of them that are still there, whose command begins with `what`.
+pub(crate) fn stuck(what: &str) -> Vec<(u32, String)> {
+    let mut all = STUCK.lock().unwrap();
+    all.retain(|(pid, _)| std::path::Path::new(&format!("/proc/{pid}")).exists());
+    all.iter().filter(|(_, command)| command.starts_with(what)).cloned().collect()
+}
+
 /// Run a command that may never return; what it wrote, or why it failed.
 pub(crate) fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<String, String> {
     use std::io::Read;
@@ -125,8 +136,18 @@ pub(crate) fn run_for(program: &str, args: &[&str], limit: Duration) -> Result<S
             }
             Ok(None) if began.elapsed() >= limit => {
                 let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("no answer in {} s", limit.as_secs()));
+                // Killed, it is gone in a moment, unless it is held inside
+                // the kernel, where no signal reaches it: waiting for that
+                // one would hold this thread for as long as the node is up.
+                let killed = Instant::now();
+                while killed.elapsed() < Duration::from_secs(3) {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return Err(format!("no answer in {} s", limit.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                STUCK.lock().unwrap().push((child.id(), format!("{program} {}", args.join(" "))));
+                return Err(format!("no answer in {} s, and it does not end when killed: it is held inside the kernel", limit.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(e.to_string()),
