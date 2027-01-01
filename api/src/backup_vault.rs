@@ -376,7 +376,7 @@ mod tests {
         let file = std::fs::File::create(&boot).unwrap();
         file.set_len(13 << 20).unwrap();
         file.write_all_at(&b"root:x:0:0:root:/root:/bin/bash\n".repeat(2000), 4 << 20).unwrap();
-        let of = Of { machine_id: "vm-1".into(), machine_name: "payroll-db".into(), cpus: 2, mem_mib: 1024, by: None, note: Some("before the audit".into()), node: None, plan: None, store: "bs-near".into(), whole: false, running: false, machine: json!({ "name": "payroll-db" }) };
+        let of = Of { machine_id: "vm-1".into(), machine_name: "payroll-db".into(), cpus: 2, mem_mib: 1024, by: None, note: Some("before the audit".into()), node: None, plan: None, store: "bs-near".into(), whole: false, running: false, machine: json!({ "name": "payroll-db" }), tenant: None };
         let going = Going::default();
         let first = near.take(of, &[Source::read_whole("boot", &boot)], &going).unwrap();
         let (_, here) = near.find(&first.id).unwrap();
@@ -453,7 +453,7 @@ mod tests {
         let noise: Vec<u8> = (0..(5u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
         file.write_all_at(&noise, 0).unwrap();
         file.write_all_at(b"the end", (21 << 20) - 7).unwrap();
-        let of = || Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: None, note: None, node: None, plan: None, store: "bs-near".into(), whole: false, running: false, machine: json!({ "name": "web" }) };
+        let of = || Of { machine_id: "vm-1".into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: None, note: None, node: None, plan: None, store: "bs-near".into(), whole: false, running: false, machine: json!({ "name": "web" }), tenant: None };
         let going = Going::default();
         let first = near.take(of(), &[Source::read_whole("boot", &boot)], &going).unwrap();
         let (_, here) = near.find(&first.id).unwrap();

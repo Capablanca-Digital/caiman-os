@@ -2372,6 +2372,7 @@ async fn main() {
             .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
             .route("/api/tenants/:name/machines/:id", axum::routing::put(give_machine_h))
             .route("/api/tenants/:name/networks/:network", axum::routing::put(tenants::allow_network).delete(tenants::disallow_network))
+            .route("/api/tenants/:name/backup-stores/:store", axum::routing::put(tenants::allow_store).delete(tenants::disallow_store))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))

@@ -144,6 +144,11 @@ pub struct Backup {
     pub key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<String>,
+    /// The tenant it is of: the one its machine was of when it was
+    /// taken, for good, whatever becomes of the machine. None: the
+    /// provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl Backup {
@@ -253,6 +258,8 @@ pub struct Of {
     pub running: bool,
     /// The machine as it is, for whoever restores it.
     pub machine: Value,
+    /// The tenant the machine is of.
+    pub tenant: Option<String>,
 }
 
 /// How far something long has gone, and whether it was called off.
@@ -668,6 +675,18 @@ impl Repo {
         })
     }
 
+    /// Say whose a backup is, where it does not say: one taken before
+    /// backups had an owner.
+    pub fn owned(&self, dir: &Path, tenant: &str) -> Result<Backup> {
+        if self.is_far() {
+            return Err(not_of_a_vault("whose a backup is"));
+        }
+        self.written_again(dir, |backup| {
+            backup.tenant.get_or_insert_with(|| tenant.to_string());
+            Ok(())
+        })
+    }
+
     fn written_again(&self, dir: &Path, change: impl FnOnce(&mut Backup) -> Result<()>) -> Result<Backup> {
         let meta = dir.join("meta.json");
         let mut backup = self.as_read(&std::fs::read_to_string(&meta).with_context(|| format!("reading {}", meta.display()))?).ok_or_else(|| anyhow::anyhow!("{} is not what a backup says of itself", meta.display()))?;
@@ -805,6 +824,7 @@ impl Repo {
                 stored_bytes,
                 seconds: (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 plan: of.plan.clone(),
+                tenant: of.tenant.clone(),
                 protected: false,
                 locked_until: None,
                 compared,
@@ -1349,7 +1369,7 @@ mod tests {
     }
 
     fn of(id: &str) -> Of {
-        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), plan: None, store: "bs-test".into(), whole: false, running: false, machine: serde_json::json!({ "name": "web" }) }
+        Of { machine_id: id.into(), machine_name: "web".into(), cpus: 2, mem_mib: 1024, by: Some("admin".into()), note: None, node: Some("n1".into()), plan: None, store: "bs-test".into(), whole: false, running: false, machine: serde_json::json!({ "name": "web" }), tenant: None }
     }
 
     /// A disk of `mib` MiB: noise at the start, a hole, a little at the end.

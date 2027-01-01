@@ -1580,7 +1580,8 @@ within one.
     caimanos --tenant acme network create web           # a network of acme's own
     caimanos tenant network allow acme dmz              # acme may use the network of the site dmz
     caimanos --tenant acme firewall group create db     # a group of acme's own, and its rules
-    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G --networks 5
+    caimanos tenant quota acme --machines 10 --cpus 24 --memory 64G --disk 500G --networks 5 --backups 200G
+    caimanos tenant backups allow acme nightly          # acme may take backups to the store of backups nightly
     caimanos --tenant acme tenant usage
     caimanos tenant disable acme
 
