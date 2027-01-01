@@ -289,12 +289,14 @@ machines, processors, memory, disk and networks.
   changes them.
 
 What is not counted: a machine made from an image with no disk size
-asked takes the size of the image, and counts as no disk, and so does
-a copy of a machine or one restored from a backup once it is made
-(there must be room for its disks when it is restored); a machine
-imported, or arrived from another cluster, is the provider's until it
-is given, and counts when it is; snapshots. Backups have a limit of
-their own, above.
+asked, a copy of one, or one restored from a backup, all made before
+this version, count as no disk (from this version on, such a machine
+counts the size its first disk has: the image's, or that of the disk
+it is a copy of); the further disks of a copy, or of a machine
+restored from a backup, once it is made (there must be room for them
+when it is made); a machine imported, or arrived from another cluster, is the
+provider's until it is given, and counts when it is; snapshots.
+Backups have a limit of their own, above.
 
 ## What is not here yet
 

@@ -25,6 +25,10 @@ What follows is on `main` and in no ISO yet.
   more are taken; nothing is deleted. See `docs/operations/tenants.md`.
 - Every node must run this version before a store is opened to a
   tenant or that limit is set.
+- A machine made from an image with no disk size asked, a copy of a
+  machine and one restored from a backup now have the size of their
+  first disk written down, and it counts against what a tenant may be
+  given. Before, they counted as no disk.
 
 ### Tenants: a firewall of their own
 

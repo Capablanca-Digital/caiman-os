@@ -907,7 +907,13 @@ async fn spawn_reserved(
         net_model:     net_model.clone(),
         disk_path:     disk.clone(),
         base_image:    disk.clone(),
-        disk_size_gib: req.disk_gib,
+        // With no size asked, the size its first disk has: that of the
+        // image, or of the disk it is a copy of. It is what the machine
+        // was given, and what counts for a tenant.
+        disk_size_gib: req.disk_gib.or_else(|| {
+            let own = req.clone_of.is_some() || req.base_image.is_some();
+            disk.as_deref().filter(|_| own).and_then(|d| crate::disks::size_of(std::path::Path::new(d), false)).map(|bytes| bytes.div_ceil(1 << 30)).filter(|gib| *gib > 0)
+        }),
         fault:         None,
         storage:       disk.as_deref().filter(|d| crate::shared::holds(d)).map(|_| "shared".to_string()),
         volumes:       vec![],
