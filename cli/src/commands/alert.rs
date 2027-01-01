@@ -64,14 +64,16 @@ pub enum Rule {
         /// cpu, memory (nodes only), silent (a node that does not answer), network (a node that a network
         /// of the site does not reach), space (how full a store is) or
         /// backup (a machine that a plan of backups covers, without a backup for more than --above days), or
-        /// backup-away (the same, for the second store of a plan that has one), or
-        /// given (a node whose machines were given more memory than the cluster's limit allows).
-        #[arg(long, value_parser = ["cpu", "memory", "silent", "network", "given", "space", "backup", "backup-away"])]
+        /// backup-away (the same, for the second store of a plan that has one), clock (a node whose clock is
+        /// more than --above seconds from the leader's), unsynced (a node whose system says its clock is
+        /// not kept by the network, NTP) or given (a node whose machines were given more memory than the
+        /// cluster's limit allows).
+        #[arg(long, value_parser = ["cpu", "memory", "silent", "network", "given", "clock", "unsynced", "space", "backup", "backup-away"])]
         measure: String,
-        /// The mark, in percent; in days for backup. Not for silent or network.
+        /// The mark, in percent; in days for backup; in seconds for clock. Not for silent, network or unsynced.
         #[arg(long, value_name = "PERCENT")]
         above: Option<f64>,
-        /// For how long: 10m, 90s. From 1 to 59 minutes; 10m if not said, 2m for silent, 3m for network. Not for space or backup.
+        /// For how long: 10m, 90s. From 1 to 59 minutes; 10m if not said, 2m for silent and clock, 3m for network. Not for space or backup.
         #[arg(long = "for", value_name = "TIME")]
         time: Option<String>,
         #[arg(long, value_parser = ["warn", "error"], default_value = "warn")]
@@ -142,6 +144,8 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                         (Some("silent"), _) => json!("silent"),
                         (Some("network"), _) => json!("not reached"),
                         (Some("given"), Some(value)) => json!(format!("{value:.0} % of its limit")),
+                        (Some("unsynced"), _) => json!("not kept"),
+                        (Some("clock"), Some(value)) => json!(format!("{value:.1} s")),
                         (Some("backup" | "backup-away"), Some(value)) => json!(format!("{value:.1} days")),
                         (_, Some(value)) => json!(format!("{value:.1} %")),
                         _ => json!("-"),
@@ -173,8 +177,11 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
                     0 => json!("-"),
                     secs => json!(time_words(secs)),
                 };
-                if row["measure"] == json!("silent") || row["measure"] == json!("network") || row["measure"] == json!("given") {
+                if row["measure"] == json!("silent") || row["measure"] == json!("network") || row["measure"] == json!("given") || row["measure"] == json!("unsynced") {
                     row["above"] = json!("-");
+                }
+                if row["measure"] == json!("clock") {
+                    row["above"] = json!(format!("{} s", row["above"].as_f64().unwrap_or(0.0)));
                 }
                 if row["measure"] == json!("backup") || row["measure"] == json!("backup-away") {
                     row["above"] = json!(format!("{} days", row["above"].as_f64().unwrap_or(0.0)));
@@ -190,8 +197,10 @@ pub async fn run(run: &mut Run, command: Alert) -> Done {
             body.insert("level".into(), json!(level));
             match (above, measure.as_str()) {
                 (Some(_), "silent") => return Err(Fail::usage("A node is silent or it is not: there is no --above for silent.")),
-                (None, "silent" | "network" | "given") => {}
                 (Some(_), "given") => return Err(Fail::usage("The mark of given is the cluster's limit itself (caimanos drs set --memory-pct): there is no --above for given.")),
+                (None, "silent" | "network" | "unsynced" | "given") => {}
+                (Some(_), "unsynced") => return Err(Fail::usage("A clock is kept by the network or it is not: there is no --above for unsynced.")),
+                (None, "clock") => return Err(Fail::usage("Say the mark: --above, in seconds from the leader's clock.")),
                 (Some(_), "network") => return Err(Fail::usage("A network reaches a node or it does not: there is no --above for network.")),
                 (Some(above), _) => { body.insert("above".into(), json!(above)); }
                 (None, "backup" | "backup-away") => return Err(Fail::usage("Say the mark: --above, in days without a backup.")),

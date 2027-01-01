@@ -24,6 +24,7 @@ use tracing::info;
 mod address;
 mod audit;
 mod alerts;
+mod clock;
 mod alerts_out;
 mod screen;
 mod gpu;
@@ -199,8 +200,40 @@ async fn create_vm(me: Option<axum::Extension<auth::Claims>>, Json(mut req): Jso
     if req.tenant.as_deref().is_some_and(|tenant| !tenants::is_open(tenant)) {
         return err(StatusCode::CONFLICT, "that tenant is switched off: nothing is made in it").into_response();
     }
+    // How a machine reaches the network other than by a network with a
+    // name would take one of a tenant past the tenant's networks.
+    if req.tenant.is_some() && (req.net_mode.is_some() || req.uplink.is_some()) {
+        return err(StatusCode::BAD_REQUEST, "a machine of a tenant is put on a network by its name (network), and in no other way").into_response();
+    }
+    // Where a machine is kept and what it starts from on the node are
+    // the provider's to say.
+    if tenants::own() {
+        let named: Vec<&str> = [
+            ("node", req.node.is_some()), ("storage", req.storage.is_some()), ("kernel", req.kernel.is_some()), ("initrd", req.initrd.is_some()), ("disk", req.disk.is_some()), ("cmdline", req.cmdline.is_some()),
+            ("nestedVirt", req.nested_virt.is_some()), ("copies", req.copies.is_some()), ("firmware, other than default", req.firmware.as_deref().is_some_and(|f| !matches!(f, "" | "default" | "compat"))), ("cloneOf", req.clone_of.is_some() || !req.clone_disks.is_empty() || req.clone_takes), ("groups", !req.groups.is_empty()), ("arriving", req.arriving.is_some()), ("placedBecause", req.placed_because.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(what, said)| said.then_some(what))
+        .collect();
+        if !named.is_empty() {
+            return err(StatusCode::FORBIDDEN, format!("an account of a tenant makes a machine from an image, with its size and its networks: {} is the provider's to say", named.join(", "))).into_response();
+        }
+    }
+    // A machine of a tenant goes on the tenant's networks, by the names
+    // the tenant gives them; one of the provider, on none of a tenant's.
+    match tenants::network_for(req.tenant.as_deref(), req.network.as_deref()).await {
+        Ok(network) => req.network = network,
+        Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+    }
+    for more in req.more_networks.iter_mut() {
+        match tenants::network_for(req.tenant.as_deref(), Some(more.as_str())).await {
+            Ok(Some(network)) => *more = network,
+            Ok(None) => {}
+            Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+        }
+    }
     // Room for it in what the tenant may have, kept until it is made.
-    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0) };
+    let ask = tenants::Amount { machines: 1, cpus: req.cpus.unwrap_or(1) as u64, mem_mib: req.mem_mib.unwrap_or(256), disk_gib: req.disk_gib.unwrap_or(0), networks: 0 };
     let held = match tenants::hold(req.tenant.as_deref(), ask).await {
         Ok(held) => held,
         Err(no) => return no,
@@ -493,7 +526,7 @@ async fn hold_here(id: &str, pause: bool) -> axum::response::Response {
 }
 
 /// What can be changed in a machine that is stopped.
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(serde::Deserialize, serde::Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ResizeRequest {
     cpus: Option<u8>,
@@ -521,6 +554,9 @@ struct ResizeRequest {
     /// own disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     display: Option<bool>,
+    /// What the clock on its board shows: "utc" or a time zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clock: Option<String>,
 }
 
 /// What a request to change the network or the address of a machine
@@ -549,7 +585,15 @@ fn wiring_asked(now_net: Option<&str>, now_ip: Option<&str>, network: Option<&st
 
 /// `PUT /api/vms/:id`: other processors or memory, another name, or
 /// another kind of network card or disk, for a stopped machine.
-async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> axum::response::Response {
+async fn resize_vm_h(Path(id): Path<String>, Json(mut req): Json<ResizeRequest>) -> axum::response::Response {
+    // Another network for its first card: one its tenant may use.
+    if req.network.is_some() {
+        match tenants::network_for(tenants::of_machine(&id).await.flatten().as_deref(), req.network.as_deref()).await {
+            Ok(Some(network)) => req.network = Some(network),
+            Ok(None) => {}
+            Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+        }
+    }
     // What it grows by counts against what its tenant may have.
     let mut held = None;
     if let (Some(cluster), true) = (cluster::current().await, req.cpus.is_some() || req.mem_mib.is_some()) {
@@ -570,6 +614,50 @@ async fn resize_vm_h(Path(id): Path<String>, Json(req): Json<ResizeRequest>) -> 
         tenants::let_go(held).await;
     }
     answer
+}
+
+/// `PUT /api/tenants/:name/machines/:id`: give a machine of the provider
+/// to a tenant, or take it back. With a network named, its first card
+/// goes on it as the machine changes hands: a machine of a tenant is on
+/// the tenant's networks, and one of the provider on none of them.
+async fn give_machine_h(axum::Extension(me): axum::Extension<auth::Claims>, Path((name, id)): Path<(String, String)>, given: Option<Json<tenants::Given>>) -> axum::response::Response {
+    let (back, network) = given.map(|Json(given)| (given.back, given.network)).unwrap_or((false, None));
+    let Some(asked) = network else {
+        return tenants::give_machine(me, name, id, back, false).await;
+    };
+    // Where it goes, as its owner to be may use it.
+    let to = if back { None } else { Some(name.as_str()) };
+    let network = match tenants::network_for(to, Some(asked.as_str())).await {
+        Ok(Some(network)) => network,
+        Ok(None) => "default".to_string(),
+        Err(why) => return err(StatusCode::BAD_REQUEST, why).into_response(),
+    };
+    // Asked first, so that a running machine is never another's for a
+    // moment on a network that is not its owner's.
+    if let Some(cluster) = cluster::current().await {
+        if registry::record(&cluster, &id).await.is_some_and(|r| r.desired == registry::Desired::Running) {
+            return err(StatusCode::CONFLICT, "the machine is running: stop it first, its card goes on another network").into_response();
+        }
+    }
+    let given = tenants::give_machine(me.clone(), name.clone(), id.clone(), back, true).await;
+    if !given.status().is_success() {
+        return given;
+    }
+    let moved = resize_asked(id.clone(), ResizeRequest { network: Some(network), ..Default::default() }).await;
+    if moved.status().is_success() {
+        return given;
+    }
+    // It could not be put there (it is running, the network is not on
+    // its node): it goes back to whose it was, where it was.
+    // This node may not read its new owner yet: asked again until it does.
+    for _ in 0..20 {
+        if tenants::give_machine(me.clone(), name.clone(), id.clone(), !back, true).await.status().is_success() {
+            return moved;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tracing::warn!("tenants: {id} could not be put on the network asked and could not be returned to whose it was");
+    moved
 }
 
 async fn resize_asked(id: String, req: ResizeRequest) -> axum::response::Response {
@@ -613,8 +701,8 @@ fn name_refused(name: &str) -> Option<String> {
 }
 
 async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
-    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() && req.display.is_none() {
-        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network, ip or display".into()).into());
+    if req.cpus.is_none() && req.mem_mib.is_none() && req.name.is_none() && req.net_model.is_none() && req.disk_bus.is_none() && req.network.is_none() && req.ip.is_none() && req.display.is_none() && req.clock.is_none() {
+        return refused(registry::Refusal::Invalid("give cpus, memMib, name, netModel, diskBus, network, ip, display or clock".into()).into());
     }
     let name = req.name.as_deref().map(str::trim);
     if let Some(why) = size_refused(req.cpus, req.mem_mib).or_else(|| name.and_then(name_refused)) {
@@ -642,8 +730,16 @@ async fn resize_here(id: &str, req: ResizeRequest) -> axum::response::Response {
     if let Some(why) = vm::runner::display_refused(req.display.unwrap_or(false), s.firmware.is_some()) {
         return refused(registry::Refusal::Invalid(why).into());
     }
+    let clock = match req.clock.as_deref().map(|word| vm::runner::clock_of(Some(word))) {
+        Some(Ok(clock)) => Some(clock),
+        Some(Err(e)) => return refused(registry::Refusal::Invalid(format!("{e:#}")).into()),
+        None => None,
+    };
     let before = s.clone();
     s.display = req.display.unwrap_or(s.display);
+    if let Some(clock) = clock {
+        s.clock = clock;
+    }
     s.cpus = req.cpus.unwrap_or(s.cpus);
     s.mem_mib = req.mem_mib.unwrap_or(s.mem_mib);
     if let Some(name) = name {
@@ -708,6 +804,10 @@ fn changes_said(before: &VmState, after: &VmState) -> Vec<String> {
     }
     if before.display != after.display {
         said.push(if after.display { "with a screen" } else { "without a screen" }.into());
+    }
+    if before.clock != after.clock {
+        let shows = |c: &Option<String>| c.clone().unwrap_or_else(|| "UTC".into());
+        said.push(format!("its clock in {} instead of {}", shows(&after.clock), shows(&before.clock)));
     }
     said
 }
@@ -928,7 +1028,40 @@ async fn unmirror_nic_h(Path((id, n)): Path<(String, u8)>) -> axum::response::Re
     nics_asked(&id, nics::Ask::Mirror { n, to: None, to_card: None }).await
 }
 
-async fn nics_asked(id: &str, ask: nics::Ask) -> axum::response::Response {
+/// The networks a request for a card names, as the machine's tenant may
+/// use them.
+async fn nics_asked(id: &str, mut ask: nics::Ask) -> axum::response::Response {
+    let tenant = tenants::of_machine(id).await.flatten();
+    let named = |name: String| {
+        let tenant = tenant.clone();
+        async move { tenants::network_for(tenant.as_deref(), Some(name.as_str())).await.map(|n| n.unwrap_or(name)) }
+    };
+    let mapped: Result<(), String> = async {
+        match &mut ask {
+            nics::Ask::Add { network, .. } => *network = named(network.clone()).await?,
+            nics::Ask::AddTrunk { networks, native } => {
+                if tenant.is_some() {
+                    return Err("a card that carries several networks of the site is the provider's to give".to_string());
+                }
+                for network in networks.iter_mut() {
+                    *network = named(network.clone()).await?;
+                }
+                if let Some(one) = native {
+                    *one = named(one.clone()).await?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(why) = mapped {
+        return err(StatusCode::BAD_REQUEST, why).into_response();
+    }
+    nics_passed(id, ask).await
+}
+
+async fn nics_passed(id: &str, ask: nics::Ask) -> axum::response::Response {
     if let Some(answer) = registry::pass_on_with(id, "nics", serde_json::to_value(&ask).ok()).await {
         return answer;
     }
@@ -1237,6 +1370,7 @@ async fn clone_here(id: &str, req: CloneRequest) -> axum::response::Response {
         more_networks: vec![],
         nested_virt: Some(s.nested_virt),
         display: Some(s.display),
+        clock: s.clock.clone(),
         disk_gib: None,
         clone_of: Some(first),
         clone_disks,
@@ -1486,9 +1620,9 @@ async fn snapshots_changed_now(id: &str, mut s: VmState, ask: snapshots::Ask) ->
 async fn take_running(id: &str, s: VmState, called: String, description: Option<String>, memory: bool, who: Option<String>) -> anyhow::Result<(Value, String)> {
     use std::time::Duration;
     let not_now = |why: String| -> anyhow::Error { registry::Refusal::NotNow(why).into() };
-    if s.disk_bus.is_some() || s.net_model.is_some() || s.nested_virt {
+    if s.nested_virt {
         return Err(not_now(format!(
-            "{} is running with an emulated NVMe disk, an e1000 card or virtual machines of its own, and a snapshot of such a machine while it runs has not been tried yet: shut it down and take it then",
+            "{} may run virtual machines of its own, and a snapshot of such a machine while it runs has not been tried yet: shut it down and take it then",
             s.name
         )));
     }
@@ -2317,7 +2451,8 @@ async fn main() {
             .route("/api/tenant",                     get(tenants::mine))
             .route("/api/tenants",                    get(tenants::list).post(tenants::create))
             .route("/api/tenants/:name",              get(tenants::get).put(tenants::change).delete(tenants::remove))
-            .route("/api/tenants/:name/machines/:id", axum::routing::put(tenants::give_machine))
+            .route("/api/tenants/:name/machines/:id", axum::routing::put(give_machine_h))
+            .route("/api/tenants/:name/networks/:network", axum::routing::put(tenants::allow_network).delete(tenants::disallow_network))
             .route("/api/users",                      get(auth::users::list).post(auth::users::create))
             .route("/api/users/:name",                axum::routing::put(auth::users::change).delete(auth::users::remove))
             .route("/api/users/:name/password",       axum::routing::put(auth::users::give_password))

@@ -146,6 +146,39 @@ fn seed_dir_for(id: &str, disk: Option<&str>) -> String {
     }
 }
 
+/// What a request says the clock on a machine's board shows: nothing for
+/// UTC ("utc", or nothing said), or a time zone by its name in the tz
+/// database, as that database writes it.
+pub fn clock_of(word: Option<&str>) -> Result<Option<String>> {
+    match word.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(word) if word.eq_ignore_ascii_case("utc") => Ok(None),
+        Some(word) => match word.parse::<chrono_tz::Tz>() {
+            Ok(zone) => Ok(Some(zone.name().to_string())),
+            Err(_) => anyhow::bail!("clock: {word} is not \"utc\" nor a time zone of the tz database (such as Europe/Madrid)"),
+        },
+    }
+}
+
+/// Where the time a guest sets its board clock to is kept between
+/// starts: beside its disk, so that it is there for whichever node
+/// starts the machine next when the disk is on a shared store.
+fn clock_file_for(id: &str, disk: Option<&str>) -> String {
+    match disk.and_then(|d| std::path::Path::new(d).parent()) {
+        Some(home) if home.ends_with(id) => home.join("clock").to_string_lossy().into_owned(),
+        _ => format!("/var/lib/caiman/vms/{id}/clock"),
+    }
+}
+
+/// What the monitor is told about the machine's clock.
+fn clock_args(id: &str, disk: Option<&str>, clock: Option<&str>) -> Vec<String> {
+    let file = clock_file_for(id, disk);
+    if let Some(home) = std::path::Path::new(&file).parent() {
+        let _ = std::fs::create_dir_all(home);
+    }
+    vec!["--clock".into(), clock.unwrap_or("utc").into(), "--clock-file".into(), file]
+}
+
 /// Why a machine cannot have a screen, when it cannot: the screen is made
 /// by the firmware, and a machine started straight from a kernel has none.
 pub fn display_refused(display: bool, firmware: bool) -> Option<String> {
@@ -262,6 +295,11 @@ pub struct CreateVmRequest {
     /// Give the machine a screen. Firmware boot only. Off unless asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<bool>,
+    /// What the clock on its board shows: "utc" (the usual, what Linux
+    /// expects) or a time zone such as "Europe/Madrid", whose wall clock
+    /// it then shows (what Windows expects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<String>,
     /// Grow the VM's disk to this many GiB after cloning it from the base
     /// image. Never shrinks it. 4096 at most.
     pub disk_gib:  Option<u64>,
@@ -716,6 +754,7 @@ fn check_request(req: &CreateVmRequest) -> Result<()> {
     if let Some(why) = display_refused(req.display.unwrap_or(false), firmware) {
         anyhow::bail!(why);
     }
+    clock_of(req.clock.as_deref())?;
     if req.disk_gib.is_some_and(|gib| gib == 0 || gib > 4096) {
         anyhow::bail!("diskGib must be between 1 and 4096");
     }
@@ -871,6 +910,7 @@ async fn spawn_reserved(
 
     let nested_virt = req.nested_virt.unwrap_or(false);
     let display = req.display.unwrap_or(false);
+    let clock = clock_of(req.clock.as_deref())?;
     if let Some(gib) = req.disk_gib {
         if gib == 0 || gib > 4096 {
             anyhow::bail!("diskGib must be between 1 and 4096");
@@ -931,6 +971,7 @@ async fn spawn_reserved(
         autostart:     false,
         nested_virt,
         display,
+        clock,
         project_id:    None,
         user_id:       None,
         security_groups: vec![],
@@ -1059,6 +1100,7 @@ async fn spawn_reserved(
     if display {
         cmd.arg("--display");
     }
+    cmd.args(clock_args(&id, state.disk_path.as_deref(), state.clock.as_deref()));
 
     attach_console(&mut cmd, &id)?;
 
@@ -1121,7 +1163,7 @@ async fn spawn_reserved(
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1314,6 +1356,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
     if state.display {
         cmd.arg("--display");
     }
+    cmd.args(clock_args(id, state.disk_path.as_deref(), state.clock.as_deref()));
 
     attach_console(&mut cmd, id)?;
 
@@ -1409,7 +1452,7 @@ async fn start_monitor(id: &str, node_name: &str, incoming: Option<String>, dire
             st.status      = VmStatus::ShutOff;
             // A machine that ended because it was suspended is not one
             // that was switched off.
-            st.power_state = if std::path::Path::new(&saved_path(&reap_id)).exists() { "Suspended" } else { "Stopped" }.to_string();
+            st.power_state = power_once_ended(std::path::Path::new(&saved_path(&reap_id)).exists()).to_string();
             st.pid         = None;
             // Not `save`: a machine deleted while this was read must not
             // come back as a directory with only its state in it.
@@ -1516,8 +1559,18 @@ pub fn kill_vm(state: &mut VmState) -> Result<()> {
         }
     }
     state.status = VmStatus::ShutOff;
+    // Said here and not left to whoever waits for the monitor to end:
+    // a machine this API adopted when it started has nobody waiting, and
+    // it went on saying "Running" once stopped.
+    state.power_state = power_once_ended(std::path::Path::new(&saved_path(&state.id)).exists()).to_string();
     state.pid    = None;
     state.save()
+}
+
+/// What a machine whose monitor has ended is: suspended if it left its
+/// memory saved, and stopped otherwise.
+fn power_once_ended(saved: bool) -> &'static str {
+    if saved { "Suspended" } else { "Stopped" }
 }
 
 /// Delete a VM and cleanup network
@@ -1713,6 +1766,13 @@ mod gone_tests {
     use std::os::unix::process::CommandExt;
 
     #[test]
+    fn a_machine_whose_monitor_ended_is_stopped_or_suspended() {
+        // What `kill_vm` says too: it used to leave "Running" there.
+        assert_eq!(power_once_ended(false), "Stopped");
+        assert_eq!(power_once_ended(true), "Suspended");
+    }
+
+    #[test]
     fn a_killed_monitor_is_waited_for_with_what_it_started() {
         // A leader of its own group with a child that outlives it for a
         // moment, as the monitor's second process does.
@@ -1772,6 +1832,12 @@ mod boot_args_tests {
     fn virtio_is_the_default_and_is_not_passed_on() {
         assert_eq!(device_choice("disk bus", None, "nvme", false).unwrap(), None);
         // A screen is the firmware's to make.
+        assert_eq!(clock_of(None).unwrap(), None);
+        assert_eq!(clock_of(Some("UTC")).unwrap(), None);
+        assert_eq!(clock_of(Some(" Europe/Madrid ")).unwrap().as_deref(), Some("Europe/Madrid"));
+        assert!(format!("{:#}", clock_of(Some("Madrid")).unwrap_err()).contains("tz database"));
+        assert_eq!(clock_file_for("vm-1", Some("/mnt/store/vm-1/disk.img")), "/mnt/store/vm-1/clock");
+        assert_eq!(clock_file_for("vm-1", Some("/dev/mapper/lun-3")), "/var/lib/caiman/vms/vm-1/clock");
         assert!(display_refused(true, false).unwrap().contains("firmware"));
         assert_eq!(display_refused(true, true), None);
         assert_eq!(display_refused(false, false), None);

@@ -2,9 +2,11 @@
 
 Status: **works in a lab** of three nested nodes, on one NFS server and
 one test iSCSI target (LIO) with two portals. **Not tried against a real
-array, over Fibre Channel, or on physical servers.** Everything here is
-done from the command line (`caimanos`, see [cli.md](./cli.md)) or the
-API; the Havana console does not show stores, the SAN or volumes yet.
+array, over Fibre Channel, or on physical servers.** This page uses
+the command line (`caimanos`, see [cli.md](./cli.md)). The Storage page
+of the Havana console does the same from a browser for volumes, stores
+on NFS and on a LUN, and the SAN; replicated stores are not in the
+console yet.
 
 What this page covers:
 
@@ -194,11 +196,10 @@ which take room all the same.
 
 ## What is not here yet
 
-- Stores, the SAN and volumes in the Havana console.
-- Snapshots.
+- Replicated stores in the Havana console.
 - Adding a disk or a volume to a running machine.
 - Growing a volume.
-- Storage of Caimanos's own, replicated between nodes.
+- For replicated stores, what the section below lists as not yet.
 
 ## Replicated stores: the nodes' own disks
 
@@ -266,14 +267,53 @@ where the copies are and how each stands.
 - Snapshots, clones, backups, more disks made by size and sending it to
   another cluster are refused for now.
 
+When a node is lost.
+
+A replicated store has no beats: what tells who is there is DRBD, volume
+by volume. Each node looks at its volumes every two seconds.
+
+- A node that stops seeing most of the nodes of a machine's disk kills
+  that machine within a few seconds. DRBD refuses its writes from the
+  first moment, whatever the node does; the machine is killed so that it
+  starts whole, and not with a disk that answers errors. The kernel
+  watchdog covers a node whose API cannot do it.
+- When the node sees them again, and nobody took the machine, it starts
+  it again itself, after a short wait.
+- A node that does not respond to the leader for as long as a node is
+  given anywhere (45 s as the cluster comes, `caimanos cluster timing`)
+  has its machines given to another node, but only to one that keeps a
+  copy of the disk, says itself that it sees most of the disk's nodes,
+  has its copy up to date and is no longer joined to the lost node. If no
+  node can say all that, the machine waits and an event says why. A node
+  that only stopped answering the leader, with its copies still joined,
+  keeps its machines.
+- The node that was lost joins the others again by itself when it is
+  back, and its copy is brought up to date from the one that went on. If
+  DRBD refuses to join two copies for a minute and a half, as it does
+  when both were written to while apart, an event says so and nothing is
+  done alone: a person decides which copy is kept (on the node whose
+  copy is to be thrown away, `drbdadm secondary caiman-<volume id>` and
+  `drbdadm connect --discard-my-data caiman-<volume id>`).
+- A volume with a single copy up to date for a minute is told in an
+  event, and again when it has more than one.
+- A node gives another up 2 to 3 s after it goes silent (DRBD's
+  `timeout 20; ping-int 3; ping-timeout 10; connect-int 5`); writes to a
+  volume wait that long when one of its copies vanishes.
+
+A DRBD command that never returns. Seen once in the lab: on the node
+that only broke the tie, `drbdsetup down` of a deleted machine's volume
+stayed inside the kernel for good, where it cannot be killed. Caimanos
+gives DRBD one command at a time on a node, so that its own commands do
+not meet, and if one is ever held like that an event says so and the
+node asks nothing more of DRBD until it is restarted: machines running
+there go on running, but the node no longer looks after replicated
+volumes nor takes machines. Move them and restart the node. The cause
+inside DRBD is not known.
+
 What is not done yet.
 
 - A replicated volume that is not a machine's own disk is attached to a
   machine whose own disk is on its node, or to one on the same
   replicated nodes.
-- When the node of the machine is lost, the volume and what it holds are
-  whole on the other copy, but nothing starts the machine elsewhere yet.
-- A node that was cut off while writing does not come back by itself:
-  the volume stays apart on it until someone demotes and reconnects it.
 - No carrying of a running machine, no snapshots, clones or backups of
   these volumes, no moving a copy to another node, nothing in the console.

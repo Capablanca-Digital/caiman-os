@@ -190,7 +190,9 @@ At the top, the name, the identifier, the node and the state. Below, three butto
 
 **Console** shows what the machine writes to its serial port. To send it a line, type it below and press **Send** or Enter. Someone with the read-only role does not see consoles.
 
-**The machine's screen.** A machine made with a screen (`caimanos vm create --display`, or `caimanos vm set NAME --display on` while it is stopped) shows two buttons in **Console**, **Screen** and **Serial port**. **Screen** is what its system draws, as it draws it: it is how a Windows is used, which says next to nothing on its serial port. *Screenshot with a real machine pending.*
+**The machine's screen.** A machine made with a screen (`caimanos vm create --display`, or `caimanos vm set NAME --display on` while it is stopped) shows two buttons in **Console**, **Screen** and **Serial port**. **Screen** is what its system draws, as it draws it: it is how a Windows is used, which says next to nothing on its serial port.
+
+![The screen of a machine with Windows](../img/04-maquina-pantalla.jpg)
 
 - At the top it says **Live** and the size of the screen. **Screen off** means the system has not started drawing yet, or has stopped.
 - To use the keyboard and the mouse, click the screen: from then on they are the machine's, and the foot says so. **Escape** gives them back. It is so because the machine's mouse only knows how far it moved, not where the pointer is.
@@ -1268,6 +1270,9 @@ Eight rules come with Caimanos; they can be changed and switched off, not remove
 | `node-memory-high` | a node's memory is above 97 % for 5 minutes | Grave |
 | `node-silent` | a node has not answered for 2 minutes | Grave |
 | `node-network` | a network of the site has not reached a node for 3 minutes (see [Networks](#when-a-network-does-not-reach-a-node)) | Grave |
+| `node-clock` | a node's clock is more than 1 second from the leader's for 2 minutes | Warning |
+| `node-clock-high` | a node's clock is more than 2 seconds from the leader's for 2 minutes: from there on no machine is moved to or from it while running | Grave |
+| `node-clock-unsynced` | a node's system says its clock has not been kept by the network (NTP) for 10 minutes | Warning |
 | `store-space` | a store is more than 85 % used | Warning |
 | `store-space-high` | a store is more than 95 % used | Grave |
 | `vm-backup` | a machine that a plan of backups covers has had no backup for more than 2 days | Warning |

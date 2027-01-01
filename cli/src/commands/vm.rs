@@ -34,6 +34,7 @@ const ONE: &[Column] = &[
     ("disk gib", &["diskSizeGib"]),
     ("storage", &["storeName", "storage"]),
     ("firmware", &["firmware"]),
+    ("clock", &["clock"]),
     ("fault", &["fault", "error"]),
 ];
 
@@ -412,10 +413,15 @@ pub enum Vm {
         disk_bus: Option<String>,
         /// Give it a screen, or take it away: a plain graphics card its
         /// firmware and its system draw on, which `vm screenshot` reads.
-        /// Only for a machine that starts from its own disk. A machine
-        /// with a screen is not moved while it runs, yet.
+        /// Only for a machine that starts from its own disk.
         #[arg(long, value_name = "on|off", value_parser = ["on", "off"])]
         display: Option<String>,
+        /// What the clock on its board shows: "utc" (what Linux expects)
+        /// or a time zone such as Europe/Madrid, whose wall clock it
+        /// then shows, summer and winter (what Windows expects). The
+        /// time the system sets the clock to is kept either way.
+        #[arg(long, value_name = "utc|ZONE")]
+        clock: Option<String>,
         /// Put it on another network: a named network of the site, or
         /// "default" for the internal one. Without --ip it takes the
         /// address that network gives.
@@ -676,6 +682,10 @@ pub struct Create {
     /// Give the machine a screen (see `vm set --display`). Needs --firmware.
     #[arg(long)]
     pub display: bool,
+    /// What the clock on its board shows: "utc" (the usual) or a time
+    /// zone such as Europe/Madrid (see `vm set --clock`).
+    #[arg(long, value_name = "utc|ZONE")]
+    pub clock: Option<String>,
 }
 
 /// `1024`, `512M`, `2G` as MiB.
@@ -714,6 +724,7 @@ pub fn request(c: &Create) -> Result<Value, Fail> {
     put("netModel", c.net_model.as_ref().map(|v| json!(v)));
     put("nestedVirt", c.nested.then_some(json!(true)));
     put("display", c.display.then_some(json!(true)));
+    put("clock", c.clock.as_ref().map(|v| json!(v)));
     if !c.ssh_keys.is_empty() {
         let mut keys = Vec::new();
         for given in &c.ssh_keys {
@@ -975,7 +986,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
         }
         Vm::Pause { vm } => act(run, &vm, "pause", "Paused").await?,
         Vm::Continue { vm } => act(run, &vm, "continue", "Continued").await?,
-        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, display, network, ip, apart, nodes } => {
+        Vm::Set { vm, cpus, memory, name, net_model, disk_bus, display, clock, network, ip, apart, nodes } => {
             if apart.is_some() || nodes.is_some() {
                 let mut rules = serde_json::Map::new();
                 if let Some(group) = &apart {
@@ -994,7 +1005,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                     now["apart"].as_str().map_or("in no group".to_string(), |g| format!("kept apart from the others of the group {g}")),
                     if on.is_empty() { "on any node".to_string() } else { format!("only on {}", on.join(", ")) }
                 ));
-                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && display.is_none() && network.is_none() && ip.is_none() {
+                if cpus.is_none() && memory.is_none() && name.is_none() && net_model.is_none() && disk_bus.is_none() && display.is_none() && clock.is_none() && network.is_none() && ip.is_none() {
                     return Ok(());
                 }
             }
@@ -1017,6 +1028,9 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
             if let Some(display) = &display {
                 body.insert("display".into(), json!(display == "on"));
             }
+            if let Some(clock) = &clock {
+                body.insert("clock".into(), json!(clock));
+            }
             if let Some(network) = &network {
                 body.insert("network".into(), json!(network));
             }
@@ -1024,7 +1038,7 @@ pub async fn run(run: &mut Run, command: Vm) -> Done {
                 body.insert("ip".into(), json!(ip));
             }
             if body.is_empty() {
-                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --display, --network, --ip, --apart or --nodes"));
+                return Err(Fail::usage("give --cpus, --memory, --name, --net-model, --disk-bus, --display, --clock, --network, --ip, --apart or --nodes"));
             }
             let found = find(run, &vm).await?;
             let after = run.api.put(&format!("/api/vms/{}", id_of(&found)), Some(Value::Object(body))).await?;
@@ -1511,6 +1525,8 @@ mod tests {
     fn a_screen_is_asked_for_only_when_said_and_a_screenshot_has_a_file_name() {
         assert_eq!(request(&create(&["win", "--firmware", "--display"])).unwrap()["display"], json!(true));
         assert!(request(&create(&["web", "--firmware"])).unwrap().get("display").is_none());
+        assert_eq!(request(&create(&["win", "--firmware", "--clock", "Europe/Madrid"])).unwrap()["clock"], json!("Europe/Madrid"));
+        assert!(request(&create(&["web", "--firmware"])).unwrap().get("clock").is_none());
         assert_eq!(screenshot_file("win-2025"), std::path::PathBuf::from("win-2025.png"));
         assert_eq!(screenshot_file("mi máquina/1"), std::path::PathBuf::from("mi-máquina-1.png"));
         assert_eq!(screenshot_file("../.."), std::path::PathBuf::from("screen.png"));

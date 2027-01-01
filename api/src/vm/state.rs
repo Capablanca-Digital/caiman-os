@@ -158,6 +158,11 @@ pub struct VmState {
     /// It has a screen: a graphics card its firmware and system draw on.
     #[serde(default)]
     pub display:         bool,
+    /// The time zone whose wall clock the clock on its board shows, by
+    /// its tz database name; none for UTC, which is written "utc" so that
+    /// whoever reads a machine is told either way.
+    #[serde(default, with = "clock_word")]
+    pub clock:           Option<String>,
 
     // Console
     pub pty:             Option<String>,
@@ -540,5 +545,39 @@ mod keeps_what_it_does_not_know {
         assert!(state.unknown.is_empty());
         let back: serde_json::Value = serde_json::to_value(&state).unwrap();
         assert!(back.get("unknown").is_none());
+    }
+}
+
+/// A machine's clock as it is written: "utc", or the name of its zone.
+mod clock_word {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(clock: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(clock.as_deref().unwrap_or("utc"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.filter(|word| !word.is_empty() && !word.eq_ignore_ascii_case("utc")))
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Kept {
+        #[serde(default, with = "super::clock_word")]
+        clock: Option<String>,
+    }
+
+    #[test]
+    fn a_clock_in_utc_is_written_as_such_and_read_back_as_none() {
+        let read = |text: &str| serde_json::from_str::<Kept>(text).unwrap().clock;
+        assert_eq!(serde_json::to_string(&Kept { clock: None }).unwrap(), r#"{"clock":"utc"}"#);
+        assert_eq!(serde_json::to_string(&Kept { clock: Some("Europe/Madrid".into()) }).unwrap(), r#"{"clock":"Europe/Madrid"}"#);
+        // As a version before machines had a clock wrote it, and as this one does.
+        assert_eq!(read("{}"), None);
+        assert_eq!(read(r#"{"clock":null}"#), None);
+        assert_eq!(read(r#"{"clock":"utc"}"#), None);
+        assert_eq!(read(r#"{"clock":"Europe/Madrid"}"#).as_deref(), Some("Europe/Madrid"));
     }
 }

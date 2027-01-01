@@ -1881,6 +1881,7 @@ async fn restore_to_the_end(id: &str, req: RestoreRequest) -> Result<Response> {
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
         display: Some(was.display),
+        clock: was.clock.clone(),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
         clone_disks,

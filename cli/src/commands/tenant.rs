@@ -50,6 +50,16 @@ pub enum Tenant {
         /// How much disk, over its machines and volumes, as 100G.
         #[arg(long, value_name = "SIZE|none")]
         disk: Option<String>,
+        /// How many internal networks of its own.
+        #[arg(long, value_name = "N|none")]
+        networks: Option<String>,
+    },
+    /// Let the machines of a tenant on a network of the site, or no
+    /// longer. A tenant has internal networks of its own without this
+    /// (caimanos --tenant NAME network list).
+    Network {
+        #[command(subcommand)]
+        command: OnNetwork,
     },
     /// What the tenant asked within may be given, and what it has: for
     /// an account of a tenant, its own; for the provider, with --tenant.
@@ -64,6 +74,11 @@ pub enum Tenant {
         machine: String,
         #[arg(long, value_name = "TENANT")]
         to: String,
+        /// The network of the tenant its first card goes on as it is
+        /// given. Needed for a machine on the machines' own network,
+        /// which is the provider's; the machine must be stopped.
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
     },
     /// Take a machine back from a tenant: it is the provider's again.
     Take {
@@ -71,7 +86,20 @@ pub enum Tenant {
         machine: String,
         #[arg(long, value_name = "TENANT")]
         from: String,
+        /// The network of the provider its first card goes on as it is
+        /// taken (`default` for the machines' own). Needed for a machine
+        /// on a network of the tenant; the machine must be stopped.
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum OnNetwork {
+    /// Let the machines of TENANT on the network of the site NETWORK.
+    Allow { tenant: String, network: String },
+    /// No longer. Refused while a machine of the tenant is on it.
+    Disallow { tenant: String, network: String },
 }
 
 /// A tenant with what it has beside its name, as a row shows it.
@@ -108,7 +136,7 @@ fn limit(typed: &str, per: Option<char>) -> Done<Value> {
 
 /// What a tenant may have and has, a line for each thing.
 fn quota_rows(tenant: &Value) -> Vec<Value> {
-    [("machines", "machines", ""), ("processors", "cpus", ""), ("memory", "memMib", " MiB"), ("disk", "diskGib", " GiB")]
+    [("machines", "machines", ""), ("processors", "cpus", ""), ("memory", "memMib", " MiB"), ("disk", "diskGib", " GiB"), ("networks", "networks", "")]
         .into_iter()
         .map(|(what, key, unit)| {
             let most = match tenant["quota"][key].as_u64() {
@@ -168,14 +196,14 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
             let answer = run.api.put(&format!("/api/tenants/{name}"), Some(json!({ "active": true }))).await?;
             told(run, &answer, format!("The tenant {name} is switched on again."));
         }
-        Tenant::Quota { name, machines, cpus, memory, disk } => {
+        Tenant::Quota { name, machines, cpus, memory, disk, networks } => {
             let mut answer = run.api.get(&format!("/api/tenants/{name}")).await?;
-            if machines.is_some() || cpus.is_some() || memory.is_some() || disk.is_some() {
+            if machines.is_some() || cpus.is_some() || memory.is_some() || disk.is_some() || networks.is_some() {
                 let mut quota = match answer["quota"].clone() {
                     Value::Object(quota) => Value::Object(quota),
                     _ => json!({}),
                 };
-                for (key, typed, per) in [("machines", &machines, None), ("cpus", &cpus, None), ("memMib", &memory, Some('M')), ("diskGib", &disk, Some('G'))] {
+                for (key, typed, per) in [("machines", &machines, None), ("cpus", &cpus, None), ("memMib", &memory, Some('M')), ("diskGib", &disk, Some('G')), ("networks", &networks, None)] {
                     if let Some(typed) = typed {
                         quota[key] = limit(typed, per)?;
                     }
@@ -193,14 +221,23 @@ pub async fn run(run: &mut Run, command: Tenant) -> Done {
             let answer = run.api.delete(&format!("/api/tenants/{name}")).await?;
             told(run, &answer, format!("The tenant {name} is removed."));
         }
-        Tenant::Give { machine: which, to } => {
+        Tenant::Network { command } => {
+            let (tenant, network, yes) = match command {
+                OnNetwork::Allow { tenant, network } => (tenant, network, true),
+                OnNetwork::Disallow { tenant, network } => (tenant, network, false),
+            };
+            let path = format!("/api/tenants/{tenant}/networks/{network}");
+            let answer = if yes { run.api.put(&path, None).await? } else { run.api.delete(&path).await? };
+            told(run, &answer, if yes { format!("The machines of the tenant {tenant} may be on the network {network}.") } else { format!("The tenant {tenant} is no longer let on the network {network}.") });
+        }
+        Tenant::Give { machine: which, to, network } => {
             let id = machine(run, &which).await?;
-            let answer = run.api.put(&format!("/api/tenants/{to}/machines/{id}"), None).await?;
+            let answer = run.api.put(&format!("/api/tenants/{to}/machines/{id}"), network.map(|network| json!({ "network": network }))).await?;
             told(run, &answer, format!("{which} is now of the tenant {to}."));
         }
-        Tenant::Take { machine: which, from } => {
+        Tenant::Take { machine: which, from, network } => {
             let id = machine(run, &which).await?;
-            let answer = run.api.put(&format!("/api/tenants/{from}/machines/{id}"), Some(json!({ "back": true }))).await?;
+            let answer = run.api.put(&format!("/api/tenants/{from}/machines/{id}"), Some(json!({ "back": true, "network": network }))).await?;
             told(run, &answer, format!("{which} is the provider's again."));
         }
     }

@@ -32,6 +32,85 @@ be given out safely, the limit has to hold.
 - Not in the console yet: Havana shows the refusal as any other, and has
   no way to force.
 
+### Time: a machine's board clock, and the clocks of the nodes
+
+- The clock on a machine's board shows UTC, as before, or the wall
+  clock of a time zone (`caimanos vm create --clock Europe/Madrid`,
+  `vm set --clock`), through summer and winter time: Windows takes
+  that clock for local time, and one with no network to correct itself
+  by came up with the wrong hour. And what a system writes into its
+  clock is now its time: the clock runs from it, and it is kept for the
+  machine's next start, on a saved machine and across a move.
+- The clocks of the nodes are watched. The leader compares the clock of
+  every node with its own each minute, and each node says whether its
+  system keeps its clock by the network (NTP). Three rules come with
+  Caimanos: `node-clock` (more than 1 second apart for 2 minutes),
+  `node-clock-high` (more than 2 seconds, from where machines are no
+  longer moved while running) and `node-clock-unsynced` (not kept by
+  the network for 10 minutes). `caimanos node list` shows both.
+  Caimanos does not set a node's clock: that is its system's to do.
+- A machine stopped at once (`caimanos vm kill`) after its node's API
+  had been restarted went on saying `power Running` with `status
+  SHUT_OFF`: nothing was left waiting for its monitor to say otherwise.
+  It says `Stopped` now.
+
+
+
+### Tenants: a firewall of their own
+
+- The groups and rules of the firewall have an owner. A tenant's
+  administrator makes the tenant's groups, writes their rules and says
+  which of the tenant's machines is in which (`caimanos firewall ...`
+  as an account of the tenant, or `--tenant NAME` as the provider). A
+  rule names groups of the same tenant, a range or `any`; a machine is
+  in groups of whose it is. Two tenants may use the same names. See
+  `docs/operations/tenants.md`.
+### Replicated stores: a lost node (second piece, second half)
+
+- A machine that starts from a replicated store is started on another
+  node when its own is lost: the leader gives it, after the node has not
+  responded for as long as a node is given anywhere, to a node that keeps
+  a copy of its disk, sees most of the disk's nodes, has its copy up to
+  date and is itself cut from the lost node. Nothing is given on the
+  leader's word alone: the node that takes it says so of its own DRBD.
+- A node that stops seeing most of the nodes of a machine's disk kills
+  the machine within seconds (DRBD refuses its writes from the first
+  one), and starts it again when it sees them again if nobody took it.
+- A node that was cut off joins the others again by itself and its copy
+  is brought up to date. Copies that DRBD refuses to join are told in an
+  event and left for a person.
+- An event when a volume is down to one copy up to date, and when it is
+  whole again.
+- DRBD gives a silent node up in 2 to 3 s instead of 6 to 10.
+- One DRBD command at a time on a node. One that never returns from the
+  kernel (seen once in the lab, taking a deleted volume down) no longer
+  holds the API: an event says so, and the node asks nothing more of
+  DRBD until it is restarted.
+### A screen for machines (fourth piece: saved with the machine)
+
+- The monitor saves and puts back the graphics card with what is on the
+  screen, the keyboard and the mouse, an NVMe disk and an e1000 card. A
+  machine with any of them, as a Windows without other drivers has, can
+  take a snapshot while it runs, with its memory too, and be moved while
+  it runs. Until now it had to be shut down for either. Its backups are
+  still taken with it shut down.
+- An e1000 card says where the machine is when it arrives on a node, as a
+  virtio card does.
+
+### Tenants: networks of their own
+
+- Every tenant has internal networks of its own, and its machines are
+  on them and nowhere else: a tenant is born with the network
+  `default` (with a way out), and its administrator makes more
+  (`caimanos network create web`, with a range picked by Caimanos or
+  asked). A machine of a tenant reaches its network and the outside,
+  and neither another tenant, the provider's machines, nor the nodes.
+  The provider may let a tenant on a network of the site (`caimanos
+  tenant network allow TENANT NETWORK`) and limit how many networks it
+  has (`tenant quota --networks`). The accounts of a tenant now make
+  and clone their machines. A machine is given to a tenant, or taken
+  back, with the network it goes on (`--network`). See
+  `docs/operations/tenants.md`.
 ### A machine's state keeps what an older version does not know
 
 - A node on an older version that rewrote a machine's state dropped
@@ -100,9 +179,9 @@ be given out safely, the limit has to hold.
   node. A replicated volume is attached to it when its copies are on the
   same nodes.
 - Not yet, and refused with the reason: moving it while it runs,
-  starting it elsewhere by itself when its node is lost (the second
-  half of this piece), snapshots, clones, backups, sending it to another
+  snapshots, clones, backups, sending it to another
   cluster, the console.
+
 ### Tenants: the most each may be given
 
 - The provider sets how many machines, processors, how much memory and
@@ -2009,6 +2088,12 @@ It is built: it is now under **In this cluster**, with a link to Firewall.
   2026-12-15: volumes, several stores, the SAN, stores on a LUN, nodes
   and machines changed from the console, and the console's import page.
   `docs/operations/storage.md` is new.
+- As of 2026-12-31 they say what has come since: snapshots, backups, the
+  firewall, cards and internal networks, directories and the audit,
+  tenants, links between clusters, replicated stores, a machine's
+  screen. The README's comparison says where each cell of the other
+  products comes from. The site's two pictures of the console are new,
+  taken of today's console with made-up data.
 
 ---
 

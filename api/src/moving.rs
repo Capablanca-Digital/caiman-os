@@ -745,6 +745,7 @@ async fn finished(a: &Arc<Arrival>, said: Finish, to_run: bool) -> anyhow::Resul
         more_networks: vec![],
         nested_virt: Some(was.nested_virt),
         display: Some(was.display),
+        clock: was.clock.clone(),
         disk_gib: None,
         clone_of: Some(path_of("boot")),
         clone_disks,

@@ -190,7 +190,9 @@ Arriba, el nombre, el identificador, el nodo y el estado. Debajo, tres botones, 
 
 En **Console** se lee lo que la máquina escribe por su puerto serie. Para enviarle una línea, escríbela abajo y pulsa **Send** o Intro. Quien tiene papel de solo lectura no ve consolas.
 
-**La pantalla de la máquina.** Una máquina creada con pantalla (`caimanos vm create --display`, o `caimanos vm set NOMBRE --display on` con ella apagada) enseña en **Console** dos botones, **Screen** y **Serial port**. **Screen** es lo que su sistema dibuja, tal como lo dibuja: es la manera de usar un Windows, que por el puerto serie apenas dice nada. *Pendiente de captura con una máquina real.*
+**La pantalla de la máquina.** Una máquina creada con pantalla (`caimanos vm create --display`, o `caimanos vm set NOMBRE --display on` con ella apagada) enseña en **Console** dos botones, **Screen** y **Serial port**. **Screen** es lo que su sistema dibuja, tal como lo dibuja: es la manera de usar un Windows, que por el puerto serie apenas dice nada.
+
+![La pantalla de una máquina con Windows](../img/04-maquina-pantalla.jpg)
 
 - Arriba dice **Live** y el tamaño de la pantalla. **Screen off** quiere decir que el sistema aún no ha empezado a dibujar, o ha dejado de hacerlo.
 - Para usar el teclado y el ratón, pulsa sobre la pantalla: desde ese momento son de la máquina, y el pie lo dice. **Escape** te los devuelve. Es así porque el ratón de la máquina solo sabe cuánto se ha movido, no dónde está el puntero.
@@ -1271,6 +1273,9 @@ Ocho reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 | `node-memory-high` | la memoria de un nodo pasa del 97 % durante 5 minutos | Grave |
 | `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
 | `node-network` | a un nodo lleva 3 minutos sin llegarle una red del sitio (ver [Networks](#cuando-una-red-no-llega-a-un-nodo)) | Grave |
+| `node-clock` | el reloj de un nodo lleva 2 minutos a más de 1 segundo del reloj del líder | Warning |
+| `node-clock-high` | el reloj de un nodo lleva 2 minutos a más de 2 segundos del reloj del líder: desde ahí ninguna máquina se traslada encendida a ese nodo ni desde él | Grave |
+| `node-clock-unsynced` | el sistema de un nodo dice que su reloj lleva 10 minutos sin sincronizarse por la red (NTP) | Warning |
 | `store-space` | un almacén tiene más del 85 % usado | Warning |
 | `store-space-high` | un almacén tiene más del 95 % usado | Grave |
 | `vm-backup` | una máquina que entra en un plan de copias lleva más de 2 días sin copia | Warning |
