@@ -95,7 +95,8 @@ pub async fn run(run: &mut Run, command: Network) -> Done {
                 body.insert("wayOut".into(), json!(!no_way_out));
             }
             let mut made = run.api.post("/api/networks", Some(Value::Object(body))).await?;
-            if internal {
+            // Within a tenant every network is an internal one, asked so or not.
+            if internal || made["internal"].is_object() {
                 run.out.say(format!("Internal network {name} is made: {}. A node sets it up when it has a machine of it.", made["cidr"].as_str().unwrap_or("?")));
             } else {
                 run.out.say(format!("Network {name} is named."));

@@ -484,6 +484,20 @@ pub async fn networks_in_use() -> Vec<String> {
     }
 }
 
+/// Every network the machines of `tenant` are on, once for each card.
+pub async fn networks_of_tenant(tenant: &str) -> Vec<String> {
+    match crate::cluster::current().await {
+        Some(cluster) => stored(&cluster).await.into_iter().filter(|(_, r)| r.tenant.as_deref() == Some(tenant)).flat_map(|(_, r)| crate::nics::networks_in(r.definition.as_ref()).into_iter().chain(r.network)).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The networks the machine `id` is on: its first card's (none for the
+/// machines' own network) and those of its other cards.
+pub async fn networks_of_machine(cluster: &Cluster, id: &str) -> Option<(Option<String>, Vec<String>)> {
+    record(cluster, id).await.map(|r| (r.network.clone().filter(|n| !n.is_empty() && n != "default"), crate::nics::networks_in(r.definition.as_ref())))
+}
+
 /// Every address a machine of the cluster holds, as numbers.
 pub async fn addresses_held(cluster: &Cluster) -> BTreeSet<u32> {
     cluster.list(IP).await.iter().filter_map(|(key, _)| key.trim_start_matches(IP).parse::<Ipv4Addr>().ok()).map(u32::from).collect()
