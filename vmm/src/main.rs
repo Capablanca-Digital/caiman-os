@@ -1,4 +1,4 @@
-//! caiman-vmm v0.6.0 -- KVM hypervisor without QEMU
+//! caiman-vmm -- KVM hypervisor without QEMU
 //!
 //! v0.6.0: virtio-blk + dynamic cmdline -- boots Debian/Alpine guests
 

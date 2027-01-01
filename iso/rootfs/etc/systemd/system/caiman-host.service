@@ -1,0 +1,13 @@
+[Unit]
+Description=Caimanos host preparation (KVM, watchdog)
+After=systemd-modules-load.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+Before=caiman-api.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/caiman-host
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,68 @@ All notable changes to Caimanos are documented here.
 Versions 1.2.0 to 1.4.1 are described in their release notes on GitHub.
 What follows is on `main` and in no ISO yet.
 
+### Added
+
+- The ISO carries DRBD 9.3.5 (`drbd.ko`, `drbd_transport_tcp.ko`) built
+  for its own kernel, and `drbd-utils`, so a node installed from it can
+  hold replicated volumes. The module is compiled without the network and
+  without LINBIT's patch service: the patch for Debian's kernel is kept in
+  `iso/drbd`. `usage-count` is off in the image.
+
+### Fixed
+
+- `caimanos cluster join --token` sent the token of the join as the
+  session as well, and the API turned it away with "Missing or invalid
+  token": the command could not join a node. Found on the first two nodes
+  installed from the ISO. `caiman-api cluster join` was not affected.
+
+- A node that joined a cluster and was not heard the first time it gave
+  its name never gave it again: it stood in `cluster status` under its
+  address and in `node list` with none. It now says it until it is heard.
+- A node of a cluster no longer gives the machines' bridge an address in
+  the network the node itself is on, where it would answer for the site's
+  gateway: it says to set `CAIMAN_VM_NET`. And the bridge takes the
+  address of the setting when the setting has changed.
+
+- The bridge `vmbr0` the installer writes tells VLANs apart and keeps the
+  card's hardware address; before, a node installed from the ISO would
+  have carried only the site's networks without a VLAN.
+
+- The ISO carries `wireguard-tools`, which the encrypted tunnel between
+  nodes needs, and its build checks `tc`, `wg`, `systemd-run` and the
+  kernel modules Caimanos loads (vxlan, wireguard, nf_conntrack_bridge,
+  8021q among them).
+
+### The ISO is a minimal Debian 12
+
+- The installer ISO is built on Debian 12 with systemd, the system the
+  laboratory's clusters run on, instead of Alpine with OpenRC. It now
+  carries what a node of a cluster needs and the old ISO lacked: the
+  NFS client, open-iscsi, multipath-tools, sg3-utils, LVM, the command
+  line `caimanos`, `caiman-pam`, and `caiman-vault` (not enabled).
+  Firmware for server network cards and the microcode of Intel and AMD
+  processors are in.
+- The console is served by `caiman-api` on port 8765, as in the
+  laboratory; nginx is gone from the ISO.
+- The installer can create the bridge `vmbr0` over the management card.
+- A node uses the server's own watchdog when it has one, and the
+  software one otherwise.
+- The build measures the ISO and the installed system, writes the
+  figures beside the ISO and fails over 600 MB and 1.5 GB.
+- Not tested yet: booting this ISO, installing from it, a cluster made
+  of nodes installed from it, physical hardware.
+
+### One version number
+
+- Every program of Caimanos carries the same version, written once in
+  the workspace: 1.5.0. Before this the API said 1.3.0, the command line
+  1.5.0 and the monitor 0.6.0. `caimanos ping` shows the version of the
+  node that answers and of the command line.
+- A guest sees the new number where the monitor's version shows: the
+  SMBIOS tables and the firmware revision of the emulated NVMe disk.
+
+
+
 ### Time: a machine's board clock, and the clocks of the nodes
 
 - The clock on a machine's board shows UTC, as before, or the wall

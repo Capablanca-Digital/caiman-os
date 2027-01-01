@@ -111,16 +111,49 @@ done
 unset PASSWORD2
 
 say "   Remote root login over SSH works with a key only."
-ask "SSH public key for root (optional, one line):"; read -r SSH_KEY
-if [[ -n $SSH_KEY && ! $SSH_KEY =~ ^(ssh-|ecdsa-|sk-) ]]; then
-    warn "that does not look like a public key; ignoring it"
+say "   Paste the public key, or give an address to fetch it from"
+say "   (http://… or https://…, a file with the key in it)."
+# A paste comes through terminals and serial lines that wrap it in marks of
+# their own (a bracketed paste starts with ESC [ 200 ~) or end it with a
+# carriage return: the key is what stands from its type on, cleaned of those.
+key_in() {
+    local text=$1
+    text=$(printf '%s' "$text" | sed -e 's/\x1b\[[0-9;?]*[~A-Za-z]//g' | tr -d '\000-\037\177')
+    [[ $text =~ ((ssh-(ed25519|rsa|dss)|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+)[[:space:]]+[A-Za-z0-9+/=]+([[:space:]]+[^[:space:]]+)?) ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+SSH_KEY=""
+while :; do
+    ask "SSH public key for root (Enter for none):"; read -r answer
+    answer=$(printf '%s' "$answer" | sed -e 's/\x1b\[[0-9;?]*[~A-Za-z]//g' | tr -d '\000-\037\177')
+    answer=${answer#"${answer%%[![:space:]]*}"}
+    if [[ -z $answer ]]; then
+        warn "no key: nobody will be able to come in over SSH until one is put in /root/.ssh/authorized_keys"
+        ask "Go on without a key? [y/N]:"; read -r sure
+        [[ $sure =~ ^[Yy] ]] && break
+        continue
+    fi
+    if [[ $answer =~ ^https?:// ]]; then
+        fetched=$(curl -fsSL --max-time 15 "$answer" 2>/dev/null | head -n 5) || fetched=""
+        [[ -n $fetched ]] || { warn "nothing came from $answer (the network of the installer is the one a DHCP server gives it, if any)"; continue; }
+        answer=$(printf '%s' "$fetched" | grep -m1 -E '(ssh-|ecdsa-|sk-)' || true)
+    fi
+    if SSH_KEY=$(key_in "$answer"); then
+        if printf '%s\n' "$SSH_KEY" | ssh-keygen -l -f /dev/stdin >/dev/null 2>&1; then
+            ok "key taken: $(printf '%s\n' "$SSH_KEY" | ssh-keygen -l -f /dev/stdin)"
+            break
+        fi
+        warn "what arrived is not a whole public key (${#SSH_KEY} characters): a long line can be cut on a serial console"
+    else
+        warn "that does not look like a public key (${#answer} characters arrived, beginning \"${answer:0:16}\")"
+    fi
     SSH_KEY=""
-fi
+done
 
 # ---------------------------------------------------------------------------
 step "Network"
 
-mapfile -t NICS < <(ls /sys/class/net | grep -vE '^(lo|caiman|caim|docker|br-|veth|tap|sit|bond)' || true)
+mapfile -t NICS < <(ls /sys/class/net | grep -vE '^(lo|caiman|caim|vmbr|docker|br-|veth|tap|sit|bond)' || true)
 if (( ${#NICS[@]} == 0 )); then
     warn "no network card found; the node will be configured without one"
     NIC=""; NET=none
@@ -150,6 +183,10 @@ else
     else
         NET=dhcp
     fi
+    say "   Machines can be put on this site's own network through a bridge (vmbr0) over that card."
+    say "   The node keeps the same address, on the bridge."
+    ask "Create the bridge vmbr0? [Y/n]:"; read -r answer
+    if [[ ${answer:-y} =~ ^[Nn] ]]; then BRIDGE=no; else BRIDGE=yes; fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -162,6 +199,15 @@ case $NET in
     dhcp)   say "   Network:   $NIC, automatic" ;;
     none)   say "   Network:   none" ;;
 esac
+[[ ${BRIDGE:-no} == yes ]] && say "   Bridge:    vmbr0 over $NIC"
+# Whether a key was taken is said before anything is erased: without one
+# nobody comes in over SSH, and a paste can be lost on a serial line.
+if [[ -n $SSH_KEY ]]; then
+    read -r key_type key_body key_note <<<"$SSH_KEY"
+    say "   SSH key:   $key_type ...${key_body: -12} ${key_note:-}"
+else
+    say "   SSH key:   ${R}none${N}: root will not be able to come in over SSH"
+fi
 # Erasing a disk takes more than a stray Enter, but a slip should not send
 # the person back to the first question either.
 while :; do
@@ -190,8 +236,8 @@ size=512MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="efi"
              type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="caiman-root"
 EOF
 partprobe "$DISK" 2>/dev/null || blockdev --rereadpt "$DISK" 2>/dev/null
-mdev -s 2>/dev/null
-for _ in $(seq 1 20); do [[ -b $(part 3) ]] && break; sleep 0.5; mdev -s 2>/dev/null; done
+udevadm settle 2>/dev/null
+for _ in $(seq 1 20); do [[ -b $(part 3) ]] && break; sleep 0.5; udevadm settle 2>/dev/null; done
 [[ -b $(part 3) ]] || fail "the new partitions on $DISK did not appear"
 ok "partitioned $DISK"
 
@@ -227,13 +273,29 @@ cat > "$TARGET/etc/hosts" <<EOF
 ::1        localhost ip6-localhost ip6-loopback
 EOF
 
+# With the bridge, the card carries no address of its own: the bridge has
+# it, and takes the card's hardware address, so a DHCP server sees the
+# same machine as before.
+if [[ ${BRIDGE:-no} == yes ]]; then IFACE=vmbr0; else IFACE=$NIC; fi
 {
     printf 'auto lo\niface lo inet loopback\n'
+    if [[ ${BRIDGE:-no} == yes ]]; then
+        printf '\nauto %s\niface %s inet manual\n' "$NIC" "$NIC"
+    fi
     case $NET in
-        dhcp)   printf '\nauto %s\niface %s inet dhcp\n' "$NIC" "$NIC" ;;
-        static) printf '\nauto %s\niface %s inet static\n    address %s\n' "$NIC" "$NIC" "$ADDRESS"
+        dhcp)   printf '\nauto %s\niface %s inet dhcp\n' "$IFACE" "$IFACE" ;;
+        static) printf '\nauto %s\niface %s inet static\n    address %s\n' "$IFACE" "$IFACE" "$ADDRESS"
                 [[ -n ${GATEWAY:-} ]] && printf '    gateway %s\n' "$GATEWAY" ;;
     esac
+    if [[ ${BRIDGE:-no} == yes ]]; then
+        printf '    bridge_ports %s\n    bridge_stp off\n    bridge_fd 0\n' "$NIC"
+        # The bridge keeps the card's own hardware address, whatever is hung
+        # from it later, and tells VLANs apart: the card lets 2 to 4094
+        # through. The same lines Caimanos writes when it makes the bridge.
+        NIC_MAC=$(cat "/sys/class/net/$NIC/address" 2>/dev/null || true)
+        [[ $NIC_MAC =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] && printf '    bridge_hw %s\n' "$NIC_MAC"
+        printf '    bridge_vlan_aware yes\n    up bridge vlan add dev %s vid 2-4094\n' "$NIC"
+    fi
 } > "$TARGET/etc/network/interfaces"
 [[ $NET == static ]] && echo "nameserver $DNS" > "$TARGET/etc/resolv.conf"
 ok "host name and network configured"
@@ -242,15 +304,18 @@ mount --bind /dev "$TARGET/dev" && mount --bind /dev/pts "$TARGET/dev/pts" \
     && mount -t proc proc "$TARGET/proc" && mount -t sysfs sys "$TARGET/sys" \
     || fail "preparing the target system"
 
-# On a disk these matter; in the live system there was nothing to mount
-# read-only at shutdown and no clock to save.
-for pair in "mount-ro shutdown" "hwclock boot"; do
-    # shellcheck disable=SC2086
-    in_target rc-update add $pair >/dev/null 2>&1
-done
+# On a disk the journal is kept across restarts: Logs in the console and
+# "caimanos logs" read it. The live system keeps it in memory only.
+install -d -m 2755 "$TARGET/var/log/journal"
+rm -rf "$TARGET"/var/log/journal/*
+
+# The live system's own name for itself must not follow it to the disk:
+# the node makes its own the first time it starts.
+: > "$TARGET/etc/machine-id"
+rm -f "$TARGET"/etc/ssh/ssh_host_* "$TARGET/init"
 
 # One password, two places: the system account and the API's administrator.
-printf 'root:%s\n' "$PASSWORD" | in_target chpasswd -c sha512 >/dev/null 2>&1 || fail "setting the root password"
+printf 'root:%s\n' "$PASSWORD" | in_target chpasswd >/dev/null 2>&1 || fail "setting the root password"
 printf '%s\n' "$PASSWORD" | in_target /usr/local/bin/caiman-api set-admin-password >/dev/null \
     || fail "setting the dashboard administrator password"
 unset PASSWORD
@@ -258,12 +323,17 @@ if [[ -n $SSH_KEY ]]; then
     install -d -m 700 "$TARGET/root/.ssh"
     printf '%s\n' "$SSH_KEY" > "$TARGET/root/.ssh/authorized_keys"
     chmod 600 "$TARGET/root/.ssh/authorized_keys"
+    chown -R 0:0 "$TARGET/root/.ssh"
+    chmod go-w "$TARGET/root"
+    ssh-keygen -l -f "$TARGET/root/.ssh/authorized_keys" >/dev/null 2>&1 \
+        || fail "the SSH key was not written whole to /root/.ssh/authorized_keys"
 fi
 ok "administrator credentials set"
 
 # A real initramfs: just the drivers needed to find and mount the root disk.
-KVER=$(ls "$TARGET/lib/modules" | head -n 1)
-run in_target mkinitfs -o /boot/initramfs-lts "$KVER"
+KVER=$(ls "$TARGET/lib/modules" | sort -V | tail -n 1)
+run in_target update-initramfs -c -k "$KVER"
+[[ -s $TARGET/boot/initrd.img-$KVER ]] || fail "the boot image for kernel $KVER was not written"
 ok "boot image built for kernel $KVER"
 
 # Keep whatever consoles this boot used, so a machine installed over a
@@ -282,8 +352,8 @@ insmod ext2
 search --no-floppy --fs-uuid --set=root $ROOT_UUID
 
 menuentry "Caimanos $VERSION" {
-    linux  /boot/vmlinuz-lts root=UUID=$ROOT_UUID rootfstype=ext4 modules=ext4 rw quiet ${CONSOLES:-console=tty0}
-    initrd /boot/initramfs-lts
+    linux  /boot/vmlinuz-$KVER root=UUID=$ROOT_UUID rootfstype=ext4 rw quiet ${CONSOLES:-console=tty0}
+    initrd /boot/initrd.img-$KVER
 }
 EOF
 
@@ -307,8 +377,8 @@ say "${G}${B}Caimanos $VERSION is installed on $DISK.${N}"
 say
 say "   Remove the install media and restart."
 case $NET in
-    static) say "   Dashboard:  http://${ADDRESS%%/*}" ;;
-    dhcp)   say "   Dashboard:  http://<the address DHCP gives this machine; it is shown at console login>" ;;
+    static) say "   Dashboard:  http://${ADDRESS%%/*}:8765" ;;
+    dhcp)   say "   Dashboard:  http://<the address DHCP gives this machine; it is shown at console login>:8765" ;;
 esac
 say "   Sign in as 'admin' with the administrator password."
 say "   On the console, log in as 'root' with the same password."

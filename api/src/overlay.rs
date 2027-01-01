@@ -152,11 +152,30 @@ pub(crate) fn mac_of(interface: &str) -> Option<String> {
 /// Made here if no machine has needed it yet, so that the first one already
 /// finds the gateway it will always have.
 async fn bridge(gateway: Ipv4Addr) -> Result<(), String> {
+    let shown = run_it("ip", &["-j", "-4", "addr", "show"]).await?;
+    let held = addresses(&serde_json::from_str(&shown).unwrap_or_default());
+    // The machines' network must not be one the node itself is on: the
+    // bridge would answer for the address of the site's own gateway.
+    if let Some(on) = same_network_elsewhere(&held, gateway) {
+        return Err(format!(
+            "the network of the machines, {}, is the network this node itself is on at {on}: set CAIMAN_VM_NET to another /24, the same on every node",
+            crate::vmnet::cidr()
+        ));
+    }
     if !exists(BRIDGE) {
         run_it("ip", &["link", "add", BRIDGE, "type", "bridge"]).await?;
         run_it("ip", &["link", "set", BRIDGE, "up"]).await?;
-        run_it("ip", &["addr", "add", &format!("{gateway}/24"), "dev", BRIDGE]).await?;
         info!("overlay: made the bridge {BRIDGE}");
+    }
+    // The bridge is this program's own: it holds the gateway the setting
+    // names now, and no address left from another setting.
+    let mine: Vec<Ipv4Addr> = held.iter().filter(|(on, _)| on == BRIDGE).map(|(_, a)| *a).collect();
+    for old in mine.iter().filter(|a| **a != gateway) {
+        run_it("ip", &["addr", "del", &format!("{old}/24"), "dev", BRIDGE]).await?;
+        info!("overlay: {BRIDGE} no longer holds {old}, which another setting gave it");
+    }
+    if !mine.contains(&gateway) {
+        run_it("ip", &["addr", "add", &format!("{gateway}/24"), "dev", BRIDGE]).await?;
     }
     let wanted = gateway_mac(gateway);
     if mac_of(BRIDGE).as_deref() != Some(&wanted) {
@@ -169,6 +188,28 @@ async fn bridge(gateway: Ipv4Addr) -> Result<(), String> {
         info!("overlay: the gateway {gateway} answers at {wanted}, as on every node");
     }
     Ok(())
+}
+
+/// Every IPv4 address of the node with the interface that holds it, from
+/// what `ip -j -4 addr show` says.
+fn addresses(shown: &Value) -> Vec<(String, Ipv4Addr)> {
+    let mut found = Vec::new();
+    for interface in shown.as_array().into_iter().flatten() {
+        let Some(name) = interface["ifname"].as_str() else { continue };
+        for info in interface["addr_info"].as_array().into_iter().flatten() {
+            if let Some(address) = info["local"].as_str().and_then(|a| a.parse().ok()) {
+                found.push((name.to_string(), address));
+            }
+        }
+    }
+    found
+}
+
+/// The interface, other than the bridge, on which the node already has an
+/// address in the /24 of `gateway`.
+fn same_network_elsewhere(held: &[(String, Ipv4Addr)], gateway: Ipv4Addr) -> Option<String> {
+    let net = |a: Ipv4Addr| u32::from(a) >> 8;
+    held.iter().find(|(on, a)| on != BRIDGE && net(*a) == net(gateway)).map(|(on, a)| format!("{a} ({on})"))
 }
 
 /// The tunnel itself, starting at `mine`, as a port of the bridge.
@@ -387,6 +428,21 @@ pub async fn get() -> axum::Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_machines_network_is_not_one_the_node_is_on() {
+        let shown = json!([
+            { "ifname": "lo", "addr_info": [{ "local": "127.0.0.1", "prefixlen": 8 }] },
+            { "ifname": "vmbr0", "addr_info": [{ "local": "10.100.0.50", "prefixlen": 24 }] },
+            { "ifname": "caiman0", "addr_info": [{ "local": "10.100.0.1", "prefixlen": 24 }] },
+        ]);
+        let held = addresses(&shown);
+        assert_eq!(held.len(), 3);
+        assert_eq!(same_network_elsewhere(&held, "10.100.0.1".parse().unwrap()).as_deref(), Some("10.100.0.50 (vmbr0)"));
+        // Its own bridge is no other place, and another /24 is free.
+        assert_eq!(same_network_elsewhere(&held, "10.102.0.1".parse().unwrap()), None);
+        assert_eq!(same_network_elsewhere(&held[2..], "10.100.0.1".parse().unwrap()), None);
+    }
 
     fn member(id: u64, addr: &str) -> Member {
         Member { id, addr: addr.into(), voter: true, leader: false, responding: None }

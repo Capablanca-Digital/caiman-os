@@ -1,3 +1,4 @@
+import pkg from '../../package.json'
 import { useState } from 'react'
 import { addCluster, setActiveCluster } from '../components/clusters/ClusterStore.js'
 
@@ -81,7 +82,7 @@ export default function Login({ onLogin, notice = '' }) {
           </button>
         </form>
         <div style={{ textAlign: 'center', marginTop: 20, color: 'var(--faint)', fontSize: 12 }}>
-          Caimanos v1.3.0 · Capablanca Digital
+          Caimanos v{pkg.version} · Capablanca Digital
         </div>
       </div>
     </div>

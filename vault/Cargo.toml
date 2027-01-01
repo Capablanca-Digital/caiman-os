@@ -1,6 +1,6 @@
 [package]
 name        = "caiman-vault"
-version     = "0.1.0"
+version.workspace = true
 edition     = "2021"
 license     = "Apache-2.0"
 description = "Caimanos vault — keeps backups a cluster sends it, and has no order to delete them"

@@ -1,0 +1,17 @@
+[Unit]
+Description=Caimanos API server and console
+After=network-online.target caiman-host.service
+Wants=network-online.target caiman-host.service
+
+[Service]
+ExecStart=/usr/local/bin/caiman-api
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+# The monitors of running machines are children of the API. Restarting or
+# updating the API must leave them running.
+KillMode=process
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

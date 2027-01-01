@@ -198,6 +198,7 @@ fn word(profile: Profile) -> &'static str {
 /// Runs for the life of the API: keeps this node on the cluster's times.
 pub async fn run() {
     let mut named = false;
+    let mut warned = false;
     loop {
         match crate::cluster::current().await {
             None => *NOW.write().unwrap() = Some(Times::of(Profile::Normal)),
@@ -210,18 +211,27 @@ pub async fn run() {
                 }
                 let me = cluster.id();
                 if !named && cluster.status().has_quorum {
+                    let mut said = true;
                     let name = sysinfo::System::host_name().unwrap_or_default();
                     if !name.is_empty() && cluster.get(&name_key(me)).await.and_then(|v| v.as_str().map(str::to_string)).as_deref() != Some(&name) {
-                        let _ = cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await;
+                        // A node that has just joined may not be heard yet:
+                        // what is not written is tried again the next time.
+                        if let Err(e) = cluster.write(Command::Put { key: name_key(me), value: json!(name) }).await {
+                            if !warned {
+                                warn!("timing: this node could not give the cluster its name yet, and will go on trying: {e:#}");
+                                warned = true;
+                            }
+                            said = false;
+                        }
                     }
                     // And what it has, for whoever decides where machines go.
                     if let Some(has) = crate::placement::of_this_node() {
                         let key = crate::placement::capacity_key(me);
                         if cluster.get(&key).await != Some(json!(has)) {
-                            let _ = cluster.write(Command::Put { key, value: json!(has) }).await;
+                            said &= cluster.write(Command::Put { key, value: json!(has) }).await.is_ok();
                         }
                     }
-                    named = true;
+                    named = said;
                 }
                 if let Some(next) = setting.next {
                     // This node applies the careful times as of the line

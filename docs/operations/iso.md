@@ -3,11 +3,22 @@
 The ISO installs a Caimanos node on a blank disk. It is alpha software:
 use it on a test machine.
 
-**What has been tested:** the ISO inside a caiman-vmm virtual machine with
-UEFI firmware, from boot to an installed node that reboots and powers off.
+From 1.5.0 the ISO is a minimal Debian 12, the system the clusters of the
+laboratory run on, instead of Alpine. It carries what a node of a cluster
+needs: the tools for NFS, iSCSI with multipath, LVM and SCSI reservations,
+nftables and conntrack, the command line `caimanos`, and firmware for the
+network cards and processors usual in servers.
 
-**What has not:** physical hardware, BIOS boot of the installed system, and
-network cards that need a firmware file (the ISO carries none).
+**What has been tested of the Debian ISO:** that it builds, and that every
+program and tool it carries starts inside it. **What has not, yet:** booting
+it, installing from it, and a node installed from it joining a cluster.
+Nothing on physical hardware or in BIOS mode.
+
+The build measures the ISO and the installed system and fails over 600 MB
+and 1.5 GB. The figures of a build are in the `.size.txt` file beside the
+ISO. The first build, of 26 December 2026, gave an ISO of 189 MB
+and an installed system of 783 MB, of which the kernel and its modules are
+392 MB.
 
 ## Download and verify
 
@@ -61,7 +72,9 @@ It asks, in this order:
 4. **SSH public key for root.** Optional. Root can log in over SSH with a
    key only, never with the password.
 5. **Network.** The card to manage the node through, and either automatic
-   addressing (DHCP) or a static address, gateway and DNS server.
+   addressing (DHCP) or a static address, gateway and DNS server. Then
+   whether to create the bridge `vmbr0` over that card, which machines on
+   the site's own network need; the node's address moves to the bridge.
 
 It then shows a summary. Nothing is written until you type the name of the
 disk to confirm; `no` cancels.
@@ -77,18 +90,22 @@ boot in that state; fix the cause and run `caiman-install` again.
 
 Remove the install media and restart.
 
-- **Dashboard:** `http://<node address>`. Sign in as `admin` with the
+- **Dashboard:** `http://<node address>:8765`. Sign in as `admin` with the
   administrator password. It is served without TLS.
 - **Console:** log in as `root` with the same password.
 - **API:** on the same address, under `/api`, `/auth` and `/health`.
 
 With DHCP, the address is shown at the console login prompt.
 
-The node runs Alpine Linux with OpenRC. Its services:
+The node runs Debian 12 with systemd. Its services:
 
 ```bash
-rc-status | grep -E "caiman|nginx|sshd"
+systemctl status caiman-api caiman-host ssh multipathd
 ```
+
+Security fixes of the system come with `apt-get update && apt-get
+dist-upgrade`. A new kernel takes effect after a restart: empty the node
+first.
 
 ### A first virtual machine
 
@@ -127,12 +144,12 @@ system.
 On Ubuntu 24.04 or Debian, as root:
 
 ```bash
-apt-get install -y musl-tools xorriso mtools cpio curl grub-pc-bin \
-    grub-efi-amd64-bin grub-common build-essential nasm acpica-tools \
-    uuid-dev python3 git
+apt-get install -y musl-tools debootstrap debian-archive-keyring xorriso \
+    mtools cpio zstd curl grub-pc-bin grub-efi-amd64-bin grub-common \
+    build-essential libpam0g nasm acpica-tools uuid-dev python3 git
 rustup target add x86_64-unknown-linux-musl
 
-iso/scripts/build-iso.sh 1.4.1
+iso/scripts/build-iso.sh 1.5.0
 ```
 
 The script builds the static binaries, the dashboard and the UEFI firmware,
@@ -143,3 +160,30 @@ at the top of the script.
 Released ISOs are built by the `Build ISO` workflow. Before tagging a
 version, run that workflow by hand, download the ISO it produces and install
 it. v1.4.0 skipped that step and shipped binaries that crashed at start.
+
+### The DRBD module
+
+Replicated volumes rest on DRBD 9, and Debian's kernel carries 8.4, so the
+build compiles DRBD (`DRBD_VERSION`, 9.3.5) against the kernel of the ISO
+and puts `drbd.ko` and `drbd_transport_tcp.ko` under `updates/`, where they
+come before the kernel's own. The source is fetched from `DRBD_URL` and must
+have the checksum `DRBD_SHA256`; it is GPL-2.0.
+
+DRBD adapts its source to each kernel with a patch. Its makefile looks for
+the patch beside the source, makes it with coccinelle (1.2 or later; Debian
+12 carries 1.1.1, which cannot), or asks a service of LINBIT for it, sending
+what the kernel looks like. **The build of the ISO asks nobody**: the patch
+is kept in `iso/drbd/compat-<identifier>.patch`, the module is compiled with
+`SPAAS=false` and with the network taken away, and the build fails if the
+module that `modprobe drbd` would load is not the one built there.
+
+When Debian publishes a kernel for which DRBD computes another identifier,
+the build fails and names it. The patch is then made once, on any machine,
+with coccinelle 1.3.1 built from source (`./autogen && ./configure
+--enable-python && make`) ahead in the `PATH`, by compiling DRBD from its
+git tag against that kernel's headers; the file it leaves in
+`drbd/drbd-kernel-compat/cocci_cache/<identifier>/compat.patch` is added to
+`iso/drbd`.
+
+An installed node that takes a new kernel needs the module built for it:
+kernel and module go together.

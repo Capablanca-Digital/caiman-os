@@ -25,9 +25,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            musl-tools xorriso mtools cpio curl \
+            musl-tools debootstrap debian-archive-keyring \
+            xorriso mtools cpio zstd curl \
             grub-pc-bin grub-efi-amd64-bin grub-common \
-            build-essential nasm acpica-tools uuid-dev python3 git
+            build-essential libpam0g nasm acpica-tools uuid-dev python3 git
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -53,6 +54,11 @@ jobs:
             ./iso/scripts/build-iso.sh "$VERSION"
           sudo chown -R "$(id -u):$(id -g)" target caiman-os-*.iso*
 
+      # ISO size, installed size and the largest packages, on the run's page.
+      - name: Report the size
+        run: |
+          { echo '```'; cat caiman-os-*.size.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Keep the ISO from manual runs
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
@@ -61,6 +67,7 @@ jobs:
           path: |
             caiman-os-*.iso
             caiman-os-*.sha256
+            caiman-os-*.size.txt
           retention-days: 7
 
       - name: Upload ISO to release

@@ -176,7 +176,19 @@ pub async fn run(cli: Cli) -> (String, Done) {
     let base = asked_api.clone().or(profile.api.clone()).unwrap_or_else(|| settings::LOCAL_API.into());
     // A saved token belongs to the API it was given by.
     let saved = if asked_api.is_none() || asked_api == profile.api { profile.token.clone() } else { None };
-    let token = cli.common.token.clone().filter(|t| !t.is_empty()).or(saved);
+    let mut command = cli.command;
+    let mut given = cli.common.token.clone().filter(|t| !t.is_empty());
+    // In `cluster join` the --token of the line is the token of the join.
+    // It was once sent as the session too, and the API turned the command
+    // away as one that had not signed in.
+    let mut no_join_token = false;
+    if let Command::Cluster(commands::cluster::Cluster::Join { token, .. }) = &mut command {
+        match given.take().filter(|t| commands::cluster::looks_like_a_join_token(t)) {
+            Some(join) => *token = join,
+            None => no_join_token = true,
+        }
+    }
+    let token = given.or(saved);
     let mut run = Run {
         api: client::Api::new(&base, token),
         out: Out::new(cli.common.output, cli.common.columns.clone(), cli.common.quiet),
@@ -184,13 +196,17 @@ pub async fn run(cli: Cli) -> (String, Done) {
         profile: profile_name,
         settings,
     };
+    if no_join_token {
+        let done = Err(Fail::new(fail::USAGE, "give the token of the join with --token: the line `caimanos cluster token` prints on a member of the cluster"));
+        return (std::mem::take(&mut run.out.text), done);
+    }
     if let Some(cluster) = cli.common.at_cluster.clone().filter(|c| !c.is_empty()) {
         run.api.at(cluster);
     }
     if let Some(tenant) = cli.common.tenant.clone().filter(|t| !t.is_empty()) {
         run.api.within(tenant);
     }
-    let done = match cli.command {
+    let done = match command {
         Command::Vm(c) => commands::vm::run(&mut run, c).await,
         Command::Volume(c) => commands::volume::run(&mut run, c).await,
         Command::Store(c) => commands::store::run(&mut run, c).await,

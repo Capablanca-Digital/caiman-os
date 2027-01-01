@@ -77,6 +77,7 @@ async fn answer(State(fake): State<Fake>, method: Method, uri: Uri, headers: Hea
             { "id": 2, "name": "nodo-2", "overlay": { "state": "up", "address": "10.100.0.44" } },
         ] })).into_response(),
         ("GET", "/api/nodes") => Json(json!([{ "hostname": "nodo-1", "status": "HEALTHY", "cpuCores": 4 }])).into_response(),
+        ("POST", "/api/cluster/join") => Json(json!({ "id": 3, "addr": "http://10.100.0.51:8765" })).into_response(),
         ("GET", "/api/cluster/token") => Json(json!({ "joinToken": "caiman1.abc.def@10.100.0.43:8766", "goodFor": "one node, within the hour" })).into_response(),
         ("PUT", "/api/cluster/timing") => Json(json!({ "profile": body["profile"] })).into_response(),
         ("GET", "/api/networks") => Json(json!({ "bridge": "vmbr0", "networks": [{ "name": "lab", "vlan": null, "cidr": "10.100.0.0/24", "machines": 1, "nodes": ["nodo-1", "nodo-2"] }] })).into_response(),
@@ -476,6 +477,19 @@ fn the_cluster_is_shown_with_who_is_not_answering() {
     let token = lab.run(&["cluster", "token"]);
     assert!(token.out.starts_with("caiman1.abc.def@10.100.0.43:8766\n"));
     assert_eq!(lab.run(&["cluster", "token", "-o", "value", "-c", "joinToken"]).out, "caiman1.abc.def@10.100.0.43:8766\n");
+
+    // The token of a join is what the API is handed, and never the session
+    // the command comes in with: the two were once taken for one another.
+    let joined = lab.run(&["cluster", "join", "--addr", "http://10.100.0.51:8765", "--token", "caiman1.abc.def@10.100.0.43:8766"]);
+    assert_eq!(joined.code, 0, "{}", joined.err);
+    let (method, path, session, body) = lab.asked().pop().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("POST", "/api/cluster/join"));
+    assert_eq!(session, "handed-out");
+    assert_eq!(body, json!({ "addr": "http://10.100.0.51:8765", "joinToken": "caiman1.abc.def@10.100.0.43:8766" }));
+    // With a session in the surroundings, that one is not sent as the token of the join.
+    let none = lab.run_with(&["cluster", "join", "--addr", "http://10.100.0.51:8765"], None, &[("CAIMANOS_TOKEN", "a-session")]);
+    assert_eq!(none.code, 2, "{}", none.err);
+    assert!(none.err.contains("--token"), "{}", none.err);
 
     assert_eq!(lab.run(&["cluster", "timing", "set", "Fast"]).code, 0);
     assert_eq!(lab.asked().last().unwrap().3, json!({ "profile": "fast" }));

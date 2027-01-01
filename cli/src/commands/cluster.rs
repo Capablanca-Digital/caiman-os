@@ -150,12 +150,17 @@ pub enum Cluster {
         turn: Option<String>,
     },
     /// Join this node to a cluster, with a token from one of its members.
+    ///
+    /// Here --token is the token `cluster token` gave on a member, and not
+    /// a session: the session is the saved one, or root's on the node.
+    #[command(after_help = "  --token <TOKEN>  The token `caimanos cluster token` gave on a member of the cluster.")]
     Join {
         /// The address the other nodes will reach this one at.
         #[arg(long, value_name = "ADDRESS")]
         addr: String,
-        /// The token `cluster token` gave on a member.
-        #[arg(long, value_name = "TOKEN")]
+        /// Taken from the --token of the line (see `Cli::run`): one option
+        /// of that name is all a command line can have.
+        #[arg(skip)]
         token: String,
     },
     /// A token for one more node to join with. Good once, for an hour.
@@ -489,6 +494,12 @@ pub async fn run(run: &mut Run, command: Cluster) -> Done {
         }
     }
     Ok(())
+}
+
+/// Whether this can be the token of a join, of either kind: both name the
+/// member to ask after an `@`, and no session has one.
+pub fn looks_like_a_join_token(token: &str) -> bool {
+    token.split_once('@').is_some_and(|(secret, member)| !secret.is_empty() && !member.is_empty())
 }
 
 fn show_token(run: &mut Run, answer: &Value) {
