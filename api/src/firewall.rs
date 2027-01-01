@@ -186,7 +186,73 @@ fn good_name(name: &str) -> bool {
 /// A name of the table made from one of ours: letters, digits and
 /// underscores only.
 fn in_table(name: &str) -> String {
-    name.replace('-', "_")
+    // A group of a tenant, `web@acme`: no name of ours has a capital, so
+    // no other name makes the same.
+    name.replace('-', "_").replace('@', "_A_")
+}
+
+/// Whose a group is: `web@acme` is the tenant acme's, `web` the provider's.
+pub fn owner_of(name: &str) -> Option<&str> {
+    name.split_once('@').map(|(_, tenant)| tenant)
+}
+
+/// The most groups a tenant has.
+const MOST_OF_A_TENANT: usize = 64;
+
+/// The group a request names, within the tenant it is asked in: there
+/// `web` is the tenant's `web`, and no name is another's.
+fn named(asked: &str) -> Result<String, axum::response::Response> {
+    let asked = asked.trim().to_lowercase();
+    match crate::tenants::within() {
+        Some(tenant) => match asked.split_once('@') {
+            Some((_, of)) if of != tenant => Err(refuse(StatusCode::NOT_FOUND, format!("there is no group named {asked}"))),
+            _ => Ok(crate::tenants::full(crate::tenants::plain(&asked), &tenant)),
+        },
+        None => Ok(asked),
+    }
+}
+
+/// A group's name as whoever asks calls it.
+fn called(name: &str) -> &str {
+    if crate::tenants::within().is_some() {
+        crate::tenants::plain(name)
+    } else {
+        name
+    }
+}
+
+/// The rule asked of the group `group`: it names groups of whose the
+/// group is, and no other's.
+async fn rule_for(cluster: &Cluster, group: &str, new: &NewRule) -> Result<Rule, String> {
+    let owner = owner_of(group);
+    let mut known = BTreeSet::new();
+    for one in groups(cluster).await.into_iter().filter(|g| owner_of(&g.name) == owner) {
+        known.insert(crate::tenants::plain(&one.name).to_string());
+        known.insert(one.name);
+    }
+    let mut rule = checked_rule(new, &known)?;
+    if let (From::Group(named), Some(tenant)) = (&rule.from, owner) {
+        rule.from = From::Group(crate::tenants::full(crate::tenants::plain(named), tenant));
+    }
+    Ok(rule)
+}
+
+/// The groups of a tenant go with it. It has no machines by then, so
+/// none is in them.
+pub async fn forget_those_of(tenant: &str) {
+    let Some(cluster) = crate::cluster::current().await else { return };
+    let mut any = false;
+    for group in groups(&cluster).await.into_iter().filter(|g| owner_of(&g.name) == Some(tenant)) {
+        any |= cluster.write(Command::Delete { key: format!("{PREFIX}{}", group.name) }).await.is_ok();
+    }
+    if any {
+        tell_all(&cluster);
+    }
+}
+
+/// How many groups a tenant has.
+pub async fn count_of(cluster: &Cluster, tenant: &str) -> usize {
+    groups(cluster).await.iter().filter(|g| owner_of(&g.name) == Some(tenant)).count()
 }
 
 // ---- the table ----------------------------------------------------------------------------
@@ -1012,15 +1078,19 @@ pub async fn list(axum::extract::Query(asked): axum::extract::Query<BTreeMap<Str
     let Some(cluster) = crate::cluster::current().await else {
         return Json(json!({ "groups": [], "nodes": [], "clustered": false })).into_response();
     };
-    let groups = groups(&cluster).await;
+    let all = groups(&cluster).await;
     let records = crate::registry::records(&cluster).await;
+    let within = crate::tenants::within();
+    // Within a tenant: its groups. The table is one for all, and whether
+    // the nodes have it is said of the whole of it.
+    let shown: Vec<&Group> = all.iter().filter(|g| within.is_none() || owner_of(&g.name) == within.as_deref()).collect();
     let mut names = BTreeMap::new();
     for member in cluster.status().members {
         names.insert(member.id, crate::timing::name_of(&cluster, member.id).await);
     }
     let members: Vec<Member> = records.iter().flat_map(Member::all_of).collect();
-    let wanted = table(&groups, &members).as_deref().and_then(mark_in).map(str::to_string);
-    let out: Vec<Value> = groups
+    let wanted = table(&all, &members).as_deref().and_then(mark_in).map(str::to_string);
+    let out: Vec<Value> = shown
         .iter()
         .map(|g| {
             let machines: Vec<Value> = records
@@ -1043,6 +1113,11 @@ pub async fn list(axum::extract::Query(asked): axum::extract::Query<BTreeMap<Str
         // Ready is not enough: it has to be this table and not an older one.
         let current = state["ready"].as_bool() == Some(true) && state["table"].as_str() == wanted.as_deref();
         nodes.push(json!({ "name": name, "ready": state["ready"].as_bool().unwrap_or(false), "current": current, "why": state.get("why"), "reported": !state.is_null() }));
+    }
+    if crate::tenants::own() {
+        // An account of a tenant is told whether its rules are in force, not on which nodes.
+        let ready = nodes.iter().all(|n| n["current"].as_bool() == Some(true));
+        return Json(json!({ "groups": out, "clustered": true, "filtering": wanted.is_some(), "ready": ready })).into_response();
     }
     Json(json!({ "groups": out, "nodes": nodes, "clustered": true, "filtering": wanted.is_some() })).into_response()
 }
@@ -1067,19 +1142,36 @@ pub async fn create_group(Json(new): Json<NewGroup>) -> axum::response::Response
     if name == "any" {
         return refuse(StatusCode::BAD_REQUEST, "any is how a rule says anywhere; give the group another name");
     }
+    // Within a tenant it is the tenant's, kept under a name no other has.
+    let within = crate::tenants::within();
+    let asked = name.clone();
+    let name = match &within {
+        Some(tenant) => {
+            if count_of(&cluster, tenant).await >= MOST_OF_A_TENANT {
+                return refuse(StatusCode::FORBIDDEN, format!("a tenant has {MOST_OF_A_TENANT} groups at most"));
+            }
+            crate::tenants::full(&name, tenant)
+        }
+        None => name,
+    };
     let description = new.description.map(|d| d.trim().chars().take(200).collect::<String>()).filter(|d| !d.is_empty());
     let group = Group { name: name.clone(), description, rules: Vec::new(), limit_out: false, created_at: Utc::now() };
     match cluster.write(Command::Swap { key: format!("{PREFIX}{name}"), expect: None, value: Some(json!(group)) }).await {
         Ok(reply) if reply.applied => {}
-        Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a group named {name}")),
+        Ok(_) => return refuse(StatusCode::CONFLICT, format!("there is already a group named {asked}")),
         Err(e) => return cannot_change(e),
     }
-    note(Level::Info, None, format!("An administrator made the group {name}. A machine put in it takes nothing until a rule of the group allows it."));
+    note(Level::Info, None, format!("An administrator made the group {asked}. A machine put in it takes nothing until a rule of the group allows it."));
     (StatusCode::CREATED, Json(json!(group))).into_response()
 }
 
 /// `DELETE /api/firewall/groups/:name`
 pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
@@ -1102,7 +1194,7 @@ pub async fn delete_group(Path(name): Path<String>) -> axum::response::Response 
         Err(e) => return cannot_change(e),
     }
     tell_all(&cluster);
-    note(Level::Info, None, format!("An administrator removed the group {name}."));
+    note(Level::Info, None, format!("An administrator removed the group {said}."));
     Json(json!({ "removed": name })).into_response()
 }
 
@@ -1209,12 +1301,16 @@ fn checked_rule(new: &NewRule, known: &BTreeSet<String>) -> Result<Rule, String>
 
 /// `POST /api/firewall/groups/:name/rules`
 pub async fn add_rule(Path(name): Path<String>, Json(new): Json<NewRule>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
     };
-    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
-    let mut rule = match checked_rule(&new, &known) {
+    let mut rule = match rule_for(&cluster, &name, &new).await {
         Ok(rule) => rule,
         Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
     };
@@ -1232,7 +1328,7 @@ pub async fn add_rule(Path(name): Path<String>, Json(new): Json<NewRule>) -> axu
     .await;
     match added {
         Ok(_) => {
-            note(Level::Info, None, format!("An administrator added a rule to the group {name}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
+            note(Level::Info, None, format!("An administrator added a rule to the group {said}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
             (StatusCode::CREATED, Json(in_words(&rule))).into_response()
         }
         Err(no) => no,
@@ -1248,6 +1344,11 @@ pub struct AllRules {
 /// once, in place of the ones it had. For a list made by a program: one
 /// change of the record and one new table, however long the list.
 pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
@@ -1255,11 +1356,21 @@ pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> a
     if all.rules.len() > MOST_RULES {
         return refuse(StatusCode::BAD_REQUEST, format!("{} rules are more than the {MOST_RULES} a group takes", all.rules.len()));
     }
-    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
+    let owner = owner_of(&name).map(str::to_string);
+    let mut known = BTreeSet::new();
+    for one in groups(&cluster).await.into_iter().filter(|g| owner_of(&g.name) == owner.as_deref()) {
+        known.insert(crate::tenants::plain(&one.name).to_string());
+        known.insert(one.name);
+    }
     let mut rules: Vec<Rule> = Vec::with_capacity(all.rules.len());
     let mut ids = BTreeSet::new();
     for (n, new) in all.rules.iter().enumerate() {
-        let mut rule = match checked_rule(new, &known) {
+        let mut rule = match checked_rule(new, &known).map(|mut rule| {
+            if let (From::Group(named), Some(tenant)) = (&rule.from, owner.as_deref()) {
+                rule.from = From::Group(crate::tenants::full(crate::tenants::plain(named), tenant));
+            }
+            rule
+        }) {
             Ok(rule) => rule,
             Err(why) => return refuse(StatusCode::BAD_REQUEST, format!("rule {}: {why}", n + 1)),
         };
@@ -1283,7 +1394,7 @@ pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> a
     .await;
     match changed {
         Ok(_) => {
-            note(Level::Info, None, format!("An administrator gave the group {name} a new list of rules: {count} in place of the ones it had."));
+            note(Level::Info, None, format!("An administrator gave the group {said} a new list of rules: {count} in place of the ones it had."));
             Json(json!({ "group": name, "rules": count })).into_response()
         }
         Err(no) => no,
@@ -1294,12 +1405,16 @@ pub async fn set_rules(Path(name): Path<String>, Json(all): Json<AllRules>) -> a
 /// in the place and under the id it had. One change of the record, so
 /// there is no moment with the old rule gone and the new one not there.
 pub async fn change_rule(Path((name, id)): Path<(String, String)>, Json(new): Json<NewRule>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
     };
-    let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
-    let mut rule = match checked_rule(&new, &known) {
+    let mut rule = match rule_for(&cluster, &name, &new).await {
         Ok(rule) => rule,
         Err(why) => return refuse(StatusCode::BAD_REQUEST, why),
     };
@@ -1317,7 +1432,7 @@ pub async fn change_rule(Path((name, id)): Path<(String, String)>, Json(new): Js
     .await;
     match changed {
         Ok(_) => {
-            note(Level::Info, None, format!("An administrator changed the rule {id} of the group {name}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
+            note(Level::Info, None, format!("An administrator changed the rule {id} of the group {said}: its machines {} {}.", if rule.out { "may open" } else { "take" }, rule_words(&rule)));
             Json(in_words(&rule)).into_response()
         }
         Err(no) => no,
@@ -1326,6 +1441,11 @@ pub async fn change_rule(Path((name, id)): Path<(String, String)>, Json(new): Js
 
 /// `DELETE /api/firewall/groups/:name/rules/:id`
 pub async fn remove_rule(Path((name, id)): Path<(String, String)>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
@@ -1341,7 +1461,7 @@ pub async fn remove_rule(Path((name, id)): Path<(String, String)>) -> axum::resp
     .await;
     match removed {
         Ok(_) => {
-            note(Level::Info, None, format!("An administrator removed the rule {id} of the group {name}."));
+            note(Level::Info, None, format!("An administrator removed the rule {id} of the group {said}."));
             Json(json!({ "removed": id })).into_response()
         }
         Err(no) => no,
@@ -1357,6 +1477,11 @@ pub struct GroupChange {
 /// `PUT /api/firewall/groups/:name`: whether the group's machines open
 /// only what a rule lets out.
 pub async fn update_group(Path(name): Path<String>, Json(asked): Json<GroupChange>) -> axum::response::Response {
+    let name = match named(&name) {
+        Ok(name) => name,
+        Err(no) => return no,
+    };
+    let said = called(&name).to_string();
     let cluster = match the_cluster().await {
         Ok(cluster) => cluster,
         Err(no) => return no,
@@ -1374,7 +1499,7 @@ pub async fn update_group(Path(name): Path<String>, Json(asked): Json<GroupChang
             } else {
                 "open anything again".to_string()
             };
-            note(Level::Info, None, format!("An administrator changed the group {name}: its machines {now}."));
+            note(Level::Info, None, format!("An administrator changed the group {said}: its machines {now}."));
             Json(json!({ "group": name, "limitOut": group.limit_out, "rulesOut": lets_out })).into_response()
         }
         Err(no) => no,
@@ -1766,14 +1891,30 @@ pub async fn set_machine(Path(id): Path<String>, Json(asked): Json<MachineGroups
         Err(no) => return no,
     };
     let known: BTreeSet<String> = groups(&cluster).await.into_iter().map(|g| g.name).collect();
-    let wanted: BTreeSet<String> = asked.groups.iter().map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty()).collect();
-    if let Some(unknown) = wanted.iter().find(|g| !known.contains(*g)) {
-        return refuse(StatusCode::BAD_REQUEST, format!("there is no group named {unknown}"));
+    // A machine is in groups of whose it is: a tenant's in the tenant's,
+    // the provider's in the provider's.
+    let Some(of) = crate::registry::records(&cluster).await.into_iter().find(|r| r.id == id || r.name == id).map(|r| r.tenant) else {
+        return refuse(StatusCode::NOT_FOUND, format!("there is no machine {id}"));
+    };
+    let mut wanted = BTreeSet::new();
+    for said in asked.groups.iter().map(|g| g.trim().to_lowercase()).filter(|g| !g.is_empty()) {
+        let name = match (&of, said.split_once('@')) {
+            (Some(tenant), Some((_, other))) if other != tenant => None,
+            (Some(tenant), _) => Some(crate::tenants::full(crate::tenants::plain(&said), tenant)),
+            (None, Some(_)) => None,
+            (None, None) => Some(said.clone()),
+        };
+        match name.filter(|name| known.contains(name)) {
+            Some(name) => wanted.insert(name),
+            None if of.is_none() && said.contains('@') => return refuse(StatusCode::BAD_REQUEST, format!("{said} is a group of a tenant: a machine of the provider is not put in it")),
+            None => return refuse(StatusCode::BAD_REQUEST, format!("there is no group named {said}")),
+        };
     }
     let wanted: Vec<String> = wanted.into_iter().collect();
     match crate::registry::set_groups(&cluster, &id, wanted.clone()).await {
         Ok(Some(record)) => {
             tell_all(&cluster);
+            let wanted: Vec<&str> = wanted.iter().map(|g| crate::tenants::plain(g)).collect();
             let now = match wanted.as_slice() {
                 [] => "in no group now: nothing filters what reaches it".to_string(),
                 [one] => format!("in the group {one} now: it takes only what the group's rules allow"),
@@ -1840,6 +1981,35 @@ mod tests {
             member("vm-aaaa0003", "02:ca:00:00:00:03", None, &["web"]),
         ];
         (groups, members)
+    }
+
+    #[test]
+    fn a_group_of_a_tenant_has_names_of_its_own_in_the_table() {
+        assert_eq!(in_table("web-1@acme"), "web_1_A_acme");
+        assert_eq!((owner_of("web@acme"), owner_of("web")), (Some("acme"), None));
+        // Two tenants with a group of the same name, and the provider's: three chains.
+        let groups = vec![
+            group("web", vec![rule(From::Any, Some(Protocol::Tcp), &[(80, 80)])]),
+            group("db@acme", vec![rule(From::Group("web@acme".into()), Some(Protocol::Tcp), &[(5432, 5432)])]),
+            group("web@acme", vec![rule(From::Any, Some(Protocol::Tcp), &[(443, 443)])]),
+            group("web@beta", vec![rule(From::Any, Some(Protocol::Tcp), &[(8080, 8080)])]),
+        ];
+        let members = vec![
+            member("vm-aaaa0001", "02:ca:00:00:00:01", Some("10.101.0.11"), &["web"]),
+            member("vm-aaaa0002", "02:ca:00:00:00:02", Some("10.110.0.2"), &["web@acme"]),
+            member("vm-aaaa0003", "02:ca:00:00:00:03", Some("10.110.0.3"), &["db@acme"]),
+            member("vm-aaaa0004", "02:ca:00:00:00:04", Some("10.111.0.2"), &["web@beta"]),
+        ];
+        let t = table(&groups, &members).unwrap();
+        for chain in ["chain in_web {", "chain in_web_A_acme {", "chain in_web_A_beta {", "chain in_db_A_acme {"] {
+            assert!(t.contains(chain), "no {chain} in\n{t}");
+        }
+        assert!(!t.contains('@') || t.lines().all(|l| !l.contains("@acme") && !l.contains("@beta")), "{t}");
+        // The database of acme takes from the web of acme, and not from the other two.
+        let db = &t[t.find("chain in_db_A_acme {").unwrap()..];
+        let db = &db[..db.find("}").unwrap()];
+        assert!(db.contains("5432"), "{db}");
+        assert!(t.contains("02:ca:00:00:00:02") && !db.contains("02:ca:00:00:00:01") && !db.contains("02:ca:00:00:00:04"), "{db}");
     }
 
     #[test]

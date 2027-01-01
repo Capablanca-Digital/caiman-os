@@ -418,6 +418,13 @@ pub fn is_theirs(method: &Method, path: &str) -> Result<(), &'static str> {
         // Its own internal networks: made and removed by its administrator.
         ["networks"] => reads || *method == Method::POST,
         ["networks", _] => *method == Method::DELETE,
+        // What reaches its machines: its own groups and their rules, and
+        // which of them each machine is in.
+        ["firewall"] => reads,
+        ["firewall", "groups"] => *method == Method::POST,
+        ["firewall", "groups", _] | ["firewall", "groups", _, "rules"] | ["firewall", "groups", _, "rules", _] => !reads,
+        ["firewall", "machines", _] => *method == Method::PUT,
+        ["firewall", "machines", _, "dropped"] => reads,
         ["vms"] | ["vms", _] => true,
         ["vms", _, what] => match *what {
             "clone" | "start" | "stop" | "force-stop" | "reboot" | "reset" | "pause" | "continue" | "suspend" | "console" | "disks" | "snapshots" => true,
@@ -505,6 +512,12 @@ fn seen_through(value: &mut Value) {
             for hidden in HIDDEN {
                 fields.remove(hidden);
             }
+            // The groups it is in, by the names its tenant gives them.
+            for name in fields.get_mut("groups").and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Value::String(group) = name {
+                    *group = plain(group).to_string();
+                }
+            }
             if let Some(Value::String(network)) = fields.get_mut("network") {
                 *network = plain(network).to_string();
             }
@@ -520,12 +533,22 @@ fn seen_through(value: &mut Value) {
     }
 }
 
+fn said_plainly(value: &mut Value, suffix: &str) {
+    match value {
+        Value::String(text) if text.contains(suffix) => *text = text.replace(suffix, ""),
+        Value::Object(fields) => fields.values_mut().for_each(|v| said_plainly(v, suffix)),
+        Value::Array(all) => all.iter_mut().for_each(|v| said_plainly(v, suffix)),
+        _ => {}
+    }
+}
+
 /// An answer about machines, as an account of a tenant is given it:
 /// every handler's answer goes through here, so that none tells where a
 /// machine is or the provider's name for a network.
 pub async fn answered(path: &str, answer: Response) -> Response {
     let json = answer.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
-    if !own() || !json || !path.starts_with("/api/vms") {
+    let firewall = path.starts_with("/api/firewall");
+    if !own() || !json || !(path.starts_with("/api/vms") || firewall) {
         return answer;
     }
     let (mut parts, body) = answer.into_parts();
@@ -536,6 +559,11 @@ pub async fn answered(path: &str, answer: Response) -> Response {
         return Response::from_parts(parts, axum::body::Body::from(bytes));
     };
     seen_through(&mut value);
+    if let (true, Some(tenant)) = (firewall, within()) {
+        // Groups are named in rules and in what is said of them: every
+        // name there is the tenant's own, said as the tenant says it.
+        said_plainly(&mut value, &format!("@{tenant}"));
+    }
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(value.to_string()))
 }
@@ -617,7 +645,8 @@ async fn holdings(cluster: &caiman_cluster::Cluster, name: &str) -> Value {
     let users = cluster.list(USERS).await.into_iter().filter(|(_, v)| v["tenant"].as_str() == Some(name)).count();
     let tokens = cluster.list(TOKENS).await.into_iter().filter(|(_, v)| v["tenant"].as_str() == Some(name)).count();
     let networks = crate::networks::all().await.iter().filter(|n| n.tenant.as_deref() == Some(name)).count();
-    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens, "networks": networks })
+    let groups = crate::firewall::count_of(cluster, name).await;
+    json!({ "machines": machines, "volumes": volumes, "users": users, "tokens": tokens, "networks": networks, "groups": groups })
 }
 
 async fn shown(cluster: &caiman_cluster::Cluster, tenant: &Tenant) -> Value {
@@ -906,6 +935,7 @@ pub async fn remove(Extension(me): Extension<Claims>, Path(name): Path<String>) 
     }
     known().write().unwrap().remove(&name);
     crate::networks::forget_those_of(&name).await;
+    crate::firewall::forget_those_of(&name).await;
     note(Level::Info, None, format!("{} removed the tenant {} ({}).", me.sub, tenant.name, tenant.id));
     Json(json!({ "removed": tenant.name, "id": tenant.id })).into_response()
 }
@@ -1036,12 +1066,16 @@ mod tests {
             assert!(!may(method, path), "{path}");
         }
         assert!(may(Method::GET, "/api/tenant") && !may(Method::PUT, "/api/tenant"));
+        // What reaches its machines: its groups, their rules, which machine is in which, what was dropped.
+        assert!(may(Method::GET, "/api/firewall") && may(Method::POST, "/api/firewall/groups") && may(Method::DELETE, "/api/firewall/groups/web") && may(Method::PUT, "/api/firewall/groups/web"));
+        assert!(may(Method::POST, "/api/firewall/groups/web/rules") && may(Method::PUT, "/api/firewall/groups/web/rules") && may(Method::DELETE, "/api/firewall/groups/web/rules/r-1"));
+        assert!(may(Method::PUT, "/api/firewall/machines/vm-1") && may(Method::GET, "/api/firewall/machines/vm-1/dropped") && !may(Method::POST, "/api/firewall"));
         assert!(may(Method::DELETE, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/vms/vm-1"));
         assert!(may(Method::PUT, "/api/auth/password"));
         // The platform, and everything that reaches beyond the tenant.
         for path in [
-            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks/web", "/api/networks/web/check", "/api/firewall", "/api/firewall/machines/vm-1", "/api/backups", "/api/backups/stores", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
+            "/api/nodes", "/api/cluster", "/api/cluster/token", "/api/stores", "/api/san/luns", "/api/drs", "/api/networks/web", "/api/networks/web/check", "/api/firewall/groups", "/api/firewall/groups/web", "/api/firewall/machines/vm-1", "/api/firewall/status", "/api/backups", "/api/backups/stores", "/api/alerts", "/api/audit", "/api/logs", "/api/links", "/api/at/other/api/vms",
             "/api/everywhere/vms", "/api/tenants", "/api/tenants/acme", "/api/gpus", "/api/imports", "/api/arrivals", "/api/volumes/space", "/api/usage/cluster", "/api/usage/nodes/n1", "/api/auth/sources", "/api/auth/admin-password", "/api/vms/vm-1/placement", "/api/vms/vm-1/backups",
             "/api/vms/vm-1/nics/0/capture", "/api/vms/vm-1/nics/0/mirror", "/api/vms/vm-1/nics/0", "/api/some/route/of/tomorrow",
         ] {
