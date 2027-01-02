@@ -1780,7 +1780,7 @@ fn placeholder(record: &VmRecord, status: &str, power: &str, node: &str) -> Valu
         "cpus": record.cpus, "memMib": record.mem_mib, "diskSizeGib": record.disk_gib,
         "ip": record.ip, "mac": record.mac, "nodeName": node,
         "firmware": record.firmware, "diskBus": record.disk_bus, "netModel": record.net_model,
-        "nestedVirt": record.nested_virt, "display": record.definition.as_ref().and_then(|d| d["display"].as_bool()).unwrap_or(false), "createdAt": record.created_at, "storage": record.storage,
+        "nestedVirt": record.nested_virt, "display": record.definition.as_ref().and_then(|d| d["display"].as_bool()).unwrap_or(false), "clock": record.definition.as_ref().and_then(|d| d["clock"].as_str()).unwrap_or("utc"), "createdAt": record.created_at, "storage": record.storage,
         "cpuUsagePct": 0.0, "memUsedMib": 0, "netRxMbps": 0.0, "netTxMbps": 0.0, "uptimeSecs": 0,
     })
 }

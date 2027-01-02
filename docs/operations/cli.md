@@ -145,6 +145,7 @@ API's defaults.
 | `--root-password-file FILE` | A file holding the root password. There is no option to give it on the command line, where others on the machine could read it |
 | `--nested` | Let the machine run virtual machines of its own |
 | `--display` | Give the machine a screen (see [A machine's screen](#a-machines-screen)). Needs `--firmware` |
+| `--clock utc\|ZONE` | What the clock on the machine's board shows: `utc` (the usual, what Linux expects) or a time zone such as `Europe/Madrid`, whose wall clock it then shows, summer and winter (what Windows expects). `vm set --clock` changes it on a stopped machine. Either way, the time the system sets the clock to is kept for its next start |
 | `--disk-bus`, `--net-model` | `nvme` and `e1000` in place of virtio, for guests without virtio drivers. Need `--firmware` |
 
 **Where a new machine goes.** With `--node`, there. Without it, in a
@@ -1012,14 +1013,18 @@ an event.
     caimanos alert rule delete a-57ae2a62
 
 `--on` is `nodes`, `vms`, `stores`, `node:NAME`, `vm:NAME` or `store:NAME`;
-`--measure` is `cpu`, `memory`, `silent`, `network`, `space` or `backup`; `--for` is from 1 to 59
-minutes; `--level` is `warn` or `error`. Seven rules come with Caimanos:
+`--measure` is `cpu`, `memory`, `silent`, `network`, `clock`, `unsynced`, `space` or `backup`; `--for` is from 1 to 59
+minutes; `--level` is `warn` or `error`. These rules come with Caimanos:
 `node-cpu` (processor of every node above 90 % for 10 minutes),
 `node-memory` (memory above 90 % for 10 minutes), `node-memory-high`
 (memory above 97 % for 5 minutes, level error), `node-silent` (a node that
 has not answered for 2 minutes, level error), `node-network` (a node that
 a network of the site has not reached for 3 minutes, level error; see
-[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `store-space` (a store more
+[Networks](networks.md#whether-a-network-truly-reaches-a-node)), `node-clock` (a node whose clock is more than 1 second from the leader's
+for 2 minutes), `node-clock-high` (more than 2 seconds, level error: from
+there on no machine is moved to or from it while running),
+`node-clock-unsynced` (a node whose system says its clock has not been
+kept by the network, NTP, for 10 minutes), `store-space` (a store more
 than 85 % used), `store-space-high` (more than 95 % used, level error) and
 `vm-backup` (a machine that a plan of backups covers, without a backup for
 more than 2 days).

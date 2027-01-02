@@ -1273,6 +1273,9 @@ Ocho reglas vienen con Caimanos; se pueden cambiar y apagar, no quitar:
 | `node-memory-high` | la memoria de un nodo pasa del 97 % durante 5 minutos | Grave |
 | `node-silent` | un nodo lleva 2 minutos sin contestar | Grave |
 | `node-network` | a un nodo lleva 3 minutos sin llegarle una red del sitio (ver [Networks](#cuando-una-red-no-llega-a-un-nodo)) | Grave |
+| `node-clock` | el reloj de un nodo lleva 2 minutos a más de 1 segundo del reloj del líder | Warning |
+| `node-clock-high` | el reloj de un nodo lleva 2 minutos a más de 2 segundos del reloj del líder: desde ahí ninguna máquina se traslada encendida a ese nodo ni desde él | Grave |
+| `node-clock-unsynced` | el sistema de un nodo dice que su reloj lleva 10 minutos sin sincronizarse por la red (NTP) | Warning |
 | `store-space` | un almacén tiene más del 85 % usado | Warning |
 | `store-space-high` | un almacén tiene más del 95 % usado | Grave |
 | `vm-backup` | una máquina que entra en un plan de copias lleva más de 2 días sin copia | Warning |
