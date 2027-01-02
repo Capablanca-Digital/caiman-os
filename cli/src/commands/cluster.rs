@@ -756,6 +756,9 @@ pub async fn node(run: &mut Run, command: Node) -> Done {
             if !*status {
                 let plan = run.api.post(&format!("/api/nodes/{node}/drain"), None).await?;
                 run.out.say(format!("Emptying {node}: {} of its {} machines are to go to other nodes; {} stay.", plan["toMove"], plan["machines"], plan["stay"]));
+                if let Some(short) = plan["short"].as_str().filter(|s| !s.is_empty()) {
+                    run.out.say(short.to_string());
+                }
             }
             let mut how = run.api.get(&format!("/api/nodes/{node}/drain")).await?;
             // Asked of another node than the one being emptied, the answer

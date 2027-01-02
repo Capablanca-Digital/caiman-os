@@ -95,6 +95,22 @@ pub fn fate(storage: Option<&str>, suspended: bool) -> Fate {
     }
 }
 
+/// What to say of the replicated volumes a node leaves short while it is
+/// away: nothing when there are none.
+pub fn short_said(one_copy: usize, no_tie: usize) -> String {
+    let mut parts = Vec::new();
+    if one_copy > 0 {
+        parts.push(format!("{one_copy} replicated volume(s) are left with one copy"));
+    }
+    if no_tie > 0 {
+        parts.push(format!("{no_tie} with nobody to break a tie, so that losing one more of their nodes stops them"));
+    }
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!(" While it is switched off or cut from the others, {}.", parts.join(" and ")),
+    }
+}
+
 /// On the node to be emptied: mark it, and start moving.
 pub async fn begin_here() -> Result<Value> {
     let Some(cluster) = crate::cluster::current().await else { anyhow::bail!("this node is in no cluster, so there is nowhere for its machines to go") };
@@ -119,12 +135,16 @@ pub async fn begin_here() -> Result<Value> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     let stay = mine.iter().filter(|r| fate(r.storage.as_deref(), crate::vm::runner::is_suspended(&r.id)) != Fate::Goes).count();
-    note(Level::Info, None, format!("This node is being emptied: {} of its {} machines are to go to other nodes, and nothing new is put on it.", mine.len() - stay, mine.len()));
+    // What its being away leaves short, of the replicated volumes it has
+    // a part in. Nothing is moved for it: said, so that it is known.
+    let (one_copy, no_tie) = crate::replicated::short_without(me);
+    let short = short_said(one_copy, no_tie);
+    note(Level::Info, None, format!("This node is being emptied: {} of its {} machines are to go to other nodes, and nothing new is put on it.{short}", mine.len() - stay, mine.len()));
     tokio::spawn(async move {
         empty(&cluster, how).await;
         RUNNING.store(false, Ordering::Release);
     });
-    Ok(json!({ "state": "draining", "machines": mine.len(), "toMove": mine.len() - stay, "stay": stay }))
+    Ok(json!({ "state": "draining", "machines": mine.len(), "toMove": mine.len() - stay, "stay": stay, "volumesLeftWithOneCopy": one_copy, "volumesLeftWithoutTiebreaker": no_tie, "short": short.trim() }))
 }
 
 async fn empty(cluster: &Cluster, mut how: Draining) {
@@ -288,6 +308,14 @@ pub async fn for_peers(headers: HeaderMap, Path(action): Path<String>) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_node_leaves_short_is_said_only_when_there_is_something() {
+        assert_eq!(short_said(0, 0), "");
+        assert!(short_said(2, 0).contains("2 replicated volume(s) are left with one copy."));
+        assert!(short_said(0, 3).contains("3 with nobody to break a tie"));
+        assert!(short_said(1, 1).contains(" and "));
+    }
 
     #[test]
     fn what_is_on_the_node_alone_stays_and_the_rest_goes() {
